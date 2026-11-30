@@ -249,15 +249,38 @@ fn column_values(c: &MultilinearPoly, start: usize, out: &mut [i128]) {
     }
 }
 
-/// What an opener keeps of one outer slice.
+/// What an opener keeps of one outer slice, and a fold of one opening slice.
 #[derive(Clone, Debug)]
 pub struct Slice {
-    /// The image `B·t̂_σ`, `n_B` rows of 64.
+    /// The image: an outer slice's `B·t̂_σ`, `n_B` rows of 64, or an opening
+    /// slice's `D·ê_σ`, `n_D` rows.
     pub image: Vec<Fp>,
-    /// The outer rows' quotient: the high half of the unreduced `B·t̂_σ`.
+    /// The rows' quotient: the high half of the unreduced image.
     pub quotient: Vec<Fp>,
     /// With compression, the chain from the image to the payload.
     pub chain: Option<Chain>,
+}
+
+impl Slice {
+    /// The slice of a `rows × width` view over `R_64` applied to the digits
+    /// `x`, shorter zero-padded, and with `compressed` its chain: an outer
+    /// slice and an opening slice are formed alike (`docs/spec/pcs.md` §3, §4).
+    pub fn new(setup: &[Fp], rows: usize, width: usize, x: &[i8], compressed: bool) -> Slice {
+        let (image, quotient) = outer_product(setup, rows, width, D_C, x);
+        let chain = compressed.then(|| compress(setup, &image));
+        Slice {
+            image,
+            quotient,
+            chain,
+        }
+    }
+
+    /// What the slice sends: its chain's payload, or the raw image.
+    pub fn payload(&self) -> Vec<Fp> {
+        self.chain
+            .as_ref()
+            .map_or_else(|| self.image.clone(), |c| c.payload.clone())
+    }
 }
 
 /// A compression chain (paper (47)): the image's negative-binary digits, the
@@ -417,23 +440,10 @@ pub fn commit(setup: &[Fp], l: &Level, src: &Source) -> Opener {
             let x: Vec<i8> = (first..last)
                 .flat_map(|lam| image_digits(l, &inner[lam]))
                 .collect();
-            let (image, quotient) = outer_product(setup, l.n_b, width, D_C, &x);
-            let chain = l.compress.then(|| compress(setup, &image));
-            Slice {
-                image,
-                quotient,
-                chain,
-            }
+            Slice::new(setup, l.n_b, width, &x, l.compress)
         })
         .collect();
-    let payloads = slices
-        .iter()
-        .map(|s| {
-            s.chain
-                .as_ref()
-                .map_or_else(|| s.image.clone(), |c| c.payload.clone())
-        })
-        .collect();
+    let payloads = slices.iter().map(Slice::payload).collect();
     Opener {
         commitment: Commitment(payloads),
         inner,

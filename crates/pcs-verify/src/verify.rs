@@ -433,13 +433,20 @@ fn fold(
         Some(tp) => Some(tensor(t, tp, &inc.point, inc.values[0])?),
         None => None,
     };
-    // 1. The opening payload.
+    // 1. The opening payloads, one per opening slice, their count and lengths
+    // the schedule's; every one is absorbed before any challenge of the fold.
+    check(
+        f.opening.len() == lay.opens.len(),
+        "the opening has the wrong slices",
+    )?;
     let open_len = if l.compress { D_F2 } else { l.n_d * D_C };
     check(
-        f.opening.len() == open_len,
-        "the opening payload has the wrong length",
+        f.opening.iter().all(|p| p.len() == open_len),
+        "an opening payload has the wrong length",
     )?;
-    t.append_scalars(PCS_MESSAGE, &f.opening);
+    for p in &f.opening {
+        t.append_scalars(PCS_MESSAGE, p);
+    }
     // 2. The scalar weights, then the fold challenges under the nonce.
     let opening = match traced {
         None => {
@@ -507,7 +514,7 @@ fn fold(
     };
     let gamma = t.challenge(PCS_CHALLENGE);
     let mut payloads: Vec<Vec<Fp>> = inc.payloads.iter().map(|p| p.to_vec()).collect();
-    payloads.push(f.opening.clone());
+    payloads.extend(f.opening.iter().cloned());
     let public = Public {
         level: l,
         layout: &lay,

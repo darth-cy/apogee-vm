@@ -37,8 +37,9 @@ pub struct Stage {
 pub struct Fold {
     /// Evaluation-trace levels only.
     pub tensor: Option<Tensor>,
-    /// The opening payload: compressed, or the raw image `D·ê`.
-    pub opening: Vec<Fp>,
+    /// The opening payloads, one per opening slice `σ` in order: compressed,
+    /// or the raw image `D·ê_σ`.
+    pub opening: Vec<Vec<Fp>>,
     pub nonce: u32,
     /// The successor's payloads, one per slice; at the final fold, the
     /// terminal's inner images but the last (paper §8.2).

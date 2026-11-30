@@ -357,7 +357,7 @@ pub fn write_opening(w: &mut Writer, p: &pcs_verify::Proof) {
         if let Some(t) = &f.tensor {
             write_tensor(w, t);
         }
-        w.fps(&f.opening);
+        write_lists(w, &f.opening);
         w.u32(f.nonce);
         write_lists(w, &f.successor);
         w.flag(f.digest.is_some());
@@ -396,7 +396,7 @@ pub fn read_opening(r: &mut Reader) -> Read<pcs_verify::Proof> {
         } else {
             None
         };
-        let opening = r.fps()?;
+        let opening = read_lists(r)?;
         let nonce = r.u32()?;
         let successor = read_lists(r)?;
         let digest = if r.flag()? {

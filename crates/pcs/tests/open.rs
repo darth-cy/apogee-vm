@@ -2,6 +2,8 @@
 //! and an opening of anything else does not.
 
 use field::{Fp, Fp2};
+use pcs::params::OPEN_SLICE;
+use pcs::relation::Layout;
 use pcs::sample::setup_prefix;
 use pcs::{commit, open, setup_need, verify, Commitment, Opener, Schedule, Source};
 use poly::{MultilinearPoly, PolyBacking};
@@ -222,7 +224,7 @@ fn every_proof_field_is_bound() {
     let refused = |p: &pcs::Proof| check(&c, &commitments, &c.values, p).is_err();
     type Edit = fn(&mut pcs::Proof);
     let cases: [(&str, Edit); 15] = [
-        ("opening payload", |p| p.folds[0].opening[0] += Fp::ONE),
+        ("opening payload", |p| p.folds[0].opening[0][0] += Fp::ONE),
         ("nonce", |p| p.folds[0].nonce ^= 1),
         ("successor image", |p| p.folds[0].successor[0][0] += Fp::ONE),
         ("successor digest", |p| {
@@ -253,4 +255,73 @@ fn every_proof_field_is_bound() {
         edit(&mut p);
         assert!(refused(&p), "a changed {name} is refused");
     }
+}
+
+/// A root of more than `OPEN_SLICE` blocks applies the opening matrix in two
+/// slices, each with its own payload (`docs/spec/pcs.md` §4), every fold one
+/// payload a slice; and each payload is bound: the second changed in one
+/// coefficient, dropped, lengthened, or swapped with the first, is refused.
+#[test]
+fn more_than_256_root_blocks_open_in_slices_each_bound() {
+    let c = case(4, 12, &[260]);
+    let s = Schedule::new(12, &[260]);
+    let root = &s.levels[0];
+    assert_eq!((root.m, root.blocks), (2, 260), "260 root blocks at m = 2");
+    let proof = prove(&c);
+    assert_eq!(proof.folds[0].opening.len(), 2, "two opening slices");
+    for (h, (f, l)) in proof.folds.iter().zip(&s.levels).enumerate() {
+        assert_eq!(
+            f.opening.len(),
+            l.blocks.div_ceil(OPEN_SLICE),
+            "fold {h}: a payload a slice"
+        );
+    }
+    let commitments: Vec<Commitment> = c.openers.iter().map(|o| o.commitment.clone()).collect();
+    assert_eq!(check(&c, &commitments, &c.values, &proof), Ok(()));
+    type Edit = fn(&mut pcs::Proof);
+    let cases: [(&str, Edit, Option<&str>); 4] = [
+        (
+            "a coefficient of the second payload changed",
+            |p| p.folds[0].opening[1][0] += Fp::ONE,
+            None,
+        ),
+        (
+            "the second payload dropped",
+            |p| drop(p.folds[0].opening.pop()),
+            Some("the opening has the wrong slices"),
+        ),
+        (
+            "the second payload lengthened",
+            |p| p.folds[0].opening[1].push(Fp::ZERO),
+            Some("an opening payload has the wrong length"),
+        ),
+        (
+            "the two payloads swapped",
+            |p| p.folds[0].opening.swap(0, 1),
+            None,
+        ),
+    ];
+    for (name, edit, why) in cases {
+        let mut p = proof.clone();
+        edit(&mut p);
+        let got = check(&c, &commitments, &c.values, &p);
+        match why {
+            Some(why) => assert_eq!(got, Err(why), "{name}"),
+            None => assert!(got.is_err(), "{name} is refused"),
+        }
+    }
+}
+
+/// The opening slices cut at `OPEN_SLICE` blocks: 256 root blocks are one
+/// slice, 257 are two, the second of one block; and `n_d`, ranked at one
+/// slice's width, is the same for both.
+#[test]
+fn opening_slices_cut_at_256_blocks() {
+    let root = |columns: usize| Schedule::new(12, &[columns]).levels[0].clone();
+    let (at, over) = (root(256), root(257));
+    assert_eq!((at.blocks, over.blocks), (256, 257));
+    assert_eq!(Layout::new(&at, &[256]).opens, [(0, 256)]);
+    assert_eq!(Layout::new(&over, &[257]).opens, [(0, 256), (256, 1)]);
+    assert_eq!((at.open_blocks, over.open_blocks), (256, 256));
+    assert_eq!(at.n_d, over.n_d, "n_d is ranked at one slice's width");
 }

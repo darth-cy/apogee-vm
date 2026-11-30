@@ -28,12 +28,15 @@ pub struct Seg {
 }
 
 /// Where everything of a fold's successor witness sits, every segment
-/// starting on a chunk, and the fold's outer slices.
+/// starting on a chunk, and the fold's outer and opening slices.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layout {
     /// `(first block, blocks)` of every slice: each group's blocks cut into
     /// runs of `slice_blocks`, groups in order.
     pub slices: Vec<(usize, usize)>,
+    /// `(first block, blocks)` of every opening slice: all the blocks, in
+    /// order and whatever their group, cut into runs of `open_blocks`.
+    pub opens: Vec<(usize, usize)>,
     /// Response digits: `(δ_f·(δ_com·x + l) + u)·d_A + k` (paper (347)).
     pub z: Seg,
     /// Partial digits: `((λ·s + y)·δ + u)·64 + k`, `s = d_op/64` (paper (346)).
@@ -43,14 +46,15 @@ pub struct Layout {
     /// Quotient digits, like every full-field segment in native 64-coefficient
     /// blocks, `(block·δ + u)·64 + k`: the fold row (a packing carrier's two
     /// planes in turn), the `n_A` inner rows, each slice's `n_B` outer rows,
-    /// the `n_D` opening rows.
+    /// each opening slice's `n_D` opening rows.
     pub q_fold: Seg,
     pub q_inner: Seg,
     pub q_outer: Seg,
     pub q_open: Seg,
-    /// Compression chains (paper §4.5, (47)), slices then the opening: first
-    /// binary digits, first-map quotients `(chain·δ + u)·32 + k`, second
-    /// binary digits, second-map quotients `(chain·δ + u)·16 + k`.
+    /// Compression chains (paper §4.5, (47)), outer slices then opening
+    /// slices: first binary digits, first-map quotients
+    /// `(chain·δ + u)·32 + k`, second binary digits, second-map quotients
+    /// `(chain·δ + u)·16 + k`.
     pub c1: Seg,
     pub q1: Seg,
     pub c2: Seg,
@@ -80,7 +84,13 @@ impl Layout {
                 left -= n;
             }
         }
-        let s = slices.len();
+        // The opening slices partition ê: every partial digit is bound by
+        // exactly one payload, and no two slices' images are ever added.
+        let opens: Vec<(usize, usize)> = (0..l.blocks)
+            .step_by(l.open_blocks)
+            .map(|first| (first, l.open_blocks.min(l.blocks - first)))
+            .collect();
+        let (s, o) = (slices.len(), opens.len());
         let delta = l.open_digits;
         let mut at = 0;
         let z = seg(&mut at, l.m * l.src_digits * l.fold_digits * l.d_a);
@@ -89,19 +99,20 @@ impl Layout {
         let q_fold = seg(&mut at, l.d_op() * delta);
         let q_inner = seg(&mut at, l.n_a * l.d_a * delta);
         let q_outer = seg(&mut at, s * l.n_b * D_C * delta);
-        let q_open = seg(&mut at, l.n_d * D_C * delta);
+        let q_open = seg(&mut at, o * l.n_d * D_C * delta);
         let none = Seg { start: at, len: 0 };
         let (c1, q1, c2, q2) = if l.compress {
-            let c1 = seg(&mut at, (s * l.n_b + l.n_d) * D_C * Q_BITS);
-            let q1 = seg(&mut at, (s + 1) * D_F1 * delta);
-            let c2 = seg(&mut at, (s + 1) * D_F1 * Q_BITS);
-            let q2 = seg(&mut at, (s + 1) * D_F2 * delta);
+            let c1 = seg(&mut at, (s * l.n_b + o * l.n_d) * D_C * Q_BITS);
+            let q1 = seg(&mut at, (s + o) * D_F1 * delta);
+            let c2 = seg(&mut at, (s + o) * D_F1 * Q_BITS);
+            let q2 = seg(&mut at, (s + o) * D_F2 * delta);
             (c1, q1, c2, q2)
         } else {
             (none, none, none, none)
         };
         Layout {
             slices,
+            opens,
             z,
             e,
             t,
@@ -123,27 +134,29 @@ impl Layout {
     }
 
     /// The rows: the fold row, `n_A` inner, `n_B` outer per slice, `n_D`
-    /// opening, with compression a first-map row and then a second-map row
-    /// per chain, and last the scalar row.
+    /// opening per opening slice, with compression a first-map row and then a
+    /// second-map row per chain, and last the scalar row.
     pub fn rows(&self, l: &Level) -> usize {
-        let chains = if l.compress {
-            2 * (self.slices.len() + 1)
-        } else {
-            0
-        };
-        1 + l.n_a + self.slices.len() * l.n_b + l.n_d + chains + 1
+        let chains = if l.compress { 2 * self.chains() } else { 0 };
+        1 + l.n_a + self.slices.len() * l.n_b + self.opens.len() * l.n_d + chains + 1
     }
 
-    /// The first binary digit of chain `chain` (slices, then the opening) in
-    /// the `c1` segment, and its image's rank.
+    /// The compression chains with compression, or the payloads without: one
+    /// per outer slice, then one per opening slice.
+    pub fn chains(&self) -> usize {
+        self.slices.len() + self.opens.len()
+    }
+
+    /// The first binary digit of chain `chain` (outer slices, then opening
+    /// slices) in the `c1` segment, and its image's rank.
     fn chain(&self, l: &Level, chain: usize) -> (usize, usize) {
-        let first = chain.min(self.slices.len()) * l.n_b * D_C * Q_BITS;
-        let rank = if chain < self.slices.len() {
-            l.n_b
+        let s = self.slices.len();
+        let bits = |rank: usize| rank * D_C * Q_BITS;
+        if chain < s {
+            (chain * bits(l.n_b), l.n_b)
         } else {
-            l.n_d
-        };
-        (first, rank)
+            (s * bits(l.n_b) + (chain - s) * bits(l.n_d), l.n_d)
+        }
     }
 }
 
@@ -152,9 +165,10 @@ pub fn slice_width(l: &Level) -> usize {
     l.slice_blocks * l.n_a * l.open_digits * l.d_a / D_C
 }
 
-/// The D view width in `R_64` elements.
+/// An opening slice's D view width in `R_64` elements: `open_blocks` blocks'
+/// partial digits.
 pub fn open_width(l: &Level) -> usize {
-    l.blocks * l.d_op() * l.open_digits / D_C
+    l.open_blocks * l.d_op() * l.open_digits / D_C
 }
 
 /// The setup prefix every matrix view of `l` reads.
@@ -268,8 +282,8 @@ pub struct Public<'a> {
     pub challenges: &'a [Sparse],
     pub alpha: Fp2,
     pub opening: &'a Opening,
-    /// Per slice, then the opening: the second map's image (compressed) or
-    /// the raw image.
+    /// Per outer slice, then per opening slice: the second map's image
+    /// (compressed) or the raw image.
     pub payloads: &'a [Vec<Fp>],
 }
 
@@ -534,24 +548,34 @@ pub fn relation(p: &Public, sink: &mut impl FnMut(usize, usize, Pat, Fp2)) -> Ve
         }
     }
 
-    // Opening rows: D·ê equals the opening image (paper (106)).
+    // Opening rows: every opening slice's D·ê_σ equals its own image (paper
+    // (106)), each slice's rows its own. One view serves every slice, its
+    // columns read from the first: the last slice is zero-padded.
     let d_width = open_width(l);
-    for r in 0..l.n_d {
-        for j in 0..d_width {
-            let de = eval(view(p.setup, d_width, D_C, r, j), &alpha);
-            sink(row, at(lay.e, j * CHUNK), Pat::Alpha, de);
+    let per_block = s_op * delta;
+    let d_eval: Vec<Fp2> = (0..l.n_d * d_width)
+        .map(|rj| (rj / d_width, rj % d_width))
+        .map(|(r, j)| eval(view(p.setup, d_width, D_C, r, j), &alpha))
+        .collect();
+    for (o, &(first, blocks)) in lay.opens.iter().enumerate() {
+        debug_assert!(blocks * per_block <= d_width);
+        for r in 0..l.n_d {
+            for j in 0..blocks * per_block {
+                let off = (first * per_block + j) * CHUNK;
+                sink(row, at(lay.e, off), Pat::Alpha, d_eval[r * d_width + j]);
+            }
+            image(p, lay.slices.len() + o, r, row, &mut targets, sink);
+            for u in 0..delta {
+                let off = ((o * l.n_d + r) * delta + u) * D_C;
+                sink(row, at(lay.q_open, off), Pat::Alpha, -(wrap(D_C) * b[u]));
+            }
+            row += 1;
         }
-        image(p, lay.slices.len(), r, row, &mut targets, sink);
-        for u in 0..delta {
-            let off = (r * delta + u) * D_C;
-            sink(row, at(lay.q_open, off), Pat::Alpha, -(wrap(D_C) * b[u]));
-        }
-        row += 1;
     }
 
     // Compression (paper (47)), per chain: F1·û₁ = G(û₂), then F2·û₂ = payload.
     if l.compress {
-        let chains = lay.slices.len() + 1;
+        let chains = lay.chains();
         for ch in 0..chains {
             let (first, rank) = lay.chain(l, ch);
             let m1 = rank * D_C * Q_BITS / D_F1;
@@ -642,8 +666,8 @@ pub fn relation(p: &Public, sink: &mut impl FnMut(usize, usize, Pat, Fp2)) -> Ve
     targets
 }
 
-/// The image of chain `ch` (a slice, or the opening at `ch == slices`), its
-/// row `r`: with compression the recomposition `G(û₁)` of its first binary
+/// The image of chain `ch` (an outer slice, or opening slice `ch − slices`),
+/// its row `r`: with compression the recomposition `G(û₁)` of its first binary
 /// digits, a witness term (paper L.1: digit `i` of coefficient `v` at
 /// `v + rank·64·i`); without, its raw payload, a target.
 #[allow(clippy::needless_range_loop)]

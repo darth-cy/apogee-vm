@@ -168,6 +168,42 @@ fn the_layouts_are_the_specs() {
     assert_eq!(&b[at + 12..at + 12 + artifact.len()], &artifact);
 }
 
+/// A fold's opening is one payload an opening slice, `list<list<Fp>>`: two
+/// payloads, each after its own count, round-trip byte for byte.
+#[test]
+fn an_opening_of_two_slices_round_trips() {
+    use pcs_verify::proof::{Fold, Proof};
+    use verifier_core::wire::{Reader, Writer};
+    let payload = |v: u64| vec![Fp::from_u64(v); 16];
+    let mut proof = Proof::default();
+    proof.folds.push(Fold {
+        tensor: None,
+        opening: vec![payload(1), payload(2)],
+        nonce: 3,
+        successor: vec![payload(4)],
+        digest: None,
+        norm: None,
+        range: Vec::new(),
+        fused: Vec::new(),
+        value: x(5),
+    });
+    let mut w = Writer::new();
+    verifier_core::write_opening(&mut w, &proof);
+    let b = w.bytes;
+    let u32_at = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+    // The fold count and the tensor's presence byte, then the opening: its
+    // payload count, then each payload's count and lanes.
+    assert_eq!(u32_at(0), 1);
+    assert_eq!(u32_at(5), 2, "two opening payloads");
+    for (at, lane) in [(9, 1), (9 + 4 + 16 * 8, 2)] {
+        assert_eq!(u32_at(at), 16);
+        assert_eq!(&b[at + 4..at + 12], &Fp::from_u64(lane).to_bytes());
+    }
+    let mut r = Reader::new(&b);
+    assert_eq!(verifier_core::read_opening(&mut r), Ok(proof));
+    assert_eq!(r.finish(), Ok(()));
+}
+
 /// Every refusal of the three readers is an `Err`: truncation — at every
 /// length for the statement and the proof, and for the key at every length
 /// before its circuits and one in 97 after — a trailing byte, a count the bytes

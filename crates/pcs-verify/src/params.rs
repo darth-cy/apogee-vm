@@ -34,6 +34,12 @@ pub const D_F2: usize = 16;
 /// Bits of a canonical residue, and so binary digits per compressed coefficient.
 pub const Q_BITS: usize = 64;
 
+/// Blocks per opening slice, at most: the opening matrix is applied to runs
+/// of the partials' digits `ê` of this many blocks, each with its own image,
+/// rows and payload (`docs/spec/pcs.md` §4). At the root a full run is as wide
+/// as a full outer slice at `n_A = 1`: 22,528 elements of `R_64`.
+pub const OPEN_SLICE: usize = 256;
+
 /// The packing family at the root and level 1, and the trace family of every
 /// later fold and the terminal (`log2 |C|` = 129.6 and 128.1).
 pub const FAMILY_128: Family = Family {
@@ -90,7 +96,10 @@ pub struct Level {
     pub fold_digits: usize,
     /// Blocks per outer slice.
     pub slice_blocks: usize,
-    /// Whether this level's input payloads and opening payload are compressed.
+    /// Blocks per opening slice, `blocks.min(OPEN_SLICE)`: the width at which
+    /// `n_d` is ranked.
+    pub open_blocks: usize,
+    /// Whether this level's input payloads and opening payloads are compressed.
     pub compress: bool,
     /// The response's squared-norm bound on the Euclidean route.
     pub s_max: Option<u128>,
@@ -377,6 +386,10 @@ fn level(
         Method::Pack => EXT * family.dim,
         Method::Trace => d_a,
     };
+    // Every opening slice is its own instance of the opening map, so `n_d`,
+    // like `n_b`, is ranked at one slice's width (`docs/spec/pcs.md` §6).
+    let open_blocks = blocks.min(OPEN_SLICE);
+    let d_width = open_blocks * d_op * open_digits / D_C;
     let eta_bd = (1u64 << log_b) - 1;
     Level {
         method,
@@ -389,11 +402,12 @@ fn level(
         src_digits,
         n_a,
         n_b: linf_rank(D_C, eta_bd, b_width),
-        n_d: linf_rank(D_C, eta_bd, blocks * d_op * open_digits / D_C),
+        n_d: linf_rank(D_C, eta_bd, d_width),
         log_b,
         open_digits,
         fold_digits,
         slice_blocks,
+        open_blocks,
         compress,
         s_max,
     }
@@ -451,7 +465,7 @@ fn terminal_bytes(t: &Terminal, len: usize, src: u128) -> usize {
 }
 
 /// Estimated bytes of one fold over `len` entries: its sumcheck rounds and
-/// payloads.
+/// payloads, one opening payload a slice.
 fn level_bytes(l: &Level) -> usize {
     let len = l.input_len;
     let succ = successor_len(l);
@@ -467,10 +481,11 @@ fn level_bytes(l: &Level) -> usize {
     } else {
         0
     };
+    let opens = l.blocks.div_ceil(l.open_blocks);
     let payload = if l.compress {
-        2 * D_F2
+        (1 + opens) * D_F2
     } else {
-        (l.n_b + l.n_d) * D_C
+        (l.n_b + opens * l.n_d) * D_C
     };
     16 * (mu as usize * (range + 3) + tensor) + 8 * payload
 }

@@ -3,9 +3,7 @@
 
 use constants::transcript_tags::{PCS_CHALLENGE, PCS_MESSAGE};
 use field::{Fp, Fp2};
-use pcs_verify::params::{
-    Level, Method, Schedule, Terminal as TerminalParams, D_C, D_F1, D_F2, NONCES,
-};
+use pcs_verify::params::{Level, Method, Schedule, Terminal as TerminalParams, D_F1, D_F2, NONCES};
 use pcs_verify::proof::{Fold, Proof, Stage, Tensor, Terminal};
 use pcs_verify::relation::{
     norm_binding, open_width, relation, view, Layout, Opening, Patterns, Public, CHUNK,
@@ -21,8 +19,7 @@ use rayon::prelude::*;
 use transcript::Transcript;
 
 use crate::commit::{
-    commit, compress, full_field_digits, image_digits, inner_images, outer_product, Digits, Opener,
-    Source,
+    commit, full_field_digits, image_digits, inner_images, Digits, Opener, Slice, Source,
 };
 use crate::ntt::Crt;
 use crate::sumcheck::{prove as sumcheck, prove_packed, Table};
@@ -258,12 +255,22 @@ fn fold(
         .par_iter()
         .flat_map(|e| full_field_digits(e, l.log_b))
         .collect();
-    let (v_image, q_open) = outer_product(setup, l.n_d, open_width(l), D_C, &e_digits);
-    let v_chain = l.compress.then(|| compress(setup, &v_image));
-    let opening_payload = v_chain
-        .as_ref()
-        .map_or_else(|| v_image.clone(), |c| c.payload.clone());
-    t.append_scalars(PCS_MESSAGE, &opening_payload);
+    // Every opening slice on its own, as a commitment's outer slices are: its
+    // image of its own run of ê, its quotient and its chain. Then every
+    // payload, in order, before any challenge.
+    let per_block = l.d_op() * l.open_digits;
+    let opens: Vec<Slice> = lay
+        .opens
+        .par_iter()
+        .map(|&(first, blocks)| {
+            let x = &e_digits[first * per_block..(first + blocks) * per_block];
+            Slice::new(setup, l.n_d, open_width(l), x, l.compress)
+        })
+        .collect();
+    let opening_payloads: Vec<Vec<Fp>> = opens.iter().map(Slice::payload).collect();
+    for p in &opening_payloads {
+        t.append_scalars(PCS_MESSAGE, p);
+    }
     // 2. The scalar weights, the nonce, the challenges and the response.
     let opening = match &traced {
         None => {
@@ -467,8 +474,7 @@ fn fold(
         lay.q_inner.start,
         &full_field_digits(&q_inner, l.log_b),
     );
-    let slices: Vec<&crate::commit::Slice> =
-        inputs.iter().flat_map(|(o, _)| o.slices.iter()).collect();
+    let slices: Vec<&Slice> = inputs.iter().flat_map(|(o, _)| o.slices.iter()).collect();
     let q_outer: Vec<Fp> = slices
         .iter()
         .flat_map(|s| s.quotient.iter().copied())
@@ -478,6 +484,10 @@ fn fold(
         lay.q_outer.start,
         &full_field_digits(&q_outer, l.log_b),
     );
+    let q_open: Vec<Fp> = opens
+        .iter()
+        .flat_map(|s| s.quotient.iter().copied())
+        .collect();
     put(
         &mut w,
         lay.q_open.start,
@@ -486,12 +496,13 @@ fn fold(
     if l.compress {
         let chains: Vec<&crate::commit::Chain> = slices
             .iter()
+            .copied()
+            .chain(&opens)
             .map(|s| {
                 s.chain
                     .as_ref()
                     .expect("a compressed level's slices carry chains")
             })
-            .chain(v_chain.as_ref())
             .collect();
         let (mut c1, mut q1, mut c2, mut q2) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for c in &chains {
@@ -553,7 +564,7 @@ fn fold(
         .iter()
         .flat_map(|(o, _)| o.commitment.0.iter().cloned())
         .collect();
-    payloads.push(opening_payload.clone());
+    payloads.extend(opening_payloads.iter().cloned());
     let public = Public {
         level: l,
         layout: &lay,
@@ -601,7 +612,7 @@ fn fold(
     Next {
         proof: Fold {
             tensor: tensor_proof,
-            opening: opening_payload,
+            opening: opening_payloads,
             nonce,
             successor: succ_msg,
             digest: digest_msg,
@@ -801,6 +812,7 @@ fn terminal_level(tm: &TerminalParams, len: usize) -> Level {
         open_digits: 0,
         fold_digits: 0,
         slice_blocks: 1,
+        open_blocks: 1,
         compress: false,
         s_max: Some(tm.s_max),
     }
