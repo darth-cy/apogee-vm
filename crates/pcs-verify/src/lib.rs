@@ -8,15 +8,20 @@
 //! - [`ring`]: `R_d = F_q[X]/(X^d + 1)`, digits, the field embedding, trace
 //!   packing;
 //! - [`sample`]: lane streams, the public setup, folding challenges;
-//! - [`params`]: schedules, from the shape of what is opened;
+//! - [`params`]: shapes and schedules, from the shapes of a batch's shards;
 //! - [`relation`]: a fold's witness layout and its quotient-lifted rows;
 //! - [`proof`]: the messages;
 //! - [`verify`]: the verifier.
 //!
-//! `#![no_std]` + `alloc`. `crates/pcs` is the prover half and re-exports
-//! everything here.
+//! `#![no_std]` + `alloc`, and on a hosted target `std`'s `OnceLock`, which
+//! holds the one setup a process expands ([`Setup::shared`]). `crates/pcs` is
+//! the prover half and re-exports everything here.
 
 extern crate alloc;
+// A bare-metal target, which has no `std`, expands the setup each time it is
+// asked for it.
+#[cfg(not(target_os = "none"))]
+extern crate std;
 
 pub mod params;
 pub mod proof;
@@ -26,7 +31,7 @@ pub mod sample;
 mod table;
 pub mod verify;
 
-pub use params::Schedule;
+pub use params::{Grouping, Schedule, Shape, GROUPING, SETUP_LEN};
 pub use proof::{Commitment, Proof};
 pub use sample::Setup;
 pub use verify::{setup_need, verify, Error};

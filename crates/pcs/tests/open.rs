@@ -2,10 +2,12 @@
 //! and an opening of anything else does not.
 
 use field::{Fp, Fp2};
-use pcs::params::OPEN_SLICE;
+use pcs::params::{Level, OPEN_SLICE};
 use pcs::relation::Layout;
 use pcs::sample::setup_prefix;
-use pcs::{commit, open, setup_need, verify, Commitment, Opener, Schedule, Source};
+use pcs::{
+    commit, open, setup_need, verify, Commitment, Grouping, Opener, Schedule, Shape, Source,
+};
 use poly::{MultilinearPoly, PolyBacking};
 use transcript::Transcript;
 
@@ -99,6 +101,17 @@ fn columns(
         .collect()
 }
 
+/// The one-shard schedule of columns of `2^n` entries in groups of
+/// `groups[g]`, and its root level.
+fn schedule(n: u32, groups: &[usize]) -> (Schedule, Level) {
+    let shape = Shape {
+        num_vars: n,
+        columns: groups.to_vec(),
+    };
+    let s = Schedule::new(std::slice::from_ref(&shape), Grouping::Shard).expect("a table plans it");
+    (s, shape.root().expect("a root level"))
+}
+
 struct Case {
     setup: Vec<Fp>,
     groups: Vec<Vec<MultilinearPoly>>,
@@ -109,9 +122,9 @@ struct Case {
 
 fn case(seed: u64, n: u32, groups: &[usize]) -> Case {
     let mut rng = test_support::Rng::new(seed);
-    let schedule = Schedule::new(n, groups);
+    let (schedule, root) = schedule(n, groups);
     let setup = setup_prefix(setup_need(&schedule));
-    let d = schedule.levels[0].d_a;
+    let d = root.d_a;
     let mut first = 0;
     let cols: Vec<Vec<MultilinearPoly>> = groups
         .iter()
@@ -124,7 +137,7 @@ fn case(seed: u64, n: u32, groups: &[usize]) -> Case {
         .iter()
         .map(|g| {
             let refs: Vec<&MultilinearPoly> = g.iter().collect();
-            commit(&setup, &schedule.levels[0], &Source::Columns(&refs))
+            commit(&setup, &root, &Source::Columns(&refs))
         })
         .collect();
     let point: Vec<Fp2> = (0..n).map(|_| fp2(&mut rng)).collect();
@@ -202,7 +215,7 @@ fn an_honest_opening_verifies_and_a_false_value_does_not() {
 #[test]
 fn a_full_schedule_verifies() {
     let c = case(2, 16, &[4, 2]);
-    let s = Schedule::new(16, &[4, 2]);
+    let (s, _) = schedule(16, &[4, 2]);
     assert!(s
         .levels
         .iter()
@@ -264,12 +277,12 @@ fn every_proof_field_is_bound() {
 #[test]
 fn more_than_256_root_blocks_open_in_slices_each_bound() {
     let c = case(4, 12, &[260]);
-    let s = Schedule::new(12, &[260]);
-    let root = &s.levels[0];
+    let (s, root) = schedule(12, &[260]);
     assert_eq!((root.m, root.blocks), (2, 260), "260 root blocks at m = 2");
     let proof = prove(&c);
     assert_eq!(proof.folds[0].opening.len(), 2, "two opening slices");
-    for (h, (f, l)) in proof.folds.iter().zip(&s.levels).enumerate() {
+    let levels = (0..s.folds()).map(|h| s.parts(h)[0].0);
+    for (h, (f, l)) in proof.folds.iter().zip(levels).enumerate() {
         assert_eq!(
             f.opening.len(),
             l.blocks.div_ceil(OPEN_SLICE),
@@ -317,11 +330,14 @@ fn more_than_256_root_blocks_open_in_slices_each_bound() {
 /// slice's width, is the same for both.
 #[test]
 fn opening_slices_cut_at_256_blocks() {
-    let root = |columns: usize| Schedule::new(12, &[columns]).levels[0].clone();
+    let root = |columns: usize| schedule(12, &[columns]).1;
     let (at, over) = (root(256), root(257));
     assert_eq!((at.blocks, over.blocks), (256, 257));
-    assert_eq!(Layout::new(&at, &[256]).opens, [(0, 256)]);
-    assert_eq!(Layout::new(&over, &[257]).opens, [(0, 256), (256, 1)]);
+    assert_eq!(Layout::new(&[(&at, vec![256])]).opens, [(0, 256)]);
+    assert_eq!(
+        Layout::new(&[(&over, vec![257])]).opens,
+        [(0, 256), (256, 1)]
+    );
     assert_eq!((at.open_blocks, over.open_blocks), (256, 256));
     assert_eq!(at.n_d, over.n_d, "n_d is ranked at one slice's width");
 }

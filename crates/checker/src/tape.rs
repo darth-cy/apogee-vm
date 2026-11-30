@@ -20,9 +20,7 @@
 
 use constants::transcript_tags as tags;
 use transcript::TranscriptEvent;
-use verifier_core::{
-    global_commit, opening_schedule, statement_shards, PublicInputs, VerifyingKey,
-};
+use verifier_core::{global_commit, opening_shape, statement_shards, PublicInputs, VerifyingKey};
 
 /// `tag`'s name, or `"?"` for a number no tag has. `constants` holds the
 /// table and no logic, so the lookup is here.
@@ -90,7 +88,7 @@ pub fn expected_global_tape(vk: &VerifyingKey, statement: &PublicInputs) -> Vec<
             .circuit(family)
             .expect("a config family's circuit")
             .artifact;
-        let (slices, len) = opening_schedule(artifact).commitment_shape(artifact.memory.len());
+        let (slices, len) = opening_shape(artifact).commitment_shape(artifact.memory.len());
         absorb(tags::MEMORY_COMMITMENT, slices * len);
     }
     // `docs/spec/memory.md` §4.1's 95 scalars, then §1's five challenges.

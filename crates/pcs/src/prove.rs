@@ -3,7 +3,9 @@
 
 use constants::transcript_tags::{PCS_CHALLENGE, PCS_MESSAGE};
 use field::{Fp, Fp2};
-use pcs_verify::params::{Level, Method, Schedule, Terminal as TerminalParams, D_F1, D_F2, NONCES};
+use pcs_verify::params::{
+    Grouping, Level, Method, Schedule, Shape, Terminal as TerminalParams, D_F1, D_F2, NONCES,
+};
 use pcs_verify::proof::{Fold, Proof, Stage, Tensor, Terminal};
 use pcs_verify::relation::{
     norm_binding, open_width, relation, view, Layout, Opening, Patterns, Public, CHUNK,
@@ -41,12 +43,11 @@ pub fn open(
             Source::Digits(_) => panic!("a root group is columns"),
         })
         .collect();
-    let s = Schedule::new(point.len() as u32, &columns);
-    let per_column = (1usize << point.len()) / s.levels[0].block_len();
-    let mut group_blocks: Vec<usize> = groups
-        .iter()
-        .map(|(_, src)| (src.len() >> point.len()) * per_column)
-        .collect();
+    let shape = Shape {
+        num_vars: point.len() as u32,
+        columns,
+    };
+    let s = Schedule::new(&[shape], Grouping::Shard).expect("a table plans the opening");
     let mut point = point.to_vec();
     let mut values = values.to_vec();
     let mut folds = Vec::new();
@@ -58,12 +59,11 @@ pub fn open(
                 None => groups.to_vec(),
                 Some((o, w)) => vec![(o, Source::Digits(w))],
             };
-            fold(t, setup, &s, h, &inputs, &point, &values, &group_blocks)
+            fold(t, setup, &s, h, &inputs, &point, &values)
         };
         folds.push(next.proof);
         point = next.point;
         values = vec![next.value];
-        group_blocks = vec![s.levels.get(h + 1).map_or(0, |n| n.blocks)];
         match next.successor {
             Successor::Commit(o) => owned = Some((o, next.witness)),
             Successor::Terminal(images) => last = Some((images, next.witness)),
@@ -160,7 +160,6 @@ fn put(w: &mut [i8], start: usize, digits: &[i8]) {
     w[start..start + digits.len()].copy_from_slice(digits);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn fold(
     t: &mut Transcript,
     setup: &[Fp],
@@ -169,10 +168,10 @@ fn fold(
     inputs: &[(&Opener, Source)],
     point: &[Fp2],
     values: &[Fp2],
-    group_blocks: &[usize],
 ) -> Next {
-    let l = &s.levels[h];
-    let lay = Layout::new(l, group_blocks);
+    let parts = s.parts(h);
+    let (l, group_blocks) = (parts[0].0, &parts[0].1);
+    let lay = Layout::new(&parts);
     let starts: Vec<usize> = group_blocks
         .iter()
         .scan(0, |acc, &b| {
@@ -203,7 +202,6 @@ fn fold(
     let inc = Incoming {
         point: point.to_vec(),
         values: values.to_vec(),
-        group_blocks: group_blocks.to_vec(),
         payloads: Vec::new(),
     };
     let (r_pack, _, r_pos, _) = match l.method {
@@ -517,7 +515,7 @@ fn fold(
         put(&mut w, lay.q2.start, &q2);
     }
     // 5. Commit to it, or at the final fold bind the terminal's inner state.
-    let (successor, succ_msg, digest_msg) = match s.levels.get(h + 1) {
+    let (successor, succ_msg, digest_msg) = match s.next(h) {
         Some(n) => {
             let o = commit(setup, n, &Source::Digits(&w));
             let payloads = o.commitment.0.clone();

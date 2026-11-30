@@ -31,22 +31,25 @@ pub struct Seg {
 /// starting on a chunk, and the fold's outer and opening slices.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layout {
-    /// `(first block, blocks)` of every slice: each group's blocks cut into
-    /// runs of `slice_blocks`, groups in order.
+    /// `(first block, blocks)` of every slice: each commitment's blocks cut
+    /// into runs of its group's `slice_blocks`, groups and their commitments
+    /// in order.
     pub slices: Vec<(usize, usize)>,
     /// `(first block, blocks)` of every opening slice: all the blocks, in
     /// order and whatever their group, cut into runs of `open_blocks`.
     pub opens: Vec<(usize, usize)>,
-    /// Response digits: `(δ_f·(δ_com·x + l) + u)·d_A + k` (paper (347)).
+    /// Response digits: `(δ_f·(δ_com·x + l) + u)·d_A + k` (paper (347)), one
+    /// response a group, in order.
     pub z: Seg,
     /// Partial digits: `((λ·s + y)·δ + u)·64 + k`, `s = d_op/64` (paper (346)).
     pub e: Seg,
-    /// Inner-image digits: `(((λ·n_A + a)·s + y)·δ + u)·64 + k`, `s = d_A/64`.
+    /// Inner-image digits: `(((λ·n_A + a)·s + y)·δ + u)·64 + k`, `s = d_A/64`,
+    /// `λ` a block of the group, groups in order.
     pub t: Seg,
     /// Quotient digits, like every full-field segment in native 64-coefficient
-    /// blocks, `(block·δ + u)·64 + k`: the fold row (a packing carrier's two
-    /// planes in turn), the `n_A` inner rows, each slice's `n_B` outer rows,
-    /// each opening slice's `n_D` opening rows.
+    /// blocks, `(block·δ + u)·64 + k`: each group's fold row (a packing
+    /// carrier's two planes in turn), each group's `n_A` inner rows, each
+    /// slice's `n_B` outer rows, each opening slice's `n_D` opening rows.
     pub q_fold: Seg,
     pub q_inner: Seg,
     pub q_outer: Seg,
@@ -69,40 +72,53 @@ fn seg(at: &mut usize, len: usize) -> Seg {
 }
 
 impl Layout {
-    /// The layout of `l`'s successor, its blocks split into groups of
-    /// `groups` blocks each (one group but at the root).
-    pub fn new(l: &Level, groups: &[usize]) -> Layout {
-        debug_assert_eq!(groups.iter().sum::<usize>(), l.blocks);
+    /// The layout of a fold's successor over `parts`, one a group in order —
+    /// at the root a batch's groups, after it the one witness — each its level
+    /// and its commitments' blocks (`docs/spec/pcs.md` §4). The groups share
+    /// the fold's digits, partials, opening slices and compression, which are
+    /// read from the first; each its own response, inner rows and slices.
+    /// [`Layout::rows`] and [`relation`] read one group's level.
+    pub fn new(parts: &[(&Level, Vec<usize>)]) -> Layout {
+        let l = parts[0].0;
         let mut slices = Vec::new();
         let mut first = 0;
-        for &g in groups {
-            let mut left = g;
-            while left > 0 {
-                let n = left.min(l.slice_blocks);
-                slices.push((first, n));
-                first += n;
-                left -= n;
+        let (mut z, mut t, mut q_inner, mut outer) = (0, 0, 0, 0);
+        for (g, commitments) in parts {
+            debug_assert_eq!(commitments.iter().sum::<usize>(), g.blocks);
+            for &c in commitments {
+                let mut left = c;
+                while left > 0 {
+                    let n = left.min(g.slice_blocks);
+                    slices.push((first, n));
+                    first += n;
+                    left -= n;
+                    outer += g.n_b;
+                }
             }
+            z += g.m * g.src_digits * g.fold_digits * g.d_a;
+            t += g.blocks * g.n_a * g.d_a;
+            q_inner += g.n_a * g.d_a;
         }
         // The opening slices partition ê: every partial digit is bound by
         // exactly one payload, and no two slices' images are ever added.
-        let opens: Vec<(usize, usize)> = (0..l.blocks)
+        let blocks = first;
+        let opens: Vec<(usize, usize)> = (0..blocks)
             .step_by(l.open_blocks)
-            .map(|first| (first, l.open_blocks.min(l.blocks - first)))
+            .map(|first| (first, l.open_blocks.min(blocks - first)))
             .collect();
         let (s, o) = (slices.len(), opens.len());
         let delta = l.open_digits;
         let mut at = 0;
-        let z = seg(&mut at, l.m * l.src_digits * l.fold_digits * l.d_a);
-        let e = seg(&mut at, l.blocks * l.d_op() * delta);
-        let t = seg(&mut at, l.blocks * l.n_a * l.d_a * delta);
-        let q_fold = seg(&mut at, l.d_op() * delta);
-        let q_inner = seg(&mut at, l.n_a * l.d_a * delta);
-        let q_outer = seg(&mut at, s * l.n_b * D_C * delta);
+        let z = seg(&mut at, z);
+        let e = seg(&mut at, blocks * l.d_op() * delta);
+        let t = seg(&mut at, t * delta);
+        let q_fold = seg(&mut at, parts.len() * l.d_op() * delta);
+        let q_inner = seg(&mut at, q_inner * delta);
+        let q_outer = seg(&mut at, outer * D_C * delta);
         let q_open = seg(&mut at, o * l.n_d * D_C * delta);
         let none = Seg { start: at, len: 0 };
         let (c1, q1, c2, q2) = if l.compress {
-            let c1 = seg(&mut at, (s * l.n_b + o * l.n_d) * D_C * Q_BITS);
+            let c1 = seg(&mut at, (outer + o * l.n_d) * D_C * Q_BITS);
             let q1 = seg(&mut at, (s + o) * D_F1 * delta);
             let c2 = seg(&mut at, (s + o) * D_F1 * Q_BITS);
             let q2 = seg(&mut at, (s + o) * D_F2 * delta);

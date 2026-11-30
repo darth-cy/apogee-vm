@@ -27,7 +27,7 @@ use crate::statement::{
     statement_shards,
 };
 use crate::types::{
-    committed_groups, opening_schedule, PublicInputs, ShardProof, VerifyError, VerifyingKey,
+    committed_groups, opening_shape, PublicInputs, ShardProof, VerifyError, VerifyingKey,
 };
 
 /// `x10`'s position in `BoundaryFinals::reg_values`, which starts at `x1`.
@@ -115,24 +115,24 @@ pub fn derive_global_phase(
             "the statement has not one memory commitment per shard",
         ));
     }
-    let schedules: Vec<_> = vk
+    let shapes: Vec<_> = vk
         .circuits
         .iter()
         .map(|c| {
             (
                 c.family,
-                opening_schedule(&c.artifact),
+                opening_shape(&c.artifact),
                 c.artifact.memory.len(),
             )
         })
         .collect();
     let shards = statement_shards(config, &public.shard_counts);
     for ((family, _), c) in shards.iter().zip(&public.memory_commitments) {
-        let (_, schedule, columns) = schedules
+        let (_, shape, columns) = shapes
             .iter()
             .find(|(f, ..)| f == family)
             .expect("a statement shard's family is a config family");
-        if !schedule.fits(c, *columns) {
+        if !shape.fits(c, *columns) {
             return Err(statement(
                 "a memory commitment is not its family's memory columns' shape",
             ));
@@ -202,8 +202,7 @@ pub fn verify_shard_local(
         .expect("a statement shard's family is a config family");
     let circuit = &vk.circuits[family_index];
     let artifact = &circuit.artifact;
-    let schedule = opening_schedule(artifact);
-    if !schedule.fits(&proof.witness_commitment, artifact.witness.len()) {
+    if !opening_shape(artifact).fits(&proof.witness_commitment, artifact.witness.len()) {
         return Err(malformed(
             "the witness commitment is not the circuit's witness columns' shape",
         ));

@@ -98,10 +98,9 @@ use trace::{
 };
 use transcript::{Transcript, TranscriptEvent, TranscriptSnapshot};
 use verifier_core::{
-    advice_first_window, committed_groups, global_commit, identity_digest, opening_schedule,
-    pcs_setup_len, shard_challenges, shard_transcript, statement_shards, window_height,
-    BoundaryFinals, FamilyCircuit, GkrProof, PublicInputs, ShardProof, VerifyingKey, VmConfig,
-    TRIVIAL_TS_WINDOW,
+    advice_first_window, committed_groups, global_commit, identity_digest, opening_shape,
+    shard_challenges, shard_transcript, statement_shards, window_height, BoundaryFinals,
+    FamilyCircuit, GkrProof, PublicInputs, ShardProof, VerifyingKey, VmConfig, TRIVIAL_TS_WINDOW,
 };
 
 pub use fill::{family_fill, Fill, ShardRows, ShardSource};
@@ -252,7 +251,7 @@ impl ProverSetup {
         });
         let code_version = program.tables.code_version;
         let circuits: Vec<FamilyCircuit> = families.iter().map(|f| f.circuit.clone()).collect();
-        let pcs = pcs::expand_setup(pcs_setup_len(&circuits));
+        let pcs = pcs::shared_setup();
         let setup_openers = setup_openers(&program.image, &program.tables, &circuits, &pcs);
         let setup_commitments: Vec<Commitment> = setup_openers
             .iter()
@@ -304,12 +303,15 @@ impl ProverSetup {
     }
 
     /// Group `g` — 0, 1, 2 for `M`, `W`, `S` — of a shard's columns, committed
-    /// at its family's schedule root, or `None` for an empty group.
+    /// under its shard shape's root level, or `None` for an empty group.
     fn commit_group(&self, family: FamilyId, base: &BaseLayer, g: usize) -> Option<Opener> {
         let artifact = &self.registration(family).circuit.artifact;
         let columns = group(artifact, base, g);
-        let root = &opening_schedule(artifact).levels[0];
-        (!columns.is_empty()).then(|| pcs::commit(&self.vk.pcs.0, root, &Source::Columns(&columns)))
+        let root = opening_shape(artifact)
+            .root()
+            .expect("a registered shape has a root level");
+        (!columns.is_empty())
+            .then(|| pcs::commit(&self.vk.pcs.0, &root, &Source::Columns(&columns)))
     }
 }
 

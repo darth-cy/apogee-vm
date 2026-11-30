@@ -46,7 +46,7 @@ fn proof_bytes(a: &constraints::CircuitArtifact, p: &ShardProof) -> usize {
             4 + 64 * a.layer_vars(k + 1) as usize + 4 + 16 * claims
         })
         .sum();
-    let (slices, len) = verifier_core::opening_schedule(a).commitment_shape(a.witness.len());
+    let (slices, len) = verifier_core::opening_shape(a).commitment_shape(a.witness.len());
     let mut opening = verifier_core::wire::Writer::new();
     verifier_core::write_opening(&mut opening, &p.opening);
     4 + 4

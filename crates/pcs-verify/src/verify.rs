@@ -9,7 +9,7 @@ use field::{Fp, Fp2};
 use poly::{eq_eval, eq_table};
 use transcript::Transcript;
 
-use crate::params::{Level, Method, Schedule, Terminal, D_C, D_F2, FAMILY_64};
+use crate::params::{Grouping, Level, Method, Schedule, Shape, Terminal, D_C, D_F2, FAMILY_64};
 use crate::proof::{Commitment, Fold, Proof, Round, Tensor};
 use crate::relation::{
     norm_binding, relation, view, Claim, Layout, Opening, Pat, Patterns, Public, CHUNK,
@@ -317,15 +317,13 @@ fn range(t: &mut Transcript, l: &Level, f: &Fold, tau0: &[Fp2]) -> Result<RangeO
 // One fold
 // ---------------------------------------------------------------------------
 
-/// A claim entering a fold: its point and value, the input commitment's
-/// payloads, and for the root, its groups.
+/// A claim entering a fold: its point and value, and the input commitments'
+/// payloads.
 pub struct Incoming<'a> {
     pub point: Vec<Fp2>,
     /// Root: one value per column, group-major, every column `2^point.len()`
     /// entries. Later: the one value of the whole witness.
     pub values: Vec<Fp2>,
-    /// Blocks per group: the root's groups, or the witness's one.
-    pub group_blocks: Vec<usize>,
     pub payloads: Vec<&'a [Fp]>,
 }
 
@@ -377,9 +375,9 @@ pub fn batch_weights(t: &mut Transcript, n: usize) -> Vec<Fp2> {
 /// The successor's payload lengths: per slice of level `next`, or the
 /// terminal's inner images.
 pub fn successor_shape(s: &Schedule, h: usize, input_len: usize) -> (usize, usize) {
-    match s.levels.get(h + 1) {
+    match s.next(h) {
         Some(n) => {
-            let lay = Layout::new(n, &[n.blocks]);
+            let lay = Layout::new(&[(n, vec![n.blocks])]);
             let each = if n.compress { D_F2 } else { n.n_b * D_C };
             (lay.slices.len(), each)
         }
@@ -413,8 +411,9 @@ fn fold(
     inc: &Incoming,
     f: &Fold,
 ) -> Result<(Vec<Fp2>, Fp2), Error> {
-    let l = &s.levels[h];
-    let lay = Layout::new(l, &inc.group_blocks);
+    let parts = s.parts(h);
+    let l = parts[0].0;
+    let lay = Layout::new(&parts);
     check(
         inc.payloads.len() == lay.slices.len(),
         "the input commitment has the wrong slices",
@@ -842,7 +841,11 @@ pub fn verify(
         columns.iter().all(|&c| c > 0) && point.len() >= 12,
         "an opening's shape is out of range",
     )?;
-    let s = Schedule::new(point.len() as u32, &columns);
+    let shape = Shape {
+        num_vars: point.len() as u32,
+        columns,
+    };
+    let s = Schedule::new(&[shape], Grouping::Shard).ok_or("no table plans the opening")?;
     check(
         proof.folds.len() == s.folds(),
         "the proof has the wrong folds",
@@ -851,11 +854,9 @@ pub fn verify(
         setup.len() >= setup_need(&s),
         "the setup is too short for this opening",
     )?;
-    let per_column = (1usize << point.len()) / s.levels[0].block_len();
     let mut inc = Incoming {
         point: point.to_vec(),
         values: values.to_vec(),
-        group_blocks: groups.iter().map(|g| g.1 * per_column).collect(),
         payloads: groups
             .iter()
             .flat_map(|g| g.0 .0.iter().map(|p| p.as_slice()))
@@ -864,12 +865,10 @@ pub fn verify(
     let mut len = 0;
     for (h, f) in proof.folds.iter().enumerate() {
         let (r2, v) = fold(t, setup, &s, h, &inc, f)?;
-        len = Layout::new(&s.levels[h], &inc.group_blocks).len;
-        let next_blocks = s.levels.get(h + 1).map_or(0, |n| n.blocks);
+        len = Layout::new(&s.parts(h)).len;
         inc = Incoming {
             point: r2,
             values: vec![v],
-            group_blocks: vec![next_blocks],
             payloads: f.successor.iter().map(|p| p.as_slice()).collect(),
         };
     }
@@ -894,13 +893,14 @@ pub fn verify(
     )
 }
 
-/// The setup prefix every view of a schedule reads.
+/// The setup prefix every view of a schedule reads: its root groups', with
+/// the batch's opening matrix, every later level's, and the terminal's.
 pub fn setup_need(s: &Schedule) -> usize {
-    let levels = s
-        .levels
+    let tm = &s.terminal;
+    s.groups
         .iter()
+        .map(|g| &g.level)
+        .chain(&s.levels)
         .map(crate::relation::setup_len)
-        .max()
-        .unwrap_or(0);
-    levels.max(s.terminal.n_a * s.terminal.m * s.terminal.d_a)
+        .fold(tm.n_a * tm.m * tm.d_a, usize::max)
 }

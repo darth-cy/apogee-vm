@@ -12,7 +12,7 @@ use field::{Fp, Fp2};
 use transcript::{io_digest, Transcript};
 use verifier_core::{
     absorb_commitment, absorb_statement_descriptor, boundary_scalars, committed_groups,
-    derive_global_phase, global_commit, identity_digest, opening_schedule, reduce_shard,
+    derive_global_phase, global_commit, identity_digest, opening_shape, reduce_shard,
     statement_shards, BoundaryFinals, Commitment, FamilyCircuit, GkrProof, PublicInputs, Setup,
     ShardProof, VerifyError, VerifyingKey, VmConfig, TRIVIAL_TS_WINDOW,
 };
@@ -21,7 +21,7 @@ use verifier_core::{
 /// columns' shape, every lane zero: a tape carries lengths, never values.
 fn zeros(circuit: &FamilyCircuit, g: usize) -> Commitment {
     let columns = committed_groups(&circuit.artifact)[g];
-    let (slices, len) = opening_schedule(&circuit.artifact).commitment_shape(columns);
+    let (slices, len) = opening_shape(&circuit.artifact).commitment_shape(columns);
     Commitment(vec![vec![Fp::ZERO; len]; slices])
 }
 
@@ -73,7 +73,7 @@ fn key_and_statement() -> (VerifyingKey, PublicInputs) {
         config,
         setup_commitments,
         circuits,
-        pcs: Setup(Vec::new()),
+        pcs: Setup::default(),
     };
     let mut statement = PublicInputs {
         input: Vec::new(),

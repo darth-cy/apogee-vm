@@ -7,11 +7,13 @@
 //! `q` in the ideal-permutation model. The setup is one stream; each folding
 //! challenge coordinate reads its own (paper §10.1, "coordinate streams").
 
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use field::Fp;
 use transcript::{poseidon2_permute, RATE, WIDTH};
 
+use crate::params::SETUP_LEN;
 use crate::ring::Sparse;
 
 /// Domain constants, one per kind of stream. Never reassigned.
@@ -165,14 +167,35 @@ pub fn fold_challenges(root: field::Fp2, nonce: u32, family: Family, count: usiz
 }
 
 /// The expanded public setup a verifier reads: a prefix of the setup stream
-/// at least as long as every opening it checks needs. A function of its
+/// at least as long as every opening it checks needs, shared, so a key's
+/// clones and every key of a process hold one expansion. A function of its
 /// length alone, so its `Debug` prints that.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Setup(pub Vec<Fp>);
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Setup(pub Arc<[Fp]>);
 
 impl Setup {
+    /// The first `len` coefficients, expanded here.
     pub fn expand(len: usize) -> Setup {
-        Setup(setup_prefix(len))
+        Setup(setup_prefix(len).into())
+    }
+
+    /// The setup every key carries: its first [`SETUP_LEN`] coefficients
+    /// (`docs/spec/pcs.md` §2). It is a function of that length alone, so a
+    /// process expands it once, with the first caller's `expand` —
+    /// [`Setup::expand`], or one that computes the same coefficients faster —
+    /// and every key shares that expansion.
+    #[cfg(not(target_os = "none"))]
+    pub fn shared(expand: fn(usize) -> Setup) -> Setup {
+        static SHARED: std::sync::OnceLock<Setup> = std::sync::OnceLock::new();
+        SHARED.get_or_init(|| expand(SETUP_LEN)).clone()
+    }
+
+    /// The setup every key carries: its first [`SETUP_LEN`] coefficients
+    /// (`docs/spec/pcs.md` §2). Without `std` there is no process to share
+    /// it in, so it is expanded each time.
+    #[cfg(target_os = "none")]
+    pub fn shared(expand: fn(usize) -> Setup) -> Setup {
+        expand(SETUP_LEN)
     }
 }
 

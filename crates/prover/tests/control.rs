@@ -42,7 +42,7 @@ fn proof_bytes(a: &constraints::CircuitArtifact, p: &ShardProof) -> usize {
             4 + 64 * a.layer_vars(k + 1) as usize + 4 + 16 * claims
         })
         .sum();
-    let (slices, len) = verifier_core::opening_schedule(a).commitment_shape(a.witness.len());
+    let (slices, len) = verifier_core::opening_shape(a).commitment_shape(a.witness.len());
     let mut opening = verifier_core::wire::Writer::new();
     verifier_core::write_opening(&mut opening, &p.opening);
     4 + 4
@@ -166,9 +166,11 @@ fn a_key_with_another_generic_table_is_another_statement() {
     poisoned[and_row] = 0;
     *columns.last_mut().unwrap() = MultilinearPoly::new(PolyBacking::U32(poisoned));
     let refs: Vec<&MultilinearPoly> = columns.iter().collect();
-    let root = &verifier_core::opening_schedule(&circuit.artifact).levels[0];
+    let root = verifier_core::opening_shape(&circuit.artifact)
+        .root()
+        .expect("a menu shape has a root level");
     vk.setup_commitments[at] =
-        pcs::commit(&vk.pcs.0, root, &pcs::Source::Columns(&refs)).commitment;
+        pcs::commit(&vk.pcs.0, &root, &pcs::Source::Columns(&refs)).commitment;
     vk.identity = verifier_core::identity_digest(
         vk.code_version,
         &vk.config,

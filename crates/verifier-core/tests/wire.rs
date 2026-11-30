@@ -4,13 +4,15 @@
 
 mod common;
 
+use std::sync::Arc;
+
 use common::{jbs_vk, shell, statement, vk, ADD, JBS};
 use constants::family;
 use field::{Fp, Fp2};
 use gkr_verify::{GkrProof, SumcheckProof};
+use pcs_verify::SETUP_LEN;
 use verifier_core::{
-    identity_digest, pcs_setup_len, Commitment, PublicInputs, Setup, ShardProof, VerifyingKey,
-    VmConfig,
+    identity_digest, Commitment, PublicInputs, Setup, ShardProof, VerifyingKey, VmConfig,
 };
 
 /// A commitment's bytes: its count, then each payload's count and lanes.
@@ -60,12 +62,14 @@ fn every_value_round_trips_byte_for_byte() {
     assert_eq!(ShardProof::from_bytes(&bytes), Ok(proof.clone()));
     assert_eq!(ShardProof::from_bytes(&bytes).unwrap().to_bytes(), bytes);
 
+    let mut setups = Vec::new();
     for key in [vk(), jbs_vk()] {
         assert_eq!(key.check(), Ok(()));
         let bytes = key.to_bytes();
-        // The setup is not on the wire: the loader expands it.
+        // The setup is not on the wire: the loader attaches it, the setup's
+        // first `SETUP_LEN` coefficients whatever the key.
         let back = VerifyingKey::from_bytes(&bytes).expect("the key loads");
-        assert_eq!(back.pcs, Setup::expand(pcs_setup_len(&key.circuits)));
+        assert_eq!(back.pcs, Setup::expand(SETUP_LEN));
         assert_eq!(
             VerifyingKey {
                 pcs: key.pcs.clone(),
@@ -74,7 +78,10 @@ fn every_value_round_trips_byte_for_byte() {
             key
         );
         assert_eq!(back.to_bytes(), bytes);
+        setups.push(back.pcs);
     }
+    // Expanded once a process: every key holds the one expansion.
+    assert!(Arc::ptr_eq(&setups[0].0, &setups[1].0));
 }
 
 /// The layouts are §9's, read back field by field from the bytes.

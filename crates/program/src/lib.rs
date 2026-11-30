@@ -34,7 +34,7 @@ use isa::{decode, AmoOp, Instr};
 use loader::{ProgramImage, Slot};
 use pcs::{commit, Commitment, Opener, Setup, Source};
 use poly::{MultilinearPoly, PolyBacking};
-use verifier_core::{opening_schedule, FamilyCircuit};
+use verifier_core::{opening_shape, FamilyCircuit};
 
 /// A family's number: an index into `constants::family`'s table.
 pub type FamilyId = u32;
@@ -981,9 +981,9 @@ pub fn setup_columns(
     out
 }
 
-/// Every family's setup columns committed at its opening schedule's root
-/// under `pcs`, in `circuits`' order: the opener the prover keeps, or `None`
-/// for a family with no setup column.
+/// Every family's setup columns committed under its shard shape's root level
+/// and `pcs`, in `circuits`' order: the opener the prover keeps, or `None` for
+/// a family with no setup column.
 pub fn setup_openers(
     image: &ProgramImage,
     tables: &DecodedTables,
@@ -995,8 +995,10 @@ pub fn setup_openers(
         .map(|c| {
             let columns = setup_columns(image, tables, c);
             let refs: Vec<&MultilinearPoly> = columns.iter().collect();
-            let root = &opening_schedule(&c.artifact).levels[0];
-            (!refs.is_empty()).then(|| commit(&pcs.0, root, &Source::Columns(&refs)))
+            let root = opening_shape(&c.artifact)
+                .root()
+                .expect("a registered shape has a root level");
+            (!refs.is_empty()).then(|| commit(&pcs.0, &root, &Source::Columns(&refs)))
         })
         .collect()
 }
@@ -1026,7 +1028,7 @@ pub fn program_identity(
                 .ok_or(ProgramError::NoCircuit { family, height })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let pcs = pcs::expand_setup(verifier_core::pcs_setup_len(&circuits));
+    let pcs = pcs::shared_setup();
     let commitments: Vec<Commitment> = setup_openers(image, tables, &circuits, &pcs)
         .iter()
         .map(|o| setup_commitment(o.as_ref()))

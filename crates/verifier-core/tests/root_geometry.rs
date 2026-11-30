@@ -1,4 +1,4 @@
-//! v2.0.0's root geometry, held: the root level of [`opening_schedule`] for
+//! v2.0.0's root geometry, held: the root level of [`opening_shape`] for
 //! every registered family at every menu height it has a circuit for, against
 //! `tests/vectors/root-geometry.txt`, recorded at `e3482b3`.
 //!
@@ -12,8 +12,8 @@
 use std::collections::BTreeMap;
 
 use constants::family;
-use pcs_verify::Schedule;
-use verifier_core::{committed_groups, opening_schedule};
+use pcs_verify::Shape;
+use verifier_core::{committed_groups, opening_shape};
 
 /// Comment lines open with `#`. The first other line is what every root
 /// shares; then one line a shape, family by family, height by height.
@@ -53,8 +53,8 @@ fn name(f: u32) -> &'static str {
 /// challenge family, its source digits, its digit base and digits a
 /// coefficient, whether it compresses, its Euclidean bound (none: it packs),
 /// and its payloads' length.
-fn shared(s: &Schedule) -> String {
-    let r = &s.levels[0];
+fn shared(s: &Shape) -> String {
+    let r = s.root().expect("a menu shape has a root level");
     format!(
         "every root: {:?}, d_A {}, family {}/{}/{}, source 2^{} x {}, b 2^{} x {}, \
          compress {}, s_max {:?}, payload lanes {}",
@@ -76,8 +76,8 @@ fn shared(s: &Schedule) -> String {
 /// One shape: the family, its id, its trace variables, the circuit's `M`, `W`,
 /// `S` column counts, the root's `m`, blocks over all three groups, response
 /// digits, `n_A`, `n_B`, blocks an outer slice, and each group's payloads.
-fn row(f: u32, vars: u32, groups: [usize; 3], s: &Schedule) -> String {
-    let r = &s.levels[0];
+fn row(f: u32, vars: u32, groups: [usize; 3], s: &Shape) -> String {
+    let r = s.root().expect("a menu shape has a root level");
     let [pm, pw, ps] = groups.map(|c| s.commitment_shape(c).0);
     let [m, w, sc] = groups;
     format!(
@@ -117,7 +117,7 @@ fn every_menu_shape_keeps_its_v2_root() {
             let Some(c) = constraints::family_circuit(f, vars) else {
                 continue;
             };
-            let s = opening_schedule(&c.artifact);
+            let s = opening_shape(&c.artifact);
             if shared(&s) != every_root {
                 let shape = format!("{} at 2^{vars}", name(f));
                 unshared.entry(shared(&s)).or_default().push(shape);

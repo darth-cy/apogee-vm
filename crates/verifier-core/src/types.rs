@@ -20,7 +20,7 @@ use constraints::{CircuitArtifact, FamilyCircuit, PolyAddress, VirtualKind};
 use field::{Fp, Fp2};
 use gkr_verify::{BoundaryFinals, GkrProof, SumcheckProof};
 use pcs_verify::proof::{Fold, Stage, Tensor, Terminal};
-use pcs_verify::{setup_need, Commitment, Schedule, Setup};
+use pcs_verify::{Commitment, Setup, Shape};
 
 use crate::statement::{identity_digest, ProgramIdentity, VmConfig};
 use crate::wire::{Read, Reader, Writer};
@@ -453,23 +453,17 @@ pub fn committed_groups(artifact: &CircuitArtifact) -> [usize; 3] {
     ]
 }
 
-/// The schedule every shard of a family is committed and opened under:
-/// Akita's over the circuit's nonempty groups at its trace height.
-pub fn opening_schedule(artifact: &CircuitArtifact) -> Schedule {
-    let groups: Vec<usize> = committed_groups(artifact)
-        .into_iter()
-        .filter(|&c| c > 0)
-        .collect();
-    Schedule::new(artifact.trace_vars, &groups)
-}
-
-/// The setup prefix every family's opening reads: the longest any one needs.
-pub fn pcs_setup_len(circuits: &[FamilyCircuit]) -> usize {
-    circuits
-        .iter()
-        .map(|c| setup_need(&opening_schedule(&c.artifact)))
-        .max()
-        .unwrap_or(0)
+/// The shape of a shard of a family (`docs/spec/pcs.md` §5): its circuit's
+/// trace height and nonempty groups. Its root level, [`Shape::root`], is what
+/// every commitment of such a shard is formed under, whatever batch opens it.
+pub fn opening_shape(artifact: &CircuitArtifact) -> Shape {
+    Shape {
+        num_vars: artifact.trace_vars,
+        columns: committed_groups(artifact)
+            .into_iter()
+            .filter(|&c| c > 0)
+            .collect(),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -491,9 +485,10 @@ pub struct VerifyingKey {
     pub setup_commitments: Vec<Commitment>,
     /// One per config family, in its order.
     pub circuits: Vec<FamilyCircuit>,
-    /// Akita's public setup, [`pcs_setup_len`] of the circuits: a function of
-    /// them and a constant seed, so it is not on the wire, and
-    /// [`VerifyingKey::from_bytes`] expands it once the key has loaded.
+    /// Akita's public setup, its first `SETUP_LEN` coefficients whatever the
+    /// circuits: a function of that length and a constant seed, so it is not
+    /// on the wire, and [`VerifyingKey::from_bytes`] attaches it once the key
+    /// has loaded — [`Setup::shared`], one expansion a process.
     pub pcs: Setup,
 }
 
@@ -578,14 +573,14 @@ impl VerifyingKey {
         w.bytes
     }
 
-    /// Decode, then [`VerifyingKey::check`], then expand the setup.
+    /// Decode, then [`VerifyingKey::check`], then attach the setup.
     pub fn from_bytes(bytes: &[u8]) -> Result<VerifyingKey, String> {
         let mut key = Self::decode(bytes).map_err(String::from)?;
         if key.to_bytes() != bytes {
             return Err("the key is not the canonical encoding of itself".into());
         }
         key.check()?;
-        key.pcs = Setup::expand(pcs_setup_len(&key.circuits));
+        key.pcs = Setup::shared(Setup::expand);
         Ok(key)
     }
 
@@ -635,7 +630,7 @@ impl VerifyingKey {
             identity,
             setup_commitments,
             circuits,
-            pcs: Setup(Vec::new()),
+            pcs: Setup::default(),
         })
     }
 
@@ -675,8 +670,8 @@ impl VerifyingKey {
                 return Err(format!("{name}: the circuit is not the protocol's"));
             }
             c.artifact.validate().map_err(|e| format!("{name}: {e}"))?;
-            let schedule = opening_schedule(&c.artifact);
-            if !schedule.fits(&self.setup_commitments[i], c.artifact.setup.len()) {
+            if !opening_shape(&c.artifact).fits(&self.setup_commitments[i], c.artifact.setup.len())
+            {
                 return Err(format!(
                     "{name}: the setup commitment is not its setup columns' shape"
                 ));

@@ -20,5 +20,11 @@ pub fn expand_setup(len: usize) -> Setup {
         .flat_map_iter(sample::setup_block)
         .collect();
     v.truncate(len);
-    Setup(v)
+    Setup(v.into())
+}
+
+/// The setup every key carries ([`Setup::shared`]), expanded on every core
+/// unless this process already has it.
+pub fn shared_setup() -> Setup {
+    Setup::shared(expand_setup)
 }

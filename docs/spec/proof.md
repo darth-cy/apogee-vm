@@ -104,9 +104,10 @@ with the replay, so a shard proof is for one statement under one key.
 ## 3. Binding
 
 A proof binds every column it reads before every challenge that column's argument depends on. Each
-of a shard's three groups has one Akita commitment ([pcs.md](pcs.md) §3), formed under its family's
-opening schedule, `verifier_core::opening_schedule(artifact)` — a function of the circuit's trace
-height and its `M`, `W` and `S` widths alone — and every claim on it is opened at step 11 (§5):
+of a shard's three groups has one Akita commitment ([pcs.md](pcs.md) §3), formed under its shard
+shape's root level, `verifier_core::opening_shape(artifact).root()` ([pcs.md](pcs.md) §5) — a
+function of the circuit's trace height and its `M`, `W` and `S` widths alone — and every claim on it
+is opened at step 11 (§5):
 
 | columns | committed | carried by | absorbed |
 | --- | --- | --- | --- |
@@ -320,9 +321,10 @@ and runs `VerifyingKey::check`, which refuses, in order:
    circuits)` does not reproduce. It runs last because it hashes the circuits' bytes, and step 3 has
    held them to the registry first.
 
-Then it expands `pcs`, which `check` does not read. `verifier::load_verifying_key` is
-`VerifyingKey::from_bytes`. The identity binds the circuits' bytes, so a key made with other
-circuits names another program; the registry check decides which circuits this verifier supports.
+Then it attaches `pcs`, which `check` does not read: a function of `SETUP_LEN` alone, expanded once
+a process and shared by every key. `verifier::load_verifying_key` is `VerifyingKey::from_bytes`.
+The identity binds the circuits' bytes, so a key made with other circuits names another program;
+the registry check decides which circuits this verifier supports.
 
 **A key from an untrusted source.** Every field is recomputed from or compared with the verifier's
 one trusted value (§1), or fixed by the code: `config`, `entry_pc`, the setup commitments and

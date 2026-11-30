@@ -116,7 +116,7 @@ mod tests {
         let circuit = constraints::family_circuit(f, vars).unwrap();
         let columns = verifier_core::committed_groups(&circuit.artifact)[g];
         let (slices, len) =
-            verifier_core::opening_schedule(&circuit.artifact).commitment_shape(columns);
+            verifier_core::opening_shape(&circuit.artifact).commitment_shape(columns);
         verifier_core::Commitment(vec![vec![field::Fp::ZERO; len]; slices])
     }
 
@@ -175,7 +175,7 @@ mod tests {
             config: config.clone(),
             setup_commitments,
             circuits,
-            pcs: Setup(vec![]),
+            pcs: Setup::default(),
         }
     }
 

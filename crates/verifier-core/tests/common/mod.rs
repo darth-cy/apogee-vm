@@ -11,7 +11,7 @@ use constraints::family_circuit;
 use field::{Fp, Fp2};
 use gkr_verify::{BoundaryFinals, GkrProof};
 use verifier_core::{
-    global_commit, identity_digest, opening_schedule, Commitment, PublicInputs, Setup, ShardProof,
+    global_commit, identity_digest, opening_shape, Commitment, PublicInputs, Setup, ShardProof,
     VerifyingKey, VmConfig, TRIVIAL_TS_WINDOW,
 };
 
@@ -58,7 +58,7 @@ pub fn config() -> VmConfig {
 /// columns' shape, every lane zero.
 pub fn zeros(circuit: &constraints::FamilyCircuit, g: usize) -> Commitment {
     let columns = verifier_core::committed_groups(&circuit.artifact)[g];
-    let (slices, len) = opening_schedule(&circuit.artifact).commitment_shape(columns);
+    let (slices, len) = opening_shape(&circuit.artifact).commitment_shape(columns);
     Commitment(vec![vec![Fp::ZERO; len]; slices])
 }
 
@@ -89,7 +89,7 @@ fn key_over(config: VmConfig) -> VerifyingKey {
         config,
         setup_commitments,
         circuits,
-        pcs: Setup(Vec::new()),
+        pcs: Setup::default(),
     }
 }
 
