@@ -9,17 +9,21 @@ argument, LogUp and GKR are their own pages; this one is how they compose.
 
 A **statement** is a `PublicInputs` under a verifying key (§7): one execution of the key's
 program. It is proved by one `ShardProof` per **statement shard**, a `(family, index)` with `index`
-below the family's shard count, each verified against the same `PublicInputs`. A shard's proof
-establishes its own circuit — over base columns its commitments bind (§3) — and the reconciliation it joins
-reads the roots the statement claims for every other shard, which only their own proofs establish:
-a statement is verified when its proofs are exactly its shards and all pass, never by a subset.
+below the family's shard count, each verified against the same `PublicInputs`, and by one opening
+per **opening batch**, a range of its shards (§5.1). A shard's proof establishes its own circuit —
+over base columns its commitments bind (§3) and its batch's opening opens — and the
+reconciliation it joins reads the roots the statement claims for every other shard, which only
+their own proofs establish: a statement is verified when its proofs are exactly its shards and all
+pass, never by a subset.
 
-Every entry point is `(&VerifyingKey, proof, &PublicInputs)`: `verifier::verify_shard`,
-`verifier::verify_block`, `verifier_core::reduce_shard`. A verifier holds one value from a channel
-the prover does not control, the program identity, and compares it with the key's; the key itself
-may come from anyone (§7). The `verifier` CLI makes that comparison ([tools.md](../tools.md) §6);
-`host::verify(vk, block)`, which is `verify_block(vk, block, block.statement())`, does not, and
-leaves its caller to check the identity and the statement's input and output too.
+Every entry point is `(&VerifyingKey, proof, &PublicInputs)`: `verifier::verify_block`, whose proof
+is a `BlockProof`, and `verifier::verify_shard` and `verifier_core::reduce_shard`, whose proof is a
+`ShardProof` with an opening of its own, the batch of that shard alone (§5.1). A verifier holds
+one value from a channel the prover does not control, the program identity, and compares it with
+the key's; the key itself may come from anyone (§7). The `verifier` CLI makes that comparison
+([tools.md](../tools.md) §6); `host::verify(vk, block)`, which is
+`verify_block(vk, block, block.statement())`, does not, and leaves its caller to check the
+identity and the statement's input and output too.
 
 ### 1.1 `PublicInputs`
 
@@ -52,15 +56,17 @@ order is not ascending by id. A family with count 0 has no entry.
 
 ### 1.3 The block
 
-`verifier_core::BlockProof { config, statement, shards }` is one execution closed: the static
-`VmConfig`, the statement and one proof per statement shard, in statement order; it adds no
-evidence to the proofs'. The config and counts are public data of the proof, absorbed at G2 and G3,
-so the block carries both and check B1 holds them to the key's and the verifier's.
+`verifier_core::BlockProof { config, statement, shards, openings }` is one execution closed: the
+static `VmConfig`, the statement, one proof per statement shard in statement order, and one
+`OpeningBatch`, a range `[a, b)` and its opening, per opening batch in order (§5.1). The config and
+counts are public data of the proof, absorbed at G2 and G3, so the block carries both and check B1
+holds them to the key's and the verifier's.
 
 **Shard-set exactness**, `BlockProof::shape`, at decode and again in `verify_block`: one count per
 config family; the counts' total, summed in `u64` before any list is built from them, equal to the
 numbers of proofs and root pairs; the proofs naming `statement_shards` in order. No
-`(family, index)` is missing, repeated or extra.
+`(family, index)` is missing, repeated or extra. The same check holds the batches to a partition of
+the shards (§5.1).
 
 `BlockProof::reconciliation` is the cross-shard record set, a `BlockReconciliation` of one
 `ShardRecord { family, shard_index, ts_window, roots }` per statement shard, assembled from the
@@ -91,9 +97,9 @@ Everything a memory tuple or the reconciliation reads precedes G8 ([memory.md](m
 says why for each), the memory columns through their commitments at G6a. Two
 fields are not absorbed: `memory_roots`, which depend on the challenges and are bound by each
 shard's own GKR proof (step 10a), and `exit_status`, which step 0 requires to be 0 and step 10b
-holds to `v_10`, absorbed at G7. The digest seeds every shard (§4); a proof carries the digest it
-was seeded with (`ShardProof::global_digest`) and step 5 compares it with the replay, so a shard
-proof is for one statement under one key.
+holds to `v_10`, absorbed at G7. The digest seeds every shard (§4) and every opening batch (§5.2);
+a proof carries the digest it was seeded with (`ShardProof::global_digest`) and step 5 compares it
+with the replay, so a shard proof is for one statement under one key.
 
 ## 3. Binding
 
@@ -124,7 +130,7 @@ global one:
 | S2a | absorb | `WITNESS_COMMITMENT` | the shard's `W` commitment: its payloads concatenated |
 | S3 | squeeze ×2 | `LOOKUP_CHALLENGE` | `g`, then `β` ([lookup.md](lookup.md) §2) |
 | S4 | | | the GKR backward pass ([gkr.md](gkr.md) §5.2) |
-| S5 | | | the opening of every committed column (§5, [pcs.md](pcs.md) §7) |
+| S5 | digest | | the **shard digest**, 8 lanes, which the shard's opening batch absorbs (§5) |
 
 S3 is drawn for every shard, whether or not its circuit has a channel. GKR requires of its caller
 that every challenge follow every commitment the circuit reads ([gkr.md](gkr.md) §5.1): the setup
@@ -148,16 +154,56 @@ point        u, variable j at index j
 values       layer 0's claims, ShardProof.gkr.layers[0].final_evals
 ```
 
-Virtual columns are not claimed: the verifier evaluates their closed forms. S5 opens every claim at
-once, in the live shard transcript: `pcs_verify::verify` over the groups `M`, `W`, `S` in that
-order — the statement's commitment for this shard, the proof's, the key's for its family — each
-with its column count, a group of no column left out, and the values in layout order
-([pcs.md](pcs.md) §7). Its refusal is step 11's.
+Virtual columns are not claimed: the verifier evaluates their closed forms. S5 ends the shard
+transcript: the shard digest is `digest()` ([transcript.md](transcript.md) §3) of the sponge state
+`gkr::prove` and `gkr_verify::verify` both end in ([gkr.md](gkr.md) §5.2). It binds everything
+S1–S4 absorbed: the global state digest, so the statement, its `M` commitments and, through the
+identity, the key's `S`; the window; the `W` commitment; the outputs and every GKR message, so `u`
+and the values. The claims are opened in the shard's opening batch.
+
+### 5.1 Opening batches
+
+An **opening batch** is a range `[a, b)` of statement positions (§1.2) whose claims one Akita proof
+opens. A block's batches partition its shards, in order: `BlockProof::shape` (§1.3) refuses, at
+decode and at B3, any `openings` but
+
+```text
+[a_0, b_0), [a_1, b_1), …      a_0 = 0, a_{i+1} = b_i, the last b the shard count
+0 < b − a ≤ MAX_BATCH_SHARDS   every batch; verifier_core::MAX_BATCH_SHARDS = 64
+```
+
+so no batch is empty, none skips or repeats a shard, and a block of no shard has none. The prover
+chooses the partition ([streaming.md](streaming.md) §2); 64 shards are 64 groups at one group a
+shard ([pcs.md](pcs.md) §7). No shard proof depends on it: a shard's transcript ends at S5, before
+any batch is formed. A shard verified alone, by `verify_shard`, comes with the opening of the batch
+`[p, p + 1)`, `p` its position.
+
+### 5.2 The batch transcript
+
+Batch `[a, b)` runs a fresh sponge (`verifier_core::batch_transcript`), neither a shard's nor a
+restored global one:
+
+| # | op | tag | message |
+| --- | --- | --- | --- |
+| O1 | absorb | `OPENING_BATCH` | `[digest.c0, digest.c1, a, b]`, the global state digest first |
+| O2 | absorb, per shard | `SHARD_DIGEST` | shard `s`'s digest (S5), for `s` from `a` to `b − 1` |
+| O3 | | | the batched opening ([pcs.md](pcs.md) §7) |
+
+O3 opens every claim of the batch at once: Akita's batched opening over its shards in order, each
+with its commitments `M`, `W`, `S` in that order — the statement's for its position, its proof's,
+the key's for its family — and their column counts, a group of no column left out, its point and
+its values in layout order. [pcs.md](pcs.md) §7 makes of those alone the opening's groups and its
+schedule, a function of the batch's families and heights. Its refusal is step 11's.
+
+Every commitment and claim O3 reads precedes its first challenge, as [pcs.md](pcs.md) §7 requires
+of the sponge it runs in: each in the digest that absorbed it, every digest at O2. O1 binds the
+batch to one statement and one range, O2 each shard to its place in it, so an opening moved to
+another statement, range or order proves nothing there.
 
 ## 6. Verification
 
-`verifier::verify_shard(vk, proof, public)` returns the first failure, in this order, as a
-`VerifyError`:
+`verifier::verify_shard(vk, proof, opening, public)`, `opening` the batch `[p, p + 1)`'s, `p` the
+proof's position (§5.1), returns the first failure, in this order, as a `VerifyError`:
 
 | step | class | check |
 | --- | --- | --- |
@@ -171,11 +217,12 @@ with its column count, a group of no column left out, and the values in layout o
 | 6 | `Malformed` | `(family, index)` is a statement shard; the witness commitment has the circuit's `W` shape; the outputs have the circuit's count |
 | 7 | `Constraint { layer }` | `gkr_verify::verify` over the shard transcript: `LayerInconsistency { layer }`; its `ProofShape`, `OutputShape` and `MissingChallenge` are `Malformed` |
 | 8 | `Constraint { layer: 0 }` | every base claim at one point |
+| | | S5: the shard digest (§5) |
 | 9 | `Lookup { channel }` | `gkr_verify::channel_holds` on each channel's root pair, in channel order ([lookup.md](lookup.md) §8) |
 | 10a | `MemoryArgument` | the proof's two roots are the statement's for its position |
 | 10c | `MemoryArgument` | a `PUBLIC_INPUT` or `PUBLIC_OUTPUT` shard's value column is the statement's string ([public-values.md](public-values.md) §5) |
 | 10b | `MemoryArgument` | every boundary timestamp below `2^38`; `v_10 = exit_status`; `gkr_verify::reconciles` over every shard's roots and `boundary_factors(challenges, vk.entry_pc, boundary)` ([memory.md](memory.md) §4.2) |
-| 11 | `Opening` | the opening of the column claims (§5) |
+| 11 | `Opening` | the batch's opening of its column claims: O1–O3 (§5.2) |
 
 **Only an execution that exits 0 has a proof.** Any other status is a failed execution: a panic
 (101), a journal past its window (70), an exhausted heap (71), any `exit(n)` with `n ≠ 0`
@@ -193,16 +240,20 @@ nothing a proof or statement carries makes the core panic, for a loaded key.
 | function | reads | steps | runs |
 | --- | --- | --- | --- |
 | `derive_global_phase(vk, public)` → `GlobalChallenges` | key, statement | 0–3, G1–G9 | once a statement |
-| `verify_shard_local(vk, global, proof, public)` | and one `ShardProof` | 4–10a, 10c, 11 | once a shard |
+| `verify_shard_local(vk, global, proof, public)` → `ColumnClaims` | and one `ShardProof` | 4–10a, 10c, S5 | once a shard |
+| `verify_opening_batch(vk, global, public, shards, claims, batch)` | and a batch's proofs, claims and `OpeningBatch` | 11 | once a batch |
 | `verify_global_memory(vk, global, public)` | key, statement, challenges | 10b | once a statement |
 
-`GlobalChallenges` is the five memory challenges (`verifier_core::MEMORY_CHALLENGES`) and the digest. `reduce_shard` and `verify_shard`
-are the three in that order, so a proof that fails both step 11 and 10b is refused at 11. Step
-10b reads only `vk.entry_pc`, the boundary, the roots and the challenges, so a block runs it once;
-step 10a puts each shard into the product by holding the roots its GKR proof outputs to the
-statement's entry, and shard-set exactness makes every root there a verified shard's.
-**`verify_shard_local` alone verifies no memory argument**: without `verify_global_memory` it
-accepts shards, each valid, whose multiset does not close.
+`GlobalChallenges` is the five memory challenges (`verifier_core::MEMORY_CHALLENGES`) and the
+digest; `ColumnClaims` is a shard's position, its digest, its point and its values. `reduce_shard`
+and `verify_shard` are the four in that order, the batch `[p, p + 1)`, so a proof that fails both
+step 11 and 10b is refused at 11. Step 10b reads only `vk.entry_pc`, the boundary, the roots and
+the challenges, so a block runs it once; step 10a puts each shard into the product by holding the
+roots its GKR proof outputs to the statement's entry, and shard-set exactness makes every root
+there a verified shard's.
+**`verify_shard_local` alone verifies no memory argument and no opening**: without
+`verify_global_memory` it accepts shards, each valid, whose multiset does not close, and without
+`verify_opening_batch` claims no committed column takes.
 
 `verifier::verify_block(vk, block, public)`:
 
@@ -210,16 +261,20 @@ accepts shards, each valid, whose multiset does not close.
 | --- | --- | --- |
 | B1 | `Statement` | `block.config` is `vk.config`, and `block.statement` is `public` |
 | B2 | `NonzeroExit`, `Statement` | `derive_global_phase`, once |
-| B3 | `Statement` | `BlockProof::shape` (§1.3) |
+| B3 | `Statement` | `BlockProof::shape` (§1.3): shard-set exactness and the batches' partition (§5.1) |
 | B4 | `Statement` | `check_ts_windows` over the records (§8) |
 | B5 | `MemoryArgument` | `verify_global_memory`, once |
-| B6 | as `verify_shard` | per shard, in statement order: `verify_shard_local` |
+| B6 | as `verify_shard` | per batch, in order: `verify_shard_local` on each of its shards in statement order, then `verify_opening_batch` |
 
-B1–B5 read no GKR proof, so a statement that cannot reconcile is refused before any circuit runs,
-and the class can differ from `verify_shard`'s: a change to anything G1–G7 absorb that B1–B4 admit
-moves the challenges, so the honest roots stop reconciling and `verify_block` answers
-`MemoryArgument` where `verify_shard` names the seed at step 5; a forgery that unbalances the
-multiset is `MemoryArgument` even where it also breaks a gate. A dropped shard fails B5: the
+B6 refuses at the first batch that fails: at one of its shards' steps 4–10c or, those passing, at
+its opening. A block cut into batches of one shard runs steps 4–11 shard by shard, as
+`verify_shard` does.
+
+B1–B5 read no GKR proof and no opening, so a statement that cannot reconcile is refused before any
+circuit runs, and the class can differ from `verify_shard`'s: a change to anything G1–G7 absorb
+that B1–B4 admit moves the challenges, so the honest roots stop reconciling and `verify_block`
+answers `MemoryArgument` where `verify_shard` names the seed at step 5; a forgery that unbalances
+the multiset is `MemoryArgument` even where it also breaks a gate. A dropped shard fails B5: the
 truncated statement, re-proved honestly with its counts and roots adjusted, passes B1–B4 and misses
 that shard's memory events on one side of the product.
 
@@ -242,7 +297,7 @@ setup column moved with the memory it initializes, a generic-table row no lookup
 | `identity: ProgramIdentity` | [program.md](program.md) §8 |
 | `setup_commitments: Vec<Commitment>` | one per config family, in its order: its `S` columns' commitment (§3), empty for a family with none |
 | `circuits: Vec<FamilyCircuit>` | one per config family, in its order: the family, its `CircuitArtifact` and its `ChannelSpec`s ([lookup.md](lookup.md) §11) |
-| `pcs: Setup` | Akita's public setup ([pcs.md](pcs.md) §2), `verifier_core::pcs_setup_len(circuits)` coefficients: derived, never on the wire |
+| `pcs: Setup` | Akita's public setup ([pcs.md](pcs.md) §2), its first `SETUP_LEN` = `2^22` coefficients whatever the families and batches: derived, never on the wire |
 
 A key carries every family's artifact, which [circuits.md](circuits.md) §1 tabulates.
 
@@ -317,7 +372,9 @@ nothing to soundness.
 bytes; `list<T>` a `u32` count then the items; `T[k]` exactly `k` items, no count; `opt<T>` a
 presence byte, 0 or 1, then `T` if 1. Every decoder is
 total: it refuses a count the remaining bytes cannot hold, so it reserves nothing an untrusted
-length asks for, and refuses trailing bytes.
+length asks for, and refuses trailing bytes. No proof form carries a version: `PROTOCOL_VERSION` is
+G1's message alone (§2), so bytes of another format — a `ShardProof` with its opening inside, a
+`BlockProof` without `openings` — are an ordinary decoding refusal, never a version's.
 
 ```text
 PublicInputs   input bytes, output bytes, exit_status u32,
@@ -330,11 +387,10 @@ ShardProof     family u32, shard_index u32, ts_start u64, ts_end u64, global_dig
                witness_commitment Commitment,
                outputs list<Fp2>,
                gkr list<(rounds list<Fp2[4]>, final_evals list<Fp2>)>     transition 0 first
-               opening Opening
 
 Commitment     list<list<Fp>>                      one payload per outer slice
 Opening        folds list<Fold>, terminal Terminal                         pcs.md §7
-Fold           tensor opt<Tensor>, opening list<Fp>, nonce u32, successor list<list<Fp>>,
+Fold           tensor opt<Tensor>, opening list<list<Fp>>, nonce u32, successor list<list<Fp>>,
                digest opt<Fp[8]>, norm opt<Fp>, range list<(rounds Rounds, claims list<Fp2>)>,
                fused Rounds, value Fp2
 Tensor         partials Fp2[2], rounds Rounds
@@ -343,7 +399,9 @@ Rounds         list<list<Fp2>>
 
 BlockProof     config bytes                        VmConfig, program.md §7
                statement bytes                     PublicInputs
-               shards list<bytes>                  each a ShardProof; then BlockProof::shape
+               shards list<bytes>                  each a ShardProof
+               openings list<(a u32, b u32, opening bytes)>
+                                                   each an Opening; then BlockProof::shape
 
 VerifyingKey   code_version u32, config bytes, entry_pc u32, identity Fp[8],
                setup_commitments list<Commitment>,
@@ -366,8 +424,10 @@ before its `n` halving ones, that is
 ```
 
 which [circuits.md](circuits.md) §1 tabulates per family. The witness commitment adds
-`4 + s·(4 + 8ℓ)` bytes for its schedule's `s` payloads of `ℓ` lanes, and the opening its own,
-every length the schedule's but the Rice-coded response's ([pcs.md](pcs.md) §7).
+`4 + s·(4 + 8ℓ)` bytes for its schedule's `s` payloads of `ℓ` lanes. A block's `openings` are a
+4-byte count, then per batch 12 bytes and its `Opening`: [pcs.md](pcs.md) §7's messages in
+transcript order, a fold's `opening` one payload an opening slice, every length the batch's
+schedule's but the Rice-coded response's.
 
 **The proof archive.** `verifier::proof_archive::write_proof(dir, stem, vk, block)`, re-exported
 as `host::proof_archive`, writes four files, each a bare `to_bytes` with no header of its own:
