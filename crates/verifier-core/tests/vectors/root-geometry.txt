@@ -1,0 +1,109 @@
+# v2.0.0's root geometry, recorded at e3482b3 (v2.0.0; `s-batch` before stage A).
+#
+# For every registered family (`constants::family`, the retired numbers
+# skipped) at every height of `HEIGHT_MENU` that `constraints::family_circuit`
+# builds a circuit for: the root level of `verifier_core::opening_schedule`, the
+# level a shard's M, W and S commitments are formed under. A key's S
+# commitments, and through them every program identity, rest on it
+# (`docs/spec/program.md` §8). A family and height not listed has no circuit.
+# Checked by `tests/root_geometry.rs`.
+#
+# Stage A must leave every line as it is. If a line moves, stop and report it:
+# whether identities may change is the owner's call, and re-recording this
+# file is never the way to make a change pass.
+#
+# The first line is what every root shares. Then one line a shape: the family,
+# its id and trace variables n; its circuit's M, W and S column counts; the
+# root's block length m (ring elements of d_A), its blocks over all three
+# groups, the digits of a response coefficient, n_A, n_B and the blocks of an
+# outer slice; each group's commitment payloads, one an outer slice. Not
+# recorded: n_D and every level after the root, which the opening owns.
+
+every root: Pack, d_A 2048, family 128/31/0, source 2^16 x 4, b 2^3 x 22, compress true, s_max None, payload lanes 16
+
+#                               columns                            root        payloads
+# family          id  n     M    W    S     m blocks fold n_A n_B slice     M    W    S
+ADD_SUB_LUI_AUIPC  0 20    28   37   11   128    304    9   1   2    32     4    5    2
+ADD_SUB_LUI_AUIPC  0 22    28   37   11   256    608    9   1   2    32     7   10    3
+JUMP_BRANCH_SLT    1 20    27   51   11   128    356    9   1   2    32     4    7    2
+JUMP_BRANCH_SLT    1 22    27   51   11   256    712    9   1   2    32     7   13    3
+BITWISE            2 20    27   48   11   128    344    9   1   2    32     4    6    2
+BITWISE            2 22    27   48   11   256    688    9   1   2    32     7   12    3
+MUL_DIV            3 20    27   98   11   256    272    9   1   2    32     2    7    1
+MUL_DIV            3 22    27   98   11   512    544    9   1   2    32     4   13    2
+MEM_WORD           4 20    37   34   11   128    328    9   1   2    32     5    5    2
+MEM_WORD           4 22    37   34   11   256    656    9   1   2    32    10    9    3
+MEM_SUBWORD        5 20    37   59   11   256    214    9   1   2    32     3    4    1
+MEM_SUBWORD        5 22    37   59   11   512    428    9   1   2    32     5    8    2
+ATOMICS            6 20    37   93   10   256    280    9   1   2    32     3    6    1
+ATOMICS            6 22    37   93   10   512    560    9   1   2    32     5   12    2
+INIT_TEARDOWN      7 12     2    0    1     2      3    8   1   2     3     1    0    1
+INIT_TEARDOWN      7 16     2    0    1     8     12    8   1   2    12     1    0    1
+INIT_TEARDOWN      7 18     2    0    1    16     24    9   1   2    24     1    0    1
+INIT_TEARDOWN      7 20     2    0    1    32     48    9   1   2    32     1    0    1
+INIT_TEARDOWN      7 22     2    0    1    64     96    9   1   2    32     2    0    1
+ZERO_WINDOWS       8 12     2    0    0     2      2    8   1   2     2     1    0    0
+ZERO_WINDOWS       8 16     2    0    0     8      8    8   1   2     8     1    0    0
+ZERO_WINDOWS       8 18     2    0    0    16     16    8   1   2    16     1    0    0
+ZERO_WINDOWS       8 20     2    0    0    32     32    9   1   2    32     1    0    0
+ZERO_WINDOWS       8 22     2    0    0    64     64    9   1   2    32     2    0    0
+PUBLIC_INPUT       9 12     3    0    0     2      3    8   1   2     3     1    0    0
+PUBLIC_INPUT       9 16     3    0    0     8     12    8   1   2    12     1    0    0
+PUBLIC_INPUT       9 18     3    0    0    16     24    9   1   2    24     1    0    0
+PUBLIC_INPUT       9 20     3    0    0    32     48    9   1   2    32     2    0    0
+PUBLIC_INPUT       9 22     3    0    0    64     96    9   1   2    32     3    0    0
+PUBLIC_OUTPUT     10 12     2    0    0     2      2    8   1   2     2     1    0    0
+PUBLIC_OUTPUT     10 16     2    0    0     8      8    8   1   2     8     1    0    0
+PUBLIC_OUTPUT     10 18     2    0    0    16     16    8   1   2    16     1    0    0
+PUBLIC_OUTPUT     10 20     2    0    0    32     32    9   1   2    32     1    0    0
+PUBLIC_OUTPUT     10 22     2    0    0    64     64    9   1   2    32     2    0    0
+ADVICE_WINDOWS    11 12     3    0    0     2      3    8   1   2     3     1    0    0
+ADVICE_WINDOWS    11 16     3    0    0     8     12    8   1   2    12     1    0    0
+ADVICE_WINDOWS    11 18     3    0    0    16     24    9   1   2    24     1    0    0
+ADVICE_WINDOWS    11 20     3    0    0    32     48    9   1   2    32     2    0    0
+ADVICE_WINDOWS    11 22     3    0    0    64     96    9   1   2    32     3    0    0
+POSEIDON2         12 16   164  130    0    32    294    9   1   2    32     6    5    0
+POSEIDON2         12 18   164  130    0   128    294    9   1   2    32     6    5    0
+POSEIDON2         12 20   164  130    0   256    588    9   1   2    32    11    9    0
+POSEIDON2         12 22   164  130    0   512   1176   10   1   2    32    21   17    0
+POSEIDON2_ROUNDS  13 12    35   65    0     2    100    9   1   2    32     2    3    0
+POSEIDON2_ROUNDS  13 16    35   65    0    32    100    9   1   2    32     2    3    0
+POSEIDON2_ROUNDS  13 18    35   65    0   128    100    9   1   2    32     2    3    0
+POSEIDON2_ROUNDS  13 20    35   65    0   256    200    9   1   2    32     3    5    0
+POSEIDON2_ROUNDS  13 22    35   65    0   512    400    9   1   2    32     5    9    0
+MUL_DIV_U256      14 16    91  135    0    32    226    9   1   2    32     3    5    0
+MUL_DIV_U256      14 18    91  135    0   128    226    9   1   2    32     3    5    0
+MUL_DIV_U256      14 20    91  135    0   256    452    9   1   2    32     6    9    0
+MUL_DIV_U256      14 22    91  135    0   512    904    9   1   2    32    12   17    0
+FALCON            21 16    27   13    0    32     40    9   1   2    32     1    1    0
+FALCON            21 18    27   13    0    64     80    9   1   2    32     2    1    0
+FALCON            21 20    27   13    0   128    160    9   1   2    32     4    2    0
+FALCON            21 22    27   13    0   256    320    9   1   2    32     7    4    0
+FALCON_SPLIT      22 16    86  145    0    32    231    9   1   2    32     3    5    0
+FALCON_SPLIT      22 18    86  145    0   128    231    9   1   2    32     3    5    0
+FALCON_SPLIT      22 20    86  145    0   256    462    9   1   2    32     6   10    0
+FALCON_SPLIT      22 22    86  145    0   512    924    9   1   2    32    11   19    0
+FALCON_PRODUCT    23 16   101  144    0    32    245    9   1   2    32     4    5    0
+FALCON_PRODUCT    23 18   101  144    0   128    245    9   1   2    32     4    5    0
+FALCON_PRODUCT    23 20   101  144    0   256    490    9   1   2    32     7    9    0
+FALCON_PRODUCT    23 22   101  144    0   512    980    9   1   2    32    13   18    0
+FALCON_SAMPLE     24 16    67   82    0    32    149    9   1   2    32     3    3    0
+FALCON_SAMPLE     24 18    67   82    0   128    149    9   1   2    32     3    3    0
+FALCON_SAMPLE     24 20    67   82    0   256    298    9   1   2    32     5    6    0
+FALCON_SAMPLE     24 22    67   82    0   512    596    9   1   2    32     9   11    0
+FALCON_DECODE     25 16    67  114    0    32    181    9   1   2    32     3    4    0
+FALCON_DECODE     25 18    67  114    0   128    181    9   1   2    32     3    4    0
+FALCON_DECODE     25 20    67  114    0   256    362    9   1   2    32     5    8    0
+FALCON_DECODE     25 22    67  114    0   512    724    9   1   2    32     9   15    0
+MPT               26 16    91   71    0    32    162    9   1   2    32     3    3    0
+MPT               26 18    91   71    0   128    162    9   1   2    32     3    3    0
+MPT               26 20    91   71    0   256    324    9   1   2    32     6    5    0
+MPT               26 22    91   71    0   512    648    9   1   2    32    12    9    0
+MPT_NODES         27 16    94   58    0    32    152    9   1   2    32     3    2    0
+MPT_NODES         27 18    94   58    0   128    152    9   1   2    32     3    2    0
+MPT_NODES         27 20    94   58    0   256    304    9   1   2    32     6    4    0
+MPT_NODES         27 22    94   58    0   512    608    9   1   2    32    12    8    0
+MPT_ROUNDS        28 16    36   67    0    32    103    9   1   2    32     2    3    0
+MPT_ROUNDS        28 18    36   67    0   128    103    9   1   2    32     2    3    0
+MPT_ROUNDS        28 20    36   67    0   256    206    9   1   2    32     3    5    0
+MPT_ROUNDS        28 22    36   67    0   512    412    9   1   2    32     5    9    0
