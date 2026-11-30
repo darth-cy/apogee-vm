@@ -1,8 +1,9 @@
 //! A synthetic statement for the core's own suites: a key whose circuits are
-//! the protocol's and whose identity is consistent, and a statement shaped to
-//! it. Nothing here is proved: the suites that use it test what the core
-//! decides before and around a proof. Every commitment is of its columns'
-//! shape and commits nothing — all lanes zero — and no shard opens.
+//! the protocol's and whose identity is consistent, a statement shaped to it,
+//! and blocks of shell proofs over it, cut into any batches. Nothing here is
+//! proved: the suites that use it test what the core decides before and
+//! around a proof. Every commitment is of its columns' shape and commits
+//! nothing — all lanes zero — and every opening is empty.
 
 #![allow(dead_code)]
 
@@ -11,8 +12,8 @@ use constraints::family_circuit;
 use field::{Fp, Fp2};
 use gkr_verify::{BoundaryFinals, GkrProof};
 use verifier_core::{
-    global_commit, identity_digest, opening_shape, Commitment, PublicInputs, Setup, ShardProof,
-    VerifyingKey, VmConfig, TRIVIAL_TS_WINDOW,
+    global_commit, identity_digest, opening_shape, BlockProof, Commitment, OpeningBatch,
+    PublicInputs, Setup, ShardProof, VerifyingKey, VmConfig, TRIVIAL_TS_WINDOW,
 };
 
 pub const ADD: u32 = family::ADD_SUB_LUI_AUIPC;
@@ -186,6 +187,107 @@ pub fn shell(vk: &VerifyingKey, public: &PublicInputs) -> ShardProof {
         witness_commitment: zeros(circuit, 1),
         outputs: vec![Fp2::ZERO; outputs],
         gkr: GkrProof { layers: vec![] },
+    }
+}
+
+/// The batch `[start, end)` with an empty opening.
+pub fn batch(start: u32, end: u32) -> OpeningBatch {
+    OpeningBatch {
+        start,
+        end,
         opening: Default::default(),
+    }
+}
+
+/// One batch per range, in order, each with an empty opening.
+pub fn batches(ranges: &[[u32; 2]]) -> Vec<OpeningBatch> {
+    ranges.iter().map(|&[a, b]| batch(a, b)).collect()
+}
+
+/// A block of [`statement`]: its four shards' shells in statement order —
+/// `INIT_TEARDOWN`'s, `ADD_SUB_LUI_AUIPC`'s with a plausible window, and the
+/// two public windows' — cut into the batches `ranges`, whether or not they
+/// partition the shards.
+pub fn block(ranges: &[[u32; 2]]) -> BlockProof {
+    let vk = vk();
+    let public = statement();
+    let mut init = shell(&vk, &public);
+    init.family = INIT;
+    init.outputs = vec![Fp2::ZERO; 2];
+    let mut add = shell(&vk, &public);
+    add.ts_window = [4, 400];
+    // The two public value shards, which every statement has
+    // (`docs/spec/public-values.md` §4). Neither is cycle-owning, so each
+    // carries the trivial window like the init family's.
+    let mut input = shell(&vk, &public);
+    input.family = PIN;
+    input.outputs = vec![Fp2::ZERO; 2];
+    let mut journal = input.clone();
+    journal.family = POUT;
+    BlockProof {
+        config: vk.config.clone(),
+        statement: public,
+        shards: vec![init, add, input, journal],
+        openings: batches(ranges),
+    }
+}
+
+/// [`block`] with every count 0, so of no shard, cut into `ranges`: a block
+/// no statement the window rules admit has, which only its shape reads.
+pub fn shardless_block(ranges: &[[u32; 2]]) -> BlockProof {
+    let mut b = block(ranges);
+    b.statement.shard_counts = vec![0; b.config.families.len()];
+    b.statement.memory_commitments.clear();
+    b.statement.memory_roots.clear();
+    b.shards.clear();
+    b
+}
+
+/// A statement of [`vk`]'s shape with `adds` add/sub shards, the init window's
+/// and the two public windows' — `adds + 3` shards — and a block of their
+/// shells cut into `ranges`. The add/sub shards' windows are consecutive, so
+/// the block keeps the window rule.
+pub fn wide_block(adds: u32, ranges: &[[u32; 2]]) -> BlockProof {
+    let vk = vk();
+    let mut public = statement();
+    public.shard_counts[0] = adds;
+    public.memory_commitments = [memory_zeros(INIT, 16)]
+        .into_iter()
+        .chain((0..adds).map(|_| memory_zeros(ADD, 20)))
+        .chain([memory_zeros(PIN, PUB_VARS), memory_zeros(POUT, PUB_VARS)])
+        .collect();
+    public.memory_roots = (0..adds as u64 + 3)
+        .map(|i| {
+            [
+                Fp2::from(Fp::from_u64(2 * i + 1)),
+                Fp2::from(Fp::from_u64(2 * i + 2)),
+            ]
+        })
+        .collect();
+    let digest = global_commit(&vk, &public).digest;
+    let shards = verifier_core::statement_shards(&vk.config, &public.shard_counts)
+        .into_iter()
+        .map(|(family, shard_index)| {
+            let circuit = vk.circuit(family).expect("a config family's circuit");
+            ShardProof {
+                family,
+                shard_index,
+                ts_window: if family == ADD {
+                    [8 * shard_index as u64 + 4, 8 * shard_index as u64 + 8]
+                } else {
+                    TRIVIAL_TS_WINDOW
+                },
+                global_digest: digest,
+                witness_commitment: zeros(circuit, 1),
+                outputs: vec![Fp2::ZERO; circuit.artifact.outputs.len()],
+                gkr: GkrProof { layers: vec![] },
+            }
+        })
+        .collect();
+    BlockProof {
+        config: vk.config.clone(),
+        statement: public,
+        shards,
+        openings: batches(ranges),
     }
 }

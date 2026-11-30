@@ -1,34 +1,30 @@
 //! The verifier, from files.
 //!
-//!     cargo run -p verifier -- <verifying-key> <identity-hex> <public-inputs> <proof>...
 //!     cargo run -p verifier -- block <verifying-key> <identity-hex> <public-inputs> <block>
 //!
-//! The key is loaded once, its identity compared with the one given — a verifier
+//! The key is loaded, its identity compared with the one given — a verifier
 //! takes a program's identity from a channel the prover does not control, never
-//! from the key or the proof — and then the proofs are verified against the one
+//! from the key or the proof — and then the block is verified against the
 //! public-inputs file. `<identity-hex>` is the identity's 64 canonical bytes as
 //! 128 lowercase hex digits, in `to_bytes` order.
 //!
-//! A statement is proven only when **every one of its shards** is: a shard
-//! checks the memory argument's reconciliation over roots the other shards'
-//! proofs establish, and says nothing about their circuits. The first form
-//! takes loose `ShardProof` files and requires them to be exactly the
-//! statement's shards, each once, in any order, through `verify_shard`. The
-//! `block` form takes one `BlockProof`, which carries its whole shard set and
-//! the statement it binds, and runs `verify_block` — the same per-shard path
-//! plus the block's structural and time-window checks
-//! (`docs/spec/proof.md` §6).
+//! A statement is proven only when **every one of its shards** is and every
+//! claim they leave is opened: a shard checks the memory argument's
+//! reconciliation over roots the other shards' proofs establish, and its
+//! column claims are opened with the rest of its opening batch's
+//! (`docs/spec/proof.md` §5.1). So the one input is a `BlockProof`, which
+//! carries the whole shard set, its opening batches and the statement it
+//! binds, and `verify_block` checks it: the per-shard path, each batch's
+//! opening, and the block's structural and time-window checks
+//! (`docs/spec/proof.md` §6). A `ShardProof` file carries no opening and does
+//! not verify alone, so there is no form over loose shard proofs.
 //!
-//! Exit 0 when everything verifies; 1 naming the first file refused and why,
-//! or the shards missing or repeated; 2 on a usage error.
+//! Exit 0 when the block verifies; 1 naming the file refused and why; 2 on a
+//! usage error.
 
 use std::fs;
 
-use verifier::{
-    load_verifying_key, verify_block, verify_shard, BlockProof, PublicInputs, ShardProof,
-    VerifyingKey,
-};
-use verifier_core::statement_shards;
+use verifier::{load_verifying_key, verify_block, BlockProof, PublicInputs, VerifyingKey};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -40,52 +36,17 @@ fn main() {
                     .unwrap_or_else(|e| fail(&format!("{block}: {e}")));
                 match verify_block(&vk, &block_proof, &public) {
                     Ok(()) => println!(
-                        "{block}: the block verifies: {} shards",
-                        block_proof.shard_proofs().len()
+                        "{block}: the block verifies: {} shards in {} opening batches",
+                        block_proof.shard_proofs().len(),
+                        block_proof.openings().len()
                     ),
                     Err(e) => fail(&format!("{block}: {e}")),
                 }
             }
             _ => usage("block expects a key, an identity, the public inputs and one block"),
         },
-        _ => shards(&args),
+        _ => usage("expected the block verb"),
     }
-}
-
-/// The first form: loose shard proofs, all of the statement's.
-fn shards(args: &[String]) {
-    let [key, identity, public, proofs @ ..] = args else {
-        usage("expected a key, an identity, the public inputs and at least one proof");
-    };
-    if proofs.is_empty() {
-        usage("expected at least one proof");
-    }
-    let (vk, public) = load(key, identity, public);
-    let mut proven = Vec::with_capacity(proofs.len());
-    for path in proofs {
-        let proof =
-            ShardProof::from_bytes(&read(path)).unwrap_or_else(|e| fail(&format!("{path}: {e}")));
-        match verify_shard(&vk, &proof, &public) {
-            Ok(()) => println!(
-                "{path}: family {} shard {} verifies",
-                proof.family, proof.shard_index
-            ),
-            Err(e) => fail(&format!("{path}: {e}")),
-        }
-        proven.push((proof.family, proof.shard_index));
-    }
-    // Every proof passed step 1, so the counts are one per config family, and
-    // step 3 bounded their total by the statement's own lists.
-    let mut shards = statement_shards(&vk.config, &public.shard_counts);
-    shards.sort_unstable();
-    proven.sort_unstable();
-    if proven != shards {
-        fail(&format!(
-            "the proofs are not the statement's {} shards, each once",
-            shards.len()
-        ));
-    }
-    println!("the statement verifies: {} shards", shards.len());
 }
 
 /// The key, its identity held to the one given, and the statement.
@@ -124,8 +85,7 @@ fn read(path: &str) -> Vec<u8> {
 
 fn usage(why: &str) -> ! {
     eprintln!("verifier: {why}");
-    eprintln!("usage: verifier <verifying-key> <identity-hex> <public-inputs> <proof>...");
-    eprintln!("       verifier block <verifying-key> <identity-hex> <public-inputs> <block>");
+    eprintln!("usage: verifier block <verifying-key> <identity-hex> <public-inputs> <block>");
     std::process::exit(2);
 }
 

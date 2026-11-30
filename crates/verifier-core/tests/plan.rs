@@ -13,8 +13,8 @@ use verifier_core::opening_shape;
 
 const GROUPINGS: [Grouping; 2] = [Grouping::Shard, Grouping::Commitment];
 
-/// The most shards the prover puts in one opening batch.
-const MAX_BATCH_SHARDS: usize = 64;
+/// The most shards an opening batch holds (`docs/spec/proof.md` §5.1).
+const MAX_BATCH_SHARDS: usize = verifier_core::MAX_BATCH_SHARDS as usize;
 
 /// Every registered family at every menu height it has a circuit for: the
 /// family, the height's variables, and the shape of its shards.

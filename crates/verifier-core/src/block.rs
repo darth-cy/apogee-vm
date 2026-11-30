@@ -2,13 +2,16 @@
 //! specifies it.
 //!
 //! A statement is proven by one `ShardProof` per shard of every family, every
-//! one of them against one `PublicInputs` (`docs/spec/proof.md` §1). A
-//! [`BlockProof`] is that set, closed: the static `VmConfig` it was proven
-//! under, the statement, and the proofs in statement order. Nothing in it is
-//! new evidence — `verify_block` is `verify_shard` over every shard plus the
-//! block's own structural checks — and its public-data API is what the block
-//! verifier's time-window check and the proving suites' occupancy assertions
-//! read.
+//! one of them against one `PublicInputs`, and by one opening per **opening
+//! batch**, a range of its shards whose column claims one Akita proof opens
+//! (`docs/spec/proof.md` §1, §5.1). A [`BlockProof`] is that set, closed: the
+//! static `VmConfig` it was proven under, the statement, the proofs in
+//! statement order, and the batches in order, which partition the shards.
+//! The openings are the one evidence a block adds to its shard proofs:
+//! `verify_block` is the shard checks of `verify_shard` over every shard,
+//! each batch's opening, and the block's own structural checks. Its
+//! public-data API is what the block verifier's time-window check and the
+//! proving suites' occupancy assertions read.
 //!
 //! [`BlockReconciliation`] is the cross-shard record set as a named type, with
 //! a wire form of its own (`docs/spec/proof.md` §9).
@@ -19,8 +22,26 @@ use constants::family;
 use field::Fp2;
 
 use crate::statement::{statement_shards, VmConfig};
-use crate::types::{PublicInputs, ShardProof};
+use crate::types::{read_opening, write_opening, Opening, PublicInputs, ShardProof};
 use crate::wire::{Reader, Writer};
+
+/// The most shards one opening batch holds, `docs/spec/proof.md` §5.1: 64
+/// groups for the opening at one group a shard (`docs/spec/pcs.md` §7).
+/// [`BlockProof::shape`] refuses a longer batch, and the prover cuts no
+/// longer one.
+pub const MAX_BATCH_SHARDS: u32 = 64;
+
+/// An opening batch, `docs/spec/proof.md` §5.1: the statement positions
+/// `[start, end)` and the one opening of every column claim of their shards,
+/// made in the batch's own transcript (§5.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpeningBatch {
+    /// `a`, the batch's first statement position.
+    pub start: u32,
+    /// `b`, one past its last.
+    pub end: u32,
+    pub opening: Opening,
+}
 
 /// One shard's cross-shard record: what the other shards' verification reads
 /// of it, and nothing else. `docs/spec/proof.md` §1.3.
@@ -42,19 +63,24 @@ pub struct BlockReconciliation {
     pub records: Vec<ShardRecord>,
 }
 
-/// One execution proven: the static shape, the statement, and one
-/// `ShardProof` per statement shard in statement order.
+/// One execution proven: the static shape, the statement, one `ShardProof`
+/// per statement shard in statement order, and one [`OpeningBatch`] per
+/// opening batch, in order.
 ///
 /// The `VmConfig` is carried rather than only read from the key because the
 /// statement descriptor — the static shape plus the per-proof shard counts —
 /// is public data of the proof (`docs/spec/proof.md` §2, G2 and G3), and
 /// `verify_block` holds the carried copy to the key's. The statement is
 /// carried for the same reason and held to the one the verifier was given.
+///
+/// The prover chooses the batches; [`BlockProof::shape`] holds them to a
+/// partition of the shards, and no shard proof depends on it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockProof {
     pub config: VmConfig,
     pub statement: PublicInputs,
     pub shards: Vec<ShardProof>,
+    pub openings: Vec<OpeningBatch>,
 }
 
 impl BlockProof {
@@ -89,6 +115,12 @@ impl BlockProof {
         &self.shards
     }
 
+    /// The opening batches, in order: a partition of the shards in decoded
+    /// blocks.
+    pub fn openings(&self) -> &[OpeningBatch] {
+        &self.openings
+    }
+
     /// The cross-shard record set, in statement order.
     ///
     /// Well-shaped by construction for a block [`BlockProof::from_bytes`]
@@ -116,7 +148,9 @@ impl BlockProof {
 
     /// The wire form, `docs/spec/proof.md` §9: the `VmConfig`
     /// encoding, the `PublicInputs` encoding, then each `ShardProof`
-    /// encoding, each as a length-prefixed byte string.
+    /// encoding, each as a length-prefixed byte string; then each opening
+    /// batch, `start` and `end` as `u32`s and its `Opening` as a
+    /// length-prefixed byte string.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = Writer::new();
         w.bytes(&self.config.to_bytes());
@@ -125,12 +159,21 @@ impl BlockProof {
         for p in &self.shards {
             w.bytes(&p.to_bytes());
         }
+        w.count(self.openings.len());
+        for batch in &self.openings {
+            w.u32(batch.start);
+            w.u32(batch.end);
+            let mut opening = Writer::new();
+            write_opening(&mut opening, &batch.opening);
+            w.bytes(&opening.bytes);
+        }
         w.bytes
     }
 
-    /// Decode, refusing anything [`BlockProof::to_bytes`] would not write and
-    /// any block whose statement and proofs are different shard sets. So a
-    /// decoded block's public-data API is total.
+    /// Decode, refusing anything [`BlockProof::to_bytes`] would not write,
+    /// any block whose statement and proofs are different shard sets, and any
+    /// whose batches are not a partition of its shards. So a decoded block's
+    /// public-data API is total.
     pub fn from_bytes(bytes: &[u8]) -> Result<BlockProof, &'static str> {
         let mut r = Reader::new(bytes);
         let config = VmConfig::from_bytes(r.bytes()?).ok_or("the block's VmConfig is refused")?;
@@ -139,21 +182,45 @@ impl BlockProof {
         let shards = (0..n)
             .map(|_| ShardProof::from_bytes(r.bytes()?))
             .collect::<Result<Vec<_>, _>>()?;
+        // A batch is two `u32`s and its opening's length at least.
+        let n = r.count(4 + 4 + 4)?;
+        let openings = (0..n)
+            .map(|_| {
+                let (start, end) = (r.u32()?, r.u32()?);
+                // The opening is a byte string of its own: its reader must
+                // consume all of it.
+                let mut bytes = Reader::new(r.bytes()?);
+                let opening = read_opening(&mut bytes)?;
+                bytes.finish()?;
+                Ok(OpeningBatch {
+                    start,
+                    end,
+                    opening,
+                })
+            })
+            .collect::<Result<Vec<_>, &'static str>>()?;
         r.finish()?;
         let block = BlockProof {
             config,
             statement,
             shards,
+            openings,
         };
         block.shape()?;
         Ok(block)
     }
 
     /// The structural rule every decoded block keeps: one shard count per
-    /// config family, one root pair and one proof per statement shard, and the
-    /// proofs naming the statement's shards in its
-    /// order. Checked at decode and again by `verify_block`, which takes
-    /// blocks built in memory too.
+    /// config family, one root pair and one proof per statement shard, the
+    /// proofs naming the statement's shards in its order, and the opening
+    /// batches a partition of the shards, `docs/spec/proof.md` §1.3 and §5.1.
+    /// Checked at decode and again by `verify_block`, which takes blocks
+    /// built in memory too.
+    ///
+    /// The partition: the batches run consecutively from shard 0 to the last
+    /// shard, each nonempty and of at most [`MAX_BATCH_SHARDS`] shards. So no
+    /// shard is skipped or opened twice, a batch indexes only shards the block
+    /// has, and a block of no shard has no batch.
     pub fn shape(&self) -> Result<(), &'static str> {
         let counts = &self.statement.shard_counts;
         if counts.len() != self.config.families.len() {
@@ -171,6 +238,19 @@ impl BlockProof {
             .any(|(&(f, i), p)| (p.family, p.shard_index) != (f, i))
         {
             return Err("the block's proofs are not the statement's shards, in statement order");
+        }
+        let mut next: u64 = 0;
+        for batch in &self.openings {
+            if u64::from(batch.start) != next {
+                return Err("the opening batches are not consecutive from shard 0");
+            }
+            if batch.end <= batch.start || batch.end - batch.start > MAX_BATCH_SHARDS {
+                return Err("an opening batch is empty or longer than MAX_BATCH_SHARDS");
+            }
+            next = u64::from(batch.end);
+        }
+        if next != self.shards.len() as u64 {
+            return Err("the opening batches do not end at the last shard");
         }
         Ok(())
     }

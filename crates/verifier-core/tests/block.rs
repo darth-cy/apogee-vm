@@ -1,40 +1,23 @@
-//! The block types: `docs/spec/proof.md` §1.3, §8 and §9 — the record
-//! layout, the wire forms, the structural rule every decoded block keeps, and
-//! the public-data API.
+//! The block types: `docs/spec/proof.md` §1.3, §5.1, §8 and §9 — the record
+//! layout, the wire forms, the structural rule every decoded block keeps, the
+//! opening batches' partition, and the public-data API.
 //!
 //! Nothing here is proved. `crates/prover/tests/block.rs` is the statement.
 
 mod common;
 
-use common::{shell, statement, vk, ADD, INIT, JBS, ZERO};
+use common::{statement, vk, wide_block, ADD, INIT, JBS, ZERO};
 use field::{Fp, Fp2};
 use verifier_core::{
-    check_ts_windows, BlockProof, BlockReconciliation, ShardRecord, TRIVIAL_TS_WINDOW,
+    check_ts_windows, BlockProof, BlockReconciliation, ShardRecord, MAX_BATCH_SHARDS,
+    TRIVIAL_TS_WINDOW,
 };
 
-/// A block of the synthetic statement: its `INIT_TEARDOWN` shard and its
-/// `ADD_SUB_LUI_AUIPC` shard, in statement order, with plausible windows.
+/// A block of the synthetic statement — its `INIT_TEARDOWN` shard, its
+/// `ADD_SUB_LUI_AUIPC` shard and the two public windows', in statement order,
+/// with plausible windows — in two opening batches.
 fn block() -> BlockProof {
-    let vk = vk();
-    let public = statement();
-    let mut init = shell(&vk, &public);
-    init.family = INIT;
-    init.outputs = vec![Fp2::ZERO; 2];
-    let mut add = shell(&vk, &public);
-    add.ts_window = [4, 400];
-    // The two public value shards, which every statement has
-    // (`docs/spec/public-values.md` §4). Neither is cycle-owning, so each
-    // carries the trivial window like the init family's.
-    let mut input = shell(&vk, &public);
-    input.family = common::PIN;
-    input.outputs = vec![Fp2::ZERO; 2];
-    let mut journal = input.clone();
-    journal.family = common::POUT;
-    BlockProof {
-        config: vk.config.clone(),
-        statement: public,
-        shards: vec![init, add, input, journal],
-    }
+    common::block(&[[0, 1], [1, 4]])
 }
 
 /// The record list is statement order, and each record is §1.3's layout read
@@ -79,6 +62,7 @@ fn the_public_data_reads_through_the_wire_form() {
         "a family the config detaches reads 0, not a panic"
     );
     assert_eq!(back.shard_proofs().len(), 4);
+    assert_eq!(back.openings(), block().openings());
     assert_eq!(back.statement(), &statement());
     assert_eq!(back.reconciliation(), block().reconciliation());
 }
@@ -208,4 +192,112 @@ fn the_honest_block_keeps_the_window_rule() {
     let records = block().reconciliation().records;
     assert_eq!(records[0].ts_window, TRIVIAL_TS_WINDOW);
     assert!(records[1].ts_window[1] < TRIVIAL_TS_WINDOW[1]);
+}
+
+/// `docs/spec/proof.md` §5.1: **the opening batches partition the shards**,
+/// consecutive from shard 0 to the last, each of 1 to `MAX_BATCH_SHARDS`
+/// shards. Every other cut is refused by `BlockProof::shape`, and so at
+/// decode, by name — over the four-shard block, a 65-shard one, and one of no
+/// shard.
+#[test]
+fn opening_batches_that_do_not_partition_the_shards_are_refused() {
+    let consecutive = "the opening batches are not consecutive from shard 0";
+    let bounded = "an opening batch is empty or longer than MAX_BATCH_SHARDS";
+    let covering = "the opening batches do not end at the last shard";
+    let none = common::shardless_block;
+    let cases: Vec<(&str, BlockProof, &str)> = vec![
+        (
+            "the first batch at 1",
+            common::block(&[[1, 4]]),
+            consecutive,
+        ),
+        ("a gap", common::block(&[[0, 1], [2, 4]]), consecutive),
+        ("an overlap", common::block(&[[0, 2], [1, 4]]), consecutive),
+        (
+            "out of order",
+            common::block(&[[1, 4], [0, 1]]),
+            consecutive,
+        ),
+        (
+            "a batch repeated",
+            common::block(&[[0, 2], [0, 2], [2, 4]]),
+            consecutive,
+        ),
+        ("an empty batch", common::block(&[[0, 0], [0, 4]]), bounded),
+        (
+            "an empty last batch",
+            common::block(&[[0, 4], [4, 4]]),
+            bounded,
+        ),
+        ("b below a", common::block(&[[0, 2], [2, 1]]), bounded),
+        (
+            "65 shards in one batch",
+            wide_block(62, &[[0, 65]]),
+            bounded,
+        ),
+        ("the last b short", common::block(&[[0, 3]]), covering),
+        ("the last b past", common::block(&[[0, 5]]), covering),
+        (
+            "a batch past the last",
+            common::block(&[[0, 4], [4, 5]]),
+            covering,
+        ),
+        ("no batch for four shards", common::block(&[]), covering),
+        ("a batch for no shard", none(&[[0, 1]]), covering),
+    ];
+    for (name, b, want) in cases {
+        assert_eq!(b.shape(), Err(want), "{name}");
+        assert_eq!(BlockProof::from_bytes(&b.to_bytes()), Err(want), "{name}");
+    }
+
+    // And every partition is admitted: one-shard batches throughout, batches
+    // of mixed lengths, one batch of every shard, one of exactly
+    // `MAX_BATCH_SHARDS`, 65 shards as 64 and 1, and no batch for no shard.
+    let wide = wide_block(62, &[[0, MAX_BATCH_SHARDS], [MAX_BATCH_SHARDS, 65]]);
+    assert_eq!(wide.shards.len(), 65);
+    let admitted = [
+        common::block(&[[0, 1], [1, 2], [2, 3], [3, 4]]),
+        common::block(&[[0, 1], [1, 3], [3, 4]]),
+        common::block(&[[0, 4]]),
+        wide_block(61, &[[0, MAX_BATCH_SHARDS]]),
+        wide,
+        wide_block(62, &[[0, 1], [1, 65]]),
+        none(&[]),
+    ];
+    for b in admitted {
+        assert_eq!(b.shape(), Ok(()), "{:?}", b.openings);
+        let bytes = b.to_bytes();
+        let back = BlockProof::from_bytes(&bytes).expect("a partition decodes");
+        assert_eq!(back, b);
+        assert_eq!(back.to_bytes(), bytes);
+    }
+}
+
+/// A batch's `start` and `end`, each moved alone in an honest block of three
+/// batches, break the partition: refused in memory and on the wire, whichever
+/// batch and whichever way.
+#[test]
+fn a_batch_bound_moved_alone_is_refused() {
+    let honest = common::block(&[[0, 1], [1, 3], [3, 4]]);
+    assert_eq!(honest.shape(), Ok(()));
+    for i in 0..honest.openings.len() {
+        for delta in [-1i64, 1] {
+            for which in ["start", "end"] {
+                let mut b = honest.clone();
+                let bound = match which {
+                    "start" => &mut b.openings[i].start,
+                    _ => &mut b.openings[i].end,
+                };
+                match u32::try_from(*bound as i64 + delta) {
+                    Ok(v) => *bound = v,
+                    Err(_) => continue,
+                }
+                assert!(b.shape().is_err(), "batch {i}'s {which} moved by {delta}");
+                assert!(
+                    BlockProof::from_bytes(&b.to_bytes()).is_err(),
+                    "batch {i}'s {which} moved by {delta}"
+                );
+            }
+        }
+    }
 }

@@ -1,11 +1,13 @@
-//! The proof-side types: `PublicInputs`, `ShardProof`, `VerifyingKey`,
-//! `VerifyError`, and the shape of a family's opening. Their byte layouts are
-//! `docs/spec/proof.md` §9, and a key's load rules §7.2.
+//! The proof-side types: `PublicInputs`, `ShardProof`, `Opening`,
+//! `VerifyingKey`, `VerifyError`, and the shape of a family's opening. Their
+//! byte layouts are `docs/spec/proof.md` §9, and a key's load rules §7.2.
 //!
 //! Every committed column is committed by Akita (`docs/spec/pcs.md`), in three
 //! groups whose commitments three different parties carry: a statement shard's
 //! `M` columns in the statement, its `W` columns in its proof, and its family's
-//! `S` columns in the key.
+//! `S` columns in the key. None of them is opened by the shard's proof: an
+//! [`Opening`] opens every claim of an opening batch, a range of shards
+//! (`docs/spec/proof.md` §5.1), and a block carries one a batch.
 
 use alloc::format;
 use alloc::string::String;
@@ -51,7 +53,8 @@ pub enum VerifyError {
     /// The memory argument: the shard's roots, the boundary, the exit status
     /// or the reconciliation.
     MemoryArgument(&'static str),
-    /// The opening of the shard's committed columns at the GKR pass's point.
+    /// The opening of a batch's column claims: every committed column of each
+    /// of its shards at that shard's GKR point (`docs/spec/proof.md` §5).
     Opening(&'static str),
 }
 
@@ -193,6 +196,11 @@ impl PublicInputs {
 
 /// One shard's proof, `docs/spec/proof.md` §4 and §9. Its lengths are
 /// fixed by the key's circuit for `family`.
+///
+/// It carries no opening. Its transcript ends at S5, the shard digest, and
+/// its column claims are opened with the rest of its opening batch's
+/// (`docs/spec/proof.md` §5.1), by the batch's [`Opening`]: no shard proof
+/// depends on how a block is cut into batches.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShardProof {
     pub family: u32,
@@ -208,9 +216,6 @@ pub struct ShardProof {
     pub outputs: Vec<Fp2>,
     /// One sumcheck per gate list, transition 0 first.
     pub gkr: GkrProof,
-    /// Every committed column — `M`, `W`, `S` — opened at the GKR pass's
-    /// point.
-    pub opening: pcs_verify::Proof,
 }
 
 impl ShardProof {
@@ -224,7 +229,6 @@ impl ShardProof {
         write_commitment(&mut w, &self.witness_commitment);
         w.fp2s(&self.outputs);
         write_gkr(&mut w, &self.gkr);
-        write_opening(&mut w, &self.opening);
         w.bytes
     }
 
@@ -237,7 +241,6 @@ impl ShardProof {
         let witness_commitment = read_commitment(&mut r)?;
         let outputs = r.fp2s()?;
         let gkr = read_gkr(&mut r)?;
-        let opening = read_opening(&mut r)?;
         r.finish()?;
         Ok(ShardProof {
             family,
@@ -247,7 +250,6 @@ impl ShardProof {
             witness_commitment,
             outputs,
             gkr,
-            opening,
         })
     }
 }
@@ -346,11 +348,16 @@ fn read_digest(r: &mut Reader) -> Read<[Fp; 8]> {
     Ok(d)
 }
 
+/// The one Akita proof of an opening batch's column claims,
+/// `docs/spec/proof.md` §5.2 and `docs/spec/pcs.md` §7: `pcs-verify`'s batched
+/// proof, named for what it is to a block.
+pub type Opening = pcs_verify::Proof;
+
 /// An opening on the wire, `docs/spec/proof.md` §9: per fold its messages in
 /// transcript order, each optional one after a presence byte, then the
 /// terminal's. Every length is the schedule's, which the opening's verifier
 /// checks; the reader holds a count to the bytes left and nothing more.
-pub fn write_opening(w: &mut Writer, p: &pcs_verify::Proof) {
+pub fn write_opening(w: &mut Writer, p: &Opening) {
     w.count(p.folds.len());
     for f in &p.folds {
         w.flag(f.tensor.is_some());
@@ -385,7 +392,7 @@ pub fn write_opening(w: &mut Writer, p: &pcs_verify::Proof) {
 }
 
 /// [`write_opening`]'s reader.
-pub fn read_opening(r: &mut Reader) -> Read<pcs_verify::Proof> {
+pub fn read_opening(r: &mut Reader) -> Read<Opening> {
     // A fold's fixed part: three presence bytes, four counts, the nonce, the
     // value.
     let n = r.count(3 + 4 * 4 + 4 + 16)?;
@@ -435,7 +442,7 @@ pub fn read_opening(r: &mut Reader) -> Read<pcs_verify::Proof> {
         nonce: r.u32()?,
         response: r.bytes()?.to_vec(),
     };
-    Ok(pcs_verify::Proof { folds, terminal })
+    Ok(Opening { folds, terminal })
 }
 
 // ---------------------------------------------------------------------------

@@ -10,9 +10,12 @@ use common::{jbs_vk, shell, statement, vk, ADD, JBS};
 use constants::family;
 use field::{Fp, Fp2};
 use gkr_verify::{GkrProof, SumcheckProof};
+use pcs_verify::proof::Fold;
 use pcs_verify::SETUP_LEN;
+use verifier_core::wire::{Reader, Writer};
 use verifier_core::{
-    identity_digest, Commitment, PublicInputs, Setup, ShardProof, VerifyingKey, VmConfig,
+    identity_digest, read_opening, write_opening, BlockProof, Commitment, Opening, PublicInputs,
+    Setup, ShardProof, VerifyingKey, VmConfig,
 };
 
 /// A commitment's bytes: its count, then each payload's count and lanes.
@@ -49,6 +52,45 @@ fn round_trip_proof() -> ShardProof {
     p
 }
 
+/// An opening of one fold whose opening is two payloads, every other field
+/// empty or zero: enough that its bytes are not the empty opening's.
+fn one_fold_opening() -> Opening {
+    let payload = |v: u64| vec![Fp::from_u64(v); 16];
+    let mut proof = Opening::default();
+    proof.folds.push(Fold {
+        tensor: None,
+        opening: vec![payload(1), payload(2)],
+        nonce: 3,
+        successor: vec![payload(4)],
+        digest: None,
+        norm: None,
+        range: Vec::new(),
+        fused: Vec::new(),
+        value: x(5),
+    });
+    proof
+}
+
+/// An opening's own encoding, `write_opening`'s.
+fn opening_bytes(o: &Opening) -> Vec<u8> {
+    let mut w = Writer::new();
+    write_opening(&mut w, o);
+    w.bytes
+}
+
+/// A block's encoding up to its openings: everything `BlockProof::to_bytes`
+/// writes before the batch count.
+fn without_openings(b: &BlockProof) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.bytes(&b.config.to_bytes());
+    w.bytes(&b.statement.to_bytes());
+    w.count(b.shards.len());
+    for p in &b.shards {
+        w.bytes(&p.to_bytes());
+    }
+    w.bytes
+}
+
 /// Every type round-trips byte for byte, and its encoding is its only one.
 #[test]
 fn every_value_round_trips_byte_for_byte() {
@@ -61,6 +103,20 @@ fn every_value_round_trips_byte_for_byte() {
     let bytes = proof.to_bytes();
     assert_eq!(ShardProof::from_bytes(&bytes), Ok(proof.clone()));
     assert_eq!(ShardProof::from_bytes(&bytes).unwrap().to_bytes(), bytes);
+
+    // Blocks of no batch (and no shard), of one, and of three, one of whose
+    // openings is not empty.
+    let mut three = common::block(&[[0, 1], [1, 3], [3, 4]]);
+    three.openings[1].opening = one_fold_opening();
+    for block in [
+        common::shardless_block(&[]),
+        common::block(&[[0, 4]]),
+        three,
+    ] {
+        let bytes = block.to_bytes();
+        assert_eq!(BlockProof::from_bytes(&bytes), Ok(block.clone()));
+        assert_eq!(BlockProof::from_bytes(&bytes).unwrap().to_bytes(), bytes);
+    }
 
     let mut setups = Vec::new();
     for key in [vk(), jbs_vk()] {
@@ -104,11 +160,8 @@ fn the_layouts_are_the_specs() {
     let gkr = outputs + 4 + 2 * 16;
     assert_eq!(u32_at(gkr), 2, "two transitions");
     assert_eq!(u32_at(gkr + 4), 1, "transition 0's one round");
-    // The opening, empty: no fold, then the terminal — its tensor's partials
-    // and rounds, its partials, digest, nonce and response.
-    let opening = gkr + 4 + (4 + 4 * 16 + 4 + 2 * 16) + (4 + 4 + 16);
-    assert_eq!(u32_at(opening), 0, "no fold");
-    assert_eq!(b.len(), opening + 4 + (2 * 16 + 4) + 4 + 8 * 8 + 4 + 4);
+    // The proof ends with its GKR proof: it carries no opening.
+    assert_eq!(b.len(), gkr + 4 + (4 + 4 * 16 + 4 + 2 * 16) + (4 + 4 + 16));
 
     // A status of its own, so that the bytes below are found by value: the
     // wire form carries any status, and step 0 is what refuses one but 0.
@@ -175,28 +228,150 @@ fn the_layouts_are_the_specs() {
     assert_eq!(&b[at + 12..at + 12 + artifact.len()], &artifact);
 }
 
+/// A block's openings, `docs/spec/proof.md` §9, after its shards: the batch
+/// count, then per batch `a`, `b` and its opening as a byte string,
+/// `write_opening`'s bytes. The empty opening is a terminal and no fold.
+#[test]
+fn a_block_s_openings_are_the_specs_layout() {
+    let mut block = common::block(&[[0, 1], [1, 4]]);
+    block.openings[1].opening = one_fold_opening();
+    let b = block.to_bytes();
+    let u32_at = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+
+    // The config, the statement and the shards, as before.
+    let config = block.config.to_bytes();
+    assert_eq!(u32_at(0) as usize, config.len());
+    assert_eq!(&b[4..4 + config.len()], &config);
+    let mut at = 4 + config.len();
+    let statement = block.statement.to_bytes();
+    assert_eq!(u32_at(at) as usize, statement.len());
+    at += 4 + statement.len();
+    assert_eq!(u32_at(at), 4, "four shard proofs");
+    at += 4;
+    for p in &block.shards {
+        let shard = p.to_bytes();
+        assert_eq!(u32_at(at) as usize, shard.len());
+        assert_eq!(&b[at + 4..at + 4 + shard.len()], &shard);
+        at += 4 + shard.len();
+    }
+    assert_eq!(at, without_openings(&block).len());
+
+    // Two batches, each `a`, `b`, then its opening's length and bytes.
+    assert_eq!(u32_at(at), 2, "two batches");
+    at += 4;
+    for (batch, [a, end]) in block.openings.iter().zip([[0, 1], [1, 4]]) {
+        assert_eq!((u32_at(at), u32_at(at + 4)), (a, end));
+        let opening = opening_bytes(&batch.opening);
+        assert_eq!(u32_at(at + 8) as usize, opening.len());
+        assert_eq!(&b[at + 12..at + 12 + opening.len()], &opening);
+        at += 12 + opening.len();
+    }
+    assert_eq!(b.len(), at);
+    // The empty opening: no fold, then the terminal — its tensor's partials
+    // and rounds, its partials, digest, nonce and response.
+    assert_eq!(
+        opening_bytes(&Opening::default()).len(),
+        4 + (2 * 16 + 4) + 4 + 8 * 8 + 4 + 4
+    );
+}
+
+/// The block reader refuses, `docs/spec/proof.md` §9: a batch count past the
+/// bytes left, a batch cut short, an opening with a byte after it, and the
+/// encodings of the format before opening batches — a block with no
+/// `openings`, and shard proofs with their opening inside — each by name.
+#[test]
+fn the_block_reader_refuses_what_is_not_a_batch() {
+    let block = common::block(&[[0, 1], [1, 4]]);
+    let bytes = block.to_bytes();
+    let head = without_openings(&block).len();
+
+    // The count, at `u32::MAX` and at one batch more than there are.
+    for count in [u32::MAX, 3] {
+        let mut b = bytes.clone();
+        b[head..head + 4].copy_from_slice(&count.to_le_bytes());
+        assert!(BlockProof::from_bytes(&b).is_err(), "count {count}");
+    }
+    let mut b = bytes.clone();
+    b[head..head + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(
+        BlockProof::from_bytes(&b),
+        Err("a count is longer than the bytes left")
+    );
+
+    // A batch cut short: at every length from its `a` to its opening's last
+    // byte.
+    for cut in head + 4..bytes.len() {
+        assert!(
+            BlockProof::from_bytes(&bytes[..cut]).is_err(),
+            "the batches cut at {cut}"
+        );
+    }
+
+    // An opening with a byte after it, inside its own length.
+    let mut w = Writer::new();
+    w.raw(&without_openings(&block));
+    w.count(2);
+    for batch in &block.openings {
+        w.u32(batch.start);
+        w.u32(batch.end);
+        let mut opening = opening_bytes(&batch.opening);
+        opening.push(0);
+        w.bytes(&opening);
+    }
+    assert_eq!(
+        BlockProof::from_bytes(&w.bytes),
+        Err("bytes follow the value")
+    );
+
+    // The format before opening batches: a block that ends with its shards,
+    // whose batch count is missing.
+    assert_eq!(
+        BlockProof::from_bytes(&without_openings(&block)),
+        Err("truncated")
+    );
+    // And its shard proofs, each with an opening appended: refused alone and
+    // inside a block, whose first shard is refused first.
+    let old_shard = |p: &ShardProof| {
+        let mut w = Writer::new();
+        w.raw(&p.to_bytes());
+        write_opening(&mut w, &Opening::default());
+        w.bytes
+    };
+    assert_eq!(
+        ShardProof::from_bytes(&old_shard(&block.shards[0])),
+        Err("bytes follow the value")
+    );
+    let mut w = Writer::new();
+    w.bytes(&block.config.to_bytes());
+    w.bytes(&block.statement.to_bytes());
+    w.count(block.shards.len());
+    for p in &block.shards {
+        w.bytes(&old_shard(p));
+    }
+    assert_eq!(
+        BlockProof::from_bytes(&w.bytes),
+        Err("bytes follow the value")
+    );
+
+    // A flipped byte inside an opening is refused or decodes to another
+    // opening — which only its verification judges — and never panics.
+    let opening_at = head + 4 + 12 + opening_bytes(&block.openings[0].opening).len() + 12;
+    for at in opening_at..bytes.len() {
+        let mut b = bytes.clone();
+        b[at] ^= 0x41;
+        if let Ok(back) = BlockProof::from_bytes(&b) {
+            assert_ne!(back.openings[1], block.openings[1], "byte {at}");
+            assert_eq!(back.shards, block.shards, "byte {at}");
+        }
+    }
+}
+
 /// A fold's opening is one payload an opening slice, `list<list<Fp>>`: two
 /// payloads, each after its own count, round-trip byte for byte.
 #[test]
 fn an_opening_of_two_slices_round_trips() {
-    use pcs_verify::proof::{Fold, Proof};
-    use verifier_core::wire::{Reader, Writer};
-    let payload = |v: u64| vec![Fp::from_u64(v); 16];
-    let mut proof = Proof::default();
-    proof.folds.push(Fold {
-        tensor: None,
-        opening: vec![payload(1), payload(2)],
-        nonce: 3,
-        successor: vec![payload(4)],
-        digest: None,
-        norm: None,
-        range: Vec::new(),
-        fused: Vec::new(),
-        value: x(5),
-    });
-    let mut w = Writer::new();
-    verifier_core::write_opening(&mut w, &proof);
-    let b = w.bytes;
+    let proof = one_fold_opening();
+    let b = opening_bytes(&proof);
     let u32_at = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
     // The fold count and the tensor's presence byte, then the opening: its
     // payload count, then each payload's count and lanes.
@@ -207,7 +382,7 @@ fn an_opening_of_two_slices_round_trips() {
         assert_eq!(&b[at + 4..at + 12], &Fp::from_u64(lane).to_bytes());
     }
     let mut r = Reader::new(&b);
-    assert_eq!(verifier_core::read_opening(&mut r), Ok(proof));
+    assert_eq!(read_opening(&mut r), Ok(proof));
     assert_eq!(r.finish(), Ok(()));
 }
 

@@ -1,13 +1,14 @@
 //! The statement: the static `VmConfig`, its descriptor and window rules, the
-//! identity digest, the order of a statement's shards, and the global
-//! transcript that turns a statement into the memory challenges and the digest
-//! every shard is seeded with.
+//! identity digest, the order of a statement's shards, the global transcript
+//! that turns a statement into the memory challenges and the digest every
+//! shard and every opening batch is seeded with, and the shard and batch
+//! transcripts it seeds.
 //!
 //! `crates/program` re-exports or wraps `VmConfig`, `ProgramIdentity`,
 //! `absorb_statement_descriptor`, `check_memory_windows` and the identity
 //! digest: they live here so the verifier core, which is `#![no_std]`,
 //! implements statement binding once, for the prover and the verifier alike.
-//! `docs/spec/proof.md` §1–§4.
+//! `docs/spec/proof.md` §1–§5.
 
 use alloc::vec::Vec;
 
@@ -521,6 +522,42 @@ pub fn shard_transcript(
     let g = t.challenge(tags::LOOKUP_CHALLENGE);
     let beta = t.challenge(tags::LOOKUP_CHALLENGE);
     (t, g, beta)
+}
+
+/// Opening batch `[start, end)`'s transcript up to its opening,
+/// `docs/spec/proof.md` §5.2: a fresh sponge, O1 the global state digest and
+/// the range, then O2 each shard's digest (S5), `shards` holding the digests
+/// of positions `start` to `end − 1` in that order. The opening (O3) runs in
+/// what this returns, run alike by the prover and the verifier.
+///
+/// Every commitment and claim the opening reads precedes its first challenge
+/// through these digests: a shard's digest binds its `W` commitment, its GKR
+/// messages and so its point and values, and the global digest it was seeded
+/// with, which binds its `M` commitment and, through the identity, its
+/// family's `S` commitment. O1 binds the batch to one statement and one range,
+/// O2 each shard to its place in it.
+///
+/// `start ≤ end` and `shards` holds one digest per position of the range;
+/// anything else is a caller error and panics.
+pub fn batch_transcript(digest: Fp2, start: u32, end: u32, shards: &[Digest]) -> Transcript {
+    assert!(
+        start <= end && shards.len() as u64 == u64::from(end - start),
+        "batch_transcript: one shard digest per position of [start, end)"
+    );
+    let mut t = Transcript::new();
+    t.append_scalars(
+        tags::OPENING_BATCH,
+        &[
+            digest.c0,
+            digest.c1,
+            Fp::from_u64(start as u64),
+            Fp::from_u64(end as u64),
+        ],
+    );
+    for d in shards {
+        t.append_scalars(tags::SHARD_DIGEST, d);
+    }
+    t
 }
 
 /// Slots 1 to 4 and 14, `γ_M, α_addr, α_ts, α_val, α_hi`, from the global

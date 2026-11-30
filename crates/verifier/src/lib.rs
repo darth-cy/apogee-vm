@@ -1,5 +1,5 @@
-//! Shard and block verification: `verifier_core`'s checks, each shard's
-//! opening among them. `docs/spec/proof.md` §6 specifies it.
+//! Shard and block verification: `verifier_core`'s checks, each opening
+//! batch's opening among them. `docs/spec/proof.md` §6 specifies it.
 //!
 //! This crate is the core's thin `std` wrapper and holds nothing else of the
 //! protocol. The `verifier` binary is the CLI.
@@ -14,53 +14,62 @@
 pub mod proof_archive;
 
 use verifier_core::{
-    check_ts_windows, derive_global_phase, verify_global_memory, verify_shard_local,
+    check_ts_windows, derive_global_phase, verify_global_memory, verify_opening_batch,
+    verify_shard_local,
 };
 
 pub use verifier_core::{
-    BlockProof, BlockReconciliation, PublicInputs, ShardProof, ShardRecord, VerifyError,
-    VerifyingKey,
+    BlockProof, BlockReconciliation, Opening, OpeningBatch, PublicInputs, ShardProof, ShardRecord,
+    VerifyError, VerifyingKey,
 };
 
-/// Verify one shard's proof against its statement: **the one single-shard
-/// verification path**, which the CLI and the tamper harness call for a shard.
-/// `vk` is a key [`load_verifying_key`] loaded, or one the prover built and
-/// checked; its identity is compared with a registered one by the caller.
+/// Verify one shard's proof against its statement, with `opening`, the
+/// opening of the batch of that shard alone, `[p, p + 1)` for its statement
+/// position `p` (`docs/spec/proof.md` §5.1): **the one single-shard
+/// verification path**, which the tamper harness calls for a shard. `vk` is a
+/// key [`load_verifying_key`] loaded, or one the prover built and checked; its
+/// identity is compared with a registered one by the caller.
 ///
 /// A statement is proven when every one of its shards' proofs verifies against
-/// one `public` **and** the statement's memory argument reconciles over the
-/// roots all of them establish. This runs both for its one shard; over a whole
-/// shard set, that is [`verify_block`], which runs the second once.
+/// one `public`, every claim they leave is opened, **and** the statement's
+/// memory argument reconciles over the roots all of them establish. This runs
+/// all three for its one shard; over a whole shard set, that is
+/// [`verify_block`], which opens the claims a batch at a time and runs the
+/// third once.
 pub fn verify_shard(
     vk: &VerifyingKey,
     proof: &ShardProof,
+    opening: &Opening,
     public: &PublicInputs,
 ) -> Result<(), VerifyError> {
-    let global = derive_global_phase(vk, public)?;
-    verify_shard_local(vk, &global, proof, public)?;
-    verify_global_memory(vk, &global, public)
+    verifier_core::reduce_shard(vk, proof, opening, public)
 }
 
 /// Verify a whole block: **the one block verification path**, and the same
-/// per-shard path [`verify_shard`] runs. `docs/spec/proof.md` §6 specifies
-/// it; the checks are, in order:
+/// per-shard path [`verify_shard`] runs, its openings a batch at a time.
+/// `docs/spec/proof.md` §6 specifies it; the checks are, in order:
 ///
 /// 1. the block's descriptor is the key's and its statement is `public`;
 /// 2. the statement's own checks — first that its exit status is 0, the only
 ///    one with a proof (`VerifyError::NonzeroExit`) — and the global
 ///    transcript, once (`derive_global_phase`);
 /// 3. **shard-set exactness**: the proofs are the statement's shards, each
-///    once, no gap and no extra, in statement order;
+///    once, no gap and no extra, in statement order; and the opening batches
+///    partition them, consecutive from the first shard to the last, each of
+///    1 to `MAX_BATCH_SHARDS` shards (`BlockProof::shape`);
 /// 4. the time windows: ordered and disjoint within each cycle-owning family
 ///    (`check_ts_windows`);
 /// 5. the memory argument's statement half **once** — the boundary, and the
 ///    read/write root product across every shard of every family
 ///    (`verify_global_memory`, step 10b). It reads the statement and no
 ///    proof, so it is one check for the block, not one per shard;
-/// 6. every shard through `verify_shard_local`: its circuit, its channels'
+/// 6. batch by batch, in order: each of the batch's shards through
+///    `verify_shard_local`, in statement order — its circuit, its channels'
 ///    roots (step 9), its own roots held to the statement's entry for it
-///    (step 10a), which is what puts it in check 5's product, and its opening
-///    (step 11).
+///    (step 10a), which is what puts it in check 5's product — and then the
+///    batch's opening of every claim they leave (`verify_opening_batch`,
+///    step 11). The first batch that fails is refused, at its first failing
+///    shard or, those passing, at its opening.
 ///
 /// A family in the config with zero shards this execution is valid and has no
 /// record; omitting a shard whose cycles ran is caught by check 5, because its
@@ -85,7 +94,7 @@ pub fn verify_block(
     }
     // 2. The statement, and the global transcript once for every shard.
     let global = derive_global_phase(vk, public)?;
-    // 3. Shard-set exactness.
+    // 3. Shard-set exactness, and the batches' partition.
     proof.shape().map_err(statement)?;
     // 4. The time windows.
     check_ts_windows(&proof.reconciliation().records).map_err(statement)?;
@@ -93,9 +102,15 @@ pub fn verify_block(
     //    operands are the statement's and the key's alone, so per shard it
     //    would be the same answer recomputed `shards.len()` times.
     verify_global_memory(vk, &global, public)?;
-    // 6. Every shard, by the one per-shard path.
-    for shard in &proof.shards {
-        verify_shard_local(vk, &global, shard, public)?;
+    // 6. Every batch: its shards by the one per-shard path, in order, then
+    //    its opening. Check 3 has held every range to the shards.
+    for batch in &proof.openings {
+        let shards = &proof.shards[batch.start as usize..batch.end as usize];
+        let claims = shards
+            .iter()
+            .map(|shard| verify_shard_local(vk, &global, shard, public))
+            .collect::<Result<Vec<_>, _>>()?;
+        verify_opening_batch(vk, &global, public, shards, &claims, batch)?;
     }
     Ok(())
 }
@@ -179,10 +194,23 @@ mod tests {
         }
     }
 
+    /// The batches `ranges`, each with an empty opening.
+    pub(crate) fn batches(ranges: &[[u32; 2]]) -> Vec<OpeningBatch> {
+        ranges
+            .iter()
+            .map(|&[start, end]| OpeningBatch {
+                start,
+                end,
+                opening: Opening::default(),
+            })
+            .collect()
+    }
+
     /// A statement of [`key`]'s shape and a block of shell proofs for it: one
     /// `INIT_TEARDOWN` shard whose proof is a shell — a digest of zero, no
-    /// outputs — and the two public windows', and a boundary timestamp out of
-    /// the clock, which is step 10b's first check. Its exit status is 0.
+    /// outputs — and the two public windows', in one-shard batches, and a
+    /// boundary timestamp out of the clock, which is step 10b's first check.
+    /// Its exit status is 0.
     fn shell_block(vk: &VerifyingKey) -> (PublicInputs, BlockProof) {
         use constants::family;
         use verifier_core::{BoundaryFinals, GkrProof};
@@ -215,7 +243,6 @@ mod tests {
             witness_commitment: verifier_core::Commitment(vec![]),
             outputs: vec![],
             gkr: GkrProof { layers: vec![] },
-            opening: Default::default(),
         };
         let public_shell = |f: u32| ShardProof {
             family: f,
@@ -229,7 +256,41 @@ mod tests {
                 public_shell(family::PUBLIC_INPUT),
                 public_shell(family::PUBLIC_OUTPUT),
             ],
+            openings: batches(&[[0, 1], [1, 2], [2, 3]]),
         };
+        (statement, block)
+    }
+
+    /// [`shell_block`] with `jumps` `JUMP_BRANCH_SLT` shards beside its three,
+    /// in statement order after the init window's — `jumps + 3` shards, which
+    /// derive the global phase and keep the window rule — cut into `ranges`.
+    fn wide_shell_block(
+        vk: &VerifyingKey,
+        jumps: u32,
+        ranges: &[[u32; 2]],
+    ) -> (PublicInputs, BlockProof) {
+        use constants::family;
+        let (mut statement, mut block) = shell_block(vk);
+        statement.shard_counts[0] = jumps;
+        let memory = memory_zeros();
+        statement.memory_commitments = [memory[0].clone()]
+            .into_iter()
+            .chain((0..jumps).map(|_| zeros(family::JUMP_BRANCH_SLT, 20, 0)))
+            .chain(memory[1..].iter().cloned())
+            .collect();
+        statement.memory_roots = vec![[field::Fp2::ONE, field::Fp2::ONE]; jumps as usize + 3];
+        let shell = block.shards[0].clone();
+        let jump = |i: u32| ShardProof {
+            family: family::JUMP_BRANCH_SLT,
+            shard_index: i,
+            ts_window: [8 * i as u64 + 4, 8 * i as u64 + 8],
+            ..shell.clone()
+        };
+        let tail = block.shards.split_off(1);
+        block.shards.extend((0..jumps).map(jump));
+        block.shards.extend(tail);
+        block.statement = statement.clone();
+        block.openings = batches(ranges);
         (statement, block)
     }
 
@@ -251,12 +312,77 @@ mod tests {
             "check 5 reads the statement and runs before the shards"
         );
         assert_eq!(
-            verify_shard(&vk, &block.shards[0], &statement),
+            verify_shard(
+                &vk,
+                &block.shards[0],
+                &block.openings[0].opening,
+                &statement
+            ),
             Err(VerifyError::Statement(
                 "the proof was made for another statement"
             )),
             "the loop would have answered this, so the block's answer is check 5's"
         );
+    }
+
+    /// **Check 3 holds the opening batches to a partition of the shards**
+    /// (`docs/spec/proof.md` §5.1, B3): a batch past the first shard, a gap,
+    /// an overlap, batches out of order, an empty batch, `b` below `a`, a
+    /// last `b` short of or past the last shard, no batch at all, and 65
+    /// shards in one batch are each `Statement`, by name. Every partition
+    /// passes check 3 and the window rule and is refused at check 5 instead,
+    /// as [`shell_block`] is: 65 shards as 64 and 1 among them.
+    #[test]
+    fn the_block_refuses_batches_that_do_not_partition_its_shards() {
+        let vk = key();
+        let consecutive = "the opening batches are not consecutive from shard 0";
+        let bounded = "an opening batch is empty or longer than MAX_BATCH_SHARDS";
+        let covering = "the opening batches do not end at the last shard";
+        let three = |ranges: &[[u32; 2]]| {
+            let (statement, mut block) = shell_block(&vk);
+            block.openings = batches(ranges);
+            (statement, block)
+        };
+        let cases = [
+            (three(&[[1, 3]]), consecutive),
+            (three(&[[0, 1], [2, 3]]), consecutive),
+            (three(&[[0, 2], [1, 3]]), consecutive),
+            (three(&[[1, 3], [0, 1]]), consecutive),
+            (three(&[[0, 0], [0, 3]]), bounded),
+            (three(&[[0, 2], [2, 1]]), bounded),
+            (three(&[[0, 2]]), covering),
+            (three(&[[0, 4]]), covering),
+            (three(&[]), covering),
+            (wide_shell_block(&vk, 62, &[[0, 65]]), bounded),
+        ];
+        for ((statement, block), want) in cases {
+            assert_eq!(
+                verify_block(&vk, &block, &statement),
+                Err(VerifyError::Statement(want)),
+                "{:?}",
+                block.openings
+            );
+        }
+
+        let late = Err(VerifyError::MemoryArgument(
+            "a boundary timestamp is not below 2^38",
+        ));
+        let admitted = [
+            three(&[[0, 3]]),
+            three(&[[0, 1], [1, 3]]),
+            three(&[[0, 1], [1, 2], [2, 3]]),
+            wide_shell_block(&vk, 61, &[[0, 64]]),
+            wide_shell_block(&vk, 62, &[[0, 64], [64, 65]]),
+        ];
+        for (statement, block) in admitted {
+            assert_eq!(block.shape(), Ok(()));
+            assert_eq!(
+                verify_block(&vk, &block, &statement),
+                late,
+                "{:?}",
+                block.openings
+            );
+        }
     }
 
     /// **A nonzero exit status is refused before any other check**: step 0,
@@ -277,7 +403,7 @@ mod tests {
             let refused = Err(VerifyError::NonzeroExit { status });
             assert_eq!(verify_block(&vk, &block, &statement), refused, "{status}");
             assert_eq!(
-                verify_shard(&vk, &block.shards[0], &statement),
+                verify_shard(&vk, &block.shards[0], &Opening::default(), &statement),
                 refused,
                 "{status}"
             );

@@ -1,8 +1,10 @@
 //! What `reduce_shard` decides before and around a proof,
-//! `docs/spec/proof.md` §2 and §6: the global transcript's messages in
-//! their order, and every `NonzeroExit`, `Statement` and `Malformed` refusal —
-//! each the class its step names, none a panic. The proofs themselves are
-//! `crates/prover/tests` and `crates/checker/tests/tamper.rs`.
+//! `docs/spec/proof.md` §2, §5 and §6: the global and batch transcripts'
+//! messages in their order, every `NonzeroExit`, `Statement` and `Malformed`
+//! refusal — each the class its step names, none a panic — and an opening
+//! batch handing every shard's commitments and claims to the opening. The
+//! proofs themselves are `crates/prover/tests` and
+//! `crates/checker/tests/tamper.rs`.
 
 mod common;
 
@@ -10,11 +12,13 @@ use common::{shell, statement, vk, ADD, INIT, ZERO};
 use constants::transcript_tags as tags;
 use field::{Fp, Fp2};
 use gkr_verify::SumcheckProof;
+use transcript::Digest;
 use transcript::TranscriptEvent::{Absorb, Challenge};
 use verifier_core::{
-    derive_global_phase, global_commit, identity_digest, memory_slots, reduce_shard,
-    shard_challenges, shard_transcript, statement_shards, verify_global_memory, Commitment,
-    VerifyError, TRIVIAL_TS_WINDOW,
+    batch_transcript, committed_groups, derive_global_phase, global_commit, identity_digest,
+    memory_slots, reduce_shard, shard_challenges, shard_transcript, statement_shards,
+    verify_global_memory, verify_opening_batch, ColumnClaims, Commitment, Opening, OpeningBatch,
+    VerifyError, MAX_BATCH_SHARDS, TRIVIAL_TS_WINDOW,
 };
 
 fn refusal(
@@ -22,7 +26,7 @@ fn refusal(
     proof: &verifier_core::ShardProof,
     public: &verifier_core::PublicInputs,
 ) -> VerifyError {
-    match reduce_shard(vk, proof, public) {
+    match reduce_shard(vk, proof, &Opening::default(), public) {
         Ok(_) => panic!("refused"),
         Err(e) => e,
     }
@@ -468,7 +472,7 @@ fn garbage_is_refused_and_never_panics() {
             4 => q.shard_index = next() as u32,
             _ => q.outputs.truncate((next() % 9) as usize),
         }
-        assert!(reduce_shard(&key, &q, &p).is_err());
+        assert!(reduce_shard(&key, &q, &Opening::default(), &p).is_err());
     }
 }
 
@@ -545,5 +549,262 @@ fn the_statement_half_of_the_memory_argument_is_one_check_for_a_statement() {
     assert_eq!(
         verify_global_memory(&key, &g, &p),
         Err(memory("the statement's roots do not reconcile"))
+    );
+}
+
+/// Eight lanes from `seed`: a stand-in shard digest.
+fn lanes(seed: u64) -> Digest {
+    core::array::from_fn(|i| Fp::from_u64(seed * 10 + i as u64))
+}
+
+/// O1 then O2 (`docs/spec/proof.md` §5.2): the global digest and the range,
+/// then one 8-lane message per shard — event for event, and lane for lane
+/// against a sponge run by hand.
+#[test]
+fn a_batch_transcript_is_its_range_then_its_shards_digests() {
+    let digest = Fp2 {
+        c0: Fp::from_u64(7),
+        c1: Fp::from_u64(70),
+    };
+    let shards = [lanes(1), lanes(2), lanes(3)];
+    let t = batch_transcript(digest, 5, 8, &shards);
+    let mut want = vec![Absorb {
+        tag: tags::OPENING_BATCH,
+        n: 4,
+    }];
+    want.extend(
+        [Absorb {
+            tag: tags::SHARD_DIGEST,
+            n: 8,
+        }; 3],
+    );
+    assert_eq!(t.event_log(), &want[..]);
+
+    let mut by_hand = transcript::Transcript::new();
+    by_hand.append_scalars(
+        tags::OPENING_BATCH,
+        &[digest.c0, digest.c1, Fp::from_u64(5), Fp::from_u64(8)],
+    );
+    for d in &shards {
+        by_hand.append_scalars(tags::SHARD_DIGEST, d);
+    }
+    assert_eq!(t.digest(), by_hand.digest());
+
+    // The tags are new, and of one kind each.
+    assert_eq!(
+        tags::NAMES[tags::OPENING_BATCH as usize - 1],
+        "OPENING_BATCH"
+    );
+    assert_eq!(tags::NAMES[tags::SHARD_DIGEST as usize - 1], "SHARD_DIGEST");
+    assert_eq!(tags::NAMES.len(), tags::SHARD_DIGEST as usize);
+}
+
+/// Everything O1 and O2 absorb moves the batch transcript: either half of the
+/// global digest, `a`, `b`, any lane of any shard's digest, and the digests'
+/// order — so an opening made for one statement, range or order of shards is
+/// made in another sponge than any other's.
+#[test]
+fn the_batch_transcript_moves_with_everything_it_absorbs() {
+    let digest = Fp2 {
+        c0: Fp::from_u64(7),
+        c1: Fp::from_u64(70),
+    };
+    let shards = [lanes(1), lanes(2), lanes(3)];
+    let state = |d: Fp2, a: u32, b: u32, s: &[Digest]| batch_transcript(d, a, b, s).digest();
+    let honest = state(digest, 5, 8, &shards);
+    assert_eq!(
+        state(digest, 5, 8, &shards),
+        honest,
+        "a function of its input"
+    );
+
+    let mut moved = vec![
+        state(digest + Fp2::from(Fp::ONE), 5, 8, &shards),
+        state(
+            Fp2 {
+                c1: digest.c1 + Fp::ONE,
+                ..digest
+            },
+            5,
+            8,
+            &shards,
+        ),
+        state(digest, 4, 7, &shards),
+        state(digest, 6, 9, &shards),
+    ];
+    for i in 0..shards.len() {
+        for lane in 0..8 {
+            let mut s = shards;
+            s[i][lane] += Fp::ONE;
+            moved.push(state(digest, 5, 8, &s));
+        }
+    }
+    let mut swapped = shards;
+    swapped.swap(0, 2);
+    moved.push(state(digest, 5, 8, &swapped));
+    // One shard fewer, and the range that names it.
+    moved.push(state(digest, 5, 7, &shards[..2]));
+    for (i, m) in moved.iter().enumerate() {
+        assert_ne!(*m, honest, "change {i}");
+    }
+}
+
+/// The batch of the synthetic statement's four shards, `[0, 4)`: their
+/// shells, and claims of their circuits' shape — a point of the circuit's
+/// variables and one value per committed column — under stand-in digests.
+fn four_shard_batch() -> (
+    verifier_core::VerifyingKey,
+    verifier_core::PublicInputs,
+    Vec<verifier_core::ShardProof>,
+    Vec<ColumnClaims>,
+) {
+    let block = common::block(&[[0, 4]]);
+    let key = vk();
+    let claims = block
+        .shards
+        .iter()
+        .enumerate()
+        .map(|(position, p)| {
+            let artifact = &key.circuit(p.family).unwrap().artifact;
+            ColumnClaims {
+                position,
+                digest: lanes(position as u64),
+                point: vec![Fp2::from(Fp::from_u64(3)); artifact.trace_vars as usize],
+                values: vec![Fp2::ONE; committed_groups(artifact).iter().sum()],
+            }
+        })
+        .collect();
+    (key, block.statement, block.shards, claims)
+}
+
+/// **A batch of several shards reaches the opening whole**
+/// (`docs/spec/proof.md` §5.2, §6 step 11): every shard's statement `M`,
+/// proof's `W` and key's `S` commitment, its column counts, point and values,
+/// in order. Four shards of three heights, every commitment the shape of its
+/// shard's root level, plan as one batch; the empty opening is refused for its
+/// fold count, which only a planned batch has. A short point, a missing value
+/// or a commitment of another family, in any shard, is refused by the opening
+/// before that.
+#[test]
+fn an_opening_batch_hands_the_opening_every_shard() {
+    let (key, public, shards, claims) = four_shard_batch();
+    let global = derive_global_phase(&key, &public).expect("the statement is the key's");
+    let batch = common::batch(0, 4);
+    let opening = |shards: &[verifier_core::ShardProof], claims: &[ColumnClaims]| {
+        verify_opening_batch(&key, &global, &public, shards, claims, &batch)
+    };
+    assert_eq!(
+        opening(&shards, &claims),
+        Err(VerifyError::Opening("the proof has the wrong folds"))
+    );
+    for i in 0..4 {
+        let mut c = claims.clone();
+        c[i].point.truncate(11);
+        assert_eq!(
+            opening(&shards, &c),
+            Err(VerifyError::Opening(
+                "a shard's point has fewer than 12 variables"
+            )),
+            "shard {i}"
+        );
+        let mut c = claims.clone();
+        c[i].values.pop();
+        assert_eq!(
+            opening(&shards, &c),
+            Err(VerifyError::Opening("a shard has not one value per column")),
+            "shard {i}"
+        );
+    }
+    // The add/sub shard's proof under the init shard's claims: its `W` and
+    // the add/sub family's `S` at the init window's height and `M`.
+    let mut s = shards.clone();
+    s.swap(0, 1);
+    let mut c = claims.clone();
+    c.swap(0, 1);
+    c[0].position = 0;
+    c[1].position = 1;
+    c[0].point.truncate(16);
+    c[1].point.resize(20, Fp2::ONE);
+    assert_eq!(
+        opening(&s, &c),
+        Err(VerifyError::Opening(
+            "a commitment is not of its root level's shape"
+        ))
+    );
+}
+
+/// `verify_opening_batch` takes a batch, proofs and claims from its caller,
+/// and refuses as `Statement` — never by a panic — any that are not one batch
+/// of a partition and its shards' in order.
+#[test]
+fn an_opening_batch_not_of_its_shards_is_refused_as_statement() {
+    let (key, public, shards, claims) = four_shard_batch();
+    let global = derive_global_phase(&key, &public).expect("the statement is the key's");
+    let check = |shards: &[verifier_core::ShardProof],
+                 claims: &[ColumnClaims],
+                 [start, end]: [u32; 2]|
+     -> VerifyError {
+        let batch = OpeningBatch {
+            start,
+            end,
+            opening: Opening::default(),
+        };
+        verify_opening_batch(&key, &global, &public, shards, claims, &batch).expect_err("refused")
+    };
+    let bounded =
+        VerifyError::Statement("an opening batch is empty or longer than MAX_BATCH_SHARDS");
+    assert_eq!(check(&[], &[], [0, 0]), bounded);
+    assert_eq!(check(&shards, &claims, [4, 0]), bounded);
+    assert_eq!(check(&shards, &claims, [u32::MAX, 3]), bounded);
+    let many = vec![shards[1].clone(); MAX_BATCH_SHARDS as usize + 1];
+    let many_claims = vec![claims[1].clone(); MAX_BATCH_SHARDS as usize + 1];
+    assert_eq!(
+        check(&many, &many_claims, [0, MAX_BATCH_SHARDS + 1]),
+        bounded
+    );
+
+    let counts =
+        VerifyError::Statement("an opening batch has not one proof and one claim set per shard");
+    assert_eq!(check(&shards[..3], &claims, [0, 4]), counts);
+    assert_eq!(check(&shards, &claims[..3], [0, 4]), counts);
+    assert_eq!(check(&shards, &claims, [0, 3]), counts);
+    assert_eq!(check(&shards, &claims, [0, 5]), counts);
+
+    let order =
+        VerifyError::Statement("an opening batch's claims are not its shards', in statement order");
+    let mut c = claims.clone();
+    c.swap(1, 2);
+    assert_eq!(check(&shards, &c, [0, 4]), order);
+    assert_eq!(check(&shards[1..], &claims[..3], [1, 4]), order);
+    assert_eq!(check(&shards[1..], &claims[1..], [0, 3]), order);
+
+    let mut s = shards.clone();
+    s[2].family = 3;
+    assert_eq!(
+        check(&s, &claims, [0, 4]),
+        VerifyError::Statement("an opening batch's proof is of no config family")
+    );
+    let mut short = public.clone();
+    short.memory_commitments.pop();
+    let batch = common::batch(0, 4);
+    assert_eq!(
+        verify_opening_batch(&key, &global, &short, &shards, &claims, &batch),
+        Err(VerifyError::Statement(
+            "the statement has not one memory commitment per shard"
+        ))
+    );
+
+    // A batch of one, as `reduce_shard` opens a shard: past the bounds, the
+    // opening's.
+    assert_eq!(
+        verify_opening_batch(
+            &key,
+            &global,
+            &public,
+            &shards[2..3],
+            &claims[2..3],
+            &common::batch(2, 3)
+        ),
+        Err(VerifyError::Opening("the proof has the wrong folds"))
     );
 }

@@ -206,7 +206,8 @@ mod tests {
     }
 
     /// **Write then read is the identity**, over a synthetic key and a block
-    /// whose shards are shells.
+    /// whose shards are shells, in two opening batches, one of whose openings
+    /// is not the empty one.
     ///
     /// It verifies nothing and is not meant to: the property is that the four
     /// files carry the four values and each comes back through its own
@@ -244,8 +245,10 @@ mod tests {
             witness_commitment: verifier_core::Commitment(vec![]),
             outputs: vec![],
             gkr: GkrProof { layers: vec![] },
-            opening: Default::default(),
         };
+        let mut openings = crate::tests::batches(&[[0, 1], [1, 3]]);
+        openings[1].opening.terminal.nonce = 7;
+        openings[1].opening.terminal.response = vec![1, 2, 3];
         let block = BlockProof {
             config: vk.config.clone(),
             statement: statement.clone(),
@@ -254,6 +257,7 @@ mod tests {
                 shell(constants::family::PUBLIC_INPUT),
                 shell(constants::family::PUBLIC_OUTPUT),
             ],
+            openings,
         };
 
         // Keyed on the pid, which is what every test-side temp directory in
@@ -269,6 +273,7 @@ mod tests {
         assert_eq!(id2, vk.identity.to_bytes());
         assert_eq!(public2, statement);
         assert_eq!(block2.to_bytes(), block.to_bytes());
+        assert_eq!(block2.openings(), block.openings());
 
         // The statement file is the block's own, not a second copy a caller
         // chose: `write_proof` takes no statement argument, so the two cannot

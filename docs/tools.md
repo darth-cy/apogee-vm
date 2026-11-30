@@ -155,18 +155,16 @@ fields, and the program identity, at `ProgramParams::defaults()` ([program.md](s
 ## 6. The verifier CLI
 
 ```text
-cargo run --release -p verifier -- <verifying-key> <identity-hex> <public-inputs> <proof>...
 cargo run --release -p verifier -- block <verifying-key> <identity-hex> <public-inputs> <block>
 ```
 
 The key is loaded by `verifier::load_verifying_key` ([proof.md](spec/proof.md) §7) and its
 identity must equal `<identity-hex>`, 128 lowercase hex digits of its 64 canonical bytes from a
-channel the prover does not control: never the key, the proof or an archive's `.identity`. The
-first form verifies each `ShardProof` file with `verify_shard` and requires the files to be the
-statement's shards, each once, in any order; the second verifies a `BlockProof` with
-`verify_block`, as an archive's `.vk`, `.public` and `.block` ([proof.md](spec/proof.md) §9). Exit
-0 when all verifies, 1 naming the first file refused or a wrong shard set, 2 on usage or a
-malformed identity.
+channel the prover does not control: never the key, the proof or an archive's `.identity`. It
+verifies a `BlockProof` with `verify_block`, as an archive's `.vk`, `.public` and `.block`
+([proof.md](spec/proof.md) §9). There is no form over loose `ShardProof` files: a shard proof
+carries no opening, its claims being opened by its batch's ([proof.md](spec/proof.md) §5.1). Exit
+0 when the block verifies, 1 naming the file refused, 2 on usage or a malformed identity.
 
 ## 7. kat-gen and the committed vectors
 

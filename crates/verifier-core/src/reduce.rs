@@ -2,13 +2,16 @@
 //! opened, or the proof refused. `docs/spec/proof.md` §6, steps 0 to 11, in
 //! order.
 //!
-//! The steps are split at the fork in three public parts, so a block pays for
-//! everything that depends on the statement alone once instead of once per
-//! shard: [`derive_global_phase`] is steps 0 to 3 and the replay,
-//! [`verify_shard_local`] is steps 4 to 11 but the memory argument's statement
-//! half, and [`verify_global_memory`] is that half — step 10b, the boundary
-//! and the cross-shard root product. `reduce_shard` is their composition, and
-//! keeps §6's order, classes and answers.
+//! The steps are split by what each reads, in four public parts, so a block
+//! pays for everything that depends on the statement alone once instead of
+//! once per shard, and for one opening a batch instead of one a shard:
+//! [`derive_global_phase`] is steps 0 to 3 and the replay,
+//! [`verify_shard_local`] is steps 4 to 10c but the memory argument's
+//! statement half, ending in the shard's [`ColumnClaims`],
+//! [`verify_opening_batch`] is step 11 over an opening batch's claims, and
+//! [`verify_global_memory`] is the statement half — step 10b, the boundary
+//! and the cross-shard root product. `reduce_shard` is their composition over
+//! the batch of its one shard, and keeps §6's order, classes and answers.
 
 use alloc::vec::Vec;
 
@@ -20,13 +23,15 @@ use gkr_verify::{
     boundary_factors, channel_holds, reconciles, verify, ExternalChallenges, GkrError,
 };
 use poly::{MultilinearPoly, PolyBacking};
+use transcript::Digest;
 
+use crate::block::{OpeningBatch, MAX_BATCH_SHARDS};
 use crate::statement::{
-    check_memory_windows, global_commit, public_io_words, shard_challenges, shard_transcript,
-    statement_shards,
+    batch_transcript, check_memory_windows, global_commit, public_io_words, shard_challenges,
+    shard_transcript, statement_shards,
 };
 use crate::types::{
-    committed_groups, opening_shape, PublicInputs, ShardProof, VerifyError, VerifyingKey,
+    committed_groups, opening_shape, Opening, PublicInputs, ShardProof, VerifyError, VerifyingKey,
 };
 
 /// `x10`'s position in `BoundaryFinals::reg_values`, which starts at `x1`.
@@ -145,17 +150,40 @@ pub fn derive_global_phase(
     })
 }
 
+/// What a shard's verification leaves its opening batch, `docs/spec/proof.md`
+/// §5 and §6: its statement position, its digest (S5), and its column claims —
+/// layer 0's, one value per committed column in layout order `M`, `W`, `S`,
+/// every one at one point.
+///
+/// Only [`verify_shard_local`] makes one, and only for a shard whose steps 4
+/// to 10c pass: the claims are what step 11, [`verify_opening_batch`], opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ColumnClaims {
+    /// The shard's place in statement order (`docs/spec/proof.md` §1.2).
+    pub position: usize,
+    /// The shard digest: the shard transcript's `digest()` after the GKR pass,
+    /// which the batch transcript absorbs at O2.
+    pub digest: Digest,
+    /// `u`, variable `j` at index `j`.
+    pub point: Vec<Fp2>,
+    /// The claims' values, `ShardProof.gkr.layers[0].final_evals`.
+    pub values: Vec<Fp2>,
+}
+
 /// One shard against a statement whose global phase is already derived,
-/// `docs/spec/proof.md` §6 steps 4 to 11: its time window, its seeding,
+/// `docs/spec/proof.md` §6 steps 4 to 10c: its time window, its seeding,
 /// its shape, its circuit, its channels and the memory argument's **shard
-/// half**, then the opening of its column claims.
+/// half**. It returns the shard's [`ColumnClaims`], the shard digest (S5)
+/// among them, which its opening batch opens.
 ///
 /// **Not a whole verification on its own.** The memory argument's other half —
 /// the boundary and the read/write root product over every shard — depends on
 /// the statement and not on any one proof, so it is [`verify_global_memory`],
-/// which a caller owes **once** per statement however many shards it runs.
-/// `reduce_shard` and `verifier::verify_shard` run it for their one shard;
-/// `verifier::verify_block` runs it once for the block.
+/// which a caller owes **once** per statement however many shards it runs;
+/// and nothing here opens a claim, which is [`verify_opening_batch`]'s, once
+/// per batch. `reduce_shard` and `verifier::verify_shard` run both for their
+/// one shard; `verifier::verify_block` runs the first once for the block and
+/// the second once per batch.
 ///
 /// `global` is [`derive_global_phase`]`(vk, public)`; passing one derived from
 /// another statement is a caller error and makes the answer meaningless.
@@ -165,7 +193,7 @@ pub fn verify_shard_local(
     global: &GlobalChallenges,
     proof: &ShardProof,
     public: &PublicInputs,
-) -> Result<(), VerifyError> {
+) -> Result<ColumnClaims, VerifyError> {
     let statement = VerifyError::Statement;
     let config = &vk.config;
     let shards = statement_shards(config, &public.shard_counts);
@@ -242,6 +270,11 @@ pub fn verify_shard_local(
         return Err(VerifyError::Constraint { layer: 0 });
     }
 
+    // S5. The shard digest ends the shard transcript: nothing after step 8
+    //     reads it, and the opening runs in its batch's transcript instead,
+    //     which absorbs this digest (`docs/spec/proof.md` §5.2).
+    let digest = t.digest();
+
     // 9. Every channel balances.
     for (j, spec) in circuit.channels.iter().enumerate() {
         let root = (proof.outputs[2 + 2 * j], proof.outputs[3 + 2 * j]);
@@ -317,30 +350,119 @@ pub fn verify_shard_local(
         }
     }
 
-    // 11. The opening: every committed column's value at `point`, in layout
-    //     order `M`, `W`, `S`, opened in the shard transcript against the
-    //     statement's, the proof's and the key's commitments — a group of no
-    //     column being no part of it.
-    let memory_commitment = public.memory_commitments.get(position).ok_or(statement(
-        "the statement has not one memory commitment per shard",
-    ))?;
-    let commitments = [
-        memory_commitment,
-        &proof.witness_commitment,
-        &vk.setup_commitments[family_index],
-    ];
-    let values: Vec<Fp2> = claims.iter().map(|c| c.value).collect();
-    let shard = pcs_verify::Shard {
-        commitments: commitments
-            .into_iter()
-            .zip(committed_groups(artifact))
-            .filter(|(_, columns)| *columns > 0)
-            .collect(),
-        point: &point,
-        values: &values,
-    };
-    // A batch of this one shard until the block layer opens its batches.
-    pcs_verify::verify(&mut t, &vk.pcs.0, &[shard], &proof.opening).map_err(VerifyError::Opening)
+    Ok(ColumnClaims {
+        position,
+        digest,
+        point,
+        values: claims.iter().map(|c| c.value).collect(),
+    })
+}
+
+/// Step 11 over one opening batch, `docs/spec/proof.md` §5.2 and §6: every
+/// column claim of the batch's shards, opened by `batch.opening` in the batch
+/// transcript — O1 the global digest and the range, O2 each shard's digest,
+/// O3 the opening.
+///
+/// `shards` and `claims` are the batch's, in statement order: `claims[i]` is
+/// [`verify_shard_local`]'s answer for `shards[i]`, at position
+/// `batch.start + i`. The opening reads per shard its commitments in layout
+/// order — `M` the statement's for its position, `W` its proof's, `S` the
+/// key's for its family — each with its column count and a group of no column
+/// left out, its point and its values (`docs/spec/pcs.md` §7).
+///
+/// **Not a whole verification on its own**: it opens claims, and only
+/// [`verify_shard_local`] makes them claims of a circuit that holds. `global`
+/// is [`derive_global_phase`]`(vk, public)`. A batch, or a list of proofs or
+/// claims, that is not one the partition makes is refused as `Statement`;
+/// nothing a caller hands this makes it panic.
+pub fn verify_opening_batch(
+    vk: &VerifyingKey,
+    global: &GlobalChallenges,
+    public: &PublicInputs,
+    shards: &[ShardProof],
+    claims: &[ColumnClaims],
+    batch: &OpeningBatch,
+) -> Result<(), VerifyError> {
+    open_batch(
+        vk,
+        global,
+        public,
+        shards,
+        claims,
+        [batch.start, batch.end],
+        &batch.opening,
+    )
+}
+
+/// [`verify_opening_batch`] over a range and an opening it borrows, so that
+/// [`reduce_shard`] opens its one shard without a batch of its own.
+fn open_batch(
+    vk: &VerifyingKey,
+    global: &GlobalChallenges,
+    public: &PublicInputs,
+    shards: &[ShardProof],
+    claims: &[ColumnClaims],
+    [start, end]: [u32; 2],
+    opening: &Opening,
+) -> Result<(), VerifyError> {
+    let statement = VerifyError::Statement;
+    // The batch is one a partition admits, and the proofs and claims are its
+    // shards', in its order: refused rather than indexed by.
+    let len = end
+        .checked_sub(start)
+        .filter(|n| (1..=MAX_BATCH_SHARDS).contains(n))
+        .ok_or(statement(
+            "an opening batch is empty or longer than MAX_BATCH_SHARDS",
+        ))? as usize;
+    if shards.len() != len || claims.len() != len {
+        return Err(statement(
+            "an opening batch has not one proof and one claim set per shard",
+        ));
+    }
+    if claims
+        .iter()
+        .zip(start as usize..)
+        .any(|(c, position)| c.position != position)
+    {
+        return Err(statement(
+            "an opening batch's claims are not its shards', in statement order",
+        ));
+    }
+
+    // Per shard, its nonempty groups in layout order `M`, `W`, `S`, each with
+    // its column count; its point and its values.
+    let config = &vk.config;
+    let mut opened = Vec::with_capacity(len);
+    for (proof, c) in shards.iter().zip(claims) {
+        let family_index = config
+            .families
+            .iter()
+            .position(|(f, _)| *f == proof.family)
+            .ok_or(statement("an opening batch's proof is of no config family"))?;
+        let (circuit, setup) = vk
+            .circuits
+            .get(family_index)
+            .zip(vk.setup_commitments.get(family_index))
+            .ok_or(statement("the key has not one circuit per config family"))?;
+        let memory = public.memory_commitments.get(c.position).ok_or(statement(
+            "the statement has not one memory commitment per shard",
+        ))?;
+        let commitments = [memory, &proof.witness_commitment, setup];
+        opened.push(pcs_verify::Shard {
+            commitments: commitments
+                .into_iter()
+                .zip(committed_groups(&circuit.artifact))
+                .filter(|(_, columns)| *columns > 0)
+                .collect(),
+            point: &c.point,
+            values: &c.values,
+        });
+    }
+
+    // O1, O2, then O3 in the batch transcript.
+    let digests: Vec<Digest> = claims.iter().map(|c| c.digest).collect();
+    let mut t = batch_transcript(global.digest, start, end, &digests);
+    pcs_verify::verify(&mut t, &vk.pcs.0, &opened, opening).map_err(VerifyError::Opening)
 }
 
 /// The memory argument's **statement half**, `docs/spec/proof.md` §6
@@ -389,21 +511,39 @@ pub fn verify_global_memory(
     Ok(())
 }
 
-/// Verify `proof`, or refuse it with the class of the first check that
-/// fails, `docs/spec/proof.md` §6.
+/// Verify `proof` and `opening`, the opening of the batch of this shard alone,
+/// `[p, p + 1)` for its position `p`, or refuse them with the class of the
+/// first check that fails, `docs/spec/proof.md` §6.
 ///
 /// The one no_std entry point for a single shard; `verifier::verify_shard` is
-/// this and nothing more. A block runs the three parts instead, with
-/// [`verify_shard_local`] per shard. `vk` has passed its load
-/// (`VerifyingKey::check`); nothing `proof` or `public` carries makes this
-/// panic.
+/// this and nothing more. A block runs the four parts instead, with
+/// [`verify_shard_local`] per shard and [`verify_opening_batch`] per batch.
+/// `vk` has passed its load (`VerifyingKey::check`); nothing `proof`,
+/// `opening` or `public` carries makes this panic.
 pub fn reduce_shard(
     vk: &VerifyingKey,
     proof: &ShardProof,
+    opening: &Opening,
     public: &PublicInputs,
 ) -> Result<(), VerifyError> {
     let global = derive_global_phase(vk, public)?;
-    verify_shard_local(vk, &global, proof, public)?;
+    let claims = verify_shard_local(vk, &global, proof, public)?;
+    // 11. The batch `[p, p + 1)`.
+    let start = u32::try_from(claims.position)
+        .ok()
+        .filter(|p| *p < u32::MAX)
+        .ok_or(VerifyError::Statement(
+            "the shard's position is past every opening batch",
+        ))?;
+    open_batch(
+        vk,
+        &global,
+        public,
+        core::slice::from_ref(proof),
+        core::slice::from_ref(&claims),
+        [start, start + 1],
+        opening,
+    )?;
     // Step 10b, after step 11 rather than at step 10's place: a proof that
     // fails both is refused here with step 11's class instead of 10b's.
     verify_global_memory(vk, &global, public)

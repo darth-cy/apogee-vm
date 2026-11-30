@@ -6,8 +6,9 @@
 //! (the `VmConfig`, its descriptor and window rules, the identity digest, the
 //! global transcript), the shard transcript's replay, the GKR claim chain
 //! through `gkr-verify`, the LogUp root checks, the memory argument's
-//! reconciliation, and the opening of every committed column through
-//! `pcs-verify`; [`reduce_shard`] runs them in order.
+//! reconciliation, the block and its opening batches, and the opening of
+//! every committed column, a batch at a time, through `pcs-verify`;
+//! [`reduce_shard`] runs them in order for one shard.
 
 extern crate alloc;
 
@@ -17,19 +18,23 @@ mod statement;
 mod types;
 pub mod wire;
 
-pub use block::{check_ts_windows, BlockProof, BlockReconciliation, ShardRecord};
+pub use block::{
+    check_ts_windows, BlockProof, BlockReconciliation, OpeningBatch, ShardRecord, MAX_BATCH_SHARDS,
+};
 pub use reduce::{
-    derive_global_phase, reduce_shard, verify_global_memory, verify_shard_local, GlobalChallenges,
+    derive_global_phase, reduce_shard, verify_global_memory, verify_opening_batch,
+    verify_shard_local, ColumnClaims, GlobalChallenges,
 };
 pub use statement::{
-    absorb_commitment, absorb_statement_descriptor, advice_first_window, boundary_scalars,
-    check_memory_windows, global_commit, identity_digest, memory_slots, public_io_words,
-    shard_challenges, shard_transcript, shard_window, statement_shards, window_height,
-    GlobalTranscript, ProgramIdentity, VmConfig, MEMORY_CHALLENGES, TRIVIAL_TS_WINDOW,
+    absorb_commitment, absorb_statement_descriptor, advice_first_window, batch_transcript,
+    boundary_scalars, check_memory_windows, global_commit, identity_digest, memory_slots,
+    public_io_words, shard_challenges, shard_transcript, shard_window, statement_shards,
+    window_height, GlobalTranscript, ProgramIdentity, VmConfig, MEMORY_CHALLENGES,
+    TRIVIAL_TS_WINDOW,
 };
 pub use types::{
     circuit_bytes, committed_groups, opening_shape, read_commitment, read_gkr, read_opening,
-    write_commitment, write_gkr, write_opening, PublicInputs, ShardProof, VerifyError,
+    write_commitment, write_gkr, write_opening, Opening, PublicInputs, ShardProof, VerifyError,
     VerifyingKey,
 };
 
