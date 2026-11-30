@@ -61,8 +61,12 @@ only at `s ∈ {0, 1}`. At any other `s` a scaled tuple is looked up instead: on
 | `RANGE16` | 1 | range | `V[range16]`: `y mod 2^16` | 1 | 16 |
 | `GENERIC` | 2 | table, committed | the packed table (§9) | 3 | 0 |
 | `DECODER` | 3 | table, committed | the family's decoded table (§10) | 7 or 6 | 0 |
+| `RX_VALUE` | 5 | table, witness | the family's own `(stamp, call, value)` columns ([rx.md](rx.md) §4.3) | 4 | 0 |
+| `RX_BINOMIAL` | 6 | table, committed | `RX_CHAL`'s binomial table ([rx.md](rx.md) §4.3) | 3 | 0 |
 
-Channel 4 is retired, never to be reassigned.
+Channel 4 is retired, never to be reassigned. Channels 5 and 6 are RX's, specified and not yet
+built; `RX_VALUE`'s table is the one a prover writes, sound by [rx.md](rx.md) §6.2 and not by
+identity.
 
 A virtual table is a closed form of the row index, never committed: the verifier evaluates its
 multilinear extension where the GKR pass ends (`gkr_verify::virtual_at_point`, [gkr.md](gkr.md) §2).
@@ -206,7 +210,8 @@ columns against that commitment — `checker`'s `a_poisoned_generic_table_row_is
 
 The `DECODER` table is the family's decoded table, `program::lookup_tuple(family)`'s columns, as its
 first setup columns at its height, row `i` holding pc `2i` ([program.md](program.md) §5), which
-program identity commits ([program.md](program.md) §8). Each
+program identity commits ([program.md](program.md) §8); an RX family's is its program table, keyed
+by an op's rpc ([rx.md](rx.md) §3.2). Each
 execution family makes one lookup on it,
 `imm` absent for `MUL_DIV` and `ATOMICS`:
 

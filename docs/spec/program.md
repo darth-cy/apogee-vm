@@ -17,7 +17,8 @@ sweep's refusals (§2).
 Of a program header it reads `p_type`, `p_offset`, `p_vaddr`, `p_filesz`, `p_memsz` and the `PF_X`
 bit, and nothing else: the VM has no pages, and all of RAM is addressable whatever the segments
 declare. Of the section headers it reads one section, the delegation declarations, by its name
-(§3). The address map, and the segment layout a guest ELF keeps for host loaders, are
+(§3), and, once RX is built, a second, the RX programs `.apogee.rx` ([rx.md](rx.md) §3.1). The
+address map, and the segment layout a guest ELF keeps for host loaders, are
 [ecall-abi.md](ecall-abi.md) §5.
 
 ## 2. RVC expansion and slots
@@ -74,7 +75,8 @@ file (`MalformedDelegations`), and reads nothing else for it, an ELF without it 
 ([precompiles.md](precompiles.md) §1). The reader re-checks what `load_elf` establishes — segments
 at even addresses, sorted, disjoint and inside RAM; `slot_base` the lowest segment's address; each
 four-byte `Instruction` followed by its `MidInstruction`; `entry` an `Instruction` slot; the numbers
-ascending and distinct — but not `slots` against the bytes.
+ascending and distinct — but not `slots` against the bytes. RX adds a field, `rx`, the section's
+programs ([rx.md](rx.md) §3.1), specified and not yet built.
 `artifact-dump` writes this form ([tools.md](../tools.md) §5); no prover or verifier reads it,
 `host::setup` starting from the ELF.
 
@@ -121,8 +123,8 @@ are a multiply or a floor division by `2^s` ([mul-div.md](mul-div.md)), which is
 `program::decode_program(image, params)` decodes every `Instruction` slot — a word `isa::decode`
 refuses fails the program, reachable or not (`NotAllOpcodesSupported`) — and builds a table for
 each family of the config. An instruction family's columns are setup columns, which each cycle's
-decoder lookup reads ([lookup.md](lookup.md) §10) and the identity commits (§8); other families'
-tables have none.
+decoder lookup reads ([lookup.md](lookup.md) §10) and the identity commits (§8), as an RX family's
+program table's are ([rx.md](rx.md) §3.2); other families' tables have none.
 
 - **One row per halfword, absolute.** Row `i` is pc `2i`, and a table has exactly its family's
   height `h` (§7).
@@ -172,8 +174,8 @@ the family set, and nothing selects it:
    its instructions;
 2. a **window** family, whose rows are memory locations — `INIT_TEARDOWN` (7), `ZERO_WINDOWS` (8),
    `PUBLIC_INPUT` (9), `PUBLIC_OUTPUT` (10), `ADVICE_WINDOWS` (11) — is always present;
-3. a **delegation** family (12–14, 21–28), whose rows are precompile calls, is present when the
-   image declares its number (`program::declared_delegations`: a number of `image.delegations`, §3,
+3. a **delegation** family (12–14, 21–28, and RX's 29–32 of [rx.md](rx.md) once built), whose
+   rows are precompile calls, is present when the image declares its number (`program::declared_delegations`: a number of `image.delegations`, §3,
    each family of the number then present, an unregistered number refused as `UnknownDelegation`;
    [precompiles.md](precompiles.md) §1).
 
@@ -221,7 +223,8 @@ A digest, `ProgramIdentity`, on the wire its 8 lanes' canonical bytes in order, 
 
 A family's **setup columns** (`program::setup_columns`) are an instruction family's decoded-table
 columns in tuple order, or `INIT_TEARDOWN`'s **image column** (`program::image_init_column`), row
-`y` being `image.initial_word(4y)` over RAM window 0; then, for a family that reads the generic
+`y` being `image.initial_word(4y)` over RAM window 0, or an RX family's program table, `RX_CHAL`'s
+then its binomial table ([rx.md](rx.md) §3.2); then, for a family that reads the generic
 channel, the packed generic table's 4 columns ([lookup.md](lookup.md) §9). They are committed by
 Akita under the family's opening schedule (`program::setup_openers`, [pcs.md](pcs.md) §3), the key
 carries the commitments, and every shard's setup columns are opened, in its batch, against its

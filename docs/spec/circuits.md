@@ -19,7 +19,8 @@ row ([add-sub.md](add-sub.md), [jump-branch-slt.md](jump-branch-slt.md),
 [public-values.md](public-values.md) §4); 12–14 and 21–28 the **delegation** families, a block of
 1 to 128 rows an entry of a precompile call: the call, the call's arrays, a decode call with every
 word it touches, or an op of the call's program ([precompiles.md](precompiles.md) §1); 15–20 are
-retired, never to be reassigned.
+retired, never to be reassigned. 29–32 are RX's ([rx.md](rx.md)), specified and not yet built, so
+the table below has no row for them.
 
 Shapes at the default height `2^n` (`constants::family::DEFAULT_HEIGHTS`): committed columns,
 enforcing gates, obligations per channel (`TIMESTAMP/RANGE16/GENERIC/DECODER`), row-wise gate
