@@ -19,7 +19,6 @@ use field::Fp2;
 use gkr_verify::{
     boundary_factors, channel_holds, reconciles, verify, ExternalChallenges, GkrError,
 };
-use pcs_verify::Commitment;
 use poly::{MultilinearPoly, PolyBacking};
 
 use crate::statement::{
@@ -330,14 +329,18 @@ pub fn verify_shard_local(
         &proof.witness_commitment,
         &vk.setup_commitments[family_index],
     ];
-    let groups: Vec<(&Commitment, usize)> = commitments
-        .into_iter()
-        .zip(committed_groups(artifact))
-        .filter(|(_, columns)| *columns > 0)
-        .collect();
     let values: Vec<Fp2> = claims.iter().map(|c| c.value).collect();
-    pcs_verify::verify(&mut t, &vk.pcs.0, &groups, &point, &values, &proof.opening)
-        .map_err(VerifyError::Opening)
+    let shard = pcs_verify::Shard {
+        commitments: commitments
+            .into_iter()
+            .zip(committed_groups(artifact))
+            .filter(|(_, columns)| *columns > 0)
+            .collect(),
+        point: &point,
+        values: &values,
+    };
+    // A batch of this one shard until the block layer opens its batches.
+    pcs_verify::verify(&mut t, &vk.pcs.0, &[shard], &proof.opening).map_err(VerifyError::Opening)
 }
 
 /// The memory argument's **statement half**, `docs/spec/proof.md` §6

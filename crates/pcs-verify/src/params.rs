@@ -320,10 +320,16 @@ impl Shape {
     /// Whether `c` has [`Shape::commitment_shape`]`(columns)`: never, for a
     /// shape with no root level.
     pub fn fits(&self, c: &crate::Commitment, columns: usize) -> bool {
-        self.root().is_some_and(|root| {
-            let (n, len) = commitment_shape(&root, self.num_vars, columns);
-            c.0.len() == n && c.0.iter().all(|p| p.len() == len)
-        })
+        self.root()
+            .is_some_and(|root| self.fits_root(&root, c, columns))
+    }
+
+    /// [`Shape::fits`] under `root`, the shape's root level as
+    /// [`Shape::root`] found it: for a caller that checks many commitments
+    /// of one shape and finds its root level once.
+    pub fn fits_root(&self, root: &Level, c: &crate::Commitment, columns: usize) -> bool {
+        let (n, len) = commitment_shape(root, self.num_vars, columns);
+        c.0.len() == n && c.0.iter().all(|p| p.len() == len)
     }
 }
 

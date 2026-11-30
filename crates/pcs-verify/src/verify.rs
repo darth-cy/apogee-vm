@@ -1,5 +1,5 @@
-//! The opening verifier, and the pieces of the transcript program both sides
-//! run. `docs/spec/pcs.md` §3, §7.
+//! The verifier of an opening batch, and the pieces of the transcript program
+//! both sides run. `docs/spec/pcs.md` §3, §4, §7.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -9,10 +9,12 @@ use field::{Fp, Fp2};
 use poly::{eq_eval, eq_table};
 use transcript::Transcript;
 
-use crate::params::{Grouping, Level, Method, Schedule, Shape, Terminal, D_C, D_F2, FAMILY_64};
+use crate::params::{
+    Grouping, Level, Method, Schedule, Shape, Terminal, D_C, D_F2, FAMILY_64, GROUPING,
+};
 use crate::proof::{Commitment, Fold, Proof, Round, Tensor};
 use crate::relation::{
-    norm_binding, relation, view, Claim, Layout, Opening, Pat, Patterns, Public, CHUNK,
+    norm_binding, relation, view, Claim, Layout, Opening, PackGroup, Pat, Patterns, Public, CHUNK,
 };
 use crate::ring::{embed_mul, fp, mul, trace_weights, Sparse};
 use crate::sample::fold_challenges;
@@ -317,43 +319,53 @@ fn range(t: &mut Transcript, l: &Level, f: &Fold, tau0: &[Fp2]) -> Result<RangeO
 // One fold
 // ---------------------------------------------------------------------------
 
-/// A claim entering a fold: its point and value, and the input commitments'
-/// payloads.
+/// One group's claims entering a fold: its point and values, and its
+/// commitments' payloads, every slice in order.
 pub struct Incoming<'a> {
     pub point: Vec<Fp2>,
-    /// Root: one value per column, group-major, every column `2^point.len()`
-    /// entries. Later: the one value of the whole witness.
+    /// Root: one value per column, the group's columns in order, every column
+    /// `2^point.len()` entries. Later: the one value of the whole witness.
     pub values: Vec<Fp2>,
     pub payloads: Vec<&'a [Fp]>,
 }
 
-/// The packing claims of a fold: per column at the root, one otherwise.
+/// A packing group's claims (paper (59), (71)): its `point`'s segments under
+/// its level `l`, and a claim per value — per column at the root, one
+/// otherwise — on the column's blocks, the group's from block `first` of the
+/// fold, each weighed by its entry of `weights`.
 pub fn pack_claims(
     l: &Level,
-    inc: &Incoming,
+    first: usize,
+    point: &[Fp2],
+    values: &[Fp2],
     weights: &[Fp2],
-) -> (Vec<Fp2>, Vec<Fp2>, Vec<Fp2>, Vec<Claim>) {
+) -> PackGroup {
     let log_stride = l.stride().trailing_zeros() as usize;
     let log_dc = l.family.dim.trailing_zeros() as usize;
     let log_m = l.m.trailing_zeros() as usize;
-    let r = &inc.point;
+    let r = point;
     let r_pack = r[..log_stride].to_vec();
     let r_tail = r[log_stride..log_stride + log_dc].to_vec();
     let lo = log_stride + log_dc;
     let r_pos = r[lo..lo + log_m].to_vec();
     let r_blk = r[lo + log_m..].to_vec();
-    let columns = inc.values.len();
+    let columns = values.len();
     let per_column = l.blocks / columns;
     let claims = (0..columns)
         .map(|c| Claim {
-            first: c * per_column,
+            first: first + c * per_column,
             blocks: per_column,
             r_blk: r_blk.clone(),
             weight: weights[c],
-            value: inc.values[c],
+            value: values[c],
         })
         .collect();
-    (r_pack, r_tail, r_pos, claims)
+    PackGroup {
+        r_pack,
+        r_tail,
+        r_pos,
+        claims,
+    }
 }
 
 /// The batching weights: `1` for one claim, else `ζ^c` (paper (71)).
@@ -401,35 +413,41 @@ pub fn kappa_at(lay: &Layout, r_virt: &[Fp2], r2: &[Fp2], gamma: Fp2, zeta: Fp2)
     gamma * eq_eval(r_virt, r2) + zeta * bin * low
 }
 
-/// Verify fold `h`; returns the claim it passes on: `(r₂, w̃(r₂))`.
-#[allow(clippy::too_many_arguments)]
+/// Verify fold `h`, whose groups' claims are `inc`, one a part of
+/// [`Schedule::parts`]`(h)`; returns the claim it passes on: `(r₂, w̃(r₂))`.
 fn fold(
     t: &mut Transcript,
     setup: &[Fp],
     s: &Schedule,
     h: usize,
-    inc: &Incoming,
+    inc: &[Incoming],
     f: &Fold,
 ) -> Result<(Vec<Fp2>, Fp2), Error> {
     let parts = s.parts(h);
+    // Every field the fold's groups share is the first's.
     let l = parts[0].0;
     let lay = Layout::new(&parts);
-    check(
-        inc.payloads.len() == lay.slices.len(),
-        "the input commitment has the wrong slices",
-    )?;
-    let payload_len = if l.compress { D_F2 } else { l.n_b * D_C };
-    check(
-        inc.payloads.iter().all(|p| p.len() == payload_len),
-        "a commitment payload has the wrong length",
-    )?;
+    debug_assert_eq!(inc.len(), parts.len());
+    // Each group's commitments: one payload a slice, of its level's length.
+    for (((g, _), at), gi) in parts.iter().zip(&lay.groups).zip(inc) {
+        check(
+            gi.payloads.len() == at.slices.len(),
+            "the input commitment has the wrong slices",
+        )?;
+        let payload_len = if g.compress { D_F2 } else { g.n_b * D_C };
+        check(
+            gi.payloads.iter().all(|p| p.len() == payload_len),
+            "a commitment payload has the wrong length",
+        )?;
+    }
     check(
         f.tensor.is_some() == (l.method == Method::Trace),
         "the tensor reduction does not match the level",
     )?;
-    // 0. The tensor reduction of an evaluation-trace level.
+    // 0. The tensor reduction of an evaluation-trace level, whose input is
+    // one group.
     let traced = match &f.tensor {
-        Some(tp) => Some(tensor(t, tp, &inc.point, inc.values[0])?),
+        Some(tp) => Some(tensor(t, tp, &inc[0].point, inc[0].values[0])?),
         None => None,
     };
     // 1. The opening payloads, one per opening slice, their count and lengths
@@ -446,17 +464,23 @@ fn fold(
     for p in &f.opening {
         t.append_scalars(PCS_MESSAGE, p);
     }
-    // 2. The scalar weights, then the fold challenges under the nonce.
+    // 2. The scalar weights, over every claim of every group in order, then
+    // the fold challenges under the nonce, one a block of the fold.
     let opening = match traced {
         None => {
-            let weights = batch_weights(t, inc.values.len());
-            let (r_pack, r_tail, r_pos, claims) = pack_claims(l, inc, &weights);
-            Opening::Pack {
-                r_pack,
-                r_tail,
-                r_pos,
-                claims,
-            }
+            let weights = batch_weights(t, inc.iter().map(|g| g.values.len()).sum());
+            let mut claims = 0;
+            let groups = parts
+                .iter()
+                .zip(&lay.groups)
+                .zip(inc)
+                .map(|(((g, _), at), gi)| {
+                    let n = gi.values.len();
+                    claims += n;
+                    let weights = &weights[claims - n..claims];
+                    pack_claims(g, at.first, &gi.point, &gi.values, weights)
+                });
+            Opening::Pack(groups.collect())
         }
         Some((rho, theta, value)) => {
             let log_m = l.m.trailing_zeros() as usize;
@@ -473,7 +497,7 @@ fn fold(
     check(f.nonce < crate::params::NONCES, "the nonce is out of range")?;
     t.append_scalar(PCS_MESSAGE, Fp::from_u64(f.nonce as u64));
     let root = t.challenge(PCS_CHALLENGE);
-    let chal = fold_challenges(root, f.nonce, l.family, l.blocks);
+    let chal = fold_challenges(root, f.nonce, l.family, lay.blocks);
     // 3. The successor.
     let (count, each) = successor_shape(s, h, lay.len);
     check(
@@ -496,7 +520,7 @@ fn fold(
     }
     // 4. Ring reduction, range, norm, relation (paper Fig. 6).
     let mu = log2_ceil(lay.len);
-    let rows = lay.rows(l);
+    let rows = lay.rows();
     let alpha = t.challenge(PCS_CHALLENGE);
     let tau0 = challenges(t, mu);
     let tau1 = challenges(t, log2_ceil(rows));
@@ -512,10 +536,13 @@ fn fold(
         Fp2::ZERO
     };
     let gamma = t.challenge(PCS_CHALLENGE);
-    let mut payloads: Vec<Vec<Fp>> = inc.payloads.iter().map(|p| p.to_vec()).collect();
+    let mut payloads: Vec<Vec<Fp>> = inc
+        .iter()
+        .flat_map(|g| g.payloads.iter().map(|p| p.to_vec()))
+        .collect();
     payloads.extend(f.opening.iter().cloned());
     let public = Public {
-        level: l,
+        parts: &parts,
         layout: &lay,
         setup,
         challenges: &chal,
@@ -550,7 +577,7 @@ fn fold(
     let kappa = kappa_at(&lay, &rg.point, &r2, gamma, zeta_bin);
     let v = f.value;
     check(
-        fin == v * contraction.acc + kappa * v * (v + Fp2::ONE),
+        fin == v * contraction.value() + kappa * v * (v + Fp2::ONE),
         "the fused sumcheck does not close",
     )?;
     Ok((r2, v))
@@ -558,29 +585,48 @@ fn fold(
 
 /// The verifier's sink: `Σ weight·eq(r₂, chunk·64 + k)·pattern(k)`, as
 /// `Σ weight·eq(r₂[6..], chunk)·G(pattern)` with `G(p) = Σ_k p(k)·eq(r₂[..6], k)`.
-struct Contraction {
+/// `eq(r₂[6..], ·)` is two half tables, as the sumcheck prover keeps `eq`:
+/// a chunk's is the product of its low bits' and its high bits', so the
+/// tables hold about twice the square root of the witness's chunks, never one
+/// entry a chunk.
+pub struct Contraction {
+    lo: Vec<Fp2>,
     hi: Vec<Fp2>,
-    g: [Fp2; Pat::COUNT],
+    bits: usize,
+    g: Vec<Fp2>,
     acc: Fp2,
 }
 
 impl Contraction {
-    fn new(p: &Public, r_virt: Option<&[Fp2]>, r2: &[Fp2]) -> Contraction {
+    /// The contraction at `r₂` of fold `p`'s relation, `r_virt` the range
+    /// tree's point on the Euclidean route.
+    pub fn new(p: &Public, r_virt: Option<&[Fp2]>, r2: &[Fp2]) -> Contraction {
         let pats = Patterns::new(p, r_virt);
-        let lo = eq_table(&r2[..6]);
-        let mut g = [Fp2::ZERO; Pat::COUNT];
-        for pat in Pat::ALL {
-            g[pat.index()] = (0..CHUNK).fold(Fp2::ZERO, |a, k| a + pats.get(pat, k) * lo[k]);
+        let low = eq_table(&r2[..6]);
+        let mut g = vec![Fp2::ZERO; pats.count()];
+        for pat in pats.all() {
+            g[pat.index()] = (0..CHUNK).fold(Fp2::ZERO, |a, k| a + pats.get(pat, k) * low[k]);
         }
+        let rest = &r2[6..];
+        let bits = rest.len() / 2;
         Contraction {
-            hi: eq_table(&r2[6..]),
+            lo: eq_table(&rest[..bits]),
+            hi: eq_table(&rest[bits..]),
+            bits,
             g,
             acc: Fp2::ZERO,
         }
     }
 
-    fn add(&mut self, w: Fp2, chunk: usize, p: Pat) {
-        self.acc += w * self.hi[chunk] * self.g[p.index()];
+    /// Add `w` times chunk `chunk` weighed by `p`.
+    pub fn add(&mut self, w: Fp2, chunk: usize, p: Pat) {
+        let eq = self.lo[chunk & ((1 << self.bits) - 1)] * self.hi[chunk >> self.bits];
+        self.acc += w * eq * self.g[p.index()];
+    }
+
+    /// Everything added so far.
+    pub fn value(&self) -> Fp2 {
+        self.acc
     }
 }
 
@@ -817,60 +863,128 @@ pub fn isqrt(n: u128) -> u128 {
 }
 
 // ---------------------------------------------------------------------------
-// The opening
+// The opening batch
 // ---------------------------------------------------------------------------
 
-/// Verify that the columns the `groups` commit — each a commitment and its
-/// column count, all of `2^point.len()` entries — take `values` at `point`,
-/// group-major. `t` is the caller's live transcript, which every commitment
-/// and claim has already been absorbed into.
+/// One shard of an opening batch (`docs/spec/pcs.md` §7): its nonempty column
+/// groups' commitments in layout order, each with its column count; its
+/// point, whose length is every column's variable count; and one value per
+/// column, group-major.
+#[derive(Clone, Debug)]
+pub struct Shard<'a> {
+    pub commitments: Vec<(&'a Commitment, usize)>,
+    pub point: &'a [Fp2],
+    pub values: &'a [Fp2],
+}
+
+/// Verify that every shard of an opening batch, in order, takes its values
+/// at its point, under the protocol's grouping, [`GROUPING`]. `t` is the
+/// caller's live transcript, which has absorbed everything that fixes the
+/// batch: every shard's commitments, point and claims.
 pub fn verify(
     t: &mut Transcript,
     setup: &[Fp],
-    groups: &[(&Commitment, usize)],
-    point: &[Fp2],
-    values: &[Fp2],
+    shards: &[Shard],
     proof: &Proof,
 ) -> Result<(), Error> {
-    let columns: Vec<usize> = groups.iter().map(|g| g.1).collect();
+    verify_grouped(t, setup, shards, GROUPING, proof)
+}
+
+/// [`verify`] under `grouping` (`docs/spec/pcs.md` §7.1).
+pub fn verify_grouped(
+    t: &mut Transcript,
+    setup: &[Fp],
+    shards: &[Shard],
+    grouping: Grouping,
+    proof: &Proof,
+) -> Result<(), Error> {
+    // The refusals of `docs/spec/pcs.md` §7.2, in its order, each over every
+    // shard, and every one before any message is read.
+    check(!shards.is_empty(), "an opening batch has no shard")?;
     check(
-        values.len() == columns.iter().sum::<usize>(),
-        "one value per committed column",
+        shards.iter().all(|sh| sh.point.len() >= 12),
+        "a shard's point has fewer than 12 variables",
     )?;
     check(
-        columns.iter().all(|&c| c > 0) && point.len() >= 12,
-        "an opening's shape is out of range",
+        shards
+            .iter()
+            .all(|sh| sh.commitments.iter().all(|&(_, columns)| columns > 0)),
+        "a column group has no column",
     )?;
-    let shape = Shape {
-        num_vars: point.len() as u32,
-        columns,
-    };
-    let s = Schedule::new(&[shape], Grouping::Shard).ok_or("no table plans the opening")?;
+    check(
+        shards.iter().all(|sh| {
+            let columns = sh
+                .commitments
+                .iter()
+                .try_fold(0usize, |a, c| a.checked_add(c.1));
+            columns == Some(sh.values.len())
+        }),
+        "a shard has not one value per column",
+    )?;
+    let shapes: Vec<Shape> = shards
+        .iter()
+        .map(|sh| Shape {
+            num_vars: u32::try_from(sh.point.len()).unwrap_or(u32::MAX),
+            columns: sh.commitments.iter().map(|c| c.1).collect(),
+        })
+        .collect();
+    // Every commitment of its shard's root level's shape (§3), the root level
+    // found once a distinct shape; a shape with none fits no commitment.
+    let mut roots: Vec<(&Shape, Option<Level>)> = Vec::new();
+    for (sh, shape) in shards.iter().zip(&shapes) {
+        let at = match roots.iter().position(|(s, _)| *s == shape) {
+            Some(at) => at,
+            None => {
+                roots.push((shape, shape.root()));
+                roots.len() - 1
+            }
+        };
+        let root = roots[at].1.as_ref();
+        check(
+            sh.commitments
+                .iter()
+                .all(|&(c, columns)| root.is_some_and(|r| shape.fits_root(r, c, columns))),
+            "a commitment is not of its root level's shape",
+        )?;
+    }
+    let s = Schedule::new(&shapes, grouping).ok_or("no table plans the batch")?;
     check(
         proof.folds.len() == s.folds(),
         "the proof has the wrong folds",
     )?;
     check(
         setup.len() >= setup_need(&s),
-        "the setup is too short for this opening",
+        "the setup is too short for the batch",
     )?;
-    let mut inc = Incoming {
-        point: point.to_vec(),
-        values: values.to_vec(),
-        payloads: groups
-            .iter()
-            .flat_map(|g| g.0 .0.iter().map(|p| p.as_slice()))
-            .collect(),
-    };
+    // The root's claims, one entry a group: its shard's point, and its column
+    // groups' values and payloads.
+    let mut inc: Vec<Incoming> = s
+        .groups
+        .iter()
+        .map(|g| {
+            let sh = &shards[g.shard];
+            let columns = |c: &[(&Commitment, usize)]| c.iter().map(|c| c.1).sum::<usize>();
+            let from = columns(&sh.commitments[..g.commitments.start]);
+            let to = from + columns(&sh.commitments[g.commitments.clone()]);
+            Incoming {
+                point: sh.point.to_vec(),
+                values: sh.values[from..to].to_vec(),
+                payloads: sh.commitments[g.commitments.clone()]
+                    .iter()
+                    .flat_map(|c| c.0 .0.iter().map(|p| p.as_slice()))
+                    .collect(),
+            }
+        })
+        .collect();
     let mut len = 0;
     for (h, f) in proof.folds.iter().enumerate() {
         let (r2, v) = fold(t, setup, &s, h, &inc, f)?;
         len = Layout::new(&s.parts(h)).len;
-        inc = Incoming {
+        inc = vec![Incoming {
             point: r2,
             values: vec![v],
             payloads: f.successor.iter().map(|p| p.as_slice()).collect(),
-        };
+        }];
     }
     let last = proof
         .folds
@@ -884,8 +998,8 @@ pub fn verify(
         t,
         setup,
         &s.terminal,
-        &inc.point,
-        inc.values[0],
+        &inc[0].point,
+        inc[0].values[0],
         len,
         &last.successor,
         digest,

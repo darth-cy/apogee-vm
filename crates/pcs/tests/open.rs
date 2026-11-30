@@ -6,7 +6,7 @@ use pcs::params::{Level, OPEN_SLICE};
 use pcs::relation::Layout;
 use pcs::sample::setup_prefix;
 use pcs::{
-    commit, open, setup_need, verify, Commitment, Grouping, Opener, Schedule, Shape, Source,
+    commit, open, setup_need, verify, Commitment, Grouping, Opener, Schedule, Shape, Shard, Source,
 };
 use poly::{MultilinearPoly, PolyBacking};
 use transcript::Transcript;
@@ -174,19 +174,16 @@ fn check(
     values: &[Fp2],
     proof: &pcs::Proof,
 ) -> Result<(), pcs::Error> {
-    let groups: Vec<(&Commitment, usize)> = commitments
-        .iter()
-        .zip(&c.groups)
-        .map(|(k, g)| (k, g.len()))
-        .collect();
-    verify(
-        &mut Transcript::new(),
-        &c.setup,
-        &groups,
-        &c.point,
+    let shard = Shard {
+        commitments: commitments
+            .iter()
+            .zip(&c.groups)
+            .map(|(k, g)| (k, g.len()))
+            .collect(),
+        point: &c.point,
         values,
-        proof,
-    )
+    };
+    verify(&mut Transcript::new(), &c.setup, &[shard], proof)
 }
 
 #[test]

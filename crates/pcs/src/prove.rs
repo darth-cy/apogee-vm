@@ -14,7 +14,7 @@ use pcs_verify::ring::{digit_top, digits, embed_mul, fp, full_digits, lift, Spar
 use pcs_verify::sample::fold_challenges;
 use pcs_verify::verify::{
     batch_weights, challenges, digest, eq_at, leaves, levels, log2_ceil, node_sum, pack_claims,
-    rice_k, successor_shape, tree, Incoming,
+    rice_k, successor_shape, tree,
 };
 use poly::eq_table;
 use rayon::prelude::*;
@@ -199,14 +199,12 @@ fn fold(
         }
     };
     // 1. The partials, their digits, the opening image and payload.
-    let inc = Incoming {
-        point: point.to_vec(),
-        values: values.to_vec(),
-        payloads: Vec::new(),
-    };
-    let (r_pack, _, r_pos, _) = match l.method {
-        Method::Pack => pack_claims(l, &inc, &vec![Fp2::ZERO; values.len()]),
-        Method::Trace => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+    let (r_pack, r_pos) = match l.method {
+        Method::Pack => {
+            let g = pack_claims(l, 0, point, values, &vec![Fp2::ZERO; values.len()]);
+            (g.r_pack, g.r_pos)
+        }
+        Method::Trace => (Vec::new(), Vec::new()),
     };
     let partials: Vec<Vec<Fp>> = (0..l.blocks)
         .into_par_iter()
@@ -273,13 +271,7 @@ fn fold(
     let opening = match &traced {
         None => {
             let weights = batch_weights(t, values.len());
-            let (r_pack, r_tail, r_pos, claims) = pack_claims(l, &inc, &weights);
-            Opening::Pack {
-                r_pack,
-                r_tail,
-                r_pos,
-                claims,
-            }
+            Opening::Pack(vec![pack_claims(l, 0, point, values, &weights)])
         }
         Some((rho, theta, value)) => {
             let lp = (l.d_a / 2).trailing_zeros() as usize;
@@ -540,7 +532,7 @@ fn fold(
     }
     // 6. Ring reduction, range, norm (paper Fig. 6).
     let mu = log2_ceil(lay.len);
-    let rows = lay.rows(l);
+    let rows = lay.rows();
     let alpha = t.challenge(PCS_CHALLENGE);
     let tau0 = challenges(t, mu);
     let tau1 = challenges(t, log2_ceil(rows));
@@ -564,7 +556,7 @@ fn fold(
         .collect();
     payloads.extend(opening_payloads.iter().cloned());
     let public = Public {
-        level: l,
+        parts: &parts,
         layout: &lay,
         setup,
         challenges: &chal,

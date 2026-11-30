@@ -11,7 +11,7 @@
 //! - [`params`]: shapes and schedules, from the shapes of a batch's shards;
 //! - [`relation`]: a fold's witness layout and its quotient-lifted rows;
 //! - [`proof`]: the messages;
-//! - [`verify`]: the verifier.
+//! - [`verify`]: the verifier of an opening batch.
 //!
 //! `#![no_std]` + `alloc`, and on a hosted target `std`'s `OnceLock`, which
 //! holds the one setup a process expands ([`Setup::shared`]). `crates/pcs` is
@@ -34,4 +34,4 @@ pub mod verify;
 pub use params::{Grouping, Schedule, Shape, GROUPING, SETUP_LEN};
 pub use proof::{Commitment, Proof};
 pub use sample::Setup;
-pub use verify::{setup_need, verify, Error};
+pub use verify::{setup_need, verify, verify_grouped, Error, Shard};

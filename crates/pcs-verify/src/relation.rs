@@ -7,9 +7,16 @@
 //! rows and hands each `(row, chunk, pattern, weight)` to a sink. The prover's
 //! sink expands them into the dense weight table of the fused sumcheck, the
 //! verifier's contracts them against `eq(r₂, ·)`.
+//!
+//! A fold's input is one or more **groups** (`docs/spec/pcs.md` §7.1): at the
+//! root a batch's, each under its shard's root level, after it the one
+//! witness. A group has its own response, fold row and inner rows, and its
+//! commitments their own outer slices; the groups share the partials, the
+//! opening slices, the compression chains and the scalar row.
 
 use alloc::vec;
 use alloc::vec::Vec;
+use core::ops::Range;
 
 use field::{Fp, Fp2};
 use poly::eq_table;
@@ -27,10 +34,33 @@ pub struct Seg {
     pub len: usize,
 }
 
+/// One group's place in a fold's successor witness: its blocks, its outer
+/// slices, and its runs of the regions that hold one run a group. Every run
+/// starts on a chunk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupAt {
+    /// Its first block in the fold's numbering, and its block count.
+    pub first: usize,
+    pub blocks: usize,
+    /// Its commitments' outer slices, in order: indices into
+    /// [`Layout::slices`].
+    pub slices: Range<usize>,
+    /// Its response's digits, within [`Layout::z`].
+    pub z: Seg,
+    /// Its blocks' inner-image digits, within [`Layout::t`].
+    pub t: Seg,
+    /// Its fold row's quotient digits, within [`Layout::q_fold`].
+    pub q_fold: Seg,
+    /// Its `n_A` inner rows' quotient digits, within [`Layout::q_inner`].
+    pub q_inner: Seg,
+}
+
 /// Where everything of a fold's successor witness sits, every segment
 /// starting on a chunk, and the fold's outer and opening slices.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layout {
+    /// Every group's blocks, slices and runs, in order.
+    pub groups: Vec<GroupAt>,
     /// `(first block, blocks)` of every slice: each commitment's blocks cut
     /// into runs of its group's `slice_blocks`, groups and their commitments
     /// in order.
@@ -63,6 +93,12 @@ pub struct Layout {
     pub c2: Seg,
     pub q2: Seg,
     pub len: usize,
+    /// The fold's blocks, every group's.
+    pub blocks: usize,
+    /// Per chain, outer slices then opening slices: the image rows of the
+    /// chains before it and its own rank, an outer slice's its group's `n_B`.
+    chain_rows: Vec<(usize, usize)>,
+    rows: usize,
 }
 
 fn seg(at: &mut usize, len: usize) -> Seg {
@@ -71,49 +107,96 @@ fn seg(at: &mut usize, len: usize) -> Seg {
     s
 }
 
+/// A run of `len` entries `offset` into the region `s`.
+fn run(s: Seg, offset: usize, len: usize) -> Seg {
+    Seg {
+        start: s.start + offset,
+        len,
+    }
+}
+
+/// Whether two of a fold's groups agree on everything the fold shares: its
+/// method, ring and family, its digits, partials and opening matrix, and its
+/// compression.
+fn shared(a: &Level, b: &Level) -> bool {
+    let fields = |l: &Level| {
+        let ring = (l.method, l.d_a, l.family, l.d_op(), l.stride());
+        (
+            ring,
+            l.log_b,
+            l.open_digits,
+            l.n_d,
+            l.open_blocks,
+            l.compress,
+        )
+    };
+    fields(a) == fields(b)
+}
+
 impl Layout {
     /// The layout of a fold's successor over `parts`, one a group in order —
     /// at the root a batch's groups, after it the one witness — each its level
     /// and its commitments' blocks (`docs/spec/pcs.md` §4). The groups share
     /// the fold's digits, partials, opening slices and compression, which are
-    /// read from the first; each its own response, inner rows and slices.
-    /// [`Layout::rows`] and [`relation`] read one group's level.
+    /// read from the first; each has its own response, fold and inner rows,
+    /// and its commitments their own outer slices, under its own level.
     pub fn new(parts: &[(&Level, Vec<usize>)]) -> Layout {
         let l = parts[0].0;
+        let delta = l.open_digits;
         let mut slices = Vec::new();
-        let mut first = 0;
-        let (mut z, mut t, mut q_inner, mut outer) = (0, 0, 0, 0);
+        let mut chain_rows = Vec::new();
+        // Per group: its first block and blocks, its slices, and its runs'
+        // offsets into `z`, `t` and `q_inner`, placed once the regions are.
+        let mut runs = Vec::with_capacity(parts.len());
+        let (mut first, mut outer, mut rows) = (0, 0, 0);
+        let (mut z, mut t, mut q_inner) = (0, 0, 0);
         for (g, commitments) in parts {
             debug_assert_eq!(commitments.iter().sum::<usize>(), g.blocks);
+            debug_assert!(shared(g, l), "a fold's groups share its fields");
+            let from = slices.len();
+            let mut block = first;
             for &c in commitments {
                 let mut left = c;
                 while left > 0 {
                     let n = left.min(g.slice_blocks);
-                    slices.push((first, n));
-                    first += n;
+                    slices.push((block, n));
+                    chain_rows.push((outer, g.n_b));
+                    block += n;
                     left -= n;
                     outer += g.n_b;
                 }
             }
-            z += g.m * g.src_digits * g.fold_digits * g.d_a;
-            t += g.blocks * g.n_a * g.d_a;
-            q_inner += g.n_a * g.d_a;
+            let lens = (
+                g.m * g.src_digits * g.fold_digits * g.d_a,
+                g.blocks * g.n_a * g.d_a * delta,
+                g.n_a * g.d_a * delta,
+            );
+            runs.push((first, g.blocks, from..slices.len(), (z, t, q_inner), lens));
+            z += lens.0;
+            t += lens.1;
+            q_inner += lens.2;
+            first += g.blocks;
+            rows += 1 + g.n_a;
         }
         // The opening slices partition ê: every partial digit is bound by
-        // exactly one payload, and no two slices' images are ever added.
+        // exactly one payload, and no two slices' images are ever added. The
+        // runs cross group boundaries: a run is the batch's blocks in order.
         let blocks = first;
         let opens: Vec<(usize, usize)> = (0..blocks)
             .step_by(l.open_blocks)
             .map(|first| (first, l.open_blocks.min(blocks - first)))
             .collect();
+        for o in 0..opens.len() {
+            chain_rows.push((outer + o * l.n_d, l.n_d));
+        }
         let (s, o) = (slices.len(), opens.len());
-        let delta = l.open_digits;
+        let fold = l.d_op() * delta;
         let mut at = 0;
         let z = seg(&mut at, z);
-        let e = seg(&mut at, blocks * l.d_op() * delta);
-        let t = seg(&mut at, t * delta);
-        let q_fold = seg(&mut at, parts.len() * l.d_op() * delta);
-        let q_inner = seg(&mut at, q_inner * delta);
+        let e = seg(&mut at, blocks * fold);
+        let t = seg(&mut at, t);
+        let q_fold = seg(&mut at, parts.len() * fold);
+        let q_inner = seg(&mut at, q_inner);
         let q_outer = seg(&mut at, outer * D_C * delta);
         let q_open = seg(&mut at, o * l.n_d * D_C * delta);
         let none = Seg { start: at, len: 0 };
@@ -126,7 +209,22 @@ impl Layout {
         } else {
             (none, none, none, none)
         };
+        let groups = runs
+            .into_iter()
+            .enumerate()
+            .map(|(g, (first, blocks, slices, offsets, lens))| GroupAt {
+                first,
+                blocks,
+                slices,
+                z: run(z, offsets.0, lens.0),
+                t: run(t, offsets.1, lens.1),
+                q_fold: run(q_fold, g * fold, fold),
+                q_inner: run(q_inner, offsets.2, lens.2),
+            })
+            .collect();
+        let chains = if l.compress { 2 * (s + o) } else { 0 };
         Layout {
+            groups,
             slices,
             opens,
             z,
@@ -141,6 +239,9 @@ impl Layout {
             c2,
             q2,
             len: at,
+            blocks,
+            chain_rows,
+            rows: rows + outer + o * l.n_d + chains + 1,
         }
     }
 
@@ -149,12 +250,12 @@ impl Layout {
         [self.c1, self.c2]
     }
 
-    /// The rows: the fold row, `n_A` inner, `n_B` outer per slice, `n_D`
-    /// opening per opening slice, with compression a first-map row and then a
-    /// second-map row per chain, and last the scalar row.
-    pub fn rows(&self, l: &Level) -> usize {
-        let chains = if l.compress { 2 * self.chains() } else { 0 };
-        1 + l.n_a + self.slices.len() * l.n_b + self.opens.len() * l.n_d + chains + 1
+    /// The rows: per group its fold row and its `n_A` inner rows, groups in
+    /// order; `n_B` outer rows per slice, its group's; `n_D` opening rows per
+    /// opening slice; with compression a first-map row and then a second-map
+    /// row per chain; and last the scalar row.
+    pub fn rows(&self) -> usize {
+        self.rows
     }
 
     /// The compression chains with compression, or the payloads without: one
@@ -164,15 +265,17 @@ impl Layout {
     }
 
     /// The first binary digit of chain `chain` (outer slices, then opening
-    /// slices) in the `c1` segment, and its image's rank.
-    fn chain(&self, l: &Level, chain: usize) -> (usize, usize) {
-        let s = self.slices.len();
-        let bits = |rank: usize| rank * D_C * Q_BITS;
-        if chain < s {
-            (chain * bits(l.n_b), l.n_b)
-        } else {
-            (s * bits(l.n_b) + (chain - s) * bits(l.n_d), l.n_d)
-        }
+    /// slices) in the `c1` segment, and its image's rank: the chains before
+    /// it, of their own ranks, come first.
+    pub fn chain(&self, chain: usize) -> (usize, usize) {
+        let (before, rank) = self.chain_rows[chain];
+        (before * D_C * Q_BITS, rank)
+    }
+
+    /// The first image row of outer slice `slice` among every slice's, in
+    /// order: its quotients' place in `q_outer`.
+    fn outer_row(&self, slice: usize) -> usize {
+        self.chain_rows[slice].0
     }
 }
 
@@ -215,34 +318,22 @@ pub enum Pat {
     Half(usize),
     /// `α^(k − 16i)` on quarter `i`: one element of `R_16`.
     Quarter(usize),
-    /// The packing contraction on a response chunk:
-    /// `eq(r_pack, k mod stride)·α^(k / stride)`.
-    Pack,
-    /// The packing scalar row on a partial chunk: `eq(r_tail[..6], k)`.
-    Tail,
     /// The trace scalar row: `T(X^k)`.
     Trace,
     /// The response-norm binding: `eq(r_virt[..6], k)`.
     Virt,
+    /// Packing group `g`'s contraction on a chunk of its response:
+    /// `eq(r_pack, k mod stride)·α^(k / stride)` at its own point.
+    Pack(usize),
+    /// The packing scalar row on a chunk of group `g`'s partials:
+    /// `eq(r_tail[..6], k)` at its own point.
+    Tail(usize),
 }
 
 impl Pat {
-    /// A dense index, for tables of per-pattern values.
-    pub fn index(self) -> usize {
-        match self {
-            Pat::Alpha => 0,
-            Pat::Half(i) => 1 + i,
-            Pat::Quarter(i) => 3 + i,
-            Pat::Pack => 7,
-            Pat::Tail => 8,
-            Pat::Trace => 9,
-            Pat::Virt => 10,
-        }
-    }
-
-    pub const COUNT: usize = 11;
-
-    pub const ALL: [Pat; Pat::COUNT] = [
+    /// The patterns every fold has, in index order; a packing fold adds
+    /// `Pack(g)` and `Tail(g)` a group ([`Patterns::all`]).
+    const FIXED: [Pat; 9] = [
         Pat::Alpha,
         Pat::Half(0),
         Pat::Half(1),
@@ -250,23 +341,30 @@ impl Pat {
         Pat::Quarter(1),
         Pat::Quarter(2),
         Pat::Quarter(3),
-        Pat::Pack,
-        Pat::Tail,
         Pat::Trace,
         Pat::Virt,
     ];
+
+    /// A dense index, for tables of per-pattern values: the fixed patterns,
+    /// then each group's two in turn.
+    pub fn index(self) -> usize {
+        match self {
+            Pat::Alpha => 0,
+            Pat::Half(i) => 1 + i,
+            Pat::Quarter(i) => 3 + i,
+            Pat::Trace => 7,
+            Pat::Virt => 8,
+            Pat::Pack(g) => 9 + 2 * g,
+            Pat::Tail(g) => 10 + 2 * g,
+        }
+    }
 }
 
 /// How a fold's claims reach its partials.
 pub enum Opening {
-    /// Packing: the shared point segments, and per claim its blocks, block
-    /// point, batching weight and value (paper (59), (71), (72)).
-    Pack {
-        r_pack: Vec<Fp2>,
-        r_tail: Vec<Fp2>,
-        r_pos: Vec<Fp2>,
-        claims: Vec<Claim>,
-    },
+    /// Packing: per group, in order, its point's segments and its claims
+    /// (paper (59), (71), (72)).
+    Pack(Vec<PackGroup>),
     /// Evaluation trace after the tensor reduction: the packed point's
     /// segments, `θ` and the reduction's final value (paper (98), (101)).
     Trace {
@@ -278,8 +376,19 @@ pub enum Opening {
     },
 }
 
-/// One packing claim: blocks `[first, first + blocks)` hold a vector whose
-/// value at `(r_pack, r_tail, r_pos, r_blk)` is `value`.
+/// One packing group's claims, all at its point: the point's packing, tail
+/// and position segments under the group's level, and per claim its blocks,
+/// block point, batching weight and value.
+#[derive(Clone, Debug)]
+pub struct PackGroup {
+    pub r_pack: Vec<Fp2>,
+    pub r_tail: Vec<Fp2>,
+    pub r_pos: Vec<Fp2>,
+    pub claims: Vec<Claim>,
+}
+
+/// One packing claim: blocks `[first, first + blocks)` of the fold hold a
+/// vector whose value at `(r_pack, r_tail, r_pos, r_blk)` is `value`.
 #[derive(Clone, Debug)]
 pub struct Claim {
     pub first: usize,
@@ -291,10 +400,14 @@ pub struct Claim {
 
 /// Everything public one fold's relation reads.
 pub struct Public<'a> {
-    pub level: &'a Level,
+    /// The fold's groups, each its level and its commitments' blocks
+    /// ([`crate::params::Schedule::parts`]): at the root the batch's, after
+    /// it the one witness. Every field the groups share is read from the
+    /// first.
+    pub parts: &'a [(&'a Level, Vec<usize>)],
     pub layout: &'a Layout,
     pub setup: &'a [Fp],
-    /// One per block.
+    /// One per block of the fold, in its order: at the root, the batch's.
     pub challenges: &'a [Sparse],
     pub alpha: Fp2,
     pub opening: &'a Opening,
@@ -306,8 +419,9 @@ pub struct Public<'a> {
 /// The 64-entry patterns of one fold.
 pub struct Patterns {
     alpha: Vec<Fp2>,
-    pack: Vec<Fp2>,
-    tail: Vec<Fp2>,
+    /// Per packing group.
+    pack: Vec<Vec<Fp2>>,
+    tail: Vec<Vec<Fp2>>,
     trace: Vec<Fp2>,
     virt: Vec<Fp2>,
 }
@@ -316,15 +430,19 @@ impl Patterns {
     pub fn new(p: &Public, r_virt: Option<&[Fp2]>) -> Patterns {
         let alpha = powers(p.alpha, CHUNK);
         let zero = vec![Fp2::ZERO; CHUNK];
-        let (mut pack, mut tail, mut trace) = (zero.clone(), zero.clone(), zero.clone());
+        let (mut pack, mut tail, mut trace) = (Vec::new(), Vec::new(), zero.clone());
         match p.opening {
-            Opening::Pack { r_pack, r_tail, .. } => {
-                let stride = p.level.stride();
-                let eq_pack = eq_table(r_pack);
-                pack = (0..CHUNK)
-                    .map(|k| eq_pack[k % stride] * alpha[k / stride])
-                    .collect();
-                tail = eq_table(&r_tail[..6]);
+            Opening::Pack(groups) => {
+                let stride = p.parts[0].0.stride();
+                for g in groups {
+                    let eq_pack = eq_table(&g.r_pack);
+                    pack.push(
+                        (0..CHUNK)
+                            .map(|k| eq_pack[k % stride] * alpha[k / stride])
+                            .collect(),
+                    );
+                    tail.push(eq_table(&g.r_tail[..6]));
+                }
             }
             Opening::Trace { rho_pack, .. } => trace = trace_weights(&eq_table(rho_pack)),
         }
@@ -336,6 +454,17 @@ impl Patterns {
             trace,
             virt,
         }
+    }
+
+    /// Every pattern of the fold, in [`Pat::index`] order.
+    pub fn all(&self) -> impl Iterator<Item = Pat> {
+        let groups = (0..self.pack.len()).flat_map(|g| [Pat::Pack(g), Pat::Tail(g)]);
+        Pat::FIXED.into_iter().chain(groups)
+    }
+
+    /// The number of patterns: one past the largest [`Pat::index`].
+    pub fn count(&self) -> usize {
+        Pat::FIXED.len() + 2 * self.pack.len()
     }
 
     pub fn get(&self, p: Pat, k: usize) -> Fp2 {
@@ -350,10 +479,10 @@ impl Patterns {
             Pat::Alpha => self.alpha[k],
             Pat::Half(i) => within(i, 32),
             Pat::Quarter(i) => within(i, 16),
-            Pat::Pack => self.pack[k],
-            Pat::Tail => self.tail[k],
             Pat::Trace => self.trace[k],
             Pat::Virt => self.virt[k],
+            Pat::Pack(g) => self.pack[g][k],
+            Pat::Tail(g) => self.tail[g][k],
         }
     }
 }
@@ -391,176 +520,197 @@ const BETA: [Fp2; 2] = [
     },
 ];
 
+/// Views' entries at `α`, each keyed by its `(rows, width, d)`.
+type Views = Vec<((usize, usize, usize), Vec<Fp2>)>;
+
+/// The index in `cache` of the view `M ∈ R_d^{rows×width}`'s entries at `α`
+/// (`alpha` its powers), row-major: evaluated once a distinct view, so groups
+/// of one shape, which share their `A` and `B`, and chains of one rank, which
+/// share their first compression map, read it once.
+fn view_at(
+    cache: &mut Views,
+    setup: &[Fp],
+    alpha: &[Fp2],
+    (rows, width, d): (usize, usize, usize),
+) -> usize {
+    if let Some(i) = cache.iter().position(|(k, _)| *k == (rows, width, d)) {
+        return i;
+    }
+    let entries = (0..rows * width)
+        .map(|rj| eval(view(setup, width, d, rj / width, rj % width), alpha))
+        .collect();
+    cache.push(((rows, width, d), entries));
+    cache.len() - 1
+}
+
 /// Walk every row of the relation, handing `(row, chunk, pattern, weight)` to
 /// `sink`; returns every row's public target `Y_r(α)`, zero where none.
 // The loops index by the layout's own variables, each an index of a weight and
 // a term of an offset formula at once.
 #[allow(clippy::needless_range_loop)]
 pub fn relation(p: &Public, sink: &mut impl FnMut(usize, usize, Pat, Fp2)) -> Vec<Fp2> {
-    let l = p.level;
+    // Every field the fold's groups share is the first's.
+    let l = p.parts[0].0;
     let lay = p.layout;
+    debug_assert_eq!(p.parts.len(), lay.groups.len());
+    debug_assert_eq!(p.challenges.len(), lay.blocks);
     let delta = l.open_digits;
-    let b = base_powers(l.log_b, delta.max(l.fold_digits));
-    let src = base_powers(l.src_log, l.src_digits);
+    let fold_digits = p.parts.iter().map(|(g, _)| g.fold_digits).max();
+    let b = base_powers(l.log_b, delta.max(fold_digits.unwrap_or(0)));
     let alpha = powers(p.alpha, l.d_a.max(l.family.dim) + 1);
-    let a64 = |i: usize| pow(p.alpha, CHUNK * i);
+    let (s_op, s_a) = (l.d_op() / CHUNK, l.d_a / CHUNK);
+    // α^(64·i), the weight of a ring element's `i`th native chunk.
+    let a64 = powers(pow(p.alpha, CHUNK), s_a.max(2));
     let wrap = |d: usize| pow(p.alpha, d) + Fp2::ONE;
     let at = |s: Seg, off: usize| (s.start + off) / CHUNK;
-    let mut targets = vec![Fp2::ZERO; lay.rows(l)];
-    let (s_op, s_a) = (l.d_op() / CHUNK, l.d_a / CHUNK);
+    let mut targets = vec![Fp2::ZERO; lay.rows()];
     // ι(c_λ)(α) = c_λ(α^stride) (paper (114)).
     let chal: Vec<Fp2> = {
         let ladder = powers(pow(p.alpha, l.stride()), l.family.dim);
         p.challenges.iter().map(|c| c.eval(&ladder)).collect()
     };
+    let mut views: Views = Vec::new();
     let mut row = 0;
 
-    // Row 0: the fold row (paper (102)/(103), quotient-lifted (113)/(115)).
-    match p.opening {
-        Opening::Pack { r_pos, .. } => {
-            // In the carrier E[Y]/(Y^dc + 1): Σ c_λ(α)·e_λ(α) − L(G·z)(α).
-            let dc = l.family.dim;
-            let carrier = powers(p.alpha, dc);
-            let halves = dc / CHUNK;
-            for (lam, c) in p.challenges.iter().enumerate() {
-                let c = c.eval(&carrier);
-                for (t, &bt) in BETA.iter().enumerate() {
-                    for (u, &bu) in b[..delta].iter().enumerate() {
-                        for h in 0..halves {
-                            let y = t * halves + h;
-                            let off = ((lam * s_op + y) * delta + u) * CHUNK;
-                            sink(row, at(lay.e, off), Pat::Alpha, c * bt * bu * a64(h));
+    for (g, ((gl, _), ga)) in p.parts.iter().zip(&lay.groups).enumerate() {
+        let blocks = ga.first..ga.first + ga.blocks;
+        // The group's fold row (paper (102)/(103), quotient-lifted (113)/(115)):
+        // its own blocks against its own response.
+        match p.opening {
+            Opening::Pack(groups) => {
+                // In the carrier E[Y]/(Y^dc + 1): Σ c_λ(α)·e_λ(α) − L(G·z)(α).
+                let pg = &groups[g];
+                let dc = l.family.dim;
+                let carrier = powers(p.alpha, dc);
+                let halves = dc / CHUNK;
+                for lam in blocks.clone() {
+                    let c = p.challenges[lam].eval(&carrier);
+                    for (t, &bt) in BETA.iter().enumerate() {
+                        for (u, &bu) in b[..delta].iter().enumerate() {
+                            for h in 0..halves {
+                                let y = t * halves + h;
+                                let off = ((lam * s_op + y) * delta + u) * CHUNK;
+                                sink(row, at(lay.e, off), Pat::Alpha, c * bt * bu * a64[h]);
+                            }
                         }
                     }
                 }
-            }
-            let eq_pos = eq_table(r_pos);
-            let shift = CHUNK / l.stride();
-            for x in 0..l.m {
-                for lc in 0..l.src_digits {
-                    for u in 0..l.fold_digits {
-                        let w = -(eq_pos[x] * (src[lc] * b[u]));
-                        let base = (l.fold_digits * (l.src_digits * x + lc) + u) * l.d_a;
-                        for i in 0..s_a {
+                let src = base_powers(gl.src_log, gl.src_digits);
+                let eq_pos = eq_table(&pg.r_pos);
+                let shift = powers(pow(p.alpha, CHUNK / l.stride()), s_a);
+                for x in 0..gl.m {
+                    for lc in 0..gl.src_digits {
+                        for u in 0..gl.fold_digits {
+                            let w = -(eq_pos[x] * (src[lc] * b[u]));
+                            let base = (gl.fold_digits * (gl.src_digits * x + lc) + u) * gl.d_a;
+                            for i in 0..s_a {
+                                let chunk = at(ga.z, base + i * CHUNK);
+                                sink(row, chunk, Pat::Pack(g), w * shift[i]);
+                            }
+                        }
+                    }
+                }
+                // The carrier quotient's planes, in native 64-coefficient blocks.
+                for (t, &bt) in BETA.iter().enumerate() {
+                    for h in 0..halves {
+                        for u in 0..delta {
+                            let off = ((t * halves + h) * delta + u) * CHUNK;
                             sink(
                                 row,
-                                at(lay.z, base + i * CHUNK),
-                                Pat::Pack,
-                                w * pow(p.alpha, shift * i),
+                                at(ga.q_fold, off),
+                                Pat::Alpha,
+                                -(wrap(dc) * bt * b[u] * a64[h]),
                             );
                         }
                     }
                 }
             }
-            // The carrier quotient's planes, in native 64-coefficient blocks.
-            for (t, &bt) in BETA.iter().enumerate() {
-                for h in 0..halves {
-                    for u in 0..delta {
-                        let off = ((t * halves + h) * delta + u) * CHUNK;
-                        sink(
-                            row,
-                            at(lay.q_fold, off),
-                            Pat::Alpha,
-                            -(wrap(dc) * bt * b[u] * a64(h)),
-                        );
+            Opening::Trace { rho_pos, .. } => {
+                // In R_dA: Σ c_λ(α)·e_λ(α) − Σ_x a_x(α)·z_x(α).
+                let eq_pos = eq_table(rho_pos);
+                let (q1, q3) = (alpha[l.d_a / 4], alpha[3 * l.d_a / 4]);
+                for lam in blocks.clone() {
+                    for (u, &bu) in b[..delta].iter().enumerate() {
+                        let off = (lam * delta + u) * CHUNK;
+                        sink(row, at(lay.e, off), Pat::Alpha, chal[lam] * bu);
                     }
                 }
-            }
-        }
-        Opening::Trace { rho_pos, .. } => {
-            // In R_dA: Σ c_λ(α)·e_λ(α) − Σ_x a_x(α)·z_x(α).
-            let eq_pos = eq_table(rho_pos);
-            let (q1, q3) = (alpha[l.d_a / 4], alpha[3 * l.d_a / 4]);
-            for (lam, &c) in chal.iter().enumerate() {
-                for (u, &bu) in b[..delta].iter().enumerate() {
-                    sink(
-                        row,
-                        at(lay.e, (lam * delta + u) * CHUNK),
-                        Pat::Alpha,
-                        c * bu,
-                    );
+                for x in 0..gl.m {
+                    let ax = embed_eval(eq_pos[x], q1, q3);
+                    for u in 0..gl.fold_digits {
+                        let off = (gl.fold_digits * x + u) * CHUNK;
+                        sink(row, at(ga.z, off), Pat::Alpha, -(ax * b[u]));
+                    }
                 }
-            }
-            for x in 0..l.m {
-                let ax = embed_eval(eq_pos[x], q1, q3);
-                for u in 0..l.fold_digits {
-                    sink(
-                        row,
-                        at(lay.z, (l.fold_digits * x + u) * CHUNK),
-                        Pat::Alpha,
-                        -(ax * b[u]),
-                    );
-                }
-            }
-            for u in 0..delta {
-                sink(
-                    row,
-                    at(lay.q_fold, u * CHUNK),
-                    Pat::Alpha,
-                    -(wrap(l.d_a) * b[u]),
-                );
-            }
-        }
-    }
-    row += 1;
-
-    // Rows 1 ..= n_A: Σ ι(c_λ)·t_λ = A·z (paper (104), (114)).
-    let m_a = l.m * l.src_digits;
-    for a in 0..l.n_a {
-        for (lam, &c) in chal.iter().enumerate() {
-            for y in 0..s_a {
                 for u in 0..delta {
-                    let off = (((lam * l.n_a + a) * s_a + y) * delta + u) * CHUNK;
-                    sink(row, at(lay.t, off), Pat::Alpha, c * b[u] * a64(y));
+                    let off = u * CHUNK;
+                    sink(row, at(ga.q_fold, off), Pat::Alpha, -(wrap(l.d_a) * b[u]));
                 }
-            }
-        }
-        for xp in 0..m_a {
-            let ae = eval(view(p.setup, m_a, l.d_a, a, xp), &alpha);
-            for u in 0..l.fold_digits {
-                let base = (l.fold_digits * xp + u) * l.d_a;
-                for i in 0..s_a {
-                    sink(
-                        row,
-                        at(lay.z, base + i * CHUNK),
-                        Pat::Alpha,
-                        -(ae * b[u] * a64(i)),
-                    );
-                }
-            }
-        }
-        for i in 0..s_a {
-            for u in 0..delta {
-                let off = ((a * s_a + i) * delta + u) * CHUNK;
-                sink(
-                    row,
-                    at(lay.q_inner, off),
-                    Pat::Alpha,
-                    -(wrap(l.d_a) * b[u] * a64(i)),
-                );
             }
         }
         row += 1;
-    }
 
-    // Outer rows: every slice's B·t̂ equals its image (paper (105)).
-    let width = slice_width(l);
-    let per_block = l.n_a * s_a * delta;
-    let b_eval: Vec<Fp2> = (0..l.n_b * width)
-        .map(|rj| eval(view(p.setup, width, D_C, rj / width, rj % width), &alpha))
-        .collect();
-    for (sl, &(first, blocks)) in lay.slices.iter().enumerate() {
-        for r in 0..l.n_b {
-            for j in 0..blocks * per_block {
-                let off = (first * per_block + j) * CHUNK;
-                sink(row, at(lay.t, off), Pat::Alpha, b_eval[r * width + j]);
+        // Its n_A inner rows: Σ ι(c_λ)·t_λ = A·z (paper (104), (114)), `A` its
+        // commitments' and `λ` its blocks, numbered within it in `t`.
+        let m_a = gl.m * gl.src_digits;
+        let at_a = view_at(&mut views, p.setup, &alpha, (gl.n_a, m_a, gl.d_a));
+        let a_eval = &views[at_a].1;
+        for a in 0..gl.n_a {
+            for (lam, &c) in chal[blocks.clone()].iter().enumerate() {
+                for y in 0..s_a {
+                    for u in 0..delta {
+                        let off = (((lam * gl.n_a + a) * s_a + y) * delta + u) * CHUNK;
+                        sink(row, at(ga.t, off), Pat::Alpha, c * b[u] * a64[y]);
+                    }
+                }
             }
-            image(p, sl, r, row, &mut targets, sink);
-            for u in 0..delta {
-                let off = ((sl * l.n_b + r) * delta + u) * D_C;
-                sink(row, at(lay.q_outer, off), Pat::Alpha, -(wrap(D_C) * b[u]));
+            for xp in 0..m_a {
+                let ae = a_eval[a * m_a + xp];
+                for u in 0..gl.fold_digits {
+                    let base = (gl.fold_digits * xp + u) * gl.d_a;
+                    for i in 0..s_a {
+                        let chunk = at(ga.z, base + i * CHUNK);
+                        sink(row, chunk, Pat::Alpha, -(ae * b[u] * a64[i]));
+                    }
+                }
+            }
+            for i in 0..s_a {
+                for u in 0..delta {
+                    let off = ((a * s_a + i) * delta + u) * CHUNK;
+                    sink(
+                        row,
+                        at(ga.q_inner, off),
+                        Pat::Alpha,
+                        -(wrap(gl.d_a) * b[u] * a64[i]),
+                    );
+                }
             }
             row += 1;
+        }
+    }
+
+    // Outer rows: every slice's B·t̂ equals its image (paper (105)), `B` its
+    // group's, the view its commitment was formed under.
+    for ((gl, _), ga) in p.parts.iter().zip(&lay.groups) {
+        let width = slice_width(gl);
+        let per_block = gl.n_a * s_a * delta;
+        let at_b = view_at(&mut views, p.setup, &alpha, (gl.n_b, width, D_C));
+        let b_eval = &views[at_b].1;
+        for sl in ga.slices.clone() {
+            let (first, blocks) = lay.slices[sl];
+            let within = first - ga.first;
+            for r in 0..gl.n_b {
+                for j in 0..blocks * per_block {
+                    let off = (within * per_block + j) * CHUNK;
+                    sink(row, at(ga.t, off), Pat::Alpha, b_eval[r * width + j]);
+                }
+                image(p, sl, r, row, &mut targets, sink);
+                for u in 0..delta {
+                    let off = ((lay.outer_row(sl) + r) * delta + u) * D_C;
+                    sink(row, at(lay.q_outer, off), Pat::Alpha, -(wrap(D_C) * b[u]));
+                }
+                row += 1;
+            }
         }
     }
 
@@ -569,10 +719,8 @@ pub fn relation(p: &Public, sink: &mut impl FnMut(usize, usize, Pat, Fp2)) -> Ve
     // columns read from the first: the last slice is zero-padded.
     let d_width = open_width(l);
     let per_block = s_op * delta;
-    let d_eval: Vec<Fp2> = (0..l.n_d * d_width)
-        .map(|rj| (rj / d_width, rj % d_width))
-        .map(|(r, j)| eval(view(p.setup, d_width, D_C, r, j), &alpha))
-        .collect();
+    let at_d = view_at(&mut views, p.setup, &alpha, (l.n_d, d_width, D_C));
+    let d_eval = &views[at_d].1;
     for (o, &(first, blocks)) in lay.opens.iter().enumerate() {
         debug_assert!(blocks * per_block <= d_width);
         for r in 0..l.n_d {
@@ -590,13 +738,14 @@ pub fn relation(p: &Public, sink: &mut impl FnMut(usize, usize, Pat, Fp2)) -> Ve
     }
 
     // Compression (paper (47)), per chain: F1·û₁ = G(û₂), then F2·û₂ = payload.
+    // Chains of one rank share their first map, and every chain the second.
     if l.compress {
         let chains = lay.chains();
         for ch in 0..chains {
-            let (first, rank) = lay.chain(l, ch);
+            let (first, rank) = lay.chain(ch);
             let m1 = rank * D_C * Q_BITS / D_F1;
-            for j in 0..m1 {
-                let fe = eval(view(p.setup, m1, D_F1, 0, j), &alpha);
+            let at_f1 = view_at(&mut views, p.setup, &alpha, (1, m1, D_F1));
+            for (j, &fe) in views[at_f1].1.iter().enumerate() {
                 sink(row, at(lay.c1, first + j * D_F1), Pat::Half(j % 2), fe);
             }
             for i in 0..Q_BITS {
@@ -619,10 +768,10 @@ pub fn relation(p: &Public, sink: &mut impl FnMut(usize, usize, Pat, Fp2)) -> Ve
             }
             row += 1;
         }
+        let m2 = D_F1 * Q_BITS / D_F2;
+        let at_f2 = view_at(&mut views, p.setup, &alpha, (1, m2, D_F2));
         for ch in 0..chains {
-            let m2 = D_F1 * Q_BITS / D_F2;
-            for j in 0..m2 {
-                let fe = eval(view(p.setup, m2, D_F2, 0, j), &alpha);
+            for (j, &fe) in views[at_f2].1.iter().enumerate() {
                 let off = ch * D_F1 * Q_BITS + j * D_F2;
                 sink(row, at(lay.c2, off), Pat::Quarter(j % 4), fe);
             }
@@ -640,26 +789,29 @@ pub fn relation(p: &Public, sink: &mut impl FnMut(usize, usize, Pat, Fp2)) -> Ve
         }
     }
 
-    // The scalar row (paper (100), (101)).
+    // The scalar row (paper (100), (101)): every claim's partials contracted
+    // at its group's point, under its weight.
     match p.opening {
-        Opening::Pack { r_tail, claims, .. } => {
-            let top = r_tail[6];
-            let hi = [Fp2::ONE - top, top];
-            for cl in claims {
-                let eq_blk = eq_table(&cl.r_blk);
-                for lb in 0..cl.blocks {
-                    let lam = cl.first + lb;
-                    for (t, &bt) in BETA.iter().enumerate() {
-                        for (u, &bu) in b[..delta].iter().enumerate() {
-                            for (h, &eh) in hi.iter().enumerate() {
-                                let off = ((lam * s_op + 2 * t + h) * delta + u) * CHUNK;
-                                let w = cl.weight * eq_blk[lb] * bt * bu * eh;
-                                sink(row, at(lay.e, off), Pat::Tail, w);
+        Opening::Pack(groups) => {
+            for (g, pg) in groups.iter().enumerate() {
+                let top = pg.r_tail[6];
+                let hi = [Fp2::ONE - top, top];
+                for cl in &pg.claims {
+                    let eq_blk = eq_table(&cl.r_blk);
+                    for lb in 0..cl.blocks {
+                        let lam = cl.first + lb;
+                        for (t, &bt) in BETA.iter().enumerate() {
+                            for (u, &bu) in b[..delta].iter().enumerate() {
+                                for (h, &eh) in hi.iter().enumerate() {
+                                    let off = ((lam * s_op + 2 * t + h) * delta + u) * CHUNK;
+                                    let w = cl.weight * eq_blk[lb] * bt * bu * eh;
+                                    sink(row, at(lay.e, off), Pat::Tail(g), w);
+                                }
                             }
                         }
                     }
+                    targets[row] += cl.weight * cl.value;
                 }
-                targets[row] += cl.weight * cl.value;
             }
         }
         Opening::Trace {
@@ -669,7 +821,7 @@ pub fn relation(p: &Public, sink: &mut impl FnMut(usize, usize, Pat, Fp2)) -> Ve
             ..
         } => {
             let eq_blk = eq_table(rho_blk);
-            for lam in 0..l.blocks {
+            for lam in 0..lay.blocks {
                 for (u, &bu) in b[..delta].iter().enumerate() {
                     let off = (lam * delta + u) * CHUNK;
                     sink(row, at(lay.e, off), Pat::Trace, *theta * eq_blk[lam] * bu);
@@ -678,7 +830,7 @@ pub fn relation(p: &Public, sink: &mut impl FnMut(usize, usize, Pat, Fp2)) -> Ve
             targets[row] = *value;
         }
     }
-    debug_assert_eq!(row + 1, lay.rows(l));
+    debug_assert_eq!(row + 1, lay.rows());
     targets
 }
 
@@ -695,9 +847,9 @@ fn image(
     targets: &mut [Fp2],
     sink: &mut impl FnMut(usize, usize, Pat, Fp2),
 ) {
-    let (l, lay) = (p.level, p.layout);
-    if l.compress {
-        let (first, rank) = lay.chain(l, ch);
+    let lay = p.layout;
+    if p.parts[0].0.compress {
+        let (first, rank) = lay.chain(ch);
         for i in 0..Q_BITS {
             let chunk = (lay.c1.start + first + (r + rank * i) * D_C) / CHUNK;
             sink(row, chunk, Pat::Alpha, -Fp2::from(Fp::from_u64(1 << i)));
@@ -711,7 +863,8 @@ fn image(
 /// The Euclidean route's binding of the response-norm evaluation to the
 /// response digits (paper (91)): `η_norm·b^a·eq(r_virt, u)` on digit `a` of
 /// response coefficient `u = x·d_A + k`. Not a batched row: the fused sumcheck
-/// adds it as is.
+/// adds it as is. A Euclidean level is a trace level, whose input is one
+/// group.
 #[allow(clippy::needless_range_loop)]
 pub fn norm_binding(
     l: &Level,
@@ -720,7 +873,7 @@ pub fn norm_binding(
     r_virt: &[Fp2],
     sink: &mut impl FnMut(usize, Pat, Fp2),
 ) {
-    debug_assert_eq!(l.d_a, CHUNK);
+    debug_assert_eq!((l.d_a, lay.groups.len()), (CHUNK, 1));
     let b = base_powers(l.log_b, l.fold_digits);
     let bits = l.m.trailing_zeros() as usize;
     let low = eq_table(&r_virt[6..6 + bits]);
