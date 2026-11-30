@@ -5,20 +5,20 @@ straight-line program over `Fp2` values with the duplex transcript built in, and
 families prove it, `RX_IO`, `RX_ARITH`, `RX_CHAL` and `RX_ROUNDS`. It is to a verifier what
 `MPT_ROOT`'s op program is to a trie ([precompiles.md](precompiles.md) §6) and uses that page's
 mechanisms throughout: the request and the anchor (§2 there), a frame family accessing RAM at the
-call's one timestamp (§1), an address space whose tuples chain the rows (§3, §6.4), and
+call's one timestamp (§1), address spaces whose tuples chain the rows (§3, §6.4), and
 `constraints::poseidon2::rounds` keyed by an op (§6.5). What it adds is that **the program is
 setup, not memory**: a row's op is a row of its family's program table, which the identity binds
 (§3), so no circuit checks an op word and derivation checks the program once.
 
 A node program's image declares `RX_RUN` and carries the programs; no app guest does, and nothing
 here assumes one. None of this page is built. Its numbers, the ecall, the family ids 29 to 32, the
-address space 11 and the channels 5 and 6, are the next free ones in `crates/constants` and are
-taken there when the circuits are.
+address spaces 11 and 12 and the channels 5 and 6, are the next free ones in `crates/constants` and
+are taken there when the circuits are.
 
 **Not here.** `SETUP_EVAL`, family 33, serves only the Groth16 wrap and waits for that pathway's
 decision. `RX_CHAL`'s rank rows serve Akita-R's rank sampler (R8 of the recursion design, not yet in
 [pcs.md](pcs.md)), whose statement C6 is under review: they are specified as designed, and §9 says
-what the fallback needs.
+what each verdict on C6 makes of them.
 
 ## 1. The call and its families
 
@@ -29,15 +29,15 @@ what the fallback needs.
 | `0x0518` | `RX_CHAL` | 31 | a challenge op | 0 | 1 | `RANGE16`, `DECODER`, `RX_VALUE`, `RX_BINOMIAL` |
 | `0x0518` | `RX_ROUNDS` | 32 | a permutation | 0 | 16 | `RANGE16` |
 
-`RX_RUN` is `0x0518`, the space `address_space::RX` is 11, `lookup_channel::RX_VALUE` 5 and
-`RX_BINOMIAL` 6 (4 is retired), and the programs are the ELF section `.apogee.rx` (§3). `RX_IO` is
-the **frame family**: its frame row reads the anchor and the frame's four words at
-`4·cycle + FRAME_DELTA`, and its op rows read and write the RAM lanes their ops name at that
-timestamp; the other three read no RAM. A program's ops are `RX_IO`, `RX_ARITH` and `RX_CHAL` rows,
-one row an op, in program order (§6.1); `RX_ROUNDS` expands a permuting op's Poseidon2
-permutation into sixteen rows, as `MPT_ROUNDS` a hash op's. The four are in a `VmConfig` exactly
-when the image declares `0x0518` ([program.md](program.md) §7), each at a height of the menu at or
-above `2^16`, the floor of `RANGE16`, and at or above its program table (§3.2).
+`RX_RUN` is `0x0518`, the spaces `address_space::RX` 11 and `RX_CONTROL` 12,
+`lookup_channel::RX_VALUE` 5 and `RX_BINOMIAL` 6 (4 is retired), and the programs are the ELF
+section `.apogee.rx` (§3). `RX_IO` is the **frame family**: its frame row reads the anchor and the
+frame's four words at `4·cycle + FRAME_DELTA`, and its op rows read and write the RAM lanes their
+ops name at that timestamp; the other three read no RAM. A program's ops are `RX_IO`, `RX_ARITH`
+and `RX_CHAL` rows, one row an op, in program order (§6.1); `RX_ROUNDS` expands a permuting op's
+Poseidon2 permutation into sixteen rows, as `MPT_ROUNDS` a hash op's. The four are in a `VmConfig`
+exactly when the image declares `0x0518` ([program.md](program.md) §7), each at a height of the
+menu at or above `2^16`, the floor of `RANGE16`, and at or above its program table (§3.2).
 
 ## 2. The machine
 
@@ -77,11 +77,11 @@ does not use is read at offset 0, its own value, which its rule does not name. I
 | `IN1`, `IN2` | `(q, 0)`, `(q, q′)` | `q` the lane at port `s − k0`, `q′` at `s − k0 + 1` | the offset |
 | `OUT1`, `OUT2` | `a` | `a.c0` to port `s − k0`, and `a.c1` to `s − k0 + 1`; `OUT1`'s `a` a base value | the offset |
 
-`SPLIT`'s value is the high part `⌊a/2^s⌋` only once a later op bounds it, and the low part is
-`MULADD(o, −2^s, a)`; bounds below `2^16` and above `2^32` are composed (`RANGE` of `2^8·x` and of
-`x` bounds `x` below `2^8`). A product is one row: the arithmetic of a sumcheck round, an `eq`
-factor or a Horner step is `MULADD` over values the store already holds, constants included,
-which a call defines once each.
+`SPLIT`'s value is the high part `⌊a/2^s⌋` only once a later op bounds it below `2^(63−s)`
+(§6.5), and the low part is `MULADD(o, −2^s, a)`; bounds below `2^16` and above `2^32` are composed
+(`RANGE` of `2^8·x` and of `x` bounds `x` below `2^8`). A product is one row: the arithmetic of a
+sumcheck round, an `eq` factor or a Horner step is `MULADD` over values the store already holds,
+constants included, which a call defines once each.
 
 ### 2.3 `RX_IO`
 
@@ -131,8 +131,9 @@ sampler** (R8), as designed:
 ```text
 L0, L1        lanes 0 and 1 of block 0 of the coordinate's stream: the permutation of
               [root.c0, root.c1, nonce, i, 0, 2, 0, …], pcs.md §2, as integers below p
-R             L0 + 2^64·L1;  B = 97 for FAMILY_128, 87 for FAMILY_64
-rank, signs   R mod 2^B, ⌊R / 2^B⌋: 31 or 41 bits, bit k − 1 position k's sign, 1 negative
+N             2^64·L0 + L1;  s = 31 positions for FAMILY_128, 41 for FAMILY_64
+rank, signs   ⌊N / 2^s⌋, N mod 2^s: the top 97 or 87 bits, the low s, bit k − 1 position k's sign,
+              1 negative
 FAMILY_128    c_1 < … < c_31 < 128 with Σ_k C(c_k, k) = rank                  rank < 2^97 < C(128, 31)
 FAMILY_64     rank = C(41,10)·r_S + r_T, r_T < C(41,10):                       rank < 2^87 < C(64,41)·C(41,10)
               the support c_1 < … < c_41 < 64 with Σ_k C(c_k, k) = r_S,
@@ -141,12 +142,12 @@ FAMILY_64     rank = C(41,10)·r_S + r_T, r_T < C(41,10):                       
 member        Σ_k (−1)^{sign_k}·m_k·X^{c_k}
 ```
 
-Both are the combinatorial number system, so `R` names exactly one member and the members it names
-are exactly the `2^128` the family accepts, every sign pattern on supports of rank below `2^B`: no
-rejection. A lane is uniform below `p`, not below `2^64`, so the `R` with a lane at or above `p`,
-`2^−57` of them, are never drawn and each other member is drawn with probability `p^−2`; C6's
-review is of that distribution. The rows check `Σ C(c_k, k) = rank` on advised positions: 31 or 41
-lookups of `RX_BINOMIAL` (§4.3), the twos folded into the support's.
+Both are the combinatorial number system, so `N` names exactly one member and the members it names
+are exactly the `2^128` the family accepts, every sign pattern on supports of rank below
+`2^(128−s)`: no rejection. A lane is uniform below `p`, not below `2^64`, so the `N` with a lane at
+or above `p`, `2^−57` of them, are never drawn and each other member is drawn with probability
+`p^−2`; C6's review is of that distribution. The rows check `Σ C(c_k, k) = rank` on advised
+positions: 31 or 41 lookups of `RX_BINOMIAL` (§4.3), the twos folded into the support's.
 
 ### 2.5 What a program cannot do
 
@@ -237,14 +238,15 @@ The frame lies below `ADVICE_ORIGIN` ([precompiles.md](precompiles.md) §1); the
 may lie anywhere a load reaches, the advice included: a proof's lanes are absorbed where they lie.
 `n = 0` runs nothing. A call writes nothing into its frame: what it computes, it stores.
 
-### 4.2 The space `RX`
+### 4.2 The spaces `RX` and `RX_CONTROL`
 
-A tuple is `(RX, call, ts, x, y)`, `call` the request's cycle. Op `i` owns the timestamps
-`[K·i, K·(i + 1))`, boundaries of sixteen slots from `K·i`:
+A tuple is `(RX, call, ts, x, y)`, or `(RX_CONTROL, call, ts, x, y)` for a control, `call` the
+request's cycle. Op `i` owns the timestamps `[K·i, K·(i + 1))` of both, boundaries of sixteen slots
+from `K·i`:
 
 | timestamp | tuple | written by | read by |
 | --- | --- | --- | --- |
-| `K·i` | the control entering op `i`: `(rpc, dp)` | op `i − 1`'s row, the frame row for `i = 0` | op `i`'s row, the frame row for `i = n` |
+| `K·i`, in `RX_CONTROL` | the control entering op `i`: `(rpc, dp)` | op `i − 1`'s row, the frame row for `i = 0` | op `i`'s row, the frame row for `i = n` |
 | `K·i + q`, `1 ≤ q ≤ 4` | a challenge's sums entering op `i` (§5.4) | the `PICK` op `i − 1` | the `PICK` op `i` but a first, the `CHECK` op `i` |
 | `K·i + 8 + j`, `j < 8` | lane slot `j`: `(lane, 0)` | op `i` (`pout`, `CHECK`) or an `OUT` op | op `i` (`pin`, `TABLE`) or an `IN` op |
 | `K·i + 16 + m`, `m < 8` | boundary 1: the permutation input `u = M_E·Y`, pair `m` | op `i` (`perm`, `CHECK`) | `RX_ROUNDS` row 0 of op `i` |
@@ -252,6 +254,9 @@ A tuple is `(RX, call, ts, x, y)`, `call` the request's cycle. Op `i` owns the t
 | `K·i + 256 + m` | op `i`'s output state, pair `m` | `RX_ROUNDS` row 14, or op `i` (`keep`) | the op whose `prev` names op `i`, or the `CHECK` op `i` (pair 0) |
 | `K·i + 272 + j`, `j < 8` | squeezed lane `j`: `(X_j, 0)` | op `i` (`sq`) | an `IN` op |
 
+Every other tuple is in `RX`. No op row bounds its stamp, as `MPT_NODES` does
+([precompiles.md](precompiles.md) §6.5): the controls are a space of their own instead, so a
+control meets only controls whatever stamp a row claims, and §6.1 then pins every op row's stamp.
 As in [precompiles.md](precompiles.md) §3 the call is the address and its place the timestamp, so
 two calls' tuples differ wherever their cycles do. An op's stamp is below `K·2^20 = 2^29` and a
 slot below `280 < K`, so a timestamp is one op and one slot (§6.1, §6.3).
@@ -277,14 +282,21 @@ A padding row's lookups and its entry are all zeros, so its reads find the neutr
 `RX_BINOMIAL`'s table, `program::binomial_table`, row 0 all zero, the neutral entry no key is:
 
 ```text
-key = tag + 4k + 2^8·c + 2^30·j          value = lo + 2^48·hi, lo < 2^48
-tag 1, FAMILY_128   k ∈ [1, 31], c ∈ [0, 128), j = 0:          C(c, k)                               below 2^97
-tag 2, FAMILY_64    k ∈ [1, 41], c ∈ [0, 64), j ∈ [0, 10]:     C(41,10)·C(c, k) + [j ≥ 1]·C(k − 1, j)   below 2^87
+key = tag + 4k + 2^8·c + 2^30·j          value = lo + 2^L·hi, lo < 2^L, L = 80 − s
+tag 1, FAMILY_128   k ∈ [1, 31], c ∈ [0, 128), j = 0:          C(c, k)                               below 2^97, L = 49
+tag 2, FAMILY_64    k ∈ [1, 41], c ∈ [0, 64), j ∈ [0, 10]:     C(41,10)·C(c, k) + [j ≥ 1]·C(k − 1, j)   below 2^87, L = 39
 ```
 
 3,965 and 28,457 entries and the zero row, 32,423 rows, at `RX_CHAL`'s height and zero past them; an
-entry at or above `2^B` is in no accepted member. `j` is the count of twos through position `k` where
-`k` is a two and 0 where it is not, so one lookup gives a position's share of both levels of §2.4.
+entry at or above `2^(128−s)` is in no accepted member. `j` is the count of twos through position
+`k` where `k` is a two and 0 where it is not, so one lookup gives a position's share of both levels
+of §2.4. `L` cuts a rank where the `CHECK`'s halfwords do (§5.4): its low limb is `L1`'s top
+`64 − s` bits and `L0`'s low halfword, its high limb `L0`'s other three, so one gate holds the high
+limb for both families, and every `hi` is below `2^48`.
+
+`RX_VALUE`'s and `RX_BINOMIAL`'s tuples are wider than one column, as `DECODER`'s are, so each
+adds [lookup.md](lookup.md) §12's `β` collision term. `RX_CHAL`'s 7 and 7 lookups a row make it
+`2^−78.7` a shard at `2^22`, the one family above that page's `2^−79`, and `2^−82.7` at `2^20`.
 
 ## 5. The circuits
 
@@ -296,7 +308,7 @@ range obligation is under `live`, a row that does not use one filling it with an
 ### 5.1 What every op row shares
 
 ```text
-control    read  (RX, call, stamp, rpc, dp)       write (RX, call, stamp + K, rpc + 1, dp)
+control    read  (RX_CONTROL, call, stamp, rpc, dp)    write (RX_CONTROL, call, stamp + K, rpc + 1, dp)
 program    DECODER (rpc, fields…)                  the fields the row's own columns
 mask       mask − mask·live;  mask = Σ_b 2^b·bit_b, each bit boolean
 ```
@@ -333,6 +345,7 @@ kinds        frame − frame·live      op − live + frame, op boolean
 frame_masks  frame·(mask_a − (2^5 + 2^16)),  frame·mask_b             the frame row: acc_0, acc_1
 number       number − RX_RUN·frame
 count        cnt − frame·rv_1, cnt < 2^20 (cnt_c0, its top scaled, the rest)
+zero         frame·rv_3                                             the frame's ZERO is 0
 last, end    last − K·rv_1        end − rv_0 − rv_1
 room         room − (ADVICE_ORIGIN − 16)·frame + frame·addr, a word (room_h16)
 addr_rule    op·(addr − base − dp + dpa)        dpa − abs·dp
@@ -346,10 +359,10 @@ lane j       acc_j·(V_j − wv_{2j} − 2^32·wv_{2j+1})
              Y_j − X_j − ar_j·(V_j − X_j)      Y_{8+j} − X_{8+j} − ac_j·(V_j − X_{8+j})
 fresh        fresh·(X_k − IV_k), k < 16                  IV the transcript's initial state
 u_rule       u_k − Σ_l M_E[k][l]·Y_l
-read   anchor (DELEGATION, addr, call, number) under frame;   frame end (RX, call, last, end, rv_2) under frame
-       control (RX, call, stamp, rpc, dp) under op;   state (RX, call, state_at + 256 + m, X_2m, X_2m+1) under rd
+read   anchor (DELEGATION, addr, call, number) under frame;   frame end (RX_CONTROL, call, last, end, rv_2) under frame
+       control (RX_CONTROL, call, stamp, rpc, dp) under op;   state (RX, call, state_at + 256 + m, X_2m, X_2m+1) under rd
        port (RX, call, stamp + 8 + j, V_j, 0) under pin_j;   word w (RAM, addr + 4w, rts_w, rv_w) under acc_⌊w/2⌋
-write  frame start (RX, call, 0, rv_0, rv_2) under frame;   control (RX, call, stamp + K, rpc + 1, dp) under op
+write  frame start (RX_CONTROL, call, 0, rv_0, rv_2) under frame;   control (RX_CONTROL, call, stamp + K, rpc + 1, dp) under op
        output (RX, call, stamp + 256 + m, Y_2m, Y_2m+1) under keep, (RX, call, stamp + 16 + m, u_2m, u_2m+1) under perm
        port (RX, call, stamp + 8 + j, V_j, 0) under pout_j;   squeeze (RX, call, stamp + 272 + j, X_j, 0) under sq_j
        word w (RAM, addr + 4w, 4·call, wv_w) under acc_⌊w/2⌋
@@ -365,14 +378,14 @@ at most one of a load (`acc` without `st`), `pin`, `xr`, `xc`, `ka_j` and `kb_j`
 `prev` is the stamp distance to the op whose output state this one reads, so `state_at + 256` is
 that op's boundary 16. The anchor pairs the frame row with its request ([precompiles.md](precompiles.md)
 §2), its `addr` the request's `a0` and its `call` the request's cycle; the frame is its lanes 0 and 1,
-`PROG` and `COUNT`, `DATA` and `ZERO`, read and written back. Every word an op accesses is held to
+`PROG` and `COUNT`, `DATA` and `ZERO`, read and written back, `ZERO` held to 0 (`zero`) so that a
+frame `Machine::rx_run` refuses has no witness (§4.1). Every word an op accesses is held to
 a word and every lane to a canonical lane, as `POSEIDON2` holds its output ([precompiles.md](precompiles.md)
 §3.1), so the lane `V_j` is what its two words are to every reader, and a store writes a lane's own
 words. A masked-off word still owes its gap, where the fill writes the chunks of `4·call`. 293
 committed columns (151 `M`, 135 `W`, 7 `S`), 109 obligations (the `RANGE16` tree at 128 leaves, 18
-free), 35 and 50 leaves: 85 tuples a row, above the 81 of `POSEIDON2`'s frame row that
-[memory.md](memory.md) §4.2 counts with, so that count's ceiling of `2^65` tuples holds summed
-family by family and not at 81 a row.
+free), 35 and 50 leaves: 85 tuples a row, the most of any family, which [memory.md](memory.md)
+§4.2's ceiling of `2^65` tuples counts family by family.
 
 ### 5.3 `RX_ARITH`
 
@@ -422,7 +435,7 @@ M   live call stamp rpc dp v0 v1
     u_k (k < 16)   l0 l1   table pick check rdacc
 W   mask d kb w i   first fam64 k128 k64 bin_q (q < 7)
     c_q sg_q t_q tj_q P_q0 P_q1 m_q bl_q bh_q (q < 7)
-    x_0 … x_10 x_12   rho   inv_0 top_0 inv_1 top_1
+    x_0 … x_11   rho   inv_0 top_0 inv_1 top_1
     mult_decoder mult_value mult_binomial mult_range16
 S   the program table (6), the binomial table (3)
 
@@ -452,14 +465,13 @@ CHECK:
   canonical  z = 3·0xFFFF·check − x_1 − x_2 − x_3:  z·top_0, z·inv_0 + top_0 − check,
              check·(x_8 − 0xFFFF + 59·top_0 + x_0); likewise l1 with x_4 … x_7, top_1, inv_1, x_9
   carry      x_10 = e and 2^9·x_10 ∈ [0, 2^16): e < 2^7
-  k128       k128·(ai.slo − x_0 − 2^16·x_1 − 2^32·x_2 − 2^48·x_10)
-             k128·(ai.shi + x_10 − x_3 − 2^16·x_4 − 2^32·x_5 − 2^48·rho)
-             k128·(x_6 + 2^16·x_7 − rho − 2·ai.sb),  k128·ai.j,  rho boolean
-  k64        k64·(ai.slo − x_0 − 2^16·x_1 − 2^32·x_2 − 2^48·x_10)
-             k64·(ai.shi + x_10 − x_3 − 2^16·x_4 − 2^32·x_12),  x_12 and 2^9·x_12 ∈ [0, 2^16)
-             k64·(x_5 + 2^16·x_6 + 2^32·x_7 − x_12 − 2^7·ai.sb),  k64·(ai.j − 10)
+  k128       k128·(x_4 + 2^16·x_5 − ai.sb − 2^31·rho),  rho boolean,  k128·ai.j
+             k128·(ai.slo − rho − 2·x_6 − 2^17·x_7 − 2^33·x_0 − 2^49·x_10)
+  k64        k64·(x_4 + 2^16·x_5 + 2^32·x_6 − ai.sb − 2^41·x_11),  x_11 and 2^9·x_11 ∈ [0, 2^16)
+             k64·(ai.slo − x_11 − 2^7·x_7 − 2^23·x_0 − 2^39·x_10),  k64·(ai.j − 10)
+  high       check·(ai.shi + x_10 − x_1 − 2^16·x_2 − 2^32·x_3)
   out        (RX, call, stamp + 8, ai.acc0, 0), (RX, call, stamp + 9, ai.acc1, 0) under check
-lookup     DECODER (rpc, mask, d, kb, w, i);   RANGE16 x_0 … x_10, 2^9·x_10, x_12, 2^9·x_12
+lookup     DECODER (rpc, mask, d, kb, w, i);   RANGE16 x_0 … x_11, 2^9·x_10, 2^9·x_11
 ```
 
 **Forms**: one of `table`, `pick`, `k128` and `k64`; `first`, `fam64` and the `bin_q` only with
@@ -469,10 +481,12 @@ coordinate, `kb = w = 0`.
 
 The fourteen obligations are shared: a `PICK` row's `x_q`, `q < 7`, are its positions' gaps, a
 `CHECK` row's `x_0 … x_7` the halfwords of `l0` and `l1`, `x_8`, `x_9` their canonical bounds,
-`x_10` and `x_12` the carry and `λ`. The store's reads are on every row, so no live row looks up the
-neutral tuple: a `TABLE` row reads its own entry (`d = 0`, `c_q = 0`), an unused slot any entry, and
-`m_q = 0` keeps it out of the sum. 152 committed columns (43 `M`, 100 `W`, 9 `S`), 14 obligations, 7
-`RX_VALUE` and 7 `RX_BINOMIAL` lookups, 8 and 15 leaves.
+`x_10` the carry and `x_11` `FAMILY_64`'s rank bits of `l1`, `rho` `FAMILY_128`'s. A family's signs
+gate splits `l1` at bit `s`, and its low limb's gate carries `e` into `high`, which both share
+(§4.3). The store's reads are on every row, so no live row looks up the neutral tuple: a `TABLE`
+row reads its own entry (`d = 0`, `c_q = 0`), an unused slot any entry, and `m_q = 0` keeps it out
+of the sum. 152 committed columns (43 `M`, 100 `W`, 9 `S`), 14 obligations, 7 `RX_VALUE` and 7
+`RX_BINOMIAL` lookups, 8 and 15 leaves.
 
 ### 5.5 `RX_ROUNDS`
 
@@ -495,15 +509,17 @@ leaves; at `2^16`, 4,096 permutations a shard.
 
 ## 6. Why the rows are the program
 
-The space's reads and writes are equal multisets: nothing initializes it and no final reads it.
-Every timestamp below is an integer below `2^29 + 280`, far below `p`.
+Each space's reads and writes are equal multisets: nothing initializes either and no final reads
+it. Once §6.1 has pinned the op rows, every timestamp is an integer below `2^29 + 280`, far below
+`p`.
 
 ### 6.1 One row an op
 
 Fix an address `A` and let `N_t` count the op rows, of all three families, of call `A` and stamp
-`t`. At `(A, t)` the control writes are the frame row's start, at `t = 0`, and the `N_{t−K}` rows
-before; the reads are the frame row's end, at `t = K·n`, and the `N_t` rows at `t`. So
-`N_t = N_{t−K} + [t = 0] − [t = K·n]` on the timestamps alone. A frame row is its anchor's, one a
+`t`. `RX_CONTROL` holds the controls alone (§4.2), so at `(A, t)` its writes are the frame row's
+start, at `t = 0`, and the `N_{t−K}` rows before, and its reads the frame row's end, at `t = K·n`,
+and the `N_t` rows at `t`. So `N_t = N_{t−K} + [t = 0] − [t = K·n]` on the timestamps alone,
+whatever stamp a row claims: no op row bounds its own. A frame row is its anchor's, one a
 requesting cycle ([precompiles.md](precompiles.md) §2): at any other `A` the counts are constant
 along `t, t + K, …`, an orbit of `p` points, and fewer than `p` rows exist, so they are 0. At a
 call's cycle, with `n < 2^20`, `N_t = 1` on `K·i`, `i < n`, and 0 elsewhere. On the values, the row
@@ -511,7 +527,10 @@ at `K·i` reads what the one at `K·(i − 1)` wrote: its `rpc` is `rpc_0 + i` a
 and the frame row's end reads `rpc_0 + n`. So there is exactly one row an op `i < n`, at stamp
 `K·i`, its `call` the requesting cycle. Its `DECODER` lookup puts `(rpc_0 + i, fields)` in its own
 family's table, which holds no rpc another table holds (§3.2): the row's family is the op's, and
-its fields the op's fields.
+its fields the op's fields. So every `RX` tuple an op row names lies at its op's slots, a timestamp
+below `2^29 + 280` (§4.2), as a round row's does by its bound (§5.5). Were the controls in `RX`, a
+row claiming another op's slot as its stamp could read its control from a port, a sum or a round
+state of equal value, and this count would not hold.
 
 ### 6.2 Each key written once and read as often as the program says
 
@@ -543,7 +562,7 @@ two writes of one, leaves the space unbalanced.
 *The rounds.* As in [precompiles.md](precompiles.md) §3.3: boundary 1 of op `i` is written only by
 op `i`'s row under `perm` or `check`, and read only by row-0 rows of `RX_ROUNDS`, a round row's
 boundary pinned by its one-hot kind, which also chooses its constants, and its op by its bound, so a
-round row's slots `[16, 264)` meet no control, sum or port. Row-0 rows read one of each pair of one
+round row's slots `[16, 264)` meet no sum or port. Row-0 rows read one of each pair of one
 boundary, so there is exactly one, reading `u`; by induction on the boundary, one row `k` for each
 `k ≤ 14`, reading what row `k − 1` wrote. Row 14 writes the output at `K·i + 256`: all eight pairs
 for an `RX_IO` op, whose next op reads them, pair 0 for a `CHECK`, which reads it; `narrow` set
@@ -560,8 +579,8 @@ overwrite, the output `P(Y)` or `Y`, `u = M_E·Y` being the permutation's first 
 
 An op row reads a control tuple, and §6.1 counts none at an address without a frame row; a round row
 reads a boundary, and §6.3 starts every chain at an op row; a frame row is its anchor's, and an
-anchor its request's. So every row of the four families is a call's, and every tuple of the space a
-row's: the least control any of them reads was written by none.
+anchor its request's. So every row of the four families is a call's, and every tuple of the two
+spaces a row's: the least control any of them reads was written by none.
 
 ### 6.5 What a call computes
 
@@ -571,19 +590,24 @@ delegation's ([memory.md](memory.md) §4.2). Each word is a word and each lane c
 lane is its two words' value for every reader, and a store leaves words.
 
 *The arithmetic.* Each `RX_ARITH` rule is a polynomial identity over `Fp2` at degree 2, the
-product a column every row computes. The bounds hold over the integers: `rl + 2^16·rh < 2^32` and
-`a0 − 2^s·o0` lies in `[0, 2^s)` only for the one `o0` that a later bound leaves below `2^(64−s)`.
+product a column every row computes. The bounds hold over the integers: `rl + 2^16·rh < 2^32`, and
+`a0 − 2^s·o0` lies in `[0, 2^s)` for one `o0` below `2^(63−s)`, where `2^s·o0` stays below `p`.
+Below `2^(64−s)` an `a0 < 59` would split a second way, as `a0 + p`: a lane's high part needs the
+lane's canonical bound, not a `RANGE` alone.
 
 *The challenges.* A `PICK` row's used slot has `c_q` below `2^16` above its predecessor, the first
 above `−1`, so `c_1 < c_2 < …`, all below `2^22`; with `tj ≤ 42` and `kb + q + 1 ≤ 42` its key is
 below `2^36` and names one `(tag, k, c, j)`, and the table bounds `c` below 128 or 64 and `j` by 10.
-`ai.j` counts the twos, so `tj` is the count through position `k` where `k` is a two. The `CHECK`
-receives the stream's lanes 0 and 1 (§6.3), splits each into canonical halfwords, and holds, over
-the integers, `R = Σ entries + 2^B·Σ_k sign_k·2^{k−1}` limb by limb: the low limb's identity carries
-`e < 2^7`, and every side is below `2^56`. `Σ entries` is `Σ_k C(c_k, k)` for `FAMILY_128` and
-`C(41,10)·Σ_k C(c_k, k) + Σ_j C(e_j, j)` with exactly ten twos for `FAMILY_64`, both below `2^B`; the
-combinatorial number system makes the positions and twos §2.4's unranking of `R mod 2^B`, and the
-signs are `R`'s top bits. The sum carried to `ai.acc` is `Σ_k (−1)^{sign_k}·m_k·α^{c_k}` with `α^c`
+`ai.j` counts the twos, so `tj` is the count through position `k` where `k` is a two, and the `j`-th
+two's index `e_j = k − 1` is below 41 and increases with `k`. The `CHECK` receives the stream's
+lanes 0 and 1 (§6.3), splits each into canonical halfwords, so no lane `v < 59` reads as `v + p`,
+and holds, over the integers, `N = 2^s·Σ entries + Σ_k sign_k·2^{k−1}` limb by limb: the signs'
+gate takes `l1`'s low `s` bits, both its sides below `2^48`, and the low limb carries `e < 2^7`
+into the high one, every side below `2^57`. `Σ entries` is `Σ_k C(c_k, k)` for `FAMILY_128` and
+`C(41,10)·Σ_k C(c_k, k) + Σ_j C(e_j, j)` with exactly ten twos for `FAMILY_64`, `Σ_j C(e_j, j)`
+below `C(41, 10)`; the combinatorial number system makes the positions and twos §2.4's unranking
+of `⌊N/2^s⌋`, and the signs are `N`'s low `s` bits, each `sign_k` a boolean at its own power of two,
+none the prover's. The sum carried to `ai.acc` is `Σ_k (−1)^{sign_k}·m_k·α^{c_k}` with `α^c`
 the store's entry `c` of the block, which the `CHECK` writes to its ports: `c(α)` of the member the
 stream names.
 
@@ -601,10 +625,11 @@ its slots and `l0`, `l1`; an `RX_ROUNDS` entry its `u`.
 **A call's `RX_ARITH` and `RX_CHAL` entries fill one shard of each.** Their reads are their store's,
 one channel a shard, so the executor pushes a call's entries of either whole, flushing a buffer
 first where they would not fit, and refuses a call with more than `h` of either: a call is the unit
-of a store, as an entry is of a frame ([streaming.md](streaming.md) §4). `RX_IO` and
-`RX_ROUNDS` entries may straddle shards, their rows reading only tuples. `trace::TraceArchive`
-checks an `RX_IO` entry's words against the log as a frame's; `RX_ARITH`, `RX_CHAL` and `RX_ROUNDS`
-read no RAM (`program::reads_ram`).
+of a store, as an entry is of a frame ([streaming.md](streaming.md) §4). Those two families' shard
+counts are therefore the flushes, which the plan replays over each call's entry counts, not
+`⌈rows/h⌉`. `RX_IO` and `RX_ROUNDS` entries may straddle shards, their rows reading only tuples.
+`trace::TraceArchive` checks an `RX_IO` entry's words against the log as a frame's; `RX_ARITH`,
+`RX_CHAL` and `RX_ROUNDS` read no RAM (`program::reads_ram`).
 
 ## 8. Cells
 
@@ -630,18 +655,35 @@ their measured counts within 1%:
 pays seven slots and a `CHECK`'s halfwords on every row, in six rows a challenge where the
 recursion design had eight of four positions. At that design's estimates for a reference leaf
 (about 33,400 permutations, 360,000 arithmetic rows and 6,000 challenges) these move the leaf by
-about `+6%` of its 0.35 billion cells. The check of the stage that builds RX is a hash-chain guest,
-one `RX_IO` op and one permutation a link: about 3,570 cells against 3,000.
+about 23 million cells, `+7%` of its 0.35 billion. The check of the stage that builds RX is a
+hash-chain guest, one `RX_IO` op and one permutation a link: about 3,570 cells against 3,000.
 
 ## 9. Dependencies
 
 - **R8 and C6.** `RX_CHAL`'s `PICK` and `CHECK` rows prove §2.4's sampler, which [pcs.md](pcs.md)
   does not yet hold: until it does, they prove a challenge no verifier draws. C6, under review, is
-  that the accepted family serves every hypothesis the schedule needs; its distribution is §2.4's.
-- **If C6 fails**, challenges stay today's sampler ([pcs.md](pcs.md) §2): a support by a partial
-  Fisher–Yates shuffle with rejection on lanes, 8 or 11 permutations a coordinate. These rows do not
-  check it. Each of its positions is read from an array every earlier draw swapped, which RX's stores,
-  written once and read by a bounded index into a fixed block, do not hold; the fallback needs rows of
-  its own, unspecified here, and costs more than the 42,000 permutations a leaf the design counts.
+  that the accepted family serves every hypothesis the schedule needs; its distribution is §2.4's,
+  uniform on the `p²` members two canonical lanes name.
+- **What `RX_CHAL` becomes under C6's verdict.**
+  - *Accepted*: as written, and [pcs.md](pcs.md) §2 gains §2.4's index map, `N = 2^64·L0 + L1`,
+    the rank its top `128 − s` bits and the signs its low `s`.
+  - *Withdrawn* for the paper's unranking over the whole shell (Akita, p. 86): the index is
+    `N = L0 + p·L1 + p²·L2`, three lanes of block 0, the nonce refused where `N` reaches
+    `⌊p³/|C_0|⌋·|C_0|` (below `2^−62` a coordinate), and the member the unranking of
+    `N mod |C_0| = 2^s·rank + signs`. The `CHECK` receives the third lane too (row 14 then writes
+    pairs 0 and 1 for it), splits it as the first two, and holds `N = k·|C_0| + 2^s·rank + signs`
+    over the integers, 192 bits in limbs with carries, `k` in four halfwords and held below
+    `⌊p³/|C_0|⌋` (about `2^62.4` and `2^63.9`) by a complement in four more. `rho`, `x_11` and
+    §4.3's cut at `2^(128−s)` go: the rank is below `|C_0|/2^s` by its positions alone, and the
+    table keeps every entry, 32,833 rows. About 20 columns and 25 obligations more a row, the
+    `RANGE16` tree at 64 leaves: about 560 cells a row and 5,900 a `FAMILY_128` challenge, against
+    350 and 4,600, 8 million more a leaf (+2%); with the identity on a second `CHECK` row, a
+    challenge one row longer, about 430 and 5,500.
+  - *Rejected*: challenges stay [pcs.md](pcs.md) §2's partial Fisher–Yates shuffle, 8 or 11
+    permutations a coordinate, 42,000 more a leaf than the design counts. These rows cannot check
+    it: a position is read from an array every earlier draw swapped, and RX's stores are written
+    once. It needs rows of its own: one a draw, dividing its lane by `d − i` over the integers with
+    the quotient below `⌊p/(d − i)⌋`, `Stream::below`'s rejection, and swapping two entries of a
+    `d`-entry array held as versioned tuples; and one a sign, a lane's parity.
 - **`SETUP_EVAL`**, family 33, waits for the Groth16 decision, and with it the virtual table with
   challenge parameters and the sum over halving lists that [gkr.md](gkr.md) would gain.

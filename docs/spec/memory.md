@@ -279,9 +279,12 @@ its own verification.
 
 **The count.** Read each query as an edge from its read tuple to its write tuple. Inits are only
 written and finals only read, so a balanced multiset is paths from inits to finals plus loops. A
-statement has fewer than `2^59` rows, under `2^32` shards a family (a `u32` count), 23 families,
-at most `2^22` rows (the menu's top), and fewer than `2^65` tuples, at most 81 a row
-(`POSEIDON2`'s frame row, both sides) and 66 boundary tuples.
+statement has fewer than `2^59` rows, under `2^32` shards a family (a `u32` count), 27 families
+with RX's four ([rx.md](rx.md)), at most `2^22` rows (the menu's top). It has fewer than `2^65`
+tuples, counted family by family: a row reads and writes at most its family's tuples, 2 in a window
+family, 8 or 12 in an execution family and up to 85 in `RX_IO` ([rx.md](rx.md) §5.2); summed over
+the 27 families those are 678, so the shards hold fewer than `678·2^54 < 2^64` tuples, and there
+are 66 boundary tuples.
 
 - **The pc.** A live row is one pc edge, and `pc_step` advances it by exactly 4 (§2.4). A loop of
   `k` edges needs `4k ≡ 0 mod p`, so `k ≥ p` rows, more than a statement has. The live rows are
@@ -292,10 +295,10 @@ at most `2^22` rows (the menu's top), and fewer than `2^65` tuples, at most 81 a
   word at `4·cycle + FRAME_DELTA` of the ecall row that requested it, whose cycle a frame row
   reads through the anchor and any other row through its call's state: an `MPT_NODES` row, a
   `FALCON_SPLIT` row, a `FALCON_DECODE` row past the first ([precompiles.md](precompiles.md) §2,
-  §6, §7, §8). Every write timestamp, init or not, is therefore an integer below `2^38`, and so is
-  every read one, which equals a write's. Each gap holds over the integers (§2.4), every edge
-  strictly advances, and nothing loops: every path starts at an init at timestamp 0 and ends at a
-  final.
+  §6, §7, §8), an `RX_IO` op row ([rx.md](rx.md) §6.1). Every write timestamp, init or not, is
+  therefore an integer below `2^38`, and so is every read one, which equals a write's. Each gap
+  holds over the integers (§2.4), every edge strictly advances, and nothing loops: every path
+  starts at an init at timestamp 0 and ends at a final.
 
 ## 5. Halting
 

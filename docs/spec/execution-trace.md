@@ -31,10 +31,11 @@ count is the instruction count.
 | 9 | `FALCON_DECODE` | a call's cycle, row `r`'s state tuple `j` at the timestamp `4r + j`, the end state's at `512 + j` | nothing: a decode call's state between its rows |
 | 10 | `MPT` | a call's cycle, op `i`'s slot `s` at boundary `b` the timestamp `256i + 16b + s` | nothing: a trie program's state between its rows |
 | 11 | `RX` | a call's cycle, op `i`'s slot `s` the timestamp `512i + s` ([rx.md](rx.md) §4.2) | nothing: an RX program's state between its rows; specified, not yet built |
+| 12 | `RX_CONTROL` | a call's cycle, the control entering op `i` at the timestamp `512i` ([rx.md](rx.md) §4.2) | nothing: an RX program's control between its rows; specified, not yet built |
 
 The tags are nonzero so that no real tuple is all zeros, as `x0`'s initial write would be; 6 and 7
-are retired, never to be reassigned, and 12 is the tag the next space takes. Spaces 4, 5 and 8 to
-11 are the precompile circuits' alone and no event is logged in them
+are retired, never to be reassigned, and 13 is the tag the next space takes. Spaces 4, 5 and 8 to
+12 are the precompile circuits' alone and no event is logged in them
 ([precompiles.md](precompiles.md) §2, §3, §6–§8). RAM is 32-bit words: a byte or halfword access
 queries its word, a doubleword access its two words, and `trace::InitialMemory` is what RAM starts
 from. A query's value is a `u64`: a register's 64 bits, a RAM word's 32.

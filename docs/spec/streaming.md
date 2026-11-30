@@ -120,7 +120,9 @@ A family's rows, in the order they are appended, are cut into shards of its `VmC
 times its rows an entry, so a family the execution never reached has no shard. A delegation shard
 is whole entries, a call's, a call's arrays, an op's or a hash op's: `h` over the rows an entry of
 them, a power of two dividing `h`. A trie program's ops may straddle shards, each op carrying what
-its rows start from ([precompiles.md](precompiles.md) §6.7). A window family plans 0; its shards
+its rows start from ([precompiles.md](precompiles.md) §6.7). An RX call's `RX_ARITH` and `RX_CHAL`
+entries may not: each family's are pushed whole, its buffer flushed first where they would not fit,
+so those two plan by calls, not `⌈rows/h⌉` ([rx.md](rx.md) §7). A window family plans 0; its shards
 are windows ([memory.md](memory.md) §3), counted by `shard_counts` in `crates/prover/src/lib.rs`: one
 `INIT_TEARDOWN` shard and one of each public window whatever the execution did, a `ZERO_WINDOWS`
 shard per entry of `init_windows`, and one per advice window supplied

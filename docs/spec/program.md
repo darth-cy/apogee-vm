@@ -196,8 +196,9 @@ things constrain it:
 `bytecode_size_words`, `2^20` (4 MiB) by default, is a declared ceiling on the words from
 `RAM_ORIGIN` to the image's last file byte (`ProgramTooLarge`); no circuit reads it.
 
-The wire form is `8k + 8` bytes; `VmConfig::from_bytes` refuses a wrong length, a family id above
-11, ids not strictly ascending, a height off the menu, and what `window_height` refuses:
+The wire form is `8k + 8` bytes; `VmConfig::from_bytes` refuses a wrong length, a family id at or
+above `constants::family::COUNT` or retired (`family::RETIRED`), ids not strictly ascending, a
+height off the menu, and what `window_height` refuses:
 
 ```text
 k: u32 LE ‖ k × (family: u32 LE ‖ height: u32 LE) ‖ bytecode_size_words: u32 LE
