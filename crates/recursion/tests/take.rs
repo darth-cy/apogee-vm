@@ -6,10 +6,12 @@
 //! held to `verifier_core`'s closing (`docs/spec/proof.md` §10.2, §10.3): a
 //! block in four batches, a leaf a batch, its segments `segment_of_batch`'s,
 //! closed in a node to `close_segments`'s claim, and a closing join over the
-//! leaves as children. No node program is proved yet, so `guests/echo`
-//! stands in for a leaf's block, as in `verifier`'s `final_proof.rs`: proved
-//! at layer 1, its input the leaf's `NodeInput` and its advice, so its
-//! journal, the leaf's journal.
+//! leaves as children. `guests/echo` stands in for a leaf's block, as in
+//! `verifier`'s `final_proof.rs`: proved at layer 1, its input the leaf's
+//! `NodeInput` and its advice, so its journal, the leaf's journal. The same
+//! joins run again over leaves proved in `N20` by `recursion::prove_leaf`,
+//! a leaf a batch of the block cut under its own profile's shape; and the
+//! closing join is proved too, a final proof of the block's claim.
 
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;
@@ -25,6 +27,7 @@ use pcs_verify::SetupClaim;
 use program::{decode_program, ProgramParams};
 use prover::{BatchCut, Program, ProverSetup};
 use recursion::builder::{Builder, Lane, LANE_BYTES};
+use recursion::class::{Class, Menu};
 use recursion::emit;
 use recursion::native::{self, Item};
 use recursion::node::batch::{self as steps, stage};
@@ -36,14 +39,14 @@ use recursion::programs::open::{
 };
 use recursion::programs::opening::Kind;
 use recursion::programs::shard::Batch;
-use recursion::{Fail, Native, Tape};
+use recursion::{prove_leaf, prove_node, Fail, Native, NodeSetup, Tape};
 use transcript::{Digest, RATE, WIDTH};
 use verifier_core::node::closing;
 use verifier_core::{
     blocks_chain, blocks_link, check_setup_claim, close_segments, derive_global_phase,
     seal as seal_of, segment_link, segment_of_batch, segments_chain, string_digest,
     verify_shard_local, BlockClaim, BlockProof, GlobalChallenges, NodeInput, NodeJournal,
-    NodeLists, ProgramIdentity, Segment, VerifyError, VerifyingKey, ZERO_DIGEST,
+    NodeLists, Profile, ProgramIdentity, Segment, VerifyError, VerifyingKey, ZERO_DIGEST,
 };
 
 // ---------------------------------------------------------------------------
@@ -1004,4 +1007,239 @@ fn a_join_refuses_children_it_cannot_take() {
     // The child unaltered carries its segment up.
     let item = child(&echo.vk, &first.0, &first.1, None);
     assert!(native::run(&at(2, &admitted), &joins, &[item]).is_ok());
+}
+
+// ---------------------------------------------------------------------------
+// The joins over proved leaves (`recursion::prove_leaf`)
+// ---------------------------------------------------------------------------
+
+/// The add/sub statement's profile, every family of its config at its count
+/// (`Profile::of`), and the statement at one shard a batch under that
+/// profile's shape: four batches, each one position marked and the rest
+/// padded (`docs/spec/proof.md` §5.3), as a block of that profile bound for
+/// recursion is cut on a machine of one shard a batch.
+fn padded_batches(setup: &ProverSetup) -> (BlockProof, Profile) {
+    let io = common::empty_io();
+    let archive = common::archive_of(&setup.program, &io);
+    let counts = prover::statement_inputs(setup, &archive)
+        .expect("the statement")
+        .shard_counts;
+    let profile = Profile::of(&setup.vk.config, &counts);
+    let shape = profile.shape().expect("the registry's circuits");
+    let cut = BatchCut::for_leaf(vec![shape], common::ALONE);
+    let block = common::streamed_cut(setup, &io, cut);
+    assert_eq!(block.openings.len(), 4, "a block in four batches");
+    (block, profile)
+}
+
+/// The class the leaves and the joins over them are proved in: `N20`, a join
+/// of 7 in `docs/spec/orchestration.md` §1's table, its menu its node shape
+/// and `profile`, so one image's table holds the leaves' programs, a join's
+/// over their proofs, and `ctx1`'s, which closes the block.
+fn leaf_node(profile: &Profile) -> NodeSetup {
+    let menu = Menu::new(&[Class::N20], std::slice::from_ref(profile));
+    let t = recursion::table(Class::N20, &menu).unwrap_or_else(|e| panic!("N20's table: {e}"));
+    NodeSetup::new(t).unwrap_or_else(|e| panic!("N20's image: {e}"))
+}
+
+/// Batch `k`'s leaf, proved by `prove_leaf` in `node` admitting `admitted`
+/// and verified at layer 1.
+fn proved_leaf(
+    node: &NodeSetup,
+    admitted: &[ProgramIdentity],
+    vk: &VerifyingKey,
+    block: &BlockProof,
+    k: usize,
+) -> recursion::NodeProof {
+    let item = Item::batch_of(vk, block, k).expect("the batch's item");
+    prove_leaf(node, admitted, &[item], common::IN_FLIGHT)
+        .unwrap_or_else(|e| panic!("leaf {k}: {e}"))
+}
+
+/// The four leaves of [`padded_batches`]' block, proved in `node` admitting
+/// `admitted`, each a child for a join: its block and its lists, its one
+/// segment `segment_of_batch`'s and its journal's setup claim the batch's.
+fn proved_leaves(
+    node: &NodeSetup,
+    admitted: &[ProgramIdentity],
+    vk: &VerifyingKey,
+    block: &BlockProof,
+) -> Vec<(BlockProof, NodeLists)> {
+    let want = native_segments(vk, block);
+    (0..4)
+        .map(|k| {
+            let leaf = proved_leaf(node, admitted, vk, block, k);
+            assert_eq!(
+                leaf.lists.segments,
+                std::slice::from_ref(&want[k].0),
+                "leaf {k}'s segment"
+            );
+            assert!(leaf.lists.claims.is_empty(), "leaf {k} closes nothing");
+            assert_eq!(leaf.journal.setup, want[k].1, "leaf {k}'s setup claim");
+            (leaf.block, leaf.lists)
+        })
+        .collect()
+}
+
+/// **A closing join over proved leaves**: [`a_closing_join_takes_the_leaves_
+/// and_closes_the_block`] with each batch's leaf proved in `N20` by
+/// `prove_leaf` where `guests/echo` stood in. A node at layer 2 of `N20`'s
+/// menu opens `ctx1` from the statement and the key, takes the four leaves
+/// over, routing their segments into `ctx1`, and closes the block to
+/// `close_segments`' claim, no segment open, its setup claim holding; a join
+/// of the four without the statement carries the segments up, open.
+#[test]
+#[ignore = "proves the add/sub statement (3.9 GB), sets up N20's image and proves four N20 leaves, an N20 node is about 0.7 billion cells (orchestration.md §1.4): the dev server, --test-threads=1"]
+fn a_closing_join_takes_proved_leaves_and_closes_the_block() {
+    let setup = common::setup();
+    let vk = &setup.vk;
+    let (block, profile) = padded_batches(&setup);
+    let node = leaf_node(&profile);
+    let admitted = vec![node.identity()];
+    let children = proved_leaves(&node, &admitted, vk, &block);
+    let joins = node.table.shapes();
+    let join = NodeInput {
+        layer: 2,
+        admitted: admitted.clone(),
+    };
+    let segments: Vec<Segment> = native_segments(vk, &block)
+        .into_iter()
+        .map(|(s, _)| s)
+        .collect();
+    let claim = close_segments(&admitted, vk, block.statement(), &segments).expect("closes");
+
+    let mut items = vec![Item::Open {
+        vk,
+        public: block.statement(),
+    }];
+    items.extend(children.iter().map(|c| child(node.vk(), &c.0, &c.1, None)));
+    items.push(Item::Close);
+    let run = native::run(&join, &joins, &items).expect("the join closes the block");
+    assert_eq!(run.lists.claims, [claim]);
+    assert!(run.lists.segments.is_empty());
+    let j = &run.journal;
+    assert_eq!((j.layer, j.nblocks, j.nsegs), (2, 1, 0));
+    assert_eq!(j.blocks, blocks_chain(&[claim]));
+    check_setup_claim(vk, &j.setup).expect("the join's claim holds");
+
+    // Without the statement the join carries the segments up, open.
+    let items: Vec<Item> = children
+        .iter()
+        .map(|c| child(node.vk(), &c.0, &c.1, None))
+        .collect();
+    let run = native::run(&join, &joins, &items).expect("the join carries the segments");
+    assert_eq!(run.lists.segments, segments);
+    assert_eq!(
+        (run.journal.nsegs, run.journal.segs),
+        (4, segments_chain(&segments))
+    );
+}
+
+/// **A join's refusals of proved leaves**: [`a_join_refuses_children_it_
+/// cannot_take`] over leaves proved by `prove_leaf`: a leaf admitting
+/// another list, in a join admitting that list, which does not hold the
+/// leaf's identity; a leaf at the join's layer; a join admitting one more
+/// identity than its leaves; a segment routed away from the context it
+/// closes; a leaf's list not its journal's chain. The leaf unaltered is
+/// taken.
+#[test]
+#[ignore = "proves the add/sub statement (3.9 GB), sets up N20's image and proves five N20 leaves, an N20 node is about 0.7 billion cells (orchestration.md §1.4): the dev server, --test-threads=1"]
+fn a_join_refuses_proved_leaves_it_cannot_take() {
+    let setup = common::setup();
+    let vk = &setup.vk;
+    let (block, profile) = padded_batches(&setup);
+    let node = leaf_node(&profile);
+    let admitted = vec![node.identity()];
+    let children = proved_leaves(&node, &admitted, vk, &block);
+    let joins = node.table.shapes();
+    let first = &children[0];
+    let at = |layer: u32, admitted: &[ProgramIdentity]| NodeInput {
+        layer,
+        admitted: admitted.to_vec(),
+    };
+    let run = |join: &NodeInput, items: &[Item]| native::verdict(&native::run(join, &joins, items));
+
+    // Not admitted: a leaf and a join admitting another identity alone.
+    let other = vec![ProgramIdentity(digest(1))];
+    let stranger = proved_leaf(&node, &other, vk, &block, 0);
+    let item = child(node.vk(), &stranger.block, &stranger.lists, None);
+    assert_eq!(run(&at(2, &other), &[item]), Err(open::NOT_ADMITTED));
+    // At the child's layer.
+    let item = child(node.vk(), &first.0, &first.1, None);
+    assert_eq!(run(&at(1, &admitted), &[item]), Err(open::CHILD_LAYER));
+    // Another list: the join admits one more.
+    let wider = vec![node.identity(), ProgramIdentity(digest(1))];
+    assert_eq!(run(&at(2, &wider), &[item]), Err(open::CHILD_FAM));
+    // A segment of the block ctx1 holds, routed into segs.
+    let open_item = Item::Open {
+        vk,
+        public: block.statement(),
+    };
+    let away = [Sink::Segs];
+    let items = [
+        open_item,
+        child(node.vk(), &first.0, &first.1, Some(&away)),
+        Item::Close,
+    ];
+    assert_eq!(run(&at(2, &admitted), &items), Err(closing::RANGE));
+    // A list not its chain.
+    let mut moved = first.1.clone();
+    moved.segments[0].read += Fp2::ONE;
+    let item = child(node.vk(), &first.0, &moved, None);
+    assert_eq!(run(&at(2, &admitted), &[item]), Err(take::SEGMENTS_CHAIN));
+    // The leaf unaltered carries its segment up.
+    let item = child(node.vk(), &first.0, &first.1, None);
+    assert!(native::run(&at(2, &admitted), &joins, &[item]).is_ok());
+}
+
+/// **A closing join over proved leaves, proved** (`docs/spec/
+/// orchestration.md` §2.1, `docs/spec/proof.md` §10.4): the closing join of
+/// [`a_closing_join_takes_proved_leaves_and_closes_the_block`] proved in
+/// `N20` at layer 2 by `prove_node`, and verified there: its journal the
+/// native run's, its one claim `close_segments`', no segment open; and
+/// `verify_final`, admitting `N20`'s identity, accepts it with that claim,
+/// the setup claim every opening below merged into holding.
+#[test]
+#[ignore = "proves the add/sub statement (3.9 GB), sets up N20's image and proves five N20 nodes, an N20 node is about 0.7 billion cells (orchestration.md §1.4): the dev server, --test-threads=1"]
+fn a_closing_join_over_proved_leaves_is_a_final_proof() {
+    let setup = common::setup();
+    let vk = &setup.vk;
+    let (block, profile) = padded_batches(&setup);
+    let node = leaf_node(&profile);
+    let admitted = vec![node.identity()];
+    let children = proved_leaves(&node, &admitted, vk, &block);
+    let segments: Vec<Segment> = native_segments(vk, &block)
+        .into_iter()
+        .map(|(s, _)| s)
+        .collect();
+    let claim = close_segments(&admitted, vk, block.statement(), &segments).expect("closes");
+
+    let join = NodeInput {
+        layer: 2,
+        admitted: admitted.clone(),
+    };
+    let mut items = vec![Item::Open {
+        vk,
+        public: block.statement(),
+    }];
+    items.extend(children.iter().map(|c| child(node.vk(), &c.0, &c.1, None)));
+    items.push(Item::Close);
+    let proof = prove_node(&node, &join, &items, common::IN_FLIGHT)
+        .unwrap_or_else(|e| panic!("the join: {e}"));
+    proof
+        .verify(node.vk())
+        .unwrap_or_else(|e| panic!("the join verifies at layer 2: {e}"));
+    assert_eq!(proof.lists.claims, [claim]);
+    assert!(proof.lists.segments.is_empty());
+    let j = &proof.journal;
+    assert_eq!((j.layer, j.fam, j.nblocks, j.nsegs), (2, join.fam(), 1, 0));
+    let claims = verifier::verify_final(
+        &admitted,
+        node.vk(),
+        &proof.block,
+        proof.public(),
+        &proof.lists.claims,
+    )
+    .unwrap_or_else(|e| panic!("the join is a final proof: {e}"));
+    assert_eq!(claims, [claim]);
 }

@@ -322,7 +322,9 @@ fn the_cost_grows_with_the_items() {
 /// shape (`docs/spec/orchestration.md` §1.2), and its key: the dev server's
 /// proof archive, `<directory>/<stem>` in `APOGEE_REFERENCE_LEAF`
 /// (`verifier::proof_archive`), proved under
-/// `BatchCut::for_leaf([the reference shape], machine)`.
+/// `BatchCut::for_leaf([the reference shape], machine)`: what
+/// `tests/leaf.rs`'s `the_reference_block_proved_for_recursion_is_archived`
+/// writes.
 fn reference_leaf() -> (VerifyingKey, BlockProof) {
     let path = std::env::var("APOGEE_REFERENCE_LEAF")
         .expect("APOGEE_REFERENCE_LEAF names the reference block's archive, proved for recursion");

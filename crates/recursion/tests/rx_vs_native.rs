@@ -48,7 +48,7 @@ use constants::family::{
     self, ADD_SUB_LUI_AUIPC as ADD, ADVICE_WINDOWS as ADV, INIT_TEARDOWN as INIT,
     PUBLIC_INPUT as PIN, PUBLIC_OUTPUT as POUT, ZERO_WINDOWS as ZERO,
 };
-use constants::guest_memory::{ADVICE_ORIGIN, PUBLIC_OUTPUT_ORIGIN, RAM_ORIGIN};
+use constants::guest_memory::{PUBLIC_OUTPUT_ORIGIN, RAM_ORIGIN};
 use constants::recursion::seal;
 use emulator::{trace_run, EmuError, Execution, GuestIo};
 use field::{Fp, Fp2};
@@ -151,15 +151,16 @@ impl Vm {
     }
 }
 
-/// The node's public input, and `advice`, a plan's advice region from
-/// `ADVICE_ORIGIN`, as the host hands them to the executor: the region past
-/// its word 0, which the executor writes itself, the payload's byte length
-/// (`docs/spec/public-values.md` §3, §6; `trace::advice_word`). No program
-/// reads word 0: `START`'s data begins at `ADVICE_ORIGIN + 4`.
+/// The node's public input, and `advice`, a plan's advice, as the host hands
+/// them to the executor: the payload, whose length the executor writes
+/// itself as word 0 (`docs/spec/public-values.md` §3, §6;
+/// `docs/spec/recursion.md` §2.4), unpadded, since no statement shape binds
+/// these runs. No program reads word 0: `START`'s data begins at
+/// `ADVICE_ORIGIN + 4`, the payload's first byte.
 fn io(input: &NodeInput, advice: &[u8]) -> GuestIo {
     GuestIo {
         input: input.to_bytes(),
-        advice: advice[4..].to_vec(),
+        advice: advice.to_vec(),
     }
 }
 
@@ -216,22 +217,6 @@ fn fit(menu: &Menu, runs: &[(&NodeInput, &[Item])]) -> (Vm, Vec<Plan>) {
         }
     }
     panic!("no class holds the menu and its runs: {passed:#?}");
-}
-
-/// The profile of a block of `config` at `counts`: every config family,
-/// at its count, a 0 among them. A table opens the families its profiles
-/// name (`recursion::table`), and a block's statement names every family of
-/// its config, a family of no shard too, which `Profile::of` would drop.
-fn profile_of(config: &VmConfig, counts: &[u32]) -> Profile {
-    assert_eq!(config.families.len(), counts.len(), "a count a family");
-    Profile {
-        families: config
-            .families
-            .iter()
-            .zip(counts)
-            .map(|(&(f, h), &c)| (f, h, c))
-            .collect(),
-    }
 }
 
 /// The slot whose call is the `ecall` at `pc`: the driver's word `2s + 3`
@@ -674,13 +659,13 @@ fn empty() -> Slot {
 }
 
 /// `advice` with its frame list `frames`, which `START` copies into the
-/// prover's slots (`docs/spec/recursion.md` §2.4).
+/// prover's slots: the payload's first bytes, at `START_DATA`
+/// (`docs/spec/recursion.md` §2.4).
 fn with_frames(advice: &[u8], frames: &[Slot]) -> Vec<u8> {
     let mut out = advice.to_vec();
-    let at = (START_DATA - ADVICE_ORIGIN) as usize;
     for (j, f) in frames.iter().enumerate() {
         for (w, x) in f.words().iter().enumerate() {
-            let o = at + FRAME_BYTES as usize * j + 4 * w;
+            let o = FRAME_BYTES as usize * j + 4 * w;
             out[o..o + 4].copy_from_slice(&x.to_le_bytes());
         }
     }
@@ -1181,9 +1166,11 @@ fn light() -> &'static Light {
                 bytes(2000, 5),
             ),
         ];
-        // The table's `OPEN` programs are its profile's config's whatever its
-        // counts: one profile opens all three.
-        let profile = profile_of(&vk.config, &statements[0].shard_counts);
+        // The table's `OPEN` programs are its profile's config's, every family
+        // of it, and a `POSITION` (and the window ids' `WINDOW`) its counted
+        // families': one profile, the second statement's, which counts every
+        // family any of the three has shards of, opens all three.
+        let profile = Profile::of(&vk.config, &statements[1].shard_counts);
         let (vm, _) = fit(&Menu::new(&[], &[profile]), &[]);
         Light { vk, statements, vm }
     })
@@ -1367,7 +1354,7 @@ fn heavy() -> &'static Heavy {
     static HEAVY: OnceLock<Heavy> = OnceLock::new();
     HEAVY.get_or_init(|| {
         let p = proved();
-        let profile = profile_of(&p.vk.config, &p.block.statement.shard_counts);
+        let profile = Profile::of(&p.vk.config, &p.block.statement.shard_counts);
         let opened = p.block.openings[0].shape.as_ref().expect("under a shape");
         assert_eq!(
             profile.shape().as_ref(),

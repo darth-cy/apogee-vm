@@ -179,6 +179,69 @@ fn only_a_class_with_a_profile_closes() {
     assert!(header(&n20, 0) && header(&n22, 0));
 }
 
+/// **A profile opens every family of its config** (`docs/spec/orchestration.md`
+/// §1.2, `docs/spec/recursion.md` §6.4): of a config whose `POSEIDON2`,
+/// stack and advice have no shard, `Profile::of` keeps the three at 0, and
+/// the table's `HEADER` counts all seven families into both contexts, with
+/// an `IDENTITY` and a `FAMILY` a family; the three at 0 have no `POSITION`,
+/// no `SHARD` and, for `ZERO_WINDOWS`, no window ids' `WINDOW`, and the
+/// profile's shape is its four counted shards.
+#[test]
+fn a_profile_opens_every_family_of_its_config() {
+    use recursion::programs::frame::BASE;
+    use verifier_core::{Profile, VmConfig};
+
+    const W: u32 = 1 << 16;
+    let config = VmConfig {
+        families: vec![
+            (family::ADD_SUB_LUI_AUIPC, family::ADD_SUB_COMPACT_HEIGHT),
+            (family::INIT_TEARDOWN, W),
+            (family::ZERO_WINDOWS, W),
+            (family::PUBLIC_INPUT, family::PUBLIC_WINDOW_HEIGHT),
+            (family::PUBLIC_OUTPUT, family::PUBLIC_WINDOW_HEIGHT),
+            (family::ADVICE_WINDOWS, W),
+            (family::POSEIDON2, W),
+        ],
+        bytecode_size_words: 1 << 20,
+    };
+    let at_zero = [
+        family::ZERO_WINDOWS,
+        family::ADVICE_WINDOWS,
+        family::POSEIDON2,
+    ];
+    let profile = Profile::of(&config, &[1, 1, 0, 1, 1, 0, 0]);
+    for f in at_zero {
+        assert!(profile.families.contains(&(f, W, 0)), "family {f} at 0");
+    }
+    assert_eq!(profile.shape().map(|s| s.len()), Some(4), "four shards");
+
+    let t = table::table(Class::N18, &Menu::new(&[Class::N18], &[profile]))
+        .unwrap_or_else(|e| panic!("N18's table: {e}"));
+    let m = config.families.len();
+    for k in 0..2 {
+        let name = names::header(k, BASE, m);
+        assert!(t.get(&name).is_some(), "{name}");
+    }
+    let named = |prefix: &str| t.entries.iter().any(|e| e.program.name.starts_with(prefix));
+    for &(f, h) in &config.families {
+        assert!(named(&format!("IDENTITY({f}, {h}, ")), "IDENTITY({f}, {h})");
+        assert!(t.get(&names::family(f)).is_some(), "FAMILY({f})");
+        let counted = !at_zero.contains(&f);
+        assert_eq!(
+            t.get(&names::position(f, h)).is_some(),
+            counted,
+            "POSITION({f}, {h})"
+        );
+        // N18's own families at 0 or at other heights add none of these.
+        assert_eq!(
+            t.get(&names::shard(f, h.trailing_zeros())).is_some(),
+            counted,
+            "SHARD({f}, {h})"
+        );
+    }
+    assert!(!named("WINDOW("), "no window ids: no ZERO_WINDOWS shard");
+}
+
 /// **`OPEN`'s walk is shared across positions and contexts**
 /// (`docs/spec/recursion.md` §4.2, §6.4 item 4): in `N20`'s table, which
 /// opens the reference profile into `ctx0` and `ctx1` and two node classes'
@@ -421,8 +484,12 @@ fn synthetic(phases: &[(String, usize)]) -> Run {
     }
 }
 
+/// The advice's word at the address `at`: the payload's, which begins at
+/// `START_DATA`, word 0 at `ADVICE_ORIGIN` the executor's
+/// (`docs/spec/recursion.md` §2.4).
 fn word(advice: &[u8], at: u32) -> u32 {
-    let at = (at - ADVICE_ORIGIN) as usize;
+    assert_eq!(START_DATA, ADVICE_ORIGIN + 4, "the payload after word 0");
+    let at = (at - START_DATA) as usize;
     u32::from_le_bytes(advice[at..at + 4].try_into().expect("a word"))
 }
 
@@ -430,7 +497,8 @@ fn word(advice: &[u8], at: u32) -> u32 {
 /// `j`-th call after `START`, a `FLIP` after each phase call reading no
 /// data, each frame its program's rpc and ops, its data where the advice
 /// holds the call's lanes; `COUNT = 0` in every slot past the last; the
-/// advice its length, the frame list, `FINISH`'s data at the image's pointer.
+/// advice the payload, word 0 excluded: the frame list from its first byte,
+/// `FINISH`'s data at the image's pointer.
 #[test]
 fn a_plan_flips_after_every_phase_call_and_runs_nothing_past_the_last() {
     let t = reference(Class::N18);
@@ -455,7 +523,7 @@ fn a_plan_flips_after_every_phase_call_and_runs_nothing_past_the_last() {
             (f.rpc as u32, f.ops(), 0)
         );
         // The call's lanes at its data pointer.
-        let at = (call.data - ADVICE_ORIGIN) as usize;
+        let at = (call.data - START_DATA) as usize;
         let first = u64::from_le_bytes(p.advice[at..at + 8].try_into().expect("a lane"));
         assert_eq!(first, (1000 * j + 1) as u64);
         assert!(at + 8 * lanes <= p.advice.len());
@@ -463,8 +531,15 @@ fn a_plan_flips_after_every_phase_call_and_runs_nothing_past_the_last() {
     for f in &p.frames[2 * phases.len()..] {
         assert_eq!((f.program.as_ref(), f.count), (None, 0), "runs nothing");
     }
-    // The advice: its length, the frame list, FINISH's data.
-    assert_eq!(word(&p.advice, ADVICE_ORIGIN) as usize, p.advice.len());
+    // The payload: the frame list from its first byte, FINISH's data, then
+    // the calls', the last call's lanes its end.
+    assert_eq!(word(&p.advice, START_DATA), p.frames[0].prog);
+    let (last, lanes) = (&p.frames[2 * phases.len() - 2], phases[phases.len() - 1].1);
+    assert_eq!(
+        (last.data - START_DATA) as usize + 8 * lanes,
+        p.advice.len(),
+        "no word 0 in the payload"
+    );
     for (j, f) in p.frames.iter().enumerate() {
         for (w, &x) in f.words().iter().enumerate() {
             let at = START_DATA + FRAME_BYTES * j as u32 + 4 * w as u32;
