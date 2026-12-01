@@ -23,6 +23,8 @@ every root: Pack, d_A 2048, family 128/31/0, source 2^16 x 4, b 2^3 x 22, compre
 
 #                               columns                            root        payloads
 # family          id  n     M    W    S     m blocks fold n_A n_B slice     M    W    S
+# Stage C: ADD_SUB_LUI_AUIPC at n = 16 is its compact form (add-sub.md 6), new, not v2.0.0's.
+ADD_SUB_LUI_AUIPC  0 16    28   39    7    32     74    9   1   2    32     1    2    1
 ADD_SUB_LUI_AUIPC  0 20    28   37   11   128    304    9   1   2    32     4    5    2
 ADD_SUB_LUI_AUIPC  0 22    28   37   11   256    608    9   1   2    32     7   10    3
 JUMP_BRANCH_SLT    1 20    27   51   11   128    356    9   1   2    32     4    7    2

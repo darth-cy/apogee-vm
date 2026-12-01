@@ -203,7 +203,7 @@ use constants::challenge_slot::{MEM_ALPHA_HI, MEM_ALPHA_VAL, MEM_GAMMA};
 use constants::{family, transcript_tags};
 use constraints::memory::{
     family_frame_artifact, frame_queries, image_window_artifact, value_window_artifact,
-    zero_window_artifact,
+    zero_window_artifact, FrameForm,
 };
 use emulator::{trace_run, GuestIo};
 use gkr::{
@@ -359,7 +359,11 @@ pub fn frame_shard(
     let queries = frame_queries(family);
     let mut columns = checker::memory_columns_from_log(log, queries, cycles, height);
     columns.extend(checker::frame_witness_from_log(
-        log, queries, cycles, height,
+        log,
+        queries,
+        FrameForm::Standard,
+        cycles,
+        height,
     ));
     Shard {
         label: format!("frame of {}", FAMILY_NAMES[family as usize]),

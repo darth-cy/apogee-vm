@@ -9,9 +9,9 @@
 use constants::lookup_channel;
 use constants::memory::{HALT_PC, RAM_LIVE_BIT, TS_STEP};
 use constraints::memory::{
-    frame, frame_hi, frame_query_takes, gap_hi, rd_inv, rd_is_zero, rd_selected, rd_selected_hi,
-    CYCLE, FIELD_ADDR, FIELD_MASK, FIELD_READ_TS, FIELD_READ_VALUE, FIELD_WRITE_VALUE, FRAME_DELTA,
-    FRAME_MIN_ADVANCE, FRAME_SPACE, RD,
+    frame, frame_hi, frame_query_takes, gap_c0, gap_c1, gap_hi, rd_inv, rd_is_zero, rd_selected,
+    rd_selected_hi, FrameForm, CYCLE, FIELD_ADDR, FIELD_MASK, FIELD_READ_TS, FIELD_READ_VALUE,
+    FIELD_WRITE_VALUE, FRAME_DELTA, FRAME_MIN_ADVANCE, FRAME_SPACE, RD,
 };
 use constraints::PolyAddress;
 use field::Fp;
@@ -180,43 +180,64 @@ pub fn build_memory_columns(
 /// A 64-bit value's low word.
 const LOW: u64 = u32::MAX as u64;
 
-/// The frame's `queries.len() + 3` witness columns, `docs/spec/memory.md` §2.4,
-/// over the rows [`build_memory_columns`] fills for the same `rows`, `queries`
-/// and `height`:
+/// The frame's witness columns in `form`, `docs/spec/memory.md` §2.4, over the
+/// rows [`build_memory_columns`] fills for the same `rows`, `queries` and
+/// `height`, with `gap = 4·cycle + Δ_q − read_ts − a_q`, `a_q` the query's
+/// `FRAME_MIN_ADVANCE`, where the cycle has the query at slot `s`:
 ///
-/// - `W[s] <q>_gap_hi`: `gap >> 19`, `gap = 4·cycle + Δ_q − read_ts − a_q`,
-///   `a_q` the query's `FRAME_MIN_ADVANCE`, where the cycle has the query at
-///   slot `s`;
-/// - `W[w] rd_inv`: the inverse of `rd`'s address, where it is not 0;
-/// - `W[w + 1] rd_is_zero`: 1 exactly on a live `rd` query at address 0;
-/// - `W[w + 2] rd_selected`, `W[w + 3] rd_selected_hi`: the two words of `rd`'s
+/// - in the standard frame, `W[s] <q>_gap_hi`: `gap >> 19`;
+/// - in the compact frame, `W[2s] <q>_gap_c0`: `(gap >> 16) mod 2^16`, and
+///   `W[2s + 1] <q>_gap_c1`: `gap >> 32`;
+///
+/// then, after the `g` gap columns (`FrameForm::gap_columns`):
+///
+/// - `W[g] rd_inv`: the inverse of `rd`'s address, where it is not 0;
+/// - `W[g + 1] rd_is_zero`: 1 exactly on a live `rd` query at address 0;
+/// - `W[g + 2] rd_selected`, `W[g + 3] rd_selected_hi`: the two words of `rd`'s
 ///   write value, where its address is not 0;
 ///
 /// and 0 everywhere else, padding rows included. The four x0 columns are
 /// there exactly when the frame has `rd`, as its gadget is. On an honest log
-/// every enforcing gate and every obligation of `frame_artifact` holds on
-/// every row. Panics as [`build_memory_columns`] does.
+/// every enforcing gate and every obligation of the frame holds on every row.
+///
+/// **The form is the caller's**, the one its circuit was built with
+/// (`constraints::frame_form`): it is never read off `height`, a bare frame
+/// at any height being a standard one. Panics as [`build_memory_columns`]
+/// does.
 pub fn build_frame_witness(
     rows: &RowSlice,
     queries: &[usize],
+    form: FrameForm,
     height: usize,
 ) -> Vec<(PolyAddress, MultilinearPoly)> {
     let rows = frame_rows(rows, queries, height);
-    let chunk = lookup_channel::BITS[lookup_channel::TIMESTAMP as usize];
     let mut out = Vec::new();
     for (at, &q) in queries.iter().enumerate() {
-        let hi = rows.iter().map(|row| {
+        let gaps = rows.iter().map(|row| {
             row[at].map_or(0, |e| {
-                let gap = TS_STEP * e.cycle() + FRAME_DELTA[q] - e.read_ts - FRAME_MIN_ADVANCE[q];
-                gap >> chunk
+                TS_STEP * e.cycle() + FRAME_DELTA[q] - e.read_ts - FRAME_MIN_ADVANCE[q]
             })
         });
-        out.push((gap_hi(at), column(hi.collect(), height)));
+        match form {
+            FrameForm::Standard => {
+                let chunk = lookup_channel::BITS[lookup_channel::TIMESTAMP as usize];
+                let hi = gaps.map(|gap| gap >> chunk);
+                out.push((gap_hi(at), column(hi.collect(), height)));
+            }
+            FrameForm::Compact => {
+                let chunk = lookup_channel::BITS[lookup_channel::RANGE16 as usize];
+                let gaps: Vec<u64> = gaps.collect();
+                let c0 = gaps.iter().map(|gap| (gap >> chunk) & ((1 << chunk) - 1));
+                out.push((gap_c0(at), column(c0.collect(), height)));
+                let c1 = gaps.iter().map(|gap| gap >> (2 * chunk));
+                out.push((gap_c1(at), column(c1.collect(), height)));
+            }
+        }
     }
     let Some(at) = queries.iter().position(|&q| q == RD) else {
         return out;
     };
-    let width = queries.len();
+    let width = form.gap_columns(queries.len());
     let named = rows.iter().map(|row| row[at].filter(|e| e.addr != 0));
     let mut inv: Vec<Fp> = named
         .clone()

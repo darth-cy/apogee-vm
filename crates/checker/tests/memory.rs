@@ -21,7 +21,7 @@ use constants::challenge_slot::{MEM_ALPHA_HI, MEM_ALPHA_VAL, MEM_GAMMA};
 use constants::family;
 use constraints::memory::{
     family_frame_artifact, frame_queries, image_window_artifact, value_window_artifact,
-    zero_window_artifact, CYCLE,
+    zero_window_artifact, FrameForm, CYCLE,
 };
 use constraints::CircuitArtifact;
 use field::{Fp, Fp2};
@@ -379,7 +379,8 @@ fn a_frame_per_family_in_any_order_reconciles() {
     }
 }
 
-/// **The frame builders' two readings agree, on every family of every guest.**
+/// **The frame builders' two readings agree, on every family of every guest,**
+/// in the standard frame and in the compact one (`docs/spec/memory.md` §2.4).
 ///
 /// `trace::build_memory_columns` and `trace::build_frame_witness` read a
 /// shard's **rows**, because that is all a streaming prover ever holds
@@ -432,23 +433,28 @@ fn the_row_reading_and_the_log_reading_of_a_frame_agree() {
                         "{name} {label} {index}: {a} differs"
                     );
                 }
-                let (rows, log) = (
-                    build_frame_witness(&shard, queries, height),
-                    checker::frame_witness_from_log(&t.log, queries, cycles, height),
-                );
-                assert_eq!(
-                    rows.len(),
-                    log.len(),
-                    "{name} {label} {index}: witness count"
-                );
-                for ((a, x), (b, y)) in rows.iter().zip(&log) {
-                    assert_eq!(a, b, "{name} {label} {index}: witness order");
-                    assert!(
-                        (0..height).all(|r| x.get(r) == y.get(r)),
-                        "{name} {label} {index}: {a} differs"
+                // Both forms, whichever family: the compact one is
+                // `ADD_SUB_LUI_AUIPC`'s at `2^16` alone, but the two readings
+                // of any frame's chunks must agree.
+                for form in [FrameForm::Standard, FrameForm::Compact] {
+                    let (rows, log) = (
+                        build_frame_witness(&shard, queries, form, height),
+                        checker::frame_witness_from_log(&t.log, queries, form, cycles, height),
                     );
+                    assert_eq!(
+                        rows.len(),
+                        log.len(),
+                        "{name} {label} {index} {form:?}: witness count"
+                    );
+                    for ((a, x), (b, y)) in rows.iter().zip(&log) {
+                        assert_eq!(a, b, "{name} {label} {index} {form:?}: witness order");
+                        assert!(
+                            (0..height).all(|r| x.get(r) == y.get(r)),
+                            "{name} {label} {index} {form:?}: {a} differs"
+                        );
+                    }
+                    checked = (checked.0 + 1, checked.1 + rows.len());
                 }
-                checked = (checked.0 + 1, checked.1 + rows.len());
             }
         }
     }

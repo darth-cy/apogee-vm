@@ -560,7 +560,8 @@ fn a_key_that_breaks_a_load_rule_is_refused() {
     cases.push(("the circuit is not the protocol's", k));
 
     // A config the circuits still match, at another height: the add/sub
-    // family has no circuit below 2^19.
+    // family has no circuit at 2^18, between its compact form at 2^16 and
+    // 2^19.
     let mut k = honest.clone();
     k.config.families[0].1 = 1 << 18;
     k.identity = identity_digest(

@@ -5,6 +5,16 @@
 //! `docs/spec/add-sub.md` specifies it: the columns, the gates, the lookups
 //! and the argument. This file is that page as data, on `crate::family`'s
 //! builder beside the memory frame.
+//!
+//! The family has two circuits: [`artifact`], §1–§5's, at `2^20` and above,
+//! and [`compact_artifact`], §6's compact form, at
+//! `constants::family::ADD_SUB_COMPACT_HEIGHT = 2^16` and no other height
+//! (`crate::family_circuit`). The compact form bounds its gaps on `RANGE16`
+//! (the compact frame, `docs/spec/memory.md` §2.4), bounds `rd_lo_h16` on
+//! `RANGE16` in place of its `SIGN` lookup, and holds `rd_lo_sign` 0: it has
+//! neither `TIMESTAMP` nor `GENERIC`, whose tables need `2^19` and `2^18`
+//! rows. Derivation refuses the word forms at that height
+//! (`program::ProgramError::CompactWordForm`), so no row of its table is one.
 
 use alloc::vec::Vec;
 use constants::extra_mask::add_sub_lui_auipc as kind;
@@ -15,7 +25,7 @@ use constants::{address_space, ecall, family, memory as mem};
 use crate::delegation::{masked_leaf, Part};
 use crate::family::{sum, Expr, Family, Imm, T32};
 use crate::lookup::ChannelSpec;
-use crate::memory::{CYCLE, RD, RS1, RS2};
+use crate::memory::{FrameForm, CYCLE, RD, RS1, RS2};
 use crate::CircuitArtifact;
 
 /// The kinds, in `constants::extra_mask::add_sub_lui_auipc` order.
@@ -33,8 +43,14 @@ const A7: u64 = 17;
 /// `rd`.
 const A0: u64 = 10;
 
-fn spec() -> Family {
-    let mut f = Family::new(family::ADD_SUB_LUI_AUIPC, &KINDS, Imm::Signed);
+/// The trace variables of the compact form's one height,
+/// `constants::family::ADD_SUB_COMPACT_HEIGHT`.
+pub const COMPACT_TRACE_VARS: u32 = family::ADD_SUB_COMPACT_HEIGHT.trailing_zeros();
+
+/// The family's circuit over the frame of `form`: §1–§5's in the standard
+/// frame, §6's compact form in the compact one.
+fn spec(form: FrameForm) -> Family {
+    let mut f = Family::framed(family::ADD_SUB_LUI_AUIPC, &KINDS, Imm::Signed, form);
     let b = |j: u32| f.kinds[j as usize];
     let (system, addi, auipc, add, sub, lui) = (
         b(kind::SYSTEM),
@@ -114,8 +130,19 @@ fn spec() -> Family {
     );
     f.gate("sub_hi", sub * (vh1 - vh2 - c0 - sel_hi + c1 * T32));
     f.gate("lui_hi", lui * neg * ones - lui * sel_hi);
-    // A W kind writes its 32-bit result sign-extended.
-    let (_, w_sign) = f.signed_word("rd_lo", sel.into());
+    // A W kind writes its 32-bit result sign-extended. The compact form has
+    // no generic table, so `sel`'s high halfword takes a `RANGE16` bound in
+    // place of its `SIGN` lookup, and the sign is a column held 0: no row of
+    // the compact table is a W kind (`docs/spec/add-sub.md` §6).
+    let w_sign = match form {
+        FrameForm::Standard => f.signed_word("rd_lo", sel.into()).1,
+        FrameForm::Compact => {
+            f.word("rd_lo", sel.into());
+            let sign = f.col("rd_lo_sign");
+            f.gate("rd_lo_sign_zero", sign.into());
+            sign
+        }
+    };
     f.gate(
         "w_extend",
         sum(&[addw, addiw, subw]) * (Expr::from(sel_hi) - w_sign * ones),
@@ -141,14 +168,30 @@ fn spec() -> Family {
 /// `trace_vars` is at least 19, the timestamp channel's width, which the
 /// registry refuses below. Panics on every refusal of the assembly.
 pub fn artifact(trace_vars: u32) -> CircuitArtifact {
-    spec().artifact(trace_vars)
+    spec(FrameForm::Standard).artifact(trace_vars)
 }
 
 /// The family's channels, in output order: the timestamp gaps over
 /// `V[range19]`, the halfwords over `V[range16]`, the sign over the generic
 /// table and the decoder over the family's decoded table.
 pub fn channels() -> Vec<ChannelSpec> {
-    spec().channels()
+    spec(FrameForm::Standard).channels()
+}
+
+/// The family's compact form over `2^trace_vars` rows,
+/// `docs/spec/add-sub.md` §6: 28 `M`, 39 `W` and 7 `S` columns, 60 gates, 22
+/// `RANGE16` obligations and `decode_row`. The registry builds it at
+/// [`COMPACT_TRACE_VARS`] and at no other height; `trace_vars` is at least
+/// 16, `RANGE16`'s width. Panics on every refusal of the assembly.
+pub fn compact_artifact(trace_vars: u32) -> CircuitArtifact {
+    spec(FrameForm::Compact).artifact(trace_vars)
+}
+
+/// The compact form's channels, in output order: the gaps and the halfwords
+/// over `V[range16]`, counted by `W[37]`, and the decoder over the family's
+/// decoded table, `S[0 .. 7)`, by `W[38]`.
+pub fn compact_channels() -> Vec<ChannelSpec> {
+    spec(FrameForm::Compact).channels()
 }
 
 #[cfg(test)]

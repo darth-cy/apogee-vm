@@ -15,6 +15,8 @@
 //!            M[1 + 5w + 2r], M[2 + 5w + 2r] the r-th register query's high words;
 //!            W[s] <q>_gap_hi; W[w] rd_inv, W[w+1] rd_is_zero,
 //!            W[w+2] rd_selected, W[w+3] rd_selected_hi
+//! compact    W[2s] <q>_gap_c0, W[2s+1] <q>_gap_c1, the x0 gadget's four at
+//!            W[2w .. 2w+4] (FrameForm::Compact, `ADD_SUB_LUI_AUIPC` at 2^16)
 //! list 0     L{1}[0..w] read_<q>, then 1s to a power of two; likewise write_<q>;
 //!            enforcing: w booleanity, the pc step, two write-backs per
 //!            read-only query, 5 x0
@@ -146,13 +148,71 @@ pub fn frame_hi(queries: &[usize], at: usize, write: bool) -> PolyAddress {
     PolyAddress::Memory(1 + 5 * queries.len() as u32 + 2 * rank as u32 + write as u32)
 }
 
+/// How a frame bounds its timestamp gaps, `docs/spec/memory.md` §2.4. Every
+/// execution family's circuit carries one form: the registry chooses it
+/// (`crate::frame_form`), and every builder of a frame's columns is told it,
+/// never left to infer it from a height.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FrameForm {
+    /// Two 19-bit `TIMESTAMP` chunks a gap: `W[s] <q>_gap_hi`, and the
+    /// obligations `gap_hi_<q>` and `gap_lo_<q>`.
+    #[default]
+    Standard,
+    /// Two `RANGE16` chunks a gap, the top one also scaled: `W[2s]
+    /// <q>_gap_c0` and `W[2s + 1] <q>_gap_c1`, and the four obligations
+    /// `gap_c0_<q>`, `gap_c1_<q>`, `gap_top_<q>` and `gap_lo_<q>`, where
+    /// `TIMESTAMP`'s table, `2^19` rows, does not fit. `ADD_SUB_LUI_AUIPC`'s
+    /// at `constants::family::ADD_SUB_COMPACT_HEIGHT`, and no other circuit's.
+    Compact,
+}
+
+impl FrameForm {
+    /// The frame's gap columns over `width` queries, `W[0 .. gap_columns)`:
+    /// `w`, or `2w` in the compact frame. The x0 gadget's four follow them.
+    pub fn gap_columns(self, width: usize) -> usize {
+        match self {
+            FrameForm::Standard => width,
+            FrameForm::Compact => 2 * width,
+        }
+    }
+
+    /// The gap obligations each query carries: 2, or 4 in the compact frame.
+    pub fn gap_obligations(self) -> usize {
+        match self {
+            FrameForm::Standard => 2,
+            FrameForm::Compact => 4,
+        }
+    }
+
+    /// The channel the frame's gap obligations are on.
+    pub fn gap_channel(self) -> u32 {
+        match self {
+            FrameForm::Standard => lookup_channel::TIMESTAMP,
+            FrameForm::Compact => lookup_channel::RANGE16,
+        }
+    }
+}
+
 /// `W[slot]`: the high chunk of a query's timestamp gap, `gap >> 19`.
 pub fn gap_hi(slot: usize) -> PolyAddress {
     PolyAddress::Witness(slot as u32)
 }
 
+/// `W[2·slot]`: the compact frame's low chunk of a query's timestamp gap,
+/// `⌊gap/2^16⌋ mod 2^16`.
+pub fn gap_c0(slot: usize) -> PolyAddress {
+    PolyAddress::Witness(2 * slot as u32)
+}
+
+/// `W[2·slot + 1]`: the compact frame's top chunk of a query's timestamp
+/// gap, `⌊gap/2^32⌋`, below `2^6`.
+pub fn gap_c1(slot: usize) -> PolyAddress {
+    PolyAddress::Witness(2 * slot as u32 + 1)
+}
+
 /// `W[width]`: the inverse of `rd`'s address, 0 where it has none. The x0
-/// gadget's three witness columns follow a frame's `width` gap columns.
+/// gadget's three witness columns follow a frame's `width` gap columns,
+/// [`FrameForm::gap_columns`] of its queries.
 pub fn rd_inv(width: usize) -> PolyAddress {
     PolyAddress::Witness(width as u32)
 }
@@ -375,9 +435,10 @@ pub fn write_back(read: PolyAddress, write: PolyAddress) -> GateDef {
 /// write_hi − sel_hi + z·sel_hi = 0       rd_write_masked_hi
 /// ```
 ///
-/// The first two are `gadgets::is_zero` over `addr`, enabled by the mask.
-fn x0_gates(queries: &[usize], at: usize) -> [(&'static str, GateDef); 5] {
-    let width = queries.len();
+/// The first two are `gadgets::is_zero` over `addr`, enabled by the mask. The
+/// gadget's columns follow the frame's gap columns, which `form` counts.
+fn x0_gates(queries: &[usize], at: usize, form: FrameForm) -> [(&'static str, GateDef); 5] {
+    let width = form.gap_columns(queries.len());
     let (addr, m) = (frame(at, FIELD_ADDR), frame(at, FIELD_MASK));
     let (inv, z) = (rd_inv(width), rd_is_zero(width));
     let [inverse, at_nonzero] = gadgets::is_zero(&[(lit(1), addr)], inv, z, m);
@@ -449,6 +510,63 @@ fn gap_lookups(query: usize, at: usize) -> [LookupExpr; 2] {
     ]
 }
 
+/// Query `query`'s four timestamp-gap obligations in the compact frame,
+/// `docs/spec/memory.md` §2.4, on `lookup_channel::RANGE16` under the selector
+/// `M[mask]`, over its chunks `c0 = W[2s]` and `c1 = W[2s + 1]`:
+///
+/// ```text
+/// gap_c0_<q>  : Linear { [(1, c0)], 0 }
+/// gap_c1_<q>  : Linear { [(1, c1)], 0 }
+/// gap_top_<q> : Linear { [(2^10, c1)], 0 }
+/// gap_lo_<q>  : Linear { [(4, cycle), (−1, read_ts), (−2^16, c0), (−2^32, c1)], Δ − a }
+/// ```
+///
+/// `a` is the query's [`FRAME_MIN_ADVANCE`], as in [`gap_lookups`]. With
+/// `c0` and the remainder below `2^16`, and `c1` below `2^6` by `gap_top_<q>`
+/// given `gap_c1_<q>` (`lookup::check_copowers`, run at assembly), the gap
+/// `4·cycle + Δ − read_ts − a` is a field element in `[0, 2^38)`, exactly as
+/// two 19-bit chunks put it: a delegation frame's gap
+/// (`crate::delegation::Builder::bounded` at 38 bits), the same four
+/// obligations.
+fn compact_gap_lookups(query: usize, at: usize) -> [LookupExpr; 4] {
+    let (name, c0, c1) = (FRAME_NAMES[query], gap_c0(at), gap_c1(at));
+    let selector = frame(at, FIELD_MASK);
+    let channel = lookup_channel::RANGE16;
+    let bits = lookup_channel::BITS[channel as usize];
+    // The top chunk's width: what is left of a timestamp's 38 bits after two
+    // halfwords, 6.
+    let top = memory::TS_BITS - 2 * bits;
+    let one = |coeff: u64, x: PolyAddress| GateDef::Linear {
+        terms: vec![(lit(coeff), x)],
+        constant: lit(0),
+    };
+    let lookup = |name: String, tuple: GateDef| LookupExpr {
+        name,
+        channel,
+        selector,
+        tuple: vec![tuple],
+    };
+    [
+        lookup(format!("gap_c0_{name}"), one(1, c0)),
+        lookup(format!("gap_c1_{name}"), one(1, c1)),
+        lookup(format!("gap_top_{name}"), one(1 << (bits - top), c1)),
+        lookup(
+            format!("gap_lo_{name}"),
+            GateDef::Linear {
+                terms: vec![
+                    (lit(memory::TS_STEP), CYCLE),
+                    (Coeff::Literal(Fp::MINUS_ONE), frame(at, FIELD_READ_TS)),
+                    (Coeff::Literal(-Fp::from_u64(1 << bits)), c0),
+                    (Coeff::Literal(-Fp::from_u64(1 << (2 * bits))), c1),
+                ],
+                constant: Coeff::Literal(
+                    Fp::from_u64(FRAME_DELTA[query]) - Fp::from_u64(FRAME_MIN_ADVANCE[query]),
+                ),
+            },
+        ),
+    ]
+}
+
 // ---------------------------------------------------------------------------
 // The artifacts
 // ---------------------------------------------------------------------------
@@ -465,7 +583,7 @@ pub fn frame_artifact(queries: &[usize], trace_vars: u32) -> CircuitArtifact {
     frame_body(
         queries,
         trace_vars,
-        frame_gaps(queries),
+        frame_gaps(queries, FrameForm::Standard),
         FamilySpec::default(),
     )
 }
@@ -483,11 +601,14 @@ pub fn family_frame_artifact(family: u32, trace_vars: u32) -> CircuitArtifact {
 ///
 /// The frame's own columns come first in every subtree, so `witness` starts at
 /// `W[w + 4]` (or `W[w]` for a frame without an `rd` query) and `setup` at
-/// `S[0]`. The frame's `2w` gap obligations come first in the lookup list, so
-/// `lookups` follows them. An empty `FamilySpec` is [`frame_artifact`], the
-/// bare memory frame.
+/// `S[0]`; in the compact frame at `W[2w + 4]`. The frame's `2w` gap
+/// obligations (`4w`) come first in the lookup list, so `lookups` follows
+/// them. An empty `FamilySpec` is [`frame_artifact`], the bare memory frame.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FamilySpec {
+    /// The frame's form, how it bounds its gaps (`docs/spec/memory.md` §2.4):
+    /// [`FrameForm::Standard`] unless a family's registry arm says otherwise.
+    pub form: FrameForm,
     /// The family's own `M` columns, after the frame's.
     pub memory: Vec<String>,
     pub witness: Vec<String>,
@@ -520,32 +641,53 @@ pub struct FamilySpec {
 /// that shape is [`frame_artifact`], a *component* that declares its
 /// obligations and discharges none; it is built here rather than through this
 /// entry point, and this one refuses the shape outright.
+///
+/// **The compact frame** is `family_spec.form`'s [`FrameForm::Compact`]
+/// (`docs/spec/memory.md` §2.4): `2w + 4` frame `W` columns and `4w` gap
+/// obligations on `RANGE16`, and `lookup::check_copowers` over each query's
+/// top chunk under its mask, which panics on a top chunk with no direct bound.
 pub fn frame_with_channels_artifact(
     queries: &[usize],
     trace_vars: u32,
     family_spec: FamilySpec,
 ) -> CircuitArtifact {
+    let form = family_spec.form;
     assert!(
         !family_spec.channels.is_empty(),
         "memory frame: no channel, and a frame's own {} gap obligations would be discharged \
          by nothing; the bare frame is `frame_artifact`",
-        2 * queries.len()
+        form.gap_obligations() * queries.len()
     );
-    frame_body(queries, trace_vars, frame_gaps(queries), family_spec)
+    let a = frame_body(queries, trace_vars, frame_gaps(queries, form), family_spec);
+    if form == FrameForm::Compact {
+        // `gap_top_<q>` bounds `2^10·c1`, which says `c1 < 2^6` only given
+        // `gap_c1_<q>` under the same mask (`docs/spec/lookup.md` §11).
+        let scaled: Vec<(PolyAddress, PolyAddress)> = (0..queries.len())
+            .map(|at| (gap_c1(at), frame(at, FIELD_MASK)))
+            .collect();
+        if let Err(e) = lookup::check_copowers(&a, &scaled) {
+            panic!("memory frame: {e}");
+        }
+    }
+    a
 }
 
-/// A frame's own obligations: two per read (`docs/spec/memory.md` §2.4).
-fn frame_gaps(queries: &[usize]) -> Vec<LookupExpr> {
+/// A frame's own obligations in `form`: two per read, or four in the compact
+/// frame (`docs/spec/memory.md` §2.4), query by query in slot order.
+fn frame_gaps(queries: &[usize], form: FrameForm) -> Vec<LookupExpr> {
     let mut gaps = Vec::new();
     for (at, &query) in queries.iter().enumerate() {
-        gaps.extend(gap_lookups(query, at));
+        match form {
+            FrameForm::Standard => gaps.extend(gap_lookups(query, at)),
+            FrameForm::Compact => gaps.extend(compact_gap_lookups(query, at)),
+        }
     }
     gaps
 }
 
 /// [`frame_with_channels_artifact`] with the frame's own obligations passed
-/// in, so the construction's count assertion — two per read
-/// (`docs/spec/memory.md` §2.4) — has something to refuse.
+/// in, so the construction's count assertion — two per read, four in the
+/// compact frame (`docs/spec/memory.md` §2.4) — has something to refuse.
 fn frame_body(
     queries: &[usize],
     trace_vars: u32,
@@ -574,10 +716,18 @@ fn frame_body(
         }
     }
     columns.extend(family_spec.memory);
-    let mut witness: Vec<String> = queries
-        .iter()
-        .map(|&query| format!("{}_gap_hi", FRAME_NAMES[query]))
-        .collect();
+    let form = family_spec.form;
+    let mut witness: Vec<String> = Vec::new();
+    for &query in queries {
+        let name = FRAME_NAMES[query];
+        match form {
+            FrameForm::Standard => witness.push(format!("{name}_gap_hi")),
+            FrameForm::Compact => {
+                witness.push(format!("{name}_gap_c0"));
+                witness.push(format!("{name}_gap_c1"));
+            }
+        }
+    }
     let rd = queries.iter().position(|&query| query == RD);
     if rd.is_some() {
         for name in ["rd_inv", "rd_is_zero", "rd_selected", "rd_selected_hi"] {
@@ -586,12 +736,14 @@ fn frame_body(
     }
     witness.extend(family_spec.witness);
 
+    let per_read = form.gap_obligations();
     assert_eq!(
         gaps.len(),
-        2 * width,
-        "memory artifact: every read carries two gap obligations, so {width} reads need {} \
+        per_read * width,
+        "memory artifact: every read carries {} gap obligations, so {width} reads need {} \
          obligations; {} reached the artifact",
-        2 * width,
+        ["two", "four"][(per_read == 4) as usize],
+        per_read * width,
         gaps.len()
     );
     let mut reads = Vec::new();
@@ -640,7 +792,7 @@ fn frame_body(
         }
     }
     if let Some(at) = rd {
-        for (name, gate) in x0_gates(queries, at) {
+        for (name, gate) in x0_gates(queries, at, form) {
             enforcing.push((String::from(name), gate));
         }
     }

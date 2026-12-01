@@ -269,7 +269,12 @@ fn the_gap_columns_hold_the_high_chunk_at_the_chunks_edge() {
         one_query_row(c3, 0x10008, Role::Rs2, 4 * c2 + 1),
         one_query_row(c4, 0x1000c, Role::Rs2, 4 * c3 + 2),
     ]);
-    let columns = build_frame_witness(&RowSlice::shard(&trace, 0, 4), REG_FRAME, 4);
+    let columns = build_frame_witness(
+        &RowSlice::shard(&trace, 0, 4),
+        REG_FRAME,
+        constraints::memory::FrameForm::Standard,
+        4,
+    );
     let at = |q: usize| {
         let column = &columns
             .iter()

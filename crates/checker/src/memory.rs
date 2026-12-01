@@ -19,9 +19,9 @@ use constants::address_space;
 use constants::lookup_channel;
 use constants::memory::TS_STEP;
 use constraints::memory::{
-    frame, frame_hi, frame_query_takes, gap_hi, rd_inv, rd_is_zero, rd_selected, rd_selected_hi,
-    CYCLE, FIELD_ADDR, FIELD_MASK, FIELD_READ_TS, FIELD_READ_VALUE, FIELD_WRITE_VALUE, FRAME_DELTA,
-    FRAME_MIN_ADVANCE, FRAME_SPACE, RD,
+    frame, frame_hi, frame_query_takes, gap_c0, gap_c1, gap_hi, rd_inv, rd_is_zero, rd_selected,
+    rd_selected_hi, FrameForm, CYCLE, FIELD_ADDR, FIELD_MASK, FIELD_READ_TS, FIELD_READ_VALUE,
+    FIELD_WRITE_VALUE, FRAME_DELTA, FRAME_MIN_ADVANCE, FRAME_SPACE, RD,
 };
 use constraints::PolyAddress;
 use field::Fp;
@@ -159,31 +159,53 @@ pub fn memory_columns_from_log(
     out
 }
 
-/// The frame's `queries.len() + 4` witness columns from the log,
+/// A `TIMESTAMP` chunk's width: the standard frame's high gap chunk is the gap
+/// above it.
+const TIMESTAMP_CHUNK: u32 = lookup_channel::BITS[lookup_channel::TIMESTAMP as usize];
+
+/// `2^16`, a `RANGE16` chunk's range: the compact frame's gap chunks are the
+/// gap's base-`2^16` digits 1 and 2 (`docs/spec/memory.md` §2.4).
+const HALFWORD: u64 = 1 << lookup_channel::BITS[lookup_channel::RANGE16 as usize];
+
+/// The frame's witness columns in `form` from the log,
 /// `docs/spec/memory.md` §2.4: the independent reading of
-/// `trace::build_frame_witness`.
+/// `trace::build_frame_witness`. A query's gap columns are `W[s] <q>_gap_hi`
+/// in the standard frame, and `W[2s] <q>_gap_c0`, `W[2s + 1] <q>_gap_c1` in
+/// the compact frame, the gap's second and third 16-bit digits; the x0
+/// gadget's four follow every query's. The form is the caller's, never read
+/// off `height`.
 pub fn frame_witness_from_log(
     log: &MemoryEventLog,
     queries: &[usize],
+    form: FrameForm,
     cycles: &[u64],
     height: usize,
 ) -> Vec<(PolyAddress, MultilinearPoly)> {
     let rows = frame_rows(log, queries, cycles, height);
-    let chunk = lookup_channel::BITS[lookup_channel::TIMESTAMP as usize];
     let mut out = Vec::new();
     for (at, &q) in queries.iter().enumerate() {
-        let hi = rows.iter().map(|row| {
-            row[at].map_or(0, |e| {
-                let gap = TS_STEP * e.cycle() + FRAME_DELTA[q] - e.read_ts - FRAME_MIN_ADVANCE[q];
-                gap >> chunk
-            })
-        });
-        out.push((gap_hi(at), column(hi.collect(), height)));
+        // The gap below the query's write, 0 where the cycle has no query.
+        let gap = |digit: fn(u64) -> u64| {
+            let values = rows.iter().map(|row| {
+                row[at].map_or(0, |e| {
+                    let ts = TS_STEP * e.cycle() + FRAME_DELTA[q];
+                    digit(ts - e.read_ts - FRAME_MIN_ADVANCE[q])
+                })
+            });
+            column(values.collect(), height)
+        };
+        match form {
+            FrameForm::Standard => out.push((gap_hi(at), gap(|g| g >> TIMESTAMP_CHUNK))),
+            FrameForm::Compact => {
+                out.push((gap_c0(at), gap(|g| g / HALFWORD % HALFWORD)));
+                out.push((gap_c1(at), gap(|g| g / (HALFWORD * HALFWORD))));
+            }
+        }
     }
     let Some(at) = queries.iter().position(|&q| q == RD) else {
         return out;
     };
-    let width = queries.len();
+    let width = form.gap_columns(queries.len());
     let named = rows.iter().map(|row| row[at].filter(|e| e.addr != 0));
     let mut inv: Vec<Fp> = named
         .clone()

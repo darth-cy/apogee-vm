@@ -16,7 +16,7 @@ use constants::extra_mask::mem_word as kind_mem;
 use constants::extra_mask::mul_div as md;
 use constants::extra_mask::system_code;
 use constants::{delegation, ecall, family, guest_memory, memory};
-use constraints::memory::{frame_queries, rd_selected, rd_selected_hi};
+use constraints::memory::{frame_queries, rd_selected, rd_selected_hi, FrameForm};
 use constraints::PolyAddress;
 use field::Fp;
 use poly::{MultilinearPoly, PolyBacking};
@@ -208,7 +208,7 @@ fn frame_fill<'a>(
     let words = program::delegation_frame_words(fam).expect("a delegation family");
     for j in 0..words {
         let word = calls.word(j);
-        let written = names(fam).contains_key(&format!("w{j}_write_value"));
+        let written = w.names.contains_key(&format!("w{j}_write_value"));
         let cols = [
             w.col(&format!("w{j}_addr")),
             w.col(&format!("w{j}_read_ts")),
@@ -1501,14 +1501,29 @@ fn fill(bit: u64) -> u64 {
     bit * 0xffff_ffff
 }
 
-/// Every `M` and `W` column of `family`'s circuit by name, from its artifact
-/// at the floor of the height menu: a name does not depend on the height.
-fn names(family: FamilyId) -> &'static HashMap<String, PolyAddress> {
+/// Every `M` and `W` column of `family`'s circuit in the frame of `form` by
+/// name: from its artifact at `2^20` for the standard frame, a name not
+/// depending on the height, and for the compact frame from
+/// `ADD_SUB_LUI_AUIPC`'s compact form, the one circuit that has it
+/// (`docs/spec/add-sub.md` §6), whose eight gap chunks put each of the
+/// family's own `W` columns four later.
+fn names(family: FamilyId, form: FrameForm) -> &'static HashMap<String, PolyAddress> {
     static NAMES: [OnceLock<HashMap<String, PolyAddress>>; family::COUNT as usize] =
         [const { OnceLock::new() }; family::COUNT as usize];
-    NAMES[family as usize].get_or_init(|| {
-        let a = constraints::family_circuit(family, 20)
-            .expect("every execution and delegation family has a circuit at 2^20")
+    static COMPACT: OnceLock<HashMap<String, PolyAddress>> = OnceLock::new();
+    let (cache, vars) = match form {
+        FrameForm::Standard => (&NAMES[family as usize], 20),
+        FrameForm::Compact => (&COMPACT, constraints::add_sub::COMPACT_TRACE_VARS),
+    };
+    cache.get_or_init(|| {
+        assert_eq!(
+            constraints::frame_form(family, vars),
+            form,
+            "{} has no circuit in that frame",
+            program::family_name(family)
+        );
+        let a = constraints::family_circuit(family, vars)
+            .expect("every execution and delegation family has a circuit at 2^20, and the compact form at its height")
             .artifact;
         let memory = a.memory.iter().enumerate();
         let memory = memory.map(|(i, n)| (n.clone(), PolyAddress::Memory(i as u32)));
@@ -1527,21 +1542,31 @@ enum Values {
 /// One shard's witness columns of one family, written by name.
 struct Witness {
     family: FamilyId,
+    /// The family's columns by name, in its circuit's frame.
+    names: &'static HashMap<String, PolyAddress>,
     rows: usize,
     columns: Vec<(PolyAddress, Values)>,
 }
 
 impl Witness {
+    /// A witness of the circuit with the standard frame, every family's but
+    /// one shape's.
     fn new(family: FamilyId, rows: usize) -> Witness {
+        Witness::framed(family, FrameForm::Standard, rows)
+    }
+
+    /// A witness of `family`'s circuit in the frame of `form`.
+    fn framed(family: FamilyId, form: FrameForm, rows: usize) -> Witness {
         Witness {
             family,
+            names: names(family, form),
             rows,
             columns: Vec::new(),
         }
     }
 
     fn resolve(&self, name: &str) -> PolyAddress {
-        *names(self.family).get(name).unwrap_or_else(|| {
+        *self.names.get(name).unwrap_or_else(|| {
             panic!(
                 "{} has no column `{name}`",
                 program::family_name(self.family)
@@ -1653,7 +1678,11 @@ fn prelude(
         .family(fam)
         .ok_or_else(|| format!("the program has no {} table", program::family_name(fam)))?;
     let tuple = program::lookup_tuple(fam);
-    let mut w = Witness::new(fam, rows.len());
+    // The frame the registry gives the family at this shard's height: the
+    // compact one for `ADD_SUB_LUI_AUIPC` at `2^16` (`docs/spec/add-sub.md`
+    // §6), whose columns sit elsewhere.
+    let form = constraints::frame_form(fam, src.height.trailing_zeros());
+    let mut w = Witness::framed(fam, form, rows.len());
     let field = |f: program::RowField| tuple.iter().position(|x| *x == f);
     let mut decoded_cols = Vec::new();
     for (j, f) in tuple.iter().enumerate().skip(1) {
@@ -1668,7 +1697,8 @@ fn prelude(
         decoded_cols.push((j, w.col(name)));
     }
     let kind_cols: Vec<usize> = kinds.iter().map(|k| w.col(&format!("kind_{k}"))).collect();
-    let neg_col = names(fam)
+    let neg_col = w
+        .names
         .contains_key("imm_negative")
         .then(|| w.col("imm_negative"));
     let mut out = Vec::with_capacity(rows.len());
@@ -1705,12 +1735,12 @@ fn prelude(
             rs2: read(Role::Rs2),
         });
     }
-    let mut columns = frame_columns(src, fam, rows);
+    let mut columns = frame_columns(src, fam, form, rows);
     let width = tuple.len();
     for j in 0..width {
         columns.push((PolyAddress::Setup(j as u32), table.column_poly(j)));
     }
-    if names(fam).contains_key("mult_generic") {
+    if w.names.contains_key("mult_generic") {
         for (k, column) in generic_table(src.height.trailing_zeros())
             .into_iter()
             .enumerate()
@@ -1722,18 +1752,20 @@ fn prelude(
 }
 
 /// The frame columns and the frame's own witness columns of a shard of
-/// `family`, without `rd_selected`'s two words: every fill writes the value the
-/// instruction **computes** there, while the frame builder leaves 0 on an `x0`
-/// write and the frame's x0 rule is what masks it back down.
+/// `family` in the frame of `form`, without `rd_selected`'s two words: every
+/// fill writes the value the instruction **computes** there, while the frame
+/// builder leaves 0 on an `x0` write and the frame's x0 rule is what masks it
+/// back down.
 fn frame_columns(
     src: &ShardSource,
     family: FamilyId,
+    form: FrameForm,
     rows: &RowSlice,
 ) -> Vec<(PolyAddress, MultilinearPoly)> {
     let queries = frame_queries(family);
-    let width = queries.len();
+    let width = form.gap_columns(queries.len());
     let mut out = build_memory_columns(rows, queries, src.height);
-    for (address, column) in build_frame_witness(rows, queries, src.height) {
+    for (address, column) in build_frame_witness(rows, queries, form, src.height) {
         if address != rd_selected(width) && address != rd_selected_hi(width) {
             out.push((address, column));
         }
@@ -1759,9 +1791,16 @@ fn put_word(w: &mut Witness, r: usize, cols: (usize, Option<usize>), word: u64) 
 /// immediate over 64 bits with its two carries, a W kind's word sign-extended,
 /// and the exit row's `a0` written back. Refuses, naming the cycle, an ecall
 /// no family proves: anything but `EXIT`.
+///
+/// At `ADD_SUB_COMPACT_HEIGHT` it fills the compact form (§6): the frame's
+/// gaps as `RANGE16` chunks, which `prelude`'s frame columns give, and
+/// `rd_lo_sign` 0. A W kind there is refused, naming the cycle: derivation
+/// refuses one at that height (`program::ProgramError::CompactWordForm`), and
+/// the compact form has no sign for its result.
 fn add_sub(src: &ShardSource) -> Result<Vec<(PolyAddress, MultilinearPoly)>, String> {
     use constraints::add_sub::KINDS;
     let fam = family::ADD_SUB_LUI_AUIPC;
+    let compact = constraints::frame_form(fam, src.height.trailing_zeros()) == FrameForm::Compact;
     let (rows, mut w, mut out) = prelude(src, fam, &KINDS)?;
     let [sel, sel_hi, is_exit, delegates, is_fence, c0, c1, pc_wrap] = [
         "rd_selected",
@@ -1779,7 +1818,20 @@ fn add_sub(src: &ShardSource) -> Result<Vec<(PolyAddress, MultilinearPoly)>, Str
         word_cols(&mut w, "rd_hi", false),
         word_cols(&mut w, "next_pc", false),
     );
+    // The compact form commits `rd_lo_sign` and holds it 0: the column is
+    // written, and left at 0.
+    let rd_lo = match compact {
+        true => (rd_lo.0, None),
+        false => rd_lo,
+    };
     for (r, d) in rows.iter().enumerate() {
+        if compact && matches!(d.kind, kind::ADDW | kind::ADDIW | kind::SUBW) {
+            return Err(format!(
+                "cycle {} runs {}, a word form, at ADD_SUB_LUI_AUIPC's compact height, which \
+                 has no sign for its result",
+                d.row.cycle, KINDS[d.kind as usize]
+            ));
+        }
         let (a, b, imm) = (d.rs1, d.rs2, d.imm64());
         // (result, low carry or borrow, high carry or borrow)
         let add = |x: u64, y: u64| {

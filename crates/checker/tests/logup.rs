@@ -169,7 +169,13 @@ fn toy() -> Toy {
 
     let queries = constraints::memory::frame_queries(FAMILY);
     let mut columns = checker::memory_columns_from_log(&log, queries, cycles, ROWS);
-    columns.extend(checker::frame_witness_from_log(&log, queries, cycles, ROWS));
+    columns.extend(checker::frame_witness_from_log(
+        &log,
+        queries,
+        constraints::memory::FrameForm::Standard,
+        cycles,
+        ROWS,
+    ));
 
     // The decoded table, materialized once: it is both the channel's setup
     // columns and where the row's claimed values come from.

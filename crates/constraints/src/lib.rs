@@ -106,6 +106,13 @@ impl FamilyCircuit {
 /// at no height above `constants::family::RX_CHAL_MAX_HEIGHT`, where its `β`
 /// collision term would pass `2^−79` a shard (`docs/spec/rx.md` §4.3,
 /// `docs/spec/lookup.md` §12).
+///
+/// **One family has a second circuit below its floor.** `ADD_SUB_LUI_AUIPC`
+/// at `constants::family::ADD_SUB_COMPACT_HEIGHT` is its compact form
+/// ([`frame_form`], `docs/spec/add-sub.md` §6), whose channels' floor is
+/// `RANGE16`'s 16: its arm tests the height before the floor applies, so the
+/// family has a circuit at `2^16` and from `2^19`, and none at `2^17` or
+/// `2^18`.
 pub fn family_circuit(family: u32, trace_vars: u32) -> Option<FamilyCircuit> {
     use constants::family as f;
     if trace_vars > maximum_trace_vars(family) {
@@ -118,6 +125,11 @@ pub fn family_circuit(family: u32, trace_vars: u32) -> Option<FamilyCircuit> {
     // is the defect this guard exists to prevent.
     let (build, channels): (fn(u32) -> CircuitArtifact, Vec<crate::lookup::ChannelSpec>) =
         match family {
+            f::ADD_SUB_LUI_AUIPC
+                if frame_form(family, trace_vars) == memory::FrameForm::Compact =>
+            {
+                (add_sub::compact_artifact, add_sub::compact_channels())
+            }
             f::ADD_SUB_LUI_AUIPC => (add_sub::artifact, add_sub::channels()),
             f::JUMP_BRANCH_SLT => (jump_branch_slt::artifact, jump_branch_slt::channels()),
             f::BITWISE => (bitwise::artifact, bitwise::channels()),
@@ -160,6 +172,27 @@ pub fn family_circuit(family: u32, trace_vars: u32) -> Option<FamilyCircuit> {
         artifact: build(trace_vars),
         channels,
     })
+}
+
+/// The form of the frame `family`'s circuit over `2^trace_vars` rows carries:
+/// the compact one for `ADD_SUB_LUI_AUIPC` at
+/// `constants::family::ADD_SUB_COMPACT_HEIGHT`, the standard one for every
+/// other family and height (`docs/spec/memory.md` §2.4,
+/// `docs/spec/add-sub.md` §6).
+///
+/// **The registry's choice, and the one place it is made.** [`family_circuit`]
+/// builds the compact form exactly where this says so, and the prover's fill
+/// asks this, so the columns a shard is filled with are its circuit's at
+/// every height. A builder of a frame's columns (`trace::build_frame_witness`,
+/// `checker::frame_witness_from_log`) is told the form, never left to infer
+/// it from a height: a bare frame at `2^4` is a standard one.
+pub fn frame_form(family: u32, trace_vars: u32) -> memory::FrameForm {
+    match family == constants::family::ADD_SUB_LUI_AUIPC
+        && trace_vars == add_sub::COMPACT_TRACE_VARS
+    {
+        true => memory::FrameForm::Compact,
+        false => memory::FrameForm::Standard,
+    }
 }
 
 /// The fewest variables a circuit declaring `channels` may be built at: the

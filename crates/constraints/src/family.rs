@@ -24,8 +24,8 @@ use field::Fp;
 use crate::lookup::ChannelSpec;
 use crate::memory::{
     frame, frame_hi, frame_queries, frame_with_channels_artifact, rd_selected, rd_selected_hi,
-    FamilySpec, FIELD_ADDR, FIELD_MASK, FIELD_READ_VALUE, FIELD_WRITE_VALUE, FRAME_NAMES,
-    FRAME_SPACE, PC,
+    FamilySpec, FrameForm, FIELD_ADDR, FIELD_MASK, FIELD_READ_VALUE, FIELD_WRITE_VALUE,
+    FRAME_NAMES, FRAME_SPACE, PC,
 };
 use crate::{CircuitArtifact, Coeff, GateDef, LookupExpr, PolyAddress, VirtualKind};
 
@@ -258,6 +258,9 @@ pub enum Imm {
 pub struct Family {
     pub family: u32,
     pub queries: &'static [usize],
+    /// The frame's form: how its gaps are bounded, and so where the family's
+    /// own witness columns start (`docs/spec/memory.md` §2.4).
+    pub form: FrameForm,
     memory: Vec<String>,
     witness: Vec<String>,
     rd_write_fold: Option<GateDef>,
@@ -286,9 +289,18 @@ impl Family {
     /// `kinds` and the immediate's sign, and the gate tying them to the packed
     /// mask: `Σ_k 2^k·b_k + 2^31·neg − mask` (`docs/spec/program.md` §6).
     pub fn new(family: u32, kinds: &[&str], imm: Imm) -> Family {
+        Family::framed(family, kinds, imm, FrameForm::Standard)
+    }
+
+    /// [`Family::new`] over the frame of `form`: the compact frame's `2w` gap
+    /// chunks put every column the family adds `w` witness columns later
+    /// (`docs/spec/memory.md` §2.4). Only `ADD_SUB_LUI_AUIPC` has one
+    /// (`docs/spec/add-sub.md` §6).
+    pub fn framed(family: u32, kinds: &[&str], imm: Imm, form: FrameForm) -> Family {
         let mut f = Family {
             family,
             queries: frame_queries(family),
+            form,
             memory: Vec::new(),
             witness: Vec::new(),
             rd_write_fold: None,
@@ -377,10 +389,15 @@ impl Family {
     /// The value the frame writes to a nonzero `rd`: its low word, and its
     /// high word.
     pub fn sel(&self) -> PolyAddress {
-        rd_selected(self.queries.len())
+        rd_selected(self.gap_columns())
     }
     pub fn sel_hi(&self) -> PolyAddress {
-        rd_selected_hi(self.queries.len())
+        rd_selected_hi(self.gap_columns())
+    }
+
+    /// The frame's gap columns, which its x0 gadget's four follow.
+    fn gap_columns(&self) -> usize {
+        self.form.gap_columns(self.queries.len())
     }
 
     // -- columns and gates --------------------------------------------------
@@ -393,9 +410,9 @@ impl Family {
             self.family
         );
         self.witness.push(name.to_string());
-        // The frame's witness columns come first: a gap chunk per query, then
-        // the x0 gadget's four.
-        PolyAddress::Witness((self.queries.len() + 4 + self.witness.len() - 1) as u32)
+        // The frame's witness columns come first: a gap chunk per query, two
+        // in the compact frame, then the x0 gadget's four.
+        PolyAddress::Witness((self.gap_columns() + 4 + self.witness.len() - 1) as u32)
     }
 
     /// A new `M` column of the family's own, after the frame's: one a memory
@@ -596,18 +613,29 @@ impl Family {
         self.lookups.iter().any(|l| l.channel == channel)
     }
 
+    /// Whether the circuit has an obligation on `channel`: the family's own,
+    /// or the frame's gaps, on `TIMESTAMP` or, in the compact frame, on
+    /// `RANGE16`.
+    fn reads(&self, channel: u32) -> bool {
+        self.uses(channel) || self.form.gap_channel() == channel
+    }
+
     /// The channels this family's lookups need, in output order: `TIMESTAMP`,
     /// `RANGE16` and `GENERIC` where used, `DECODER`; each multiplicity is one
-    /// of the last witness columns, in that order.
+    /// of the last witness columns, in that order. The frame's gaps use
+    /// `TIMESTAMP`, or in the compact frame `RANGE16`, so a compact circuit
+    /// has no `TIMESTAMP` channel (`docs/spec/add-sub.md` §6).
     pub fn channels(&self) -> Vec<ChannelSpec> {
-        let mut used = vec![lookup_channel::TIMESTAMP];
-        used.extend(
-            [lookup_channel::RANGE16, lookup_channel::GENERIC]
-                .into_iter()
-                .filter(|c| self.uses(*c)),
-        );
+        let mut used: Vec<u32> = [
+            lookup_channel::TIMESTAMP,
+            lookup_channel::RANGE16,
+            lookup_channel::GENERIC,
+        ]
+        .into_iter()
+        .filter(|c| self.reads(*c))
+        .collect();
         used.push(lookup_channel::DECODER);
-        let first = (self.queries.len() + 4 + self.witness.len()) as u32;
+        let first = (self.gap_columns() + 4 + self.witness.len()) as u32;
         let table = self.decoded.len() as u32 + 1;
         used.iter()
             .enumerate()
@@ -648,8 +676,11 @@ impl Family {
                 self.setup.push(name.to_string());
             }
         }
-        let mut virtuals = vec![(VirtualKind::Range19, "range19".to_string())];
-        if self.uses(lookup_channel::RANGE16) {
+        let mut virtuals = Vec::new();
+        if self.reads(lookup_channel::TIMESTAMP) {
+            virtuals.push((VirtualKind::Range19, "range19".to_string()));
+        }
+        if self.reads(lookup_channel::RANGE16) {
             virtuals.push((VirtualKind::Range16, "range16".to_string()));
         }
         let mut decode = vec![Expr::from(self.pc()).gate()];
@@ -664,6 +695,7 @@ impl Family {
             self.queries,
             trace_vars,
             FamilySpec {
+                form: self.form,
                 memory: self.memory,
                 witness: self.witness,
                 setup: self.setup,
