@@ -590,13 +590,13 @@ fn a_batch_transcript_is_its_range_then_its_shards_digests() {
     }
     assert_eq!(t.digest(), by_hand.digest());
 
-    // The tags are new, and of one kind each.
+    // The tags are named, and of one kind each; `constants`'
+    // `tests/transcript_tags.rs` holds the whole table.
     assert_eq!(
         tags::NAMES[tags::OPENING_BATCH as usize - 1],
         "OPENING_BATCH"
     );
     assert_eq!(tags::NAMES[tags::SHARD_DIGEST as usize - 1], "SHARD_DIGEST");
-    assert_eq!(tags::NAMES.len(), tags::SHARD_DIGEST as usize);
 }
 
 /// Everything O1 and O2 absorb moves the batch transcript: either half of the

@@ -60,68 +60,87 @@ fn fib_at_the_defaults_is_deterministic() {
     assert_eq!(a, b, "two computations in one process");
 }
 
-// The identities stage A must not move, recorded at `e3482b3` (v2.0.0) as
-// `ProgramIdentity::to_bytes` in hex. With `verifier-core`'s
-// `tests/root_geometry.rs` they are its gate: a value that moves is reported,
-// never re-recorded to pass, for whether identities may change is the owner's
-// call.
+// The identities after stage B's identity change (`docs/spec/program.md` §8:
+// each family's circuit digest absorbed, not its bytes), as
+// `ProgramIdentity::to_bytes` in hex, recorded at the commit that made it.
+// With `verifier-core`'s `tests/root_geometry.rs` they are the gate for stages
+// C to E: a value that moves is reported, never re-recorded to pass, for
+// whether identities may change is the owner's call. v2.0.0's, recorded at
+// `e3482b3`, were stage A's gate.
+//
+// **Not yet recorded**: each reads `unrecorded`, and its test is ignored until
+// the first run on the dev server, at that commit or a later one at which
+// nothing the identity digests has moved:
+//
+//     cargo test --release -p program --test identity -- --ignored stage_b_identity
+//
+// A pin not recorded fails printing its value: paste it below and drop the
+// test's `#[ignore]`.
 //
 // fib is built from source, and its ELF is not reproducible across checkouts
 // (rustc embeds absolute source paths: `test_support`), so its identity is
-// pinned with the SHA-256 of the build it was recorded from. `mul_free.elf` is
+// pinned with the SHA-256 of the build it was recorded from; if the dev
+// server's build is another, its hash is recorded too. `mul_free.elf` is
 // committed, so its identity holds in every checkout.
 
 /// The SHA-256 of the `test_support::guest_elf("fib")` that [`FIB_IDENTITY`]
 /// was recorded from.
 const FIB_ELF_SHA256: &str = "32515b4689da52a9ef8ec2bb2a9ee37a27931a0955a52b038cc14950f51f128d";
-const FIB_IDENTITY: &str = concat!(
-    "924773ebb25cdb6806e91cb849f2d7ca2c451187b8b0004e5830de86f17ee21e",
-    "801788b88b20eacd70edddfbd58fb11bf07176ddb8e091e176d6721001730d58",
-);
-const MUL_FREE_IDENTITY: &str = concat!(
-    "e541f28a7f7363630b556c5a021c3bd301270690d8c20c778ce08cb2598ea86c",
-    "800abee587b11ddc69079c2b6b5f9c3a6c220e868f9e36fc7152e042fd643648",
-);
+const FIB_IDENTITY: &str = "unrecorded";
+const MUL_FREE_IDENTITY: &str = "unrecorded";
+
+/// What a pin reads before it is recorded.
+const UNRECORDED: &str = "unrecorded";
 
 fn hex_identity(image: &ProgramImage) -> String {
     test_support::to_hex(&identity_of(image, &ProgramParams::defaults()).to_bytes())
 }
 
-/// fib's identity at the defaults is v2.0.0's, on the build it was recorded
+/// `image`'s identity at the defaults, `what`'s, against `pinned`. A pin not
+/// yet recorded fails, printing the value to record.
+fn check_pin(what: &str, image: &ProgramImage, pinned: &str) {
+    let now = hex_identity(image);
+    if pinned == UNRECORDED {
+        panic!("the stage B identity of {what} at the defaults is not recorded: it is {now}");
+    }
+    assert_eq!(
+        now, pinned,
+        "the identity of {what} at the defaults moved from stage B's"
+    );
+}
+
+/// fib's identity at the defaults is stage B's, on the build it was recorded
 /// from. Another build has another identity, which this cannot judge: it says
 /// so on stderr and checks nothing, and the `mul_free` pin below stands in.
+/// Unrecorded, it prints the build's hash with the identity.
 #[test]
-fn fib_at_the_defaults_keeps_its_v2_identity() {
+#[ignore = "record at the first dev-server run"]
+fn fib_at_the_defaults_keeps_its_stage_b_identity() {
     let elf = test_support::guest_elf("fib");
     let build = test_support::to_hex(&test_support::sha256(&elf));
-    if build != FIB_ELF_SHA256 {
+    if build != FIB_ELF_SHA256 && FIB_IDENTITY != UNRECORDED {
         eprintln!(
             "guests/fib is build {build}, not the one its identity was recorded from: unchecked"
         );
         return;
     }
-    assert_eq!(
-        hex_identity(&load_elf(&elf).unwrap()),
-        FIB_IDENTITY,
-        "fib's identity at the defaults moved from v2.0.0's"
-    );
+    let image = load_elf(&elf).unwrap();
+    check_pin(&format!("fib build {build}"), &image, FIB_IDENTITY);
 }
 
-/// The committed `mul_free.elf`'s identity at the defaults is v2.0.0's.
+/// The committed `mul_free.elf`'s identity at the defaults is stage B's.
 #[test]
-fn mul_free_at_the_defaults_keeps_its_v2_identity() {
+#[ignore = "record at the first dev-server run"]
+fn mul_free_at_the_defaults_keeps_its_stage_b_identity() {
     let image = load_elf(&common::own_vector("mul_free.elf")).unwrap();
-    assert_eq!(
-        hex_identity(&image),
-        MUL_FREE_IDENTITY,
-        "mul_free's identity at the defaults moved from v2.0.0's"
-    );
+    check_pin("mul_free.elf", &image, MUL_FREE_IDENTITY);
 }
 
 /// The digest is exactly the documented recipe, rebuilt here message by
 /// message: `PROGRAM_IDENTITY`, `VM_CONFIG`, `PROGRAM_ENTRY`, one
-/// `SETUP_COMMITMENT` per family, one `FAMILY_CIRCUIT` per family, then
-/// `digest()`. Fails if a message moved or one were added.
+/// `SETUP_COMMITMENT` per family, one `CIRCUIT_DIGEST` per family, its
+/// circuit digest's 8 lanes, then `digest()`. Fails if a message moved or one
+/// were added.
 #[test]
 fn the_identity_is_the_documented_recipe() {
     let image = common::guest("fib");
@@ -146,7 +165,7 @@ fn the_identity_is_the_documented_recipe() {
         tr.append_scalars(tags::SETUP_COMMITMENT, &c.0.concat());
     }
     for c in &circuits {
-        tr.append_bytes(tags::FAMILY_CIRCUIT, &verifier_core::circuit_bytes(c));
+        tr.append_scalars(tags::CIRCUIT_DIGEST, &verifier_core::circuit_digest(c));
     }
     assert_eq!(
         ProgramIdentity(tr.digest()),

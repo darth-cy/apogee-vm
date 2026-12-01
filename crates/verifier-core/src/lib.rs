@@ -33,9 +33,9 @@ pub use statement::{
     TRIVIAL_TS_WINDOW,
 };
 pub use types::{
-    circuit_bytes, committed_groups, opening_shape, read_commitment, read_gkr, read_opening,
-    write_commitment, write_gkr, write_opening, Opening, PublicInputs, ShardProof, VerifyError,
-    VerifyingKey,
+    circuit_bytes, circuit_digest, committed_groups, opening_shape, read_commitment, read_gkr,
+    read_opening, write_commitment, write_gkr, write_opening, Opening, PublicInputs, ShardProof,
+    VerifyError, VerifyingKey,
 };
 
 // The types a key and a proof are built from, so a caller needs no second

@@ -337,13 +337,16 @@ impl ProgramIdentity {
 /// 4. `SETUP_COMMITMENT`, once per family of `config` in its order: the
 ///    commitment to its setup columns — the decoded table, `INIT_TEARDOWN`'s
 ///    image column, the packed generic table — empty for a family with none;
-/// 5. `FAMILY_CIRCUIT`, once per family of `config` in its order: its
-///    circuit as a key carries it ([`crate::circuit_bytes`]);
+/// 5. `CIRCUIT_DIGEST`, once per family of `config` in its order: its
+///    circuit digest's 8 lanes ([`crate::circuit_digest`]), a fresh sponge
+///    over the circuit as a key carries it ([`crate::circuit_bytes`]);
 /// 6. `digest()`, which is the identity.
 ///
 /// So the identity binds every instruction and every image word, which are
-/// setup columns, and every circuit that proves them, so a key whose circuits
-/// are another registry's names another program.
+/// setup columns, and every circuit that proves them, through its digest, so
+/// a key whose circuits are another registry's names another program. The
+/// two levels are for recursion: a node recomputes a child's identity from
+/// the circuits' digests, never their bytes.
 pub fn identity_digest(
     code_version: u32,
     config: &VmConfig,
@@ -359,7 +362,7 @@ pub fn identity_digest(
         absorb_commitment(&mut tr, tags::SETUP_COMMITMENT, c);
     }
     for c in circuits {
-        tr.append_bytes(tags::FAMILY_CIRCUIT, &crate::circuit_bytes(c));
+        tr.append_scalars(tags::CIRCUIT_DIGEST, &crate::circuit_digest(c));
     }
     ProgramIdentity(tr.digest())
 }

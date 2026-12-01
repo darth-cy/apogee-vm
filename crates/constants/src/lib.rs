@@ -112,7 +112,7 @@ pub mod transcript_tags {
     pub const MEMORY_BOUNDARY: u64 = 18;
 
     /// Scalars. The program-identity sponge's `entry_pc`, one element,
-    /// absorbed after [`VM_CONFIG`]: its last message.
+    /// absorbed after [`VM_CONFIG`] and before the [`SETUP_COMMITMENT`]s.
     /// `docs/spec/program.md` §8.
     pub const PROGRAM_ENTRY: u64 = 19;
 
@@ -169,10 +169,10 @@ pub mod transcript_tags {
     /// inside that digest's own sponge. `docs/spec/pcs.md` §7.
     pub const PCS_DIGEST: u64 = 30;
 
-    /// Bytes. One config family's circuit as a key carries it
-    /// (`verifier_core::circuit_bytes`): the program-identity sponge's messages
-    /// after the [`SETUP_COMMITMENT`]s, one per config family in its order, so
-    /// an identity changes with every circuit it is proved by.
+    /// Bytes. One family's circuit as a key carries it
+    /// (`verifier_core::circuit_bytes`): the one message of its circuit
+    /// digest's own sponge (`verifier_core::circuit_digest`), whose digest the
+    /// program identity absorbs under [`CIRCUIT_DIGEST`].
     /// `docs/spec/program.md` §8.
     pub const FAMILY_CIRCUIT: u64 = 31;
 
@@ -194,6 +194,15 @@ pub mod transcript_tags {
     /// the opening (`docs/spec/proof.md` §5.2, O2).
     pub const SHARD_DIGEST: u64 = 34;
 
+    /// Scalars. One config family's circuit digest, 8 lanes
+    /// (`verifier_core::circuit_digest`): the program-identity sponge's
+    /// messages after the [`SETUP_COMMITMENT`]s, one per config family in its
+    /// order, so an identity changes with every circuit it is proved by. A
+    /// recursion node holds the digests as constants, and recomputes a child's
+    /// identity without absorbing any circuit's bytes. `docs/spec/program.md`
+    /// §8.
+    pub const CIRCUIT_DIGEST: u64 = 35;
+
     /// Every tag's name, indexed by `tag - 1`. **Documentation, never
     /// semantics**, as `challenge_slot::NAMES` is: the number is the tag, and
     /// nothing reads a name to decide anything. `checker::tape` renders a
@@ -202,7 +211,7 @@ pub mod transcript_tags {
     ///
     /// One entry per tag above, and `"RETIRED"` at the retired 13. The lookup
     /// itself lives in `checker::tape`.
-    pub const NAMES: [&str; 34] = [
+    pub const NAMES: [&str; 35] = [
         "PROTOCOL_SUITE",
         "PUBLIC_INPUTS",
         "SUMCHECK_ROUND",
@@ -237,6 +246,7 @@ pub mod transcript_tags {
         "CIRCUIT_CHECK",
         "OPENING_BATCH",
         "SHARD_DIGEST",
+        "CIRCUIT_DIGEST",
     ];
 }
 

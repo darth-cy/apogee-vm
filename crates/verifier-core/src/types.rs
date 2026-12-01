@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use constants::memory::TS_BITS;
-use constants::{generic_table, lookup_channel};
+use constants::{generic_table, lookup_channel, transcript_tags as tags};
 use constraints::lookup::{check_discharge, ChannelSpec};
 use constraints::memory::check_memory;
 use constraints::{CircuitArtifact, FamilyCircuit, PolyAddress, VirtualKind};
@@ -23,6 +23,7 @@ use field::{Fp, Fp2};
 use gkr_verify::{BoundaryFinals, GkrProof, SumcheckProof};
 use pcs_verify::proof::{Fold, Stage, Tensor, Terminal};
 use pcs_verify::{Commitment, Setup, Shape};
+use transcript::{Digest, Transcript};
 
 use crate::statement::{identity_digest, ProgramIdentity, VmConfig};
 use crate::wire::{Read, Reader, Writer};
@@ -500,8 +501,9 @@ pub struct VerifyingKey {
 }
 
 /// One circuit as a key carries it: its family, its artifact's bytes, then its
-/// channel specs. The program identity digests these same bytes for every
-/// config family (`identity_digest`), so an identity names its circuits.
+/// channel specs. Its [`circuit_digest`] is a sponge over these same bytes,
+/// and the program identity absorbs that digest for every config family
+/// (`identity_digest`), so an identity names its circuits.
 pub fn circuit_bytes(c: &FamilyCircuit) -> Vec<u8> {
     let mut w = Writer::new();
     w.u32(c.family);
@@ -516,6 +518,19 @@ pub fn circuit_bytes(c: &FamilyCircuit) -> Vec<u8> {
         write_address(&mut w, spec.multiplicity);
     }
     w.bytes
+}
+
+/// A family's circuit digest (`docs/spec/program.md` §8): `digest()` of a
+/// fresh transcript after one `FAMILY_CIRCUIT` message, the circuit's
+/// [`circuit_bytes`]. The identity absorbs these 8 lanes, not the bytes, so a
+/// recursion node, which holds its circuits' digests as constants,
+/// recomputes a child's identity in about 100 permutations, not the ~31,000
+/// a leaf's 1.7 MiB of circuits take. Two circuits with one digest would be a
+/// collision of the 512-bit digest.
+pub fn circuit_digest(c: &FamilyCircuit) -> Digest {
+    let mut t = Transcript::new();
+    t.append_bytes(tags::FAMILY_CIRCUIT, &circuit_bytes(c));
+    t.digest()
 }
 
 /// An address a channel spec names: tag 0 `M`, 1 `W`, 2 `S`, 3 `V`, then the
@@ -712,8 +727,9 @@ impl VerifyingKey {
                 ));
             }
         }
-        // Last: the identity digests the circuits' bytes, and only the
-        // registry's circuits are sure to serialize.
+        // Last: the identity digests the circuits' bytes, through their
+        // circuit digests, and only the registry's circuits are sure to
+        // serialize.
         let identity = identity_digest(
             self.code_version,
             &self.config,
