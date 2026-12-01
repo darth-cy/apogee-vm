@@ -76,9 +76,9 @@ shard's proof (the window) and the statement (the roots).
 
 ## 2. The global transcript
 
-`verifier_core::global_commit(vk, statement)`, run by the verifier in `derive_global_phase` and by
-the prover once the execution has fixed the statement ([streaming.md](streaming.md) §2): a fresh
-transcript, tag values in [transcript.md](transcript.md) §4.
+`verifier_core::global_commit(vk, statement, layer)`, run by the verifier in `derive_global_phase`
+and by the prover once the execution has fixed the statement ([streaming.md](streaming.md) §2): a
+fresh transcript, tag values in [transcript.md](transcript.md) §4.
 
 | # | op | tag | message |
 | --- | --- | --- | --- |

@@ -140,14 +140,14 @@ product-tree clause; `dump` prints any decodable artifact.
 
 `tape` loads a key (`verifier::load_verifying_key`) and a `PublicInputs` file, an archive's `.vk`
 and `.public`, refuses a statement the key does not describe
-(`verifier_core::derive_global_phase`), and runs `checker::check_global_tape`. That renders the
-global commit phase's event log a line a message, `absorb <TAG> <n>` (`n` scalars, or a bytes
-message's chunks, [transcript.md](spec/transcript.md) §3) or `squeeze <TAG>`, and holds it to
-`expected_global_tape`: G1–G9 ([proof.md](spec/proof.md) §2) written from the statement's shape,
-sharing nothing with
-`verifier_core::global_commit`. It prints the tape or the first line out
-of order, and checks the script, not the values, which the log does not carry. `checker` exits 0
-when a check holds or a listing prints, 1 naming the failure, 2 on a usage error.
+(`verifier_core::derive_global_phase`), and runs `checker::check_global_tape`, both at layer 0, an
+app's block's: G1 is two lanes at every layer ([proof.md](spec/proof.md) §2), so the tape is every
+layer's. That renders the global commit phase's event log a line a message, `absorb <TAG> <n>` (`n`
+scalars, or a bytes message's chunks, [transcript.md](spec/transcript.md) §3) or `squeeze <TAG>`,
+and holds it to `expected_global_tape`: G1–G9 ([proof.md](spec/proof.md) §2) written from the
+statement's shape, sharing nothing with `verifier_core::global_commit`. It prints the tape or the
+first line out of order, and checks the script, not the values, which the log does not carry.
+`checker` exits 0 when a check holds or a listing prints, 1 naming the failure, 2 on a usage error.
 
 ## 5. artifact-dump
 
@@ -173,13 +173,14 @@ fields, and the program identity, at `ProgramParams::defaults()` ([program.md](s
 cargo run --release -p verifier -- block <verifying-key> <identity-hex> <public-inputs> <block>
 ```
 
-The key is loaded by `verifier::load_verifying_key` ([proof.md](spec/proof.md) §7) and its
-identity must equal `<identity-hex>`, 128 lowercase hex digits of its 64 canonical bytes from a
-channel the prover does not control: never the key, the proof or an archive's `.identity`. It
-verifies a `BlockProof` with `verify_block`, as an archive's `.vk`, `.public` and `.block`
-([proof.md](spec/proof.md) §9). There is no form over loose `ShardProof` files: a shard proof
-carries no opening, its claims being opened by its batch's ([proof.md](spec/proof.md) §5.1). Exit
-0 when the block verifies, 1 naming the file refused, 2 on usage or a malformed identity.
+The key is loaded by `verifier::load_verifying_key` ([proof.md](spec/proof.md) §7) and its identity
+must equal `<identity-hex>`, 128 lowercase hex digits of its 64 canonical bytes from a channel the
+prover does not control: never the key, the proof or an archive's `.identity`. It verifies a
+`BlockProof` with `verify_block` at layer 0, an app's ([proof.md](spec/proof.md) §2), as an
+archive's `.vk`, `.public` and `.block` ([proof.md](spec/proof.md) §9). There is no form over loose
+`ShardProof` files: a shard proof carries no opening, its claims being opened by its batch's
+([proof.md](spec/proof.md) §5.1). Exit 0 when the block verifies, 1 naming the file refused, 2 on
+usage or a malformed identity.
 
 ## 7. kat-gen and the committed vectors
 

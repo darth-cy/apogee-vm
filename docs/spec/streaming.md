@@ -7,11 +7,13 @@ and how the same witness is checked against its circuits without a proof (§7).
 
 ## 1. The prover, and what it costs
 
-`prover::prove_block_streaming(setup, io, max_in_flight)` proves every block: `host::prove` wraps
-it over the `ProverSetup` that `host::setup` builds from an ELF. Beside the block it returns a
-`StreamingReport`: each pass's wall clock and the executor's time inside it, the cycle and shard
-counts, the most shards held at once, the cut (§2), and the opening batches' count, the most bytes
-held for them at once, their wall clock and the part of it after the last shard was proved.
+`prover::prove_block_streaming(setup, io, max_in_flight, layer)` proves every block, at the layer
+its caller gives ([proof.md](proof.md) §2), one above 256 refused as `ProverError::Layer` before
+any work: `host::prove` wraps it at layer 0, an app's, over the `ProverSetup` that `host::setup`
+builds from an ELF. Beside the block it returns a `StreamingReport`: each pass's wall clock and
+the executor's time inside it, the cycle and shard counts, the most shards held at once, the cut
+(§2), and the opening batches' count, the most bytes held for them at once, their wall clock and
+the part of it after the last shard was proved.
 
 Its working memory follows the shards in flight, not the shard or cycle count: a partial buffer
 per family (§4), the last-access tables (§3), at most `max_in_flight` shards being worked and one
@@ -267,18 +269,19 @@ rebuilds, by re-executing, the columns pass 1 read, so a cell changed in either 
 contradict the other. A changed `M` column is recommitted in that fresh global phase, which moves
 every challenge.
 
-`prover::prove_block(setup, archive, plan, cut)`, `advance(setup, archive, until, cut)` and
-`finish(archive)` prove a block from an archive, its batches `cut`'s (§2): under the same cut, the
-streaming path's block over the same execution, byte for byte, and `ProverSetup::machine_cut`
-gives both paths one machine's cut. `crates/prover/tests/block.rs` holds the two equal, and
-nothing else calls them. `prove_block` refuses a plan that is not `plan_shards` of the archive's
-profile.
+`prover::prove_block(setup, archive, plan, cut, layer)`, `advance(setup, archive, until, cut,
+layer)` and `finish(archive)` prove a block from an archive at `layer`, its batches `cut`'s (§2):
+under the same cut and layer, the streaming path's block over the same execution, byte for byte,
+and `ProverSetup::machine_cut` gives both paths one machine's cut. `crates/prover/tests/block.rs`
+holds the two equal, and nothing else calls them. `prove_block` refuses a plan that is not
+`plan_shards` of the archive's profile.
 `advance` fills the archive's four later phase sections in order, timing each, and decodes any it
-already holds, so an imported archive resumes; a stopped streaming run starts again. No column is
-stored: a phase rebuilds them from the archive. Its batches open by §2's rule: where `advance`
-makes both the GKR passes and the openings, a batch is opened as soon as its shards' GKR passes
-are done, beside the later shards', by the rayon task whose shard closed it, one opening at a
-time, its shards' groups recommitted from columns rebuilt from the archive. `PostGkr` is filled
+already holds, so an imported archive resumes, under the cut and the layer it was begun with: its
+`PostCommit` holds the global transcript, G1 included. A stopped streaming run starts again. No
+column is stored: a phase rebuilds them from the archive. Its batches open by §2's rule: where
+`advance` makes both the GKR passes and the openings, a batch is opened as soon as its shards' GKR
+passes are done, beside the later shards', by the rayon task whose shard closed it, one opening at
+a time, its shards' groups recommitted from columns rebuilt from the archive. `PostGkr` is filled
 when the last GKR pass is done and `PostOpening` when the last opening is, each timed over its own
 span of that region. An archive resumed after `PostGkr` has every batch closed, and opens them one
 at a time in batch order: the openings at the end, which `tests/block.rs` holds to the eager ones
