@@ -551,12 +551,19 @@ record chain from `chain_a` over the records `a … b − 1`, `read` and `write`
 roots, and `input` (`output`) is present exactly when the range holds the `PUBLIC_INPUT`
 (`PUBLIC_OUTPUT`) shard.
 
+`verifier_core::segment_of_batch(vk, global, public, shards, claims, batch)` is its native form,
+for a caller that holds the statement and has run `verify_shard_local` on the batch's shards: step
+11 over the batch, as `verify_opening_batch`, then the segment of `[a, b)`, its identity the key's,
+its `glob` `global` and the rest from the statement's records. It answers with the segment and the
+batch's setup claim, unchecked, which its caller merges or checks (step 12).
+
 A segment says nothing of `glob`: a node takes it from the advice. Proved under other challenges,
 it closes nothing (§10.3).
 
 ### 10.3 Closing
 
-The segments `σ_0 … σ_{m−1}` close the block of statement `public` under key `vk` when:
+The segments `σ_0 … σ_{m−1}` close the block of statement `public` under key `vk`, in a node
+admitting the list `admitted`, when, in order:
 
 | | class | check |
 | --- | --- | --- |
@@ -582,19 +589,24 @@ Then `(identity, io_digest(input, output))` is a block claim. What each check st
   setup claim merged up the tree and checked once by the final verifier (§10.4).
 
 A block held whole in one node runs the same checks with its batches' segments, in that node
-([recursion.md](recursion.md) §4); `verifier_core::close_segments(vk, public, segments)` is their
-native form, and a block cut into batches and closed is accepted exactly when `verify_block`
-accepts it, but at B4. A child node's block is closed the same way in the node that verifies it,
-at the child's layer and with its identity admitted ([recursion.md](recursion.md) §4.4).
+([recursion.md](recursion.md) §4). `verifier_core::close_segments(admitted, vk, public, segments)`
+is their native form, answering with the block claim or the first check's refusal; it needs
+`admitted` for C1, which a node reads from its public input, and holds C1's recomputed identity
+to `vk.identity`, which G5 absorbed. A block cut into batches, each
+batch's segment made, the segments closed and every batch's setup claim held, is accepted exactly
+when `verify_block` accepts it, but at B4. A child node's block is closed the same way in the node
+that verifies it, at the child's layer and with its identity admitted ([recursion.md](recursion.md)
+§4.4).
 
 ### 10.4 The final proof
 
 A **final proof** is a top node's block and its claims, written by
-`verifier::proof_archive::write_final(dir, stem, …)`:
+`verifier::proof_archive::write_final(dir, stem, vk, block, claims)` and read back by
+`read_final(dir, stem)`, each file its form's bytes (§9, §10.5):
 
 ```text
 <stem>.vk        the top node's VerifyingKey
-<stem>.public    its PublicInputs: input a NodeInput, output a NodeJournal (recursion.md §1)
+<stem>.public    its PublicInputs, the block's own: input a NodeInput, output a NodeJournal (recursion.md §1)
 <stem>.block     its BlockProof
 <stem>.claims    list<(identity Fp[8], io Fp[8])>, the journal's claims
 ```
@@ -605,8 +617,8 @@ admitted identities from a channel the prover does not control, refuses in order
 | | class | check |
 | --- | --- | --- |
 | F1 | `Statement` | `vk.identity` is in `admitted` |
-| F2 | `Statement` | `public.input` is a `NodeInput` whose identities are `admitted`'s, and `public.output` a `NodeJournal` with its `fam` and `layer` |
-| F3 | as `verify_block` | `verify_block(vk, block, public, layer)`: B7 checks the top proof's own setup claims |
+| F2 | `Statement` | `public.input` is a `NodeInput` whose identities are `admitted`, the same list in the same order, and `public.output` a `NodeJournal` with its `fam` and `layer` |
+| F3 | as `verify_block` | `verify_block(vk, block, public, layer)`, `layer` the journal's: B7 checks the top proof's own setup claims |
 | F4 | `Statement` | `nsegs = 0`: no open segment |
 | F5 | `Opening` | `check_setup_claim(vk, journal.setup)`: `S̃(ρ) = s` over the key's prefix |
 | F6 | `Statement` | `claims` has `nblocks` entries and the journal's `blocks` chain |
