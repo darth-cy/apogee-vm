@@ -10,14 +10,36 @@ figure and table numbers here are the paper's, in its revision of 2026-11.
 `crates/pcs-verify` (`#![no_std]`) is the verifier half and every definition both halves read;
 `crates/pcs` (`std`, rayon) is the prover half and re-exports it.
 
-The scheme is the paper's analyzed family F1–F3 (Def. 9.2), its root one fold over a batch of
-groups (Fig. 7), with four of its tail optimizations: ℓ2 response certificates at the
-evaluation-trace levels, compression of commitment and opening payloads to 16 field elements while
-it pays, a Rice-coded terminal response, and last-block digests at the terminal. It departs from
-the analysis twice, each argued where it is used: one response folds the commitments of a shard's
-column groups, formed apart under one geometry (§7); and the opening matrix is applied in
-slices, as the outer matrix is (§4, §6). Not built: setup offloading, chunked folds and the
-planner's search over schedules. No transcript site grinds a proof of work.
+The scheme is **Akita-R**: the paper's analyzed family F1–F3 (Def. 9.2), its root one fold over a
+batch of groups (Fig. 7), with ℓ2 response certificates at the evaluation-trace levels and
+compression of commitment and opening payloads to 16 field elements while it pays, changed so that
+a verifier small enough to run inside the VM checks it: the verifier reads no setup coefficient,
+forms no ring product and inverts nothing. Each change is inside the paper's analysis (**in**), an
+encoding the analysis does not see (**enc**), or a statement argued in the review packet (**new**;
+`reports/apogee-recursion-review-packet-2026-11-30/REPORT.md`, "the packet", approved by the
+owner):
+
+| # | change | | here | argued |
+| --- | --- | --- | --- | --- |
+| R1 | one batched root fold over the batch's groups | in | §7 | Fig. 7, Lemma 10.22 |
+| R2 | a shard's `M`, `W`, `S` commitments one group, one response | new | §7.1 | packet C1, §7; v2.0.0's opening |
+| R3 | the opening matrix applied in slices | new | §4 | packet C2, §2 |
+| R4 | every setup read proved by a setup sumcheck to a claim, none computed | new | §4.1 | packet C3, §3 |
+| — | a proof's setup claims merged to one, returned unchecked | new | §7.3 | packet C4, §5 |
+| R5 | the evaluated terminal | new | §7.2 | packet C5, §4 |
+| R6 | every terminal image and partial sent, no digest | enc | §7.2 | packet §4d item 7 |
+| R7 | the terminal response in lanes on a node's wire, Rice-coded on a native one | enc | §7.2 | |
+| R8 | a folding challenge the unranking of a uniform index into the whole shell | in | §2 | p. 86, Lemmas 10.1–10.2 |
+| R9 | every public weight evaluated from its factors | in | §4.2 | App. A, B |
+| R10 | the successor's runs aligned at powers of two; the tail planned from its class | in | §4, §5 | App. A, Remark A.5 |
+
+Two departures of v2.0.0 stay, both covered by the packet's Lemma 2.1: a commitment's outer slices
+are runs of 32 blocks from its first block, not the dyadic ranges (66), and each slice's image is
+compressed on its own, not the stacked image once (§3). Not built: the paper's setup offloading
+(§9.2), which R4 replaces — it would need a registry of prefix commitments and a second group at
+every receiver, lose the squared-norm route there, and leave the last fold's and the terminal's
+scans in the verifier (packet §3e); chunked folds; and the planner's search over schedules. No
+transcript site grinds a proof of work.
 
 ## 1. The ring
 
@@ -45,14 +67,39 @@ of `[key, j, δ, 0, …]` (`sample::Stream`).
   (`relation::view`). Every view of every schedule lies in its first `SETUP_LEN = 2^22`
   coefficients (§5), a schedule's longest being `setup_need`, so a key carries exactly that
   prefix, whatever its families and however a block's shards are batched ([proof.md](proof.md)
-  §7.1).
+  §7.1). Its multilinear extension over 22 variables, variable `j` bit `j` of the coefficient's
+  index ([primitives.md](primitives.md) §2), is `S̃`: the one polynomial every setup claim is on
+  (§7.3). The verifier of an opening never reads the prefix; the check of a claim does.
 - **Folding challenges** (§3.2, §10.1): a fold draws one a block, at the root one a block of the
-  batch in the batch's order (§7). Coordinate `i` is one member of the fold's family, drawn from the
-  domain-2 stream keyed `[root.c0, root.c1, nonce, i]`, `root` the fold's transcript challenge and
-  `nonce` the prover's (§7). A member has `ones` coefficients `±1` and `twos` `±2` on a uniform
-  support, each sign uniform: `FAMILY_128` (in `R_128`, 31 ones, `log₂|C| = 129.6`) at the packing
-  levels, `FAMILY_64` (in `R_64`, 31 ones and 10 twos, `128.1`) at every trace level and the
-  terminal.
+  batch in the batch's order (§7). Coordinate `i` is one member of the fold's family, a **raw
+  shell** `C_0`: `s` positions of `R_d`, `twos` of them of magnitude 2 and the rest 1, each with
+  either sign — `FAMILY_128` (`R_128`, `s = 31`, no twos, `|C_0| = 2^31·C(128, 31) = 2^129.6`) at
+  the packing levels, `FAMILY_64` (`R_64`, `s = 41`, 10 twos, `|C_0| = 2^41·C(64, 41)·C(41, 10) =
+  2^128.1`) at every trace level and the terminal. It is the paper's own sampler (p. 86): a uniform
+  index into the whole shell, unranked (R8):
+
+  ```text
+  L0, L1, L2   lanes 0, 1, 2 of block 0 of the domain-2 stream keyed [root.c0, root.c1, nonce, i],
+               root the fold's transcript challenge, nonce the prover's (§7.2); integers below p
+  N            L0 + p·L1 + p²·L2, uniform below p³
+  accept       N < K·|C_0|, K = ⌊p³/|C_0|⌋: 5995609810320491768 (FAMILY_128) or
+               17353683722789471267 (FAMILY_64); otherwise the coordinate refuses the nonce
+  index        N mod |C_0| = 2^s·rank + signs
+  support      c_1 < … < c_s < d with Σ_k C(c_k, k) = rank, the combinatorial number system;
+               FAMILY_64: rank = C(41, 10)·r_S + r_T with r_T < C(41, 10), the support from r_S
+               and the twos e_1 < … < e_10 < 41 with Σ_j C(e_j, j) = r_T: position k has
+               magnitude 2 where k − 1 is an e_j, 1 elsewhere
+  member       Σ_k (−1)^{b_k}·m_k·X^{c_k}, b_k bit k − 1 of signs, m_k position k's magnitude
+  ```
+
+  Each index below `|C_0|` names one member and each member one index, and the accepted `N` are
+  `K` whole multiples of `|C_0|`: an accepted coordinate is uniform on the whole shell, every sign
+  pattern of every support, and the fold's error keeps the paper's denominators `|C_0|` (Lemmas
+  10.1, 10.2). A coordinate refuses its nonce with probability below `|C_0|/p³`: `2^−62.9`
+  (`FAMILY_128`) or `2^−65.3` (`FAMILY_64`). The arithmetic is exact: `N` has 192 bits and is
+  reduced by one division by the constant `|C_0|`, the binomials are constants, and the unranking
+  is greedy from `c_s` down; [rx.md](rx.md) §2.4 holds a node's check of the same unranking to the
+  integers. One permutation a coordinate, where v2.0.0's partial Fisher–Yates shuffle took 8 or 11.
 
 ## 3. Commitments
 
@@ -68,7 +115,10 @@ payload_σ = F₂·bits(F₁·bits(u_σ))   compressed, in R_16: 16 lanes; uncom
 ```
 
 `bits` is a coefficient's 64 negative-binary digits in `{−1, 0}`, and `F₁`, `F₂` are Table 6's
-rank-one maps over `R_32` and `R_16`. A `Commitment` is the payloads, one per slice, in order
+rank-one maps over `R_32` and `R_16`. A commitment's slices are runs of 32 blocks from its first,
+the last possibly shorter, each image stacked with its own rows and compressed by its own chain:
+the paper's canonical dyadic ranges and one chain over the stacked image are v2.0.0's departures,
+which the packet's Lemma 2.1 covers. A `Commitment` is the payloads, one per slice, in order
 (`pcs::commit`); an `Opener` keeps the inner images and each slice's image, quotient and chain. A
 root commitment is formed under its shard's **root level** (§5), a function of the shard's shape
 alone, before the batch that opens it is known (§4.6); its shape, the slice count and payload
@@ -81,11 +131,15 @@ it the one claim on the previous successor — to one claim on a **successor wit
 (`relation::Layout`), in segments, each from a 64-entry chunk:
 
 ```text
-z        per group, its response z_g = Σ_{λ ∈ g} c_λ·s_λ in base-b⋆ digits; groups in order
-e        every block's partial evaluation's digits, blocks in order: the vector ê
-t        every block's inner image's digits, blocks in order
-q_fold   per group, its fold row's quotient digits
-q_inner  per group, its n_A inner rows'
+z        per group, its response z_g = Σ_{λ ∈ g} c_λ·s_λ in base-b⋆ digits, digit plane by digit
+         plane: entry ((u·m + x)·δ_com + l)·d_A + k, plane u < δ_f, ring element x < m, source
+         digit l < δ_com, coefficient k < d_A; groups in order
+e        every block's partial evaluation's digits, blocks in order, the vector ê:
+         ((λ·s + y)·δ̂ + u)·64 + k, s = d_op/64
+t        every block's inner image's digits, blocks in order: (((λ·n_A + a)·s + y)·δ̂ + u)·64 + k,
+         s = d_A/64, a < n_A its row
+q_fold   per group, its fold row's quotient digits, (y·δ̂ + u)·64 + k
+q_inner  per group, its n_A inner rows', a row after a row
 q_outer  per outer slice, its n_B outer rows'
 q_open   per opening slice, its n_D opening rows'
 c1 q1    with compression, per chain: the image's binary digits, the first map's quotient
@@ -93,11 +147,29 @@ c2 q2    the first image's binary digits, the second map's quotient; chains are 
          slices', then the opening slices', each segment in that order
 ```
 
-**Opening slices.** One opening matrix `D` binds every group's partials, applied in slices as `B`
-is: `ê` is cut into runs of at most 256 blocks, in block order whatever their groups; run `σ` has
-its own image `v_σ = D·ê_σ ∈ R_64^{n_D}` — one view of one run's width, the last run zero-padded —
-and its own payload, compressed as an outer slice's is at a compressed level. A fold of `B` blocks
-has `⌈B/256⌉` opening slices.
+**Alignment** (R10). A full-field value's `δ = ⌈64/log₂ b⋆⌉` digits take `δ̂ = 2^⌈log₂ δ⌉`
+places, the last `δ̂ − δ` **padding**: 22 digits in 32 places at `b⋆ = 2^3`. A **run** is the
+entries a **local** row — one whose weight reads no setup coefficient (§4.1): a fold row, an inner
+row's challenge side, a quotient's lifting, a chain's gadget side, the scalar row, the norm binding
+— weighs by one scalar times one fixed vector: a block's in `e` or `t` for one row, a digit plane of
+a response, a row's quotient, a chain row's digits. Every axis inside a run is a power of two (`m`,
+`δ_com`, `d_A`, `s`, `δ̂`, 64), and the axes that are not — a response's `δ_f` planes, `n_A`, the
+blocks, the rows, the slices, the groups — lie outside every run. Every run starts at a multiple of
+its length: a segment starts at a multiple of its longest run, and a group's response at a multiple
+of its plane, `m·δ_com·d_A`, after the group before it. The witness is `2^μ` entries,
+`μ = ⌈log₂ len⌉`, `len` the layout's end. A run's vector is zero on its padding, which, like every
+entry past the layout's end, is range-checked as every digit is and read by no row: each row binds
+exactly the digits its commitment or claim names, and the honest prover writes zeros there.
+Setup-weighted rows — `B` on `t`, `D` on `e`, `A` on `z`, `F₁` and `F₂` on the chains — read
+windows a commitment's slicing places, which R10 does not align (§4.2).
+
+**Opening slices** (R3). One opening matrix `D` binds every group's partials, applied in slices of
+the width `B` has: `ê` is cut into runs of at most 256 blocks, in block order whatever their groups,
+a partition that covers it and whose count, `⌈B/256⌉` for a fold of `B` blocks, the batch's shape
+fixes; run `σ` has its own rows and image `v_σ = D·ê_σ ∈ R_64^{n_D}` — one view of one run's width,
+the last run zero-padded — and its own payload and chain, compressed as an outer slice's is at a
+compressed level. Images are never added: a sum of two slices' images binds only their sum (packet
+§2d). At the root a 256-block `D` slice and a 32-block `B` slice are one view, `(2, 22,528, 64)`.
 
 Each ring row — per group its fold row and its `n_A` inner rows, groups in order; per outer slice
 its `n_B` outer rows; per opening slice its `n_D` opening rows; with compression a first-map row per
@@ -107,12 +179,11 @@ integers modulo `X^d + 1`. Last is the scalar row ((84), (98)): every claim's pa
 its group's point, under the claims' weights, against their weighted values. `relation::relation`
 gives every row's terms as `(row, chunk, pattern, weight)`, a 64-entry chunk of the witness weighed
 by a scalar times one of a few fixed patterns, a group's own point fixing its own; the prover
-expands them into the fused sumcheck's dense weights, the verifier contracts them against
-`eq(r₂, ·)`. It forms that value run by run (`contract::contract`), never chunk by chunk: a row's
-terms on consecutive chunks are one scalar times a fixed vector, and a chunk's `eq` is the table of
-its index's low six bits times that of the rest, so a vector's sums against the first are formed
-once for each offset its runs start at, and a run then costs a product a 64 chunks. The chunk by
-chunk contraction (`verify::Contraction`) is its reference.
+expands them into the fused sumcheck's dense weights. The verifier needs their contraction against
+`eq(r₂, ·)` at the fused sumcheck's end, `m_{τ₁}(r₂)`; it takes the setup's part from the prover
+and proves it (§4.1) and evaluates the rest, and the setup's weight, from their factors (§4.2).
+The chunk by chunk contraction (`verify::Contraction`) is the reference of both, and stage A's run
+by run contraction (`contract::contract`) the reference of §4.2's.
 
 A fold sends, in transcript order (Fig. 7, Fig. 9):
 
@@ -121,14 +192,74 @@ A fold sends, in transcript order (Fig. 7, Fig. 9):
 2. the opening payloads, one per opening slice, in order;
 3. at a packing level the batching weights, `ζ^a` over its claims (97), drawn only for more than one
    claim; the nonce; then the fold challenges;
-4. the successor's payloads — at the final fold, the terminal's inner images but the last, and the
-   last's digest;
+4. the successor's payloads — at the final fold, every one of the terminal's inner images (R6);
 5. `α`, `τ₀`, `τ₁`, then the **range** proof: every witness digit in `b⋆`'s balanced interval, by a
    product tree over `s(s + 1)` (§6.1); on the Euclidean route the response's squared norm, at most
    `S_max` (114), joins the last stage with `z̃_int(r_virt)` (122);
 6. the **fused sumcheck** (156), `Σ_x m̃(x)·w̃(x) + κ̃(x)·w̃(x)(w̃(x) + 1)` over the witness, `m`
    the rows' weights at `τ₁` and `κ` the restricted-eq binariness term on the binary segments
-   (Remark 6.2); its `w̃(r₂)` is the next fold's claim.
+   (Remark 6.2); its `w̃(r₂)` is the next fold's claim;
+7. `σ_S`, the setup's part of `m_{τ₁}(r₂)`, and its **setup sumcheck** (§4.1).
+
+The verifier holds the fused sumcheck's last value to `v·(m_local(r₂) + σ_S) + κ̃(r₂)·v·(v + 1)`,
+`v = w̃(r₂)` (§4.1, (162)).
+
+### 4.1 The setup's part (R4)
+
+At `r₂` the rows' weight splits as `m_{τ₁}(r₂) = m_local(r₂) + σ_S` (162). `σ_S` is everything the
+rows read from the setup: each group's `A` view on its response, each outer slice's `B` view on its
+blocks' images, each opening slice's `D` view on its partials and, with compression, the `F₁` and
+`F₂` views on every chain. The paper computes `F` and `H` locally; here every setup read is proved.
+`m_local` is the rest. As a sum over the first `2^22` setup coefficients:
+
+```text
+σ_S = Σ_{p<2^22} S[p]·ω(p)     ω(p) = Σ over every view I and use of p in it, at row i, column j,
+                                       coefficient ℓ: the row's τ₁-weight · α^ℓ · column j's
+                                       witness weight at r₂, Σ_{ℓ'} α^{ℓ'}·eq(r₂, its entry ℓ')
+```
+
+the quotient-lift weight (291): overlapping views add, one physical `B` or `D` adds the uses of
+its every slice (293), and `ω` is zero past the longest view. In transcript order:
+
+1. the prover sends `σ_S`, absorbed: the fused check above uses it;
+2. the **setup sumcheck** (164): 22 rounds of degree 2 for `σ_S = Σ_{x∈{0,1}^22} S̃(x)·ω̃(x)`,
+   round `j` binding variable `j`, each round's message absorbed before its challenge;
+3. the prover sends `s`, absorbed;
+4. the verifier holds the last round's value to `s·ω̃(ρ)`, `ρ` the rounds' challenges and `ω̃(ρ)`
+   evaluated from its factors (§4.2), and records the **setup claim** `(ρ, s)`: `S̃(ρ) = s`
+   (§7.3). It checks no claim.
+
+Three conditions make the substitution sound (packet (H1)–(H3), (C3.1)): `ω` is fixed by `τ₁`,
+`α`, `r₂` and the layout before `σ_S` is absorbed, and `σ_S` before the first round's challenge —
+the other sumchecks here absorb only their rounds, which is sound only for a claim the verifier
+computed itself; `ω̃` is exactly the weight a direct scan would apply, every view, every slice and
+every compression map, in the bit order of the sumcheck and of the claim's check, so that a weight
+evaluator that drops a slice is a relation that drops its rows; and every view lies in the first
+`2^22` coefficients (§5). A false `σ_S` then passes its sumcheck with a true claim with probability
+at most `2·22/|E|`. Without the claim's check `σ_S` is free, and the fused check binds nothing
+(§7.3).
+
+### 4.2 Evaluating the weights (R9)
+
+The verifier never visits a chunk of the witness or a coefficient of the setup.
+
+- **`m_local(r₂)`** is a sum of run families (§4): a family's runs share one fixed vector, each with
+  a scalar of the axes outside it — a block's challenge `c_λ(α)`, a group's point, a row's
+  `τ₁`-weight, a plane's `b⋆^u`. A run of length `2^j` at a multiple of `2^j` has
+  `eq(r₂, start + w) = eq(r₂_{<j}, w)·eq(r₂_{≥j}, start/2^j)`, so the family's sum is the vector's
+  sum against `eq(r₂_{<j}, ·)` — a product of per-bit factors, or for a padded digit axis a sum over
+  `[0, δ)`, `popcount(δ)` aligned windows (App. A, Remark A.5) — times the scalars' sum against
+  `eq(r₂_{≥j}, ·)` over the family's runs (App. B.1–B.3). A group's offset enters as a value. The
+  binariness term `κ̃(r₂)` is a range sum of per-bit products, as at stage A.
+- **`ω̃(ρ)`** is the paper's paired affine contraction (App. A.4, B.4): each view's flat index
+  `(i·m_I + j)·d_I + ℓ` and its column's witness entry, read together. The views keep their
+  commitments' geometry (§3) — at the root a column index has the commitment's radix, `δ` digits a
+  coefficient — so the setup side's mixed radix enters as carries, or by enumerating a view's rows,
+  a slice's blocks and a block's pieces with each run of `δ` digits summed at its offset; a slice's
+  offset in the witness enters as a value. At the terminal `ω̃_T(ρ)` is a product over the
+  `A_term` view's three axes, its middle factor the `m` values `z̃_j(α_T)` (§7.2).
+
+Both are exact: field arithmetic over the same terms in another order, never an approximation.
 
 ## 5. Schedules
 
@@ -136,9 +267,12 @@ A shard's **shape** (`params::Shape`) is its columns' variable count, at least 1
 count of each of its nonempty column groups, in layout order. Its **root level** (`Shape::root`) is
 what every commitment of the shard is formed under (§3): packing at `d_A = 2048` with `FAMILY_128`,
 source digits base `2^16`, four a value, `b⋆ = 2^3`, compressed, its block length chosen as below
-against the successor of the shape's own batch, the one shard alone under `Grouping::Shard` (§7).
-Every root level has the same `b⋆`, so one range alphabet certifies every group of a batch, and
-every root commitment is sized for it (§4.6).
+against the successor of the shape's own batch, the one shard alone under `Grouping::Shard` (§7) —
+the successor as v2.0.0 laid it out: `δ` digits a value, a response's digits innermost, no
+alignment (§4). So R10 moves no root level and no commitment, and every key's setup commitments are
+v2.0.0's (`crates/verifier-core/tests/vectors/root-geometry.txt`). Every root level has the same
+`b⋆`, so one range alphabet certifies every group of a batch, and every root commitment is sized
+for it (§4.6).
 
 A **schedule**, `Schedule::new(shapes, grouping)`, is a deterministic integer-only function of a
 batch's shapes, in order, and its grouping — the canonical `Plan` of the batch's declared shape
@@ -156,14 +290,18 @@ the prover and the verifier derive the same one:
   terminal's are fewer than this terminal's;
 - **the terminal** (§8.2): evaluation trace at `d_A = 64`, the response revealed.
 
-Everything after the root is a function of the root's successor length alone. A candidate is
-admitted only if its every view — `A`, an outer slice's `B`, an opening slice's `D`, the compression
-maps — lies in the first `SETUP_LEN` coefficients. A root level's block length, and at each later
-level the block length `m` and `b⋆`, are the admitted candidates' with the shortest successor, a
-tie going to the smaller `m`, then the smaller `b⋆`; the terminal's block length is the admitted
-one with the fewest bytes, a tie going to the smaller. Every candidate's ranks are fixed by §6, so
-the choice trades proof bytes against prover work and never security. A shape list with a rank no
-table row covers is refused (§7).
+Everything after the root is a function of the root successor's class `2^μ` alone (R10): each
+later level's input is its predecessor's whole witness, padding included, so a node verifies one of
+a few fixed tails. A candidate is admitted only if its every view — `A`, an outer slice's `B`, an
+opening slice's `D`, the compression maps, the terminal's `A` — lies in the first `SETUP_LEN`
+coefficients: every scan's weight then lies in `S̃`'s domain (§4.1), by construction on both sides.
+A root level's block length, and at each later level the block length `m` and `b⋆`, are the
+admitted candidates' with the shortest successor, a tie going to the smaller `m`, then the smaller
+`b⋆`; the terminal's block length is the admitted one with the fewest bytes — every inner image and
+partial (R6), the quotients (R5), the response in lanes (R7) — a tie going to the smaller. Every
+`m` is a power of two. Every candidate's ranks are fixed by §6, so the choice trades proof bytes
+against prover work and never security. A shape list with a rank no table row covers is refused
+(§7).
 
 ## 6. Module-SIS ranks
 
@@ -178,20 +316,22 @@ root level's, fixed when its commitments were formed.
 its map the one view: two openings with the same payloads either agree on every slice's digits or
 give a collision for the view, or for a compression map, at one slice's width. The paper applies
 the lemma to a sliced `B` and an unsliced `D`; here `D` is sliced as `B` is, each opening slice its
-own chain. The ranks are `pcs-verify/src/table.rs`, generated offline by an estimator of that
-model, which reproduces the reference implementation's 169-bit table and Table 6's 147.34 and
-153.17 bits: per instance, the widest at the floor for each rank, up to `2^26` columns.
+own chain; unsliced, `n_D` would reach rank 3 past 5,720 root blocks (packet §2e). The ranks are
+`pcs-verify/src/table.rs`, generated offline by an estimator of that model, which reproduces the
+reference implementation's 169-bit table and Table 6's 147.34 and 153.17 bits: per instance, the
+widest at the floor for each rank, up to `2^26` columns.
 
 ## 7. The opening batch
 
-`pcs::open(t, setup, shards)` proves, and `pcs_verify::verify(t, setup, shards, proof)` checks,
-that every shard of a batch takes its values at its point, in the caller's live transcript `t`,
-which has absorbed, before the batch's first message here, everything that fixes the batch: every
-shard's commitments, point and claims, and so its shape ([proof.md](proof.md) §5.2). A **shard** is
-its nonempty column groups' commitments in layout order, each with its column count; its point,
-whose length is every column's variable count, at least 12; and one value per column, group-major.
-A batch is one or more shards, in order, under `params::GROUPING`; `open_grouped` and
-`verify_grouped` are the same two under a grouping given.
+`pcs::open(t, setup, shards)` proves, and `pcs_verify::verify(t, shards, proof)` checks, that
+every shard of a batch takes its values at its point given the **setup claim** `verify` returns
+(§7.3), in the caller's live transcript `t`, which has absorbed, before the batch's first message
+here, everything that fixes the batch: every shard's commitments, point and claims, and so its
+shape ([proof.md](proof.md) §5.2). The verifier takes no setup: only a claim's check reads it.
+A **shard** is its nonempty column groups' commitments in layout order, each with its column
+count; its point, whose length is every column's variable count, at least 12; and one value per
+column, group-major. A batch is one or more shards, in order, under `params::GROUPING`;
+`open_grouped` and `verify_grouped` are the same two under a grouping given.
 
 ### 7.1 Groups
 
@@ -199,13 +339,19 @@ An **opening group** is commitments formed under one root level, opened at one p
 one response ((99)). A grouping, a constant of the batch's shape, says which:
 
 - `Grouping::Shard`, **one group a shard**: its column groups' slice lists in order, one response.
-  It is `GROUPING`, the protocol's, and how v2.0.0 opened a shard. The commitments are formed
-  apart — the key's at setup, the statement's as the shard fills, the proof's after it — under one
-  root level, and to the fold they are one commitment: binding of a sliced commitment is per slice
-  (Lemma 4.3), which nothing ties to when a slice was formed, and extraction (Thm. 10.21) forks one
-  block's challenge without asking which commitment holds the block.
-- `Grouping::Commitment`, **one group a column group**, the paper's wording: a response each, under
-  its shard's root level and so with its shard's digit count.
+  It is `GROUPING`, the protocol's, and how v2.0.0 opened a shard (R2, packet C1). The commitments
+  are formed apart — the key's at setup, the statement's as the shard fills, the proof's after it —
+  under one root level, and to the fold they are one commitment: binding of a sliced commitment is
+  per slice (Lemma 4.3), which nothing ties to when a slice was formed, and extraction
+  (Thm. 10.21) forks one block's challenge without asking which commitment holds the block, given
+  every component's payloads before the batch's first challenge and one `A` and one contraction a
+  group. A group reuses its shard's root level exactly — `δ_f` is the level's, never re-derived
+  from the group's blocks — so every component's frozen `n_A` covers the composite response's radius
+  (packet (C1.1)–(C1.4)); binding, and the uniqueness of a commitment in several groups, are per
+  component.
+- `Grouping::Commitment`, **one group a column group**, the paper's wording and C1's fallback,
+  built and under test: a response each, under its shard's root level and so with its shard's digit
+  count, 1.75× a shard's root successor (packet §7e).
 
 A batch's groups follow its shards, a shard's in layout order. Its **blocks** are numbered group by
 group, a group's commitments in order, a commitment's columns in order, a column's blocks in order,
@@ -228,37 +374,107 @@ Fig. 7:
 - one range argument and one relation argument run over the one successor witness (101), on which
   alone the fold chain continues to the terminal.
 
-The terminal sends:
+The **terminal** (§8.2), over `R_64` with `d = 64`, its `B_term` blocks each with inner image
+`t_i = A_term·s_i`, every one sent by the final fold (R6), sends:
 
-1. the tensor reduction;
-2. every partial but the last, then the last's digest; the nonce; the challenges;
-3. the response, Rice-coded with parameter `⌊log₂ σ⌋`, `σ² = S_max/N_z`.
+1. the tensor reduction, to `(θ_term, v_tensor)` at the point `(ρ_blk, ρ_pos, ρ_pack)`;
+2. every partial `e_i`, `i < B_term` (R6);
+3. the nonce; the challenges `c_i` (§2);
+4. the response `z = Σ_i c_i·s_i`, absorbed as lanes (R7, below);
+5. for each row `k < n_A` of (159) a quotient `r_k`, then for (160) a quotient `r_e`: each `d − 1`
+   coefficients of `F_p`, the exact quotient of the row's unreduced product by `X^64 + 1`
+   (Lemma 3.8), absorbed in that order;
+6. `α_T`, then `⌈log₂ n_A⌉` challenges `τ_T`, the row weights `w_k = eq(τ_T, k)` (R5);
+7. `σ_T`, the `A_term` part of (159) at `α_T` under `w`, and its setup sumcheck (§4.1), its weight
+   `ω_T((k·m + j)·64 + ℓ) = w_k·α_T^ℓ·z̃_j(α_T)` on the `A_term` view of shape `(n_A, m, 64)` and
+   zero elsewhere: the claim `(ρ_T, s_T)`;
+8. `ζ` and the merge of the proof's claims (§7.3).
 
-The verifier decodes the response under a unary cap, holds `‖z‖² ≤ S_max`, recovers the last inner
-image and the last partial through the last challenge's inverse, holds each to its digest, and
-checks (159)–(161).
+The verifier holds `‖z‖² ≤ S_max` on the integers, then (159) and (160) as polynomial identities at
+`α_T`, tildes the coefficient lifts to `F_p[X]` of degree below `d`:
+
+```text
+σ_T = Σ_k w_k·( Σ_i c̃_i(α_T)·t̃_{i,k}(α_T) + (α_T^64 + 1)·r_k(α_T) )                   (159) at α_T
+Σ_i c̃_i(α_T)·ẽ_i(α_T) = Σ_x ψ̃(a_x)(α_T)·(G̃z)_x(α_T) + (α_T^64 + 1)·r_e(α_T)         (160) at α_T
+```
+
+with `a_x = eq(ρ_pos, x) ∈ E` entering as the ring element `ψ(a_x)` (§1, `ring::embed_eval`):
+`ψ̃(a_x)(α_T) = a_{x,0} + a_{x,1}·(α_T^16 − α_T^48)`, never the scalar `a_x`, which would test an
+identity honest partials fail. Then (161) directly. Every input of a row's residual is absorbed
+before `α_T`, which follows the last quotient coefficient and is not the final fold's `α`, drawn
+before `z`: a row false in `R_64` passes with probability at most `(2d − 1 + ⌈log₂ n_A⌉)/|E|`, for
+every row together (packet (C5.1)). The terminal therefore carries field error, `(2d +
+⌈log₂ n_A⌉)/|E|` in place of the paper's "no field error" (p. 100), and its extraction (Prop. 10.18)
+stands (C5.2)–(C5.3). R6 is R5's precondition: v2.0.0 recovered the last image and partial through
+the last challenge's inverse, from exact ring values an evaluated check never forms.
+
+**The response** (R7). The transcript absorbs `z` as **lanes**: with `Z = ⌊√S_max⌋` and `w` the bit
+length of `2Z`, each coefficient is the field `z + Z ∈ [0, 2Z]`, a lane holds `k = ⌊63/w⌋` fields,
+`Σ_{i<k} f_i·2^{w·i}`, coefficients in order and the last lane's tail zero. The verifier refuses a
+field above `2Z` or a lane with a bit at or above `k·w`, so every lane is below `2^63 < p` and the
+absorbed lanes determine `z`. On the wire the response is the lanes, three coefficients a lane while
+`w ≤ 21` (the **node profile**: a node absorbs what it reads), or v2.0.0's Rice code with parameter
+`⌊log₂ σ⌋`, `σ² = S_max/N_z`, decoded under a unary cap (the **native profile**). The two are one
+proof in two encodings, with one transcript; `Opening`'s wire form names its own
+([proof.md](proof.md) §9).
 
 **Nonces.** A fold's or the terminal's challenges follow a nonce below `NONCES = 256`: the prover
-takes the first at which every response meets its bounds — each group's within the balanced
-interval of its digit count, on the Euclidean route the squared norm at most `S_max`, at the
-terminal `‖z‖² ≤ S_max` — and the verifier checks the bounds itself. A root level's digit count
-covers a Hoeffding bound at failure `2^−40` a group (`params::hoeffding_sq`), so for `G` groups
-the honest first nonce fails with probability at most `G·2^−40`.
+takes the first at which every coordinate is accepted (§2) and every response meets its bounds —
+each group's within the balanced interval of its digit count, on the Euclidean route the squared
+norm at most `S_max`, at the terminal `‖z‖² ≤ S_max` — and the verifier refuses a coordinate not
+accepted and checks the bounds itself. A root level's digit count covers a Hoeffding bound at
+failure `2^−40` a group (`params::hoeffding_sq`), so for `G` groups the honest first nonce fails
+with probability at most `G·2^−40`, plus below `2^−62` for each of its coordinates (§2).
 
 **Refusals.** Before it reads a message, the verifier refuses a batch of no shard; a shard whose
 point has fewer than 12 variables, a column group of no column, or values not one per column; a
-commitment not of its root level's shape (§3); a shape list no table plans (§5); a proof of another
-fold count; and a setup shorter than the schedule's `setup_need`. Every message's length but the
-Rice-coded response's is the schedule's, and is held to it before the message is read.
+commitment not of its root level's shape (§3); a shape list no table plans (§5), which includes
+one whose views pass `SETUP_LEN`; and a proof of another fold count. Every message's length but
+the Rice-coded response's is the schedule's, and is held to it before the message is read.
 
 **Tags.** Every message is absorbed under `PCS_MESSAGE`, every challenge drawn under
-`PCS_CHALLENGE`, a digest is the digest of a fresh sponge over its coefficients under `PCS_DIGEST`
-([transcript.md](transcript.md) §4), and every round polynomial is sent at `0, 2, …, degree`. A
-batch adds no tag: its messages are an opening's, of the same three kinds in the same place.
+`PCS_CHALLENGE` ([transcript.md](transcript.md) §4), and every round polynomial is sent at
+`0, 2, …, degree`. A batch adds no tag, and Akita-R none: `σ_S`, the setup and merge sumchecks'
+rounds, `s`, the quotients and the lanes are an opening's messages, `α_T`, `τ_T` and `ζ` its
+challenges. `PCS_DIGEST` is retired with the digests (R6).
 
 `proof::Proof` is the messages in order: per fold, as `proof::Fold` lists them, `tensor`, `opening`
-(one payload an opening slice), `nonce`, `successor`, `digest`, `norm`, `range`, `fused`, `value`;
-then the terminal's. Its wire form is [proof.md](proof.md) §9's `Opening`, one a batch.
+(one payload an opening slice), `nonce`, `successor`, `norm`, `range`, `fused`, `value`, `setup`
+(`σ_S`, its rounds, `s`); then the terminal's, as `proof::Terminal` lists them, `tensor`,
+`partials`, `nonce`, `response`, `quotients`, `setup` (`σ_T`, its rounds, `s_T`), `merge` (its
+rounds, `s*`). Its wire form is [proof.md](proof.md) §9's `Opening`, one a batch.
+
+### 7.3 The setup claim
+
+A **setup claim** `(ρ, s)`, `ρ ∈ E^22`, `s ∈ E`, says `S̃(ρ) = s` (§2). Every claim of every proof
+is on that one polynomial, over a domain fixed at `2^22` whatever the batch, so claims merge with
+no embedding. A proof of `F` folds makes `n_sc = F + 1`: one a fold (§4.1), one at the terminal.
+
+**The merge** (C4), at the terminal's end:
+
+1. `ζ` is drawn after every claim's `s` is absorbed: a claim fixed after `ζ` could cancel another;
+2. the target `T* = Σ_{j<J} ζ^j·s_j`, `J = n_sc`, claims in transcript order;
+3. 22 rounds of degree 2 for `T* = Σ_{x∈{0,1}^22} S̃(x)·W̃_ζ(x)`, `W̃_ζ(x) = Σ_j ζ^j·eq(ρ_j, x)`
+   (the sum is `Σ_j ζ^j·S̃(ρ_j)`); then the prover sends `s*`, absorbed;
+4. the verifier holds the last round's value to `s*·W̃_ζ(ρ*)`, with
+   `W̃_ζ(ρ*) = Σ_j ζ^j·Π_{i<22}(ρ_{j,i}·ρ*_i + (1 − ρ_{j,i})·(1 − ρ*_i))`, and returns
+   `(ρ*, s*)` with its verdict, unchecked.
+
+If any merged claim is false, the merge ends in a true one with probability at most
+`(J + 43)/|E|` (packet (C4.1)). Merges nest, each `ζ` drawn after its inputs (C4.3): a node merges
+the claims of the proofs it verifies the same way.
+
+**The check.** `S̃(ρ*) = s*` (`pcs_verify::setup_eval`: `2^22` multiply-adds over the expanded
+prefix) reads only the fixed setup and the claim and draws no challenge, so any party holding the
+prefix may make it at any time after the claim is fixed. But a proof is sound only with it: without
+it each fold's `σ_S` is free and its rows are unchecked. It belongs to the **acceptance predicate
+of whoever acts on the proof**: nothing resting on a proof is accepted until every claim no later
+proof merged holds, the last proof's own included (packet (C3.4); [proof.md](proof.md) §6). With
+it, the Fiat–Shamir proof is knowledge-sound with error `(Q + 1)·ε_int` plus the setup's distance
+from uniform and the Module-SIS advantages of the schedule's views (Thm. 10.31), `ε_int` the
+paper's (218) with the terminal's term of §7.2 and, over `|E|`, `44` a scan and `n_sc + 43` for the
+merge (packet (C3.3)): `313/|E| ≈ 2^−119.7` at `n_sc = 6`, below the root fold's ring reduction,
+`4096/|E| = 2^−116`.
 
 ## 8. The prover's arithmetic
 
@@ -275,3 +491,10 @@ half tables. A one-stage range tree's sumcheck runs its first four rounds on the
 letters: rounds 0 to 2 evaluate the leaf product once per class of pair, weighted by the class's
 summed `eq`, round 3 binds each octet by lookup, and only then is a table built, one entry per
 sixteen digits.
+
+The prover holds the expanded prefix (R4). At a scan it forms `ω` densely, one pass over the views'
+entries with each column's witness weight from `eq(r₂, ·)`'s half tables, and sends
+`σ_S = Σ_p S[p]·ω(p)`; its setup sumcheck is the ordinary degree-2 prover over two tables of
+`2^22`, and the merge's over `S` and `W̃_ζ`, `J` eq tables summed: about 0.1 s a proof (design
+§4.4). The terminal's quotients are the high halves of exact products, as a fold's are, and its
+response is packed or Rice-coded from one vector of coefficients.
