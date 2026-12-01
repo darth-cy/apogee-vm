@@ -891,7 +891,6 @@ dependencies = [
 name = "recursion"
 version = "0.1.0"
 dependencies = [
- "checker",
  "constants",
  "constraints",
  "emulator",

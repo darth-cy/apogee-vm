@@ -44,7 +44,6 @@ loader.workspace = true
 program.workspace = true
 prover.workspace = true
 trace.workspace = true
-# `checker::TamperHarness`, whose twins `tests/node.rs` runs the node on
-# beside `verify_block` (check 1 of `docs/spec/recursion.md` §6.6).
-checker.workspace = true
+# `verify_block`, which `tests/node.rs` holds the node's run to (check 1 of
+# `docs/spec/recursion.md` §6.6).
 verifier.workspace = true
