@@ -15,7 +15,7 @@ use field::{Fp, Fp2};
 use transcript::{Digest as LaneDigest, RATE};
 use verifier_core::{
     commitment_digest, opening_shape, public_io_words, shard_window, statement_shards,
-    GlobalChallenges, PublicInputs, ShardProof, VerifyError, VerifyingKey, ZERO_DIGEST,
+    GlobalChallenges, Kind, PublicInputs, ShardProof, VerifyError, VerifyingKey, ZERO_DIGEST,
 };
 
 use super::{
@@ -289,18 +289,21 @@ pub fn begin(
     out
 }
 
-/// A claim chain's link, natively: `seal(LINK, χ ++ [s, d_M, d_W, d_S, u,
-/// values])`, `u` and the values two lanes each. `GROUP`'s consumer chain is
-/// held to the chain these make (§3.5).
+/// A claim chain's link, natively: `seal(LINK, χ ++ [s, κ, d_M, d_W, d_S, u,
+/// values])`, `κ` the shard's kind's four lanes (`Kind::lanes`), `u` and the
+/// values two lanes each. `GROUP(𝔰, g)`'s consumer chain is held to the chain
+/// these make (§3.5, §5.1 item 4).
 pub fn claim_link(
     chain: &LaneDigest,
     s: u32,
+    kind: &Kind,
     [d_m, d_w, d_s]: [&LaneDigest; 3],
     point: &[Fp2],
     values: &[Fp2],
 ) -> LaneDigest {
     let mut lanes = chain.to_vec();
     lanes.push(Fp::from_u64(s.into()));
+    lanes.extend(kind.lanes());
     for d in [d_m, d_w, d_s] {
         lanes.extend_from_slice(d);
     }

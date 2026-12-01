@@ -40,11 +40,11 @@ use pcs_verify::verify::{
     absorb_round, interpolate, isqrt, recode, round_values, terminal_weight_at,
 };
 use pcs_verify::SETUP_VARS;
-use pcs_verify::{check_claim, setup_eval, verify_grouped, Schedule, SetupClaim, Shape};
+use pcs_verify::{check_claim, setup_eval, verify_grouped, Schedule, SetupClaim, Shape, Shard};
 use poly::eq_table;
 use recursion::programs::open::run::Refusal;
-use recursion::programs::opening::run::{fresh, kinds_in_order, Folded};
-use recursion::programs::opening::{chain_native, Passed, CARRY};
+use recursion::programs::opening::run::{fresh, kinds_of, Folded};
+use recursion::programs::opening::{chain_native, Kind, Passed, CARRY};
 use recursion::programs::terminal::run::{
     fields, merge_pair, merge_pair_native, merge_transcript, opening, opening_whole, run,
     run_whole, terminal, terminal_whole, Ended,
@@ -80,16 +80,29 @@ const THREE: [(u32, &[usize]); 3] = [(12, &[150, 100]), (13, &[3, 1, 2]), (13, &
 /// One shard of two column groups.
 const ONE: [(u32, &[usize]); 1] = [(12, &[3, 2])];
 
+/// Each batch's shards' groups, `0` (`M`), `1` (`W`), `2` (`S`), in layout
+/// order, which a circuit's committed layout fixes and the synthetic shards
+/// name none for: `FIVE`'s as `crates/pcs/tests/common` describes them.
+const ONE_GROUPS: [&[usize]; 1] = [&[0, 1]];
+const FIVE_GROUPS: [&[usize]; 5] = [&[0, 1, 2], &[0, 2], &[0, 1], &[0, 1, 2], &[0, 2]];
+const THREE_GROUPS: [&[usize]; 3] = [&[0, 1], &[0, 1, 2], &[0, 1, 2]];
+
 /// A batch and its opening under each grouping of [`BOTH`]: as the prover
 /// sends it, Rice-coded, and in the node profile, its response in lanes.
 struct Opened {
     batch: Batch,
+    groups: &'static [&'static [usize]],
     rice: [Proof; 2],
     lanes: [Proof; 2],
 }
 
 impl Opened {
-    fn new(seed: u64, shapes: &[(u32, &[usize])], keys: &[(usize, usize)]) -> Opened {
+    fn new(
+        seed: u64,
+        shapes: &[(u32, &[usize])],
+        groups: &'static [&'static [usize]],
+        keys: &[(usize, usize)],
+    ) -> Opened {
         let batch = batch(seed, shapes, keys);
         let rice = BOTH.map(|g| open(&batch, g));
         let lanes = core::array::from_fn(|i| {
@@ -99,23 +112,34 @@ impl Opened {
                 recode(&tm, &p.terminal.response, Profile::Node).expect("an honest response");
             p
         });
-        Opened { batch, rice, lanes }
+        Opened {
+            batch,
+            groups,
+            rice,
+            lanes,
+        }
+    }
+
+    /// The kinds of `sh`, shards of this batch's shapes or altered in
+    /// their values alone.
+    fn kinds(&self, sh: &[Shard]) -> Vec<Kind> {
+        kinds_of(sh, self.groups)
     }
 }
 
 fn one() -> &'static Opened {
     static O: OnceLock<Opened> = OnceLock::new();
-    O.get_or_init(|| Opened::new(7, &ONE, &[]))
+    O.get_or_init(|| Opened::new(7, &ONE, &ONE_GROUPS, &[]))
 }
 
 fn five() -> &'static Opened {
     static O: OnceLock<Opened> = OnceLock::new();
-    O.get_or_init(|| Opened::new(13, &FIVE, &[(0, 3)]))
+    O.get_or_init(|| Opened::new(13, &FIVE, &FIVE_GROUPS, &[(0, 3)]))
 }
 
 fn three() -> &'static Opened {
     static O: OnceLock<Opened> = OnceLock::new();
-    O.get_or_init(|| Opened::new(41, &THREE, &[(1, 2)]))
+    O.get_or_init(|| Opened::new(41, &THREE, &THREE_GROUPS, &[(1, 2)]))
 }
 
 fn schedule(b: &Batch, grouping: Grouping) -> Schedule {
@@ -125,9 +149,9 @@ fn schedule(b: &Batch, grouping: Grouping) -> Schedule {
 
 /// The node's opening of `proof` over `b`'s shards, from a fresh transcript:
 /// the folds, then `TERMINAL`.
-fn node(b: &Batch, grouping: Grouping, proof: &Proof) -> Result<(Folded, Ended), Refusal> {
-    let sh = shards(b);
-    opening(&kinds_in_order(&sh), &sh, grouping, proof, 0, fresh())
+fn node(o: &Opened, grouping: Grouping, proof: &Proof) -> Result<(Folded, Ended), Refusal> {
+    let sh = shards(&o.batch);
+    opening(&o.kinds(&sh), &sh, grouping, proof, 0, fresh())
 }
 
 /// `verify_grouped`'s answer, in a fresh transcript.
@@ -150,8 +174,8 @@ fn terminal_returns_verifys_claim_on_every_honest_batch() {
         for (i, grouping) in BOTH.iter().enumerate() {
             for proof in [&o.lanes[i], &o.rice[i]] {
                 let want = native(&o.batch, *grouping, proof).expect("verify accepts it");
-                let (folded, ended) = node(&o.batch, *grouping, proof)
-                    .unwrap_or_else(|r| panic!("{grouping:?}: {r:?}"));
+                let (folded, ended) =
+                    node(o, *grouping, proof).unwrap_or_else(|r| panic!("{grouping:?}: {r:?}"));
                 assert_eq!(ended.claim, want, "{grouping:?}: the merge's claim");
                 assert_eq!(check_claim(&o.batch.setup.0, &ended.claim), Ok(()));
                 assert_eq!(
@@ -351,7 +375,7 @@ fn every_terminal_message_altered_is_refused_as_natively() {
             let proof = &o.lanes[i];
             let s = schedule(&o.batch, *grouping);
             let term = Term::new(&s);
-            let (folded, _) = node(&o.batch, *grouping, proof).expect("accepted");
+            let (folded, _) = node(o, *grouping, proof).expect("accepted");
             for (name, alter) in alterations(&term, proof) {
                 let mut p = proof.clone();
                 alter(&mut p);
@@ -374,7 +398,7 @@ fn a_message_of_the_wrong_count_or_length_is_refused_by_the_plan() {
     let o = three();
     let proof = &o.lanes[0];
     let s = schedule(&o.batch, Grouping::Shard);
-    let (folded, _) = node(&o.batch, Grouping::Shard, proof).expect("accepted");
+    let (folded, _) = node(o, Grouping::Shard, proof).expect("accepted");
     for (name, alter) in misshapen() {
         let mut p = proof.clone();
         alter(&mut p);
@@ -395,8 +419,8 @@ fn a_rice_code_is_read_as_its_lanes() {
     let o = one();
     let rice = &o.rice[0];
     let s = schedule(&o.batch, Grouping::Shard);
-    let (folded, ended) = node(&o.batch, Grouping::Shard, rice).expect("accepted");
-    let (_, lanes) = node(&o.batch, Grouping::Shard, &o.lanes[0]).expect("accepted");
+    let (folded, ended) = node(o, Grouping::Shard, rice).expect("accepted");
+    let (_, lanes) = node(o, Grouping::Shard, &o.lanes[0]).expect("accepted");
     assert_eq!(ended, lanes, "one proof in two encodings");
     let mut p = rice.clone();
     match &mut p.terminal.response {
@@ -423,7 +447,7 @@ fn images_not_the_last_folds_successor_are_refused() {
     let o = three();
     let proof = &o.lanes[0];
     let s = schedule(&o.batch, Grouping::Shard);
-    let (folded, _) = node(&o.batch, Grouping::Shard, proof).expect("accepted");
+    let (folded, _) = node(o, Grouping::Shard, proof).expect("accepted");
     let honest = &proof.folds.last().expect("a fold").successor;
     assert!(run(&s, &folded, honest, &proof.terminal).is_ok());
     for (i, j) in [(0, 0), (honest.len() - 1, 17)] {
@@ -973,10 +997,10 @@ fn the_shared_parts_give_the_whole_programs_claims_on_every_honest_batch() {
         for (i, grouping) in BOTH.iter().enumerate() {
             for proof in [&o.lanes[i], &o.rice[i]] {
                 let sh = shards(&o.batch);
-                let kinds = kinds_in_order(&sh);
+                let kinds = o.kinds(&sh);
                 let (wf, we) = opening_whole(&kinds, &sh, *grouping, proof, 0, fresh())
                     .unwrap_or_else(|r| panic!("{grouping:?}: the whole refuses: {r:?}"));
-                let (sf, se) = node(&o.batch, *grouping, proof)
+                let (sf, se) = node(o, *grouping, proof)
                     .unwrap_or_else(|r| panic!("{grouping:?}: the shared refuse: {r:?}"));
                 assert_eq!(
                     se, we,
@@ -1000,7 +1024,7 @@ fn every_terminal_message_altered_is_refused_alike_by_the_walk_and_the_whole() {
             let proof = &o.lanes[i];
             let s = schedule(&o.batch, *grouping);
             let term = Term::new(&s);
-            let (folded, _) = node(&o.batch, *grouping, proof).expect("accepted");
+            let (folded, _) = node(o, *grouping, proof).expect("accepted");
             let images = &proof.folds.last().expect("a fold").successor;
             for (name, alter) in alterations(&term, proof) {
                 let mut p = proof.clone();

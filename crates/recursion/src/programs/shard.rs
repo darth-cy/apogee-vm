@@ -48,7 +48,7 @@ use constraints::{CircuitArtifact, Coeff, GateDef, PolyAddress, VirtualKind};
 use field::{Fp, Fp2};
 use transcript::{RATE, WIDTH};
 use verifier_core::{
-    advice_first_window, committed_groups, opening_shape, FamilyCircuit, VerifyError,
+    advice_first_window, committed_groups, opening_shape, FamilyCircuit, Kind, VerifyError,
 };
 
 use super::frame::{assert_is, enter, leave, seal_lanes, Cursor, Digest, Record, BLOB, ORDER};
@@ -994,8 +994,9 @@ fn window<B: Builder>(
 ///
 /// Steps 4, 5, S1–S3, the GKR pass, S5, step 9; then the record
 /// `[s, f, h, index, window, d_M, d_S, roots]` extends the chain, the roots
-/// the products, and `seal(LINK, χ ++ [s, d_M, d_W, d_S, u, values])` the
-/// claim chain. S5's digest is left to [`shard_end`], the stage
+/// the products, and `seal(LINK, χ ++ [s, κ, d_M, d_W, d_S, u, values])` the
+/// claim chain, `κ` the kind of `(f, h)`, its circuit's (§5.1 item 4), four
+/// constant lanes. S5's digest is left to [`shard_end`], the stage
 /// `SHARD_END`'s pending state the digest and the seal of a public window's
 /// walk, 0 for none: its claim `(u, v)` pending for [`words`], its string's
 /// sponge begun with `len` and its sum `len·eq(u, 0)`.
@@ -1090,9 +1091,10 @@ pub fn shard<B: Builder>(b: &mut B, ledger: &Ledger, c: &FamilyCircuit) -> Shard
         b.mul(batch.products[1], roots[1]),
     ];
 
-    // The claim chain's link.
+    // The claim chain's link, the shard's kind in it.
     let mut link = base(&batch.claims);
     link.push(Lane::Base(batch.s));
+    link.extend(Kind::of(artifact).lanes().map(Lane::Const));
     link.extend(base(&d_m));
     link.extend(base(&d_w));
     link.extend(base(&d_s));

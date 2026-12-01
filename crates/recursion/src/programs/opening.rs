@@ -4,10 +4,12 @@
 //!
 //! ```text
 //! O1                at BATCH_BEGIN: the batch transcript's first message
-//! ROOT              the root fold's messages, to the fused and setup sumchecks' ends
+//! ROOT              O2a, the batch shape and its mask (the node's ROOT(𝔰)); the root
+//!                   fold's messages, to the fused and setup sumchecks' ends
 //! PROFILE           the B view's run profile at the root's ρ and r₂, once a root (§6.4)
-//! GROUP(g)*         one a group: its point, values and payloads; its blocks' challenges;
-//!                   its terms of m_local(r₂), the targets and ω̃(ρ); the claim chain
+//! GROUP(g)*         one a group: its point, values and payloads, zero at a padding
+//!                   position; its blocks' challenges; its terms of m_local(r₂), the
+//!                   targets and ω̃(ρ); the claim chain, κ_g in its link
 //! ROOT_END          the shared terms; the fused and setup sumchecks' last checks
 //! FOLD(h)*          one a later level, whole: a fixed program of the root's class (R10)
 //! ```
@@ -69,6 +71,11 @@ const SCAN: Class = VerifyError::Opening("the setup sumcheck does not close");
 pub const CARRY: Class =
     VerifyError::Malformed("a fold's input is not the successor the fold before it absorbed");
 
+/// A padding position's data is not the padding shard's (`docs/spec/proof.md`
+/// §5.3): a native verifier forms that shard itself, so no native step
+/// refuses this.
+pub const PADDING: Class = VerifyError::Malformed("a padding position's data is not zero");
+
 /// The commitment tags of a shard's column groups `M`, `W` and `S`
 /// (`docs/spec/proof.md` §10.1), which their digests are under.
 pub const COMMITMENT_TAGS: [u64; 3] = [
@@ -79,30 +86,12 @@ pub const COMMITMENT_TAGS: [u64; 3] = [
 
 // -- what fixes a program -----------------------------------------------------
 
-/// A shard as its opening sees it (`docs/spec/proof.md` §5.2): its columns'
-/// variable count and the column counts of its `M`, `W` and `S` groups, 0
-/// for a group it has not. A family's circuit at a height fixes it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Kind {
-    pub num_vars: u32,
-    pub columns: [usize; 3],
-}
-
-impl Kind {
-    /// Its shape (`docs/spec/pcs.md` §5): its nonempty groups in layout
-    /// order.
-    pub fn shape(&self) -> Shape {
-        Shape {
-            num_vars: self.num_vars,
-            columns: self.columns.iter().copied().filter(|&c| c > 0).collect(),
-        }
-    }
-
-    /// Its nonempty groups, as indices `0` (`M`), `1` (`W`), `2` (`S`).
-    pub fn present(&self) -> Vec<usize> {
-        (0..3).filter(|&k| self.columns[k] > 0).collect()
-    }
-}
+/// A shard as its opening sees it, its **kind** `κ = (v, |M|, |W|, |S|)`
+/// (`docs/spec/proof.md` §5.3): its columns' variable count and the column
+/// counts of its `M`, `W` and `S` groups, 0 for a group it has not. A
+/// family's circuit at a height fixes it (`Kind::of`), never a shard's
+/// commitments counted in order (`docs/spec/recursion.md` §5.1 item 4).
+pub use verifier_core::Kind;
 
 /// The rows of a fold's relation (`pcs_verify::local`'s numbering): per group
 /// its fold row and its `n_A` inner rows, groups in order; every outer
@@ -265,10 +254,11 @@ impl Plan {
     }
 }
 
-/// The root fold of a batch shape (`docs/spec/recursion.md` §5's "the root's
-/// shape class"): its shards' kinds in order and the grouping, which fix its
-/// schedule (`pcs_verify::Schedule::new`), and so `ROOT`, every `GROUP(g)`
-/// and `ROOT_END`.
+/// The root fold of a batch shape `𝔰` (`docs/spec/recursion.md` §5.1): its
+/// positions' kinds in order and the grouping, which fix its schedule
+/// (`pcs_verify::Schedule::new`), and so `ROOT(𝔰)`, `PROFILE(𝔰)`, every
+/// `GROUP(𝔰, g)` and `ROOT_END(𝔰)`. A position is a shard of the batch or a
+/// padding shard of its kind alike: the mask is data, never a constant.
 #[derive(Clone, Debug)]
 pub struct Root {
     pub plan: Plan,
@@ -480,7 +470,7 @@ pub struct Read<V> {
     pub digests: Vec<(usize, Digest<V>)>,
 }
 
-// -- O1 -----------------------------------------------------------------------
+// -- O1, O2a --------------------------------------------------------------------
 
 /// O1 (`docs/spec/proof.md` §5.2), `BATCH_BEGIN`'s: the batch transcript's
 /// first message, `OPENING_BATCH` `[digest.c0, digest.c1, a, b]`, into the
@@ -489,6 +479,37 @@ pub struct Read<V> {
 pub fn o1<B: Builder>(b: &mut B, sp: &mut B::Sponge, digest: B::V, a: B::V, end: B::V) {
     b.begin(sp, tags::OPENING_BATCH, Lane::Const(Fp::from_u64(4)));
     b.absorb(sp, &[Lane::Ext(digest), Lane::Base(a), Lane::Base(end)]);
+}
+
+/// The mask's lanes in O2a of a shape of `positions` positions, `⌈G/32⌉`.
+pub fn mask_lanes(positions: usize) -> usize {
+    positions.div_ceil(32)
+}
+
+/// O2a (`docs/spec/proof.md` §5.2), `ROOT(𝔰)`'s first message: `BATCH_SHAPE`
+/// `[G, ⌈G/32⌉ mask lanes, 4 lanes a kind]` (`BatchShape::lanes`) of the
+/// shape `root` is compiled for, into the batch transcript `sp` after O1 and
+/// every O2. `G` and the kinds are constants of the program; the mask's
+/// lanes are the call's data at the cursor, absorbed where they lie and
+/// returned, for `ROOT_END(𝔰)` to hold the bits the `GROUP`s take to.
+pub fn o2a<B: Builder>(b: &mut B, root: &Root, sp: &mut B::Sponge, cur: &mut Cursor) -> Vec<B::V> {
+    let g = root.kinds.len();
+    let n = mask_lanes(g);
+    b.begin(
+        sp,
+        tags::BATCH_SHAPE,
+        Lane::Const(Fp::from_u64((1 + n + 4 * g) as u64)),
+    );
+    b.absorb(sp, &[Lane::Const(Fp::from_u64(g as u64))]);
+    let mask = b.absorb_load(sp, cur.take(n), n);
+    let kinds: Vec<Lane<B::V>> = root
+        .kinds
+        .iter()
+        .flat_map(Kind::lanes)
+        .map(Lane::Const)
+        .collect();
+    b.absorb(sp, &kinds);
+    mask
 }
 
 // -- the messages a fold reads --------------------------------------------------
@@ -1046,26 +1067,58 @@ pub fn group_with<B: Builder>(
     }
 }
 
+/// A padding position's data held to the padding shard's
+/// (`docs/spec/proof.md` §5.3, `docs/spec/recursion.md` §4.3 item 3): where
+/// `m`, position `g`'s mask bit, is 0, the point and the values [`group`]
+/// read are 0, and each commitment's digest is its zero commitment's —
+/// `plan.inputs(g)`'s payloads, every lane 0 — the digest binding the
+/// payloads it read. Where `m` is 1 it holds nothing. `m` is boolean.
+pub fn hold_padding<B: Builder>(b: &mut B, root: &Root, g: usize, m: B::V, read: &Read<B::V>) {
+    let one = b.one();
+    let pad = b.sub(one, m);
+    for &x in read.point.iter().chain(&read.values) {
+        let y = b.mul(pad, x);
+        b.assert_zero(y, PADDING);
+    }
+    for (&(kind, d), &(count, len)) in read.digests.iter().zip(&root.plan.inputs(g)) {
+        let zero = verifier_core::commitment_digest(
+            COMMITMENT_TAGS[kind],
+            &pcs_verify::Commitment(vec![vec![Fp::ZERO; len]; count]),
+        );
+        for (&x, z) in d.iter().zip(zero) {
+            let z = konst(b, z);
+            let diff = b.sub(x, z);
+            let y = b.mul(pad, diff);
+            b.assert_zero(y, PADDING);
+        }
+    }
+}
+
 /// `acc` plus every part of `parts`.
 fn sum_into<B: Builder, K>(b: &mut B, acc: B::V, parts: &[(K, B::V)]) -> B::V {
     parts.iter().fold(acc, |a, &(_, x)| b.add(a, x))
 }
 
-/// The claim chain's next link (`docs/spec/recursion.md` §4.3 item 2, §3.5):
-/// `χ′ = seal(LINK, χ ++ [s, d_M, d_W, d_S, u, values])`, `s` the shard's
-/// position, the digests by kind — a group of no column's the empty
-/// commitment's — and `u` and the values two lanes each. `SHARD` makes the
-/// producer's link of the same lanes (`shard::run::claim_link` natively);
-/// `GROUP`'s caller extends the consumer's with what [`group`] read, under
-/// `Grouping::Shard`.
+/// The claim chain's next link (`docs/spec/recursion.md` §4.3 item 2, §3.5,
+/// §5.1 item 4): `χ′ = seal(LINK, χ ++ [s, κ, d_M, d_W, d_S, u, values])`,
+/// `s` the shard's position, `κ` its kind's four lanes `[v, |M|, |W|, |S|]`,
+/// constants of the program, the digests by group — a group of no column's
+/// the empty commitment's — and `u` and the values two lanes each. `SHARD`
+/// makes the producer's link of the same lanes, `κ` its `(f, h)`'s
+/// (`shard::run::claim_link` natively); `GROUP(𝔰, g)`'s caller extends the
+/// consumer's with what [`group`] read and `κ_g`, under `Grouping::Shard`.
+/// Without `κ`, two kinds alike in variables, column total and every
+/// commitment's payload count could trade columns between commitments.
 pub fn claim_link<B: Builder>(
     b: &mut B,
     chi: &Digest<B::V>,
     s: B::V,
+    kind: &Kind,
     read: &Read<B::V>,
 ) -> Digest<B::V> {
     let mut lanes: Vec<Lane<B::V>> = chi.iter().map(|&x| Lane::Base(x)).collect();
     lanes.push(Lane::Base(s));
+    lanes.extend(kind.lanes().map(Lane::Const));
     for kind in 0..3 {
         let d = match read.digests.iter().find(|(k, _)| *k == kind) {
             Some((_, d)) => *d,

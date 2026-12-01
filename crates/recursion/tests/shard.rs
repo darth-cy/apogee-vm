@@ -29,7 +29,7 @@ use test_support::Rng;
 use verifier_core::{
     batch_transcript, commitment_digest, derive_global_phase, identity_digest, public_io_words,
     record_link, shard_challenges, shard_transcript, statement_records, statement_shards,
-    string_digest, verify_shard_local, Commitment, GlobalChallenges, PublicInputs, Setup,
+    string_digest, verify_shard_local, Commitment, GlobalChallenges, Kind, PublicInputs, Setup,
     ShardProof, VerifyError, VerifyingKey, VmConfig, TRIVIAL_TS_WINDOW, ZERO_DIGEST,
 };
 
@@ -345,6 +345,7 @@ fn an_honest_shard_is_verify_shard_locals_claims() {
         digest2(&claim_link(
             &ZERO_DIGEST,
             0,
+            &Kind::of(&vk.circuits[j].artifact),
             [&d_m, &d_w, &d_s],
             &claims.point,
             &claims.values

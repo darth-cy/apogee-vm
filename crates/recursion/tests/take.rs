@@ -32,6 +32,7 @@ use recursion::node::take::{self, Take};
 use recursion::node::{self, specs, Blob, Layout, Node, Sink};
 use recursion::programs::frame::{self, native_lanes, Context, Record, BASE, NODE};
 use recursion::programs::open::{self, lanes as w, Frame, INPUT_WORDS, WORK_LANES};
+use recursion::programs::opening::Kind;
 use recursion::programs::shard::Batch;
 use recursion::{Fail, Native, Tape};
 use transcript::{Digest, RATE, WIDTH};
@@ -681,11 +682,21 @@ fn the_take_programs_are_admitted_under_their_spec() {
 // The native run against verifier_core's closing, on proved blocks
 // ---------------------------------------------------------------------------
 
-/// The add/sub statement at one shard a batch: four batches.
-fn four_batches(setup: &ProverSetup) -> BlockProof {
-    let block = common::streamed_cut(setup, &common::empty_io(), common::ALONE);
+/// The add/sub statement at one shard a batch, four batches, each opened
+/// under the shape of its shard's kind alone, every position marked; and
+/// that menu, a shape a kind of the statement, a leaf's class's
+/// (`docs/spec/recursion.md` §5.1).
+fn four_batches(setup: &ProverSetup) -> (BlockProof, Vec<Vec<Kind>>) {
+    let mut menu: Vec<Vec<Kind>> = Vec::new();
+    for kind in common::statement_kinds(setup, &common::empty_io()) {
+        if !menu.contains(&vec![kind]) {
+            menu.push(vec![kind]);
+        }
+    }
+    let cut = BatchCut::for_leaf(menu.clone(), common::ALONE);
+    let block = common::streamed_cut(setup, &common::empty_io(), cut);
     assert_eq!(block.openings.len(), 4, "a block in four batches");
-    block
+    (block, menu)
 }
 
 /// Each batch's segment and setup claim, natively (`docs/spec/proof.md`
@@ -717,7 +728,7 @@ fn native_segments(vk: &VerifyingKey, block: &BlockProof) -> Vec<(Segment, Setup
 fn a_block_in_four_batches_closes_from_its_segments() {
     let setup = common::setup();
     let vk = &setup.vk;
-    let block = four_batches(&setup);
+    let (block, menu) = four_batches(&setup);
     let want = native_segments(vk, &block);
     let leaf = NodeInput {
         layer: 1,
@@ -725,7 +736,7 @@ fn a_block_in_four_batches_closes_from_its_segments() {
     };
     for (k, (segment, claim)) in want.iter().enumerate() {
         let item = Item::batch_of(vk, &block, k).expect("the batch's item");
-        let run = native::run(&leaf, &[item]).unwrap_or_else(|e| panic!("leaf {k}: {e:?}"));
+        let run = native::run(&leaf, &menu, &[item]).unwrap_or_else(|e| panic!("leaf {k}: {e:?}"));
         assert_eq!(
             run.lists.segments,
             std::slice::from_ref(segment),
@@ -750,7 +761,7 @@ fn a_block_in_four_batches_closes_from_its_segments() {
         items.push(Item::batch_of(vk, &block, k).expect("the batch's item"));
     }
     items.push(Item::Close);
-    let run = native::run(&leaf, &items).expect("the node closes the block");
+    let run = native::run(&leaf, &menu, &items).expect("the node closes the block");
     assert_eq!(run.lists.claims, [claim]);
     assert!(run.lists.segments.is_empty());
     assert_eq!(run.journal.nsegs, 0);
@@ -766,7 +777,7 @@ fn a_block_in_four_batches_closes_from_its_segments() {
         .filter(|i| !matches!(i, Item::Batch { batch, .. } if batch.start == 2))
         .collect();
     assert_eq!(
-        native::verdict(&native::run(&leaf, &short)),
+        native::verdict(&native::run(&leaf, &menu, &short)),
         Err(closing::RANGE)
     );
     let mut away = items.clone();
@@ -774,7 +785,7 @@ fn a_block_in_four_batches_closes_from_its_segments() {
         *sink = Some(Sink::Segs);
     }
     assert_eq!(
-        native::verdict(&native::run(&leaf, &away)),
+        native::verdict(&native::run(&leaf, &menu, &away)),
         Err(closing::RANGE)
     );
 }
@@ -808,36 +819,52 @@ fn echo_setup() -> ProverSetup {
 }
 
 /// A leaf's stand-in proof: `guests/echo` at the leaf's layer, its input
-/// the leaf's and its journal the leaf's, one batch as a node is proved.
-fn stand_in(echo: &ProverSetup, input: &NodeInput, journal: &NodeJournal) -> BlockProof {
+/// the leaf's and its journal the leaf's, one batch under its statement's
+/// shape, every position marked, as a node is proved
+/// (`docs/spec/orchestration.md` §1.1); and that shape.
+fn stand_in(
+    echo: &ProverSetup,
+    input: &NodeInput,
+    journal: &NodeJournal,
+) -> (BlockProof, Vec<Kind>) {
     let io = GuestIo {
         input: input.to_bytes(),
         advice: journal.to_bytes(),
     };
-    let block = common::streamed_cut_at(echo, &io, BatchCut::WHOLE, input.layer);
+    let shape = common::statement_kinds(echo, &io);
+    let cut = BatchCut::for_node(shape.clone());
+    let block = common::streamed_cut_at(echo, &io, cut, input.layer);
     assert_eq!(block.statement.output, journal.to_bytes());
-    block
+    (block, shape)
 }
 
-/// The four leaves of [`four_batches`] in nodes admitting `admitted`, each
-/// a child for a join: its stand-in block and its lists.
+/// The four leaves of [`four_batches`] in nodes admitting `admitted` of a
+/// class of `menu`, each a child for a join: its stand-in block and its
+/// lists; and the menu of a join that takes them, their shapes.
 fn leaves(
     vk: &VerifyingKey,
     block: &BlockProof,
+    menu: &[Vec<Kind>],
     echo: &ProverSetup,
     admitted: &[ProgramIdentity],
-) -> Vec<(BlockProof, NodeLists)> {
+) -> (Vec<(BlockProof, NodeLists)>, Vec<Vec<Kind>>) {
     let leaf = NodeInput {
         layer: 1,
         admitted: admitted.to_vec(),
     };
-    (0..4)
+    let mut joins: Vec<Vec<Kind>> = Vec::new();
+    let children = (0..4)
         .map(|k| {
             let item = Item::batch_of(vk, block, k).expect("the batch's item");
-            let run = native::run(&leaf, &[item]).expect("the leaf");
-            (stand_in(echo, &leaf, &run.journal), run.lists)
+            let run = native::run(&leaf, menu, &[item]).expect("the leaf");
+            let (proof, shape) = stand_in(echo, &leaf, &run.journal);
+            if !joins.contains(&shape) {
+                joins.push(shape);
+            }
+            (proof, run.lists)
         })
-        .collect()
+        .collect();
+    (children, joins)
 }
 
 /// A child's item: its stand-in block under `vk`, its lists, its sinks.
@@ -866,10 +893,10 @@ fn child<'a>(
 fn a_closing_join_takes_the_leaves_and_closes_the_block() {
     let setup = common::setup();
     let vk = &setup.vk;
-    let block = four_batches(&setup);
+    let (block, menu) = four_batches(&setup);
     let echo = echo_setup();
     let admitted = vec![echo.vk.identity];
-    let children = leaves(vk, &block, &echo, &admitted);
+    let (children, joins) = leaves(vk, &block, &menu, &echo, &admitted);
     let join = NodeInput {
         layer: 2,
         admitted: admitted.clone(),
@@ -886,7 +913,7 @@ fn a_closing_join_takes_the_leaves_and_closes_the_block() {
     }];
     items.extend(children.iter().map(|c| child(&echo.vk, &c.0, &c.1, None)));
     items.push(Item::Close);
-    let run = native::run(&join, &items).expect("the join closes the block");
+    let run = native::run(&join, &joins, &items).expect("the join closes the block");
     assert_eq!(run.lists.claims, [claim]);
     assert!(run.lists.segments.is_empty());
     let j = &run.journal;
@@ -899,7 +926,7 @@ fn a_closing_join_takes_the_leaves_and_closes_the_block() {
         .iter()
         .map(|c| child(&echo.vk, &c.0, &c.1, None))
         .collect();
-    let run = native::run(&join, &items).expect("the join carries the segments");
+    let run = native::run(&join, &joins, &items).expect("the join carries the segments");
     assert_eq!(run.lists.segments, segments);
     assert_eq!(
         (run.journal.nsegs, run.journal.segs),
@@ -915,12 +942,11 @@ fn a_closing_join_takes_the_leaves_and_closes_the_block() {
 fn a_join_refuses_children_it_cannot_take() {
     let setup = common::setup();
     let vk = &setup.vk;
-    let block = four_batches(&setup);
+    let (block, menu) = four_batches(&setup);
     let echo = echo_setup();
     let admitted = vec![echo.vk.identity];
-    let children = leaves(vk, &block, &echo, &admitted);
+    let (children, mut joins) = leaves(vk, &block, &menu, &echo, &admitted);
     let first = &children[0];
-    let run = |join: &NodeInput, items: &[Item]| native::verdict(&native::run(join, items));
     let at = |layer: u32, admitted: &[ProgramIdentity]| NodeInput {
         layer,
         admitted: admitted.to_vec(),
@@ -928,7 +954,9 @@ fn a_join_refuses_children_it_cannot_take() {
 
     // Not admitted: leaves and join admit another identity alone.
     let other = vec![ProgramIdentity(digest(1))];
-    let strangers = leaves(vk, &block, &echo, &other);
+    let (strangers, theirs) = leaves(vk, &block, &menu, &echo, &other);
+    joins.extend(theirs);
+    let run = |join: &NodeInput, items: &[Item]| native::verdict(&native::run(join, &joins, items));
     let stranger = Item::Child {
         vk: &echo.vk,
         block: &strangers[0].0,
@@ -961,5 +989,5 @@ fn a_join_refuses_children_it_cannot_take() {
     assert_eq!(run(&at(2, &admitted), &[item]), Err(take::SEGMENTS_CHAIN));
     // The child unaltered carries its segment up.
     let item = child(&echo.vk, &first.0, &first.1, None);
-    assert!(native::run(&at(2, &admitted), &[item]).is_ok());
+    assert!(native::run(&at(2, &admitted), &joins, &[item]).is_ok());
 }

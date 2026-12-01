@@ -36,7 +36,7 @@ use pcs_verify::{verify_grouped, Commitment, Schedule, Shape, Shard};
 use poly::eq_table;
 use recursion::programs::frame::Cursor;
 use recursion::programs::open::run::Refusal;
-use recursion::programs::opening::run::{fresh, kinds_in_order, run, run_whole, Folded};
+use recursion::programs::opening::run::{fresh, kinds_of, run, run_whole, Folded};
 use recursion::programs::opening::terms::{kappa, profile, profile_len, Open, Weigh};
 use recursion::programs::opening::{
     chain, chain_native, claim_link, fold, o1, root_entry, Kind, Passed, Plan, Read, CARRY,
@@ -56,39 +56,62 @@ const THREE: [(u32, &[usize]); 3] = [(12, &[150, 100]), (13, &[3, 1, 2]), (13, &
 /// One shard of two column groups.
 const ONE: [(u32, &[usize]); 1] = [(12, &[3, 2])];
 
+/// Each batch's shards' groups, `0` (`M`), `1` (`W`), `2` (`S`), in layout
+/// order, which a circuit's committed layout fixes and the synthetic shards
+/// name none for: `FIVE`'s as `crates/pcs/tests/common` describes them.
+const ONE_GROUPS: [&[usize]; 1] = [&[0, 1]];
+const FIVE_GROUPS: [&[usize]; 5] = [&[0, 1, 2], &[0, 2], &[0, 1], &[0, 1, 2], &[0, 2]];
+const THREE_GROUPS: [&[usize]; 3] = [&[0, 1], &[0, 1, 2], &[0, 1, 2]];
+
 /// A batch and its opening under each grouping of [`BOTH`].
 struct Opened {
     batch: Batch,
+    groups: &'static [&'static [usize]],
     proofs: [Proof; 2],
 }
 
 impl Opened {
-    fn new(seed: u64, shapes: &[(u32, &[usize])], keys: &[(usize, usize)]) -> Opened {
+    fn new(
+        seed: u64,
+        shapes: &[(u32, &[usize])],
+        groups: &'static [&'static [usize]],
+        keys: &[(usize, usize)],
+    ) -> Opened {
         let batch = batch(seed, shapes, keys);
         let proofs = BOTH.map(|g| open(&batch, g));
-        Opened { batch, proofs }
+        Opened {
+            batch,
+            groups,
+            proofs,
+        }
+    }
+
+    /// The kinds of `sh`, shards of this batch's shapes or altered in
+    /// their values alone.
+    fn kinds(&self, sh: &[Shard]) -> Vec<Kind> {
+        kinds_of(sh, self.groups)
     }
 }
 
 fn one() -> &'static Opened {
     static O: OnceLock<Opened> = OnceLock::new();
-    O.get_or_init(|| Opened::new(7, &ONE, &[]))
+    O.get_or_init(|| Opened::new(7, &ONE, &ONE_GROUPS, &[]))
 }
 
 fn five() -> &'static Opened {
     static O: OnceLock<Opened> = OnceLock::new();
-    O.get_or_init(|| Opened::new(13, &FIVE, &[(0, 3)]))
+    O.get_or_init(|| Opened::new(13, &FIVE, &FIVE_GROUPS, &[(0, 3)]))
 }
 
 fn three() -> &'static Opened {
     static O: OnceLock<Opened> = OnceLock::new();
-    O.get_or_init(|| Opened::new(41, &THREE, &[(1, 2)]))
+    O.get_or_init(|| Opened::new(41, &THREE, &THREE_GROUPS, &[(1, 2)]))
 }
 
-/// The node's folds of `proof` over `b`'s shards, from a fresh transcript.
-fn node(b: &Batch, grouping: Grouping, proof: &Proof) -> Result<Folded, Refusal> {
-    let sh = shards(b);
-    run(&kinds_in_order(&sh), &sh, grouping, proof, 0, fresh())
+/// The node's folds of `proof` over `o`'s shards, from a fresh transcript.
+fn node(o: &Opened, grouping: Grouping, proof: &Proof) -> Result<Folded, Refusal> {
+    let sh = shards(&o.batch);
+    run(&o.kinds(&sh), &sh, grouping, proof, 0, fresh())
 }
 
 /// `verify_grouped`'s answer, in a fresh transcript: its refusal, or none.
@@ -111,8 +134,7 @@ fn the_folds_accept_every_honest_batch_a_call_a_program() {
     for o in [one(), five(), three()] {
         for (grouping, proof) in BOTH.iter().zip(&o.proofs) {
             assert_eq!(native(&o.batch, *grouping, proof), None, "{grouping:?}");
-            let f =
-                node(&o.batch, *grouping, proof).unwrap_or_else(|r| panic!("{grouping:?}: {r:?}"));
+            let f = node(o, *grouping, proof).unwrap_or_else(|r| panic!("{grouping:?}: {r:?}"));
             let shapes: Vec<Shape> = o.batch.shards.iter().map(|s| s.shape.clone()).collect();
             let s = Schedule::new(&shapes, *grouping).expect("a table plans it");
             assert_eq!(f.claims.len(), s.folds(), "a setup claim a fold");
@@ -148,8 +170,8 @@ fn the_tail_has_every_fold_kind() {
 fn the_consumer_claim_chain_is_the_shards_links() {
     for o in [one(), five(), three()] {
         let sh = shards(&o.batch);
-        let kinds = kinds_in_order(&sh);
-        let f = node(&o.batch, Grouping::Shard, &o.proofs[0]).expect("accepted");
+        let kinds = o.kinds(&sh);
+        let f = node(o, Grouping::Shard, &o.proofs[0]).expect("accepted");
         let mut chi = [Fp::ZERO; RATE];
         for (i, (s, kind)) in sh.iter().zip(&kinds).enumerate() {
             let mut digests: [_; 3] = core::array::from_fn(|k| {
@@ -161,10 +183,10 @@ fn the_consumer_claim_chain_is_the_shards_links() {
                 digests[k] = commitment_digest(COMMITMENT_TAGS[k], c);
             }
             let [m, w, st] = &digests;
-            chi = claim_link_native(&chi, i as u32, [m, w, st], s.point, s.values);
+            chi = claim_link_native(&chi, i as u32, kind, [m, w, st], s.point, s.values);
         }
         assert_eq!(f.chain, chi);
-        let f = node(&o.batch, Grouping::Commitment, &o.proofs[1]).expect("accepted");
+        let f = node(o, Grouping::Commitment, &o.proofs[1]).expect("accepted");
         assert_eq!(f.chain, [Fp::ZERO; RATE], "no chain under another grouping");
     }
 }
@@ -296,7 +318,7 @@ fn every_fold_message_altered_is_refused_as_natively() {
                 alter(&mut p);
                 let want = native(&o.batch, *grouping, &p)
                     .unwrap_or_else(|| panic!("{grouping:?}, {name}: verify accepts it"));
-                let got = node(&o.batch, *grouping, &p).err();
+                let got = node(o, *grouping, &p).err();
                 assert_eq!(
                     got.as_ref().map(Refusal::class),
                     Some(&want),
@@ -338,7 +360,7 @@ fn every_input_of_a_shard_altered_is_refused_as_natively() {
                         .err()
                         .map(VerifyError::Opening)
                         .unwrap_or_else(|| panic!("{what} of shard {i}: verify accepts it"));
-                    let got = run(&kinds_in_order(&sh), &sh, *grouping, proof, 0, fresh()).err();
+                    let got = run(&o.kinds(&sh), &sh, *grouping, proof, 0, fresh()).err();
                     assert_eq!(
                         got.as_ref().map(Refusal::class),
                         Some(&want),
@@ -436,7 +458,7 @@ fn a_message_of_the_wrong_count_or_length_is_refused_by_the_plan() {
         alter(&mut p);
         let want =
             native(&o.batch, Grouping::Shard, &p).unwrap_or_else(|| panic!("{name}: accepted"));
-        match node(&o.batch, Grouping::Shard, &p) {
+        match node(o, Grouping::Shard, &p) {
             Err(Refusal::Plan(class)) => assert_eq!(class, want, "{name}"),
             other => panic!("{name}: {other:?}"),
         }
@@ -447,7 +469,7 @@ fn a_message_of_the_wrong_count_or_length_is_refused_by_the_plan() {
 fn a_batch_verify_refuses_before_its_messages_the_plan_refuses() {
     let o = five();
     let sh = shards(&o.batch);
-    let kinds = kinds_in_order(&sh);
+    let kinds = o.kinds(&sh);
     let p = &o.proofs[0];
     let empty: Vec<Shard> = Vec::new();
     match run(&[], &empty, Grouping::Shard, p, 0, fresh()) {
@@ -737,21 +759,29 @@ fn a_chain_and_a_link_are_their_native_forms() {
     let chi: [Fp; RATE] = core::array::from_fn(|_| rng.fp());
     let digests: [[Fp; RATE]; 3] = core::array::from_fn(|_| core::array::from_fn(|_| rng.fp()));
     let (point, values) = (rng.fp2s(13), rng.fp2s(6));
+    let kind = Kind {
+        num_vars: 13,
+        columns: [3, 1, 2],
+    };
     let [m, w, st] = &digests;
-    let want = claim_link_native(&chi, 42, [m, w, st], &point, &values);
+    let want = claim_link_native(&chi, 42, &kind, [m, w, st], &point, &values);
     let read = Read {
         point: point.clone(),
         values: values.clone(),
         digests: (0..3).map(|k| (k, digests[k].map(Fp2::from))).collect(),
     };
     let s = b.base(42);
-    let got = claim_link(&mut b, &chi.map(Fp2::from), s, &read);
+    let got = claim_link(&mut b, &chi.map(Fp2::from), s, &kind, &read);
     assert_eq!(got.map(|x| x.c0), want);
     // An absent group's digest is the empty commitment's.
+    let kind = Kind {
+        num_vars: 13,
+        columns: [4, 0, 2],
+    };
     let mut absent = digests;
     absent[1] = commitment_digest(COMMITMENT_TAGS[1], &Commitment(Vec::new()));
     let [m, w, st] = &absent;
-    let want = claim_link_native(&chi, 42, [m, w, st], &point, &values);
+    let want = claim_link_native(&chi, 42, &kind, [m, w, st], &point, &values);
     let read = Read {
         digests: [0, 2]
             .iter()
@@ -759,7 +789,7 @@ fn a_chain_and_a_link_are_their_native_forms() {
             .collect(),
         ..read
     };
-    let got = claim_link(&mut b, &chi.map(Fp2::from), s, &read);
+    let got = claim_link(&mut b, &chi.map(Fp2::from), s, &kind, &read);
     assert_eq!(got.map(|x| x.c0), want);
 }
 
@@ -891,7 +921,7 @@ fn the_folds_with_the_shared_profile_are_the_whole_folds() {
     for o in [one(), five(), three()] {
         for (grouping, proof) in BOTH.iter().zip(&o.proofs) {
             let sh = shards(&o.batch);
-            let kinds = kinds_in_order(&sh);
+            let kinds = o.kinds(&sh);
             let whole = run_whole(&kinds, &sh, *grouping, proof, 0, fresh()).expect("accepted");
             let shared = run(&kinds, &sh, *grouping, proof, 0, fresh()).expect("accepted");
             assert_eq!(shared.claims, whole.claims, "{grouping:?}");
@@ -904,7 +934,7 @@ fn the_folds_with_the_shared_profile_are_the_whole_folds() {
     for o in [five(), three()] {
         for (grouping, proof) in BOTH.iter().zip(&o.proofs) {
             let sh = shards(&o.batch);
-            let kinds = kinds_in_order(&sh);
+            let kinds = o.kinds(&sh);
             let shapes: Vec<Shape> = o.batch.shards.iter().map(|s| s.shape.clone()).collect();
             let s = Schedule::new(&shapes, *grouping).expect("a table plans it");
             for (name, alter) in alterations(proof, &s) {

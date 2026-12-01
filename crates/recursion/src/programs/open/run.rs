@@ -23,7 +23,8 @@ use field::{Fp, Fp2};
 use transcript::RATE;
 use verifier_core::{
     boundary_scalars, circuit_digest, commitment_digest, identity_digest, statement_shards,
-    Commitment, NodeInput, ProgramIdentity, PublicInputs, VerifyError, VerifyingKey, ZERO_DIGEST,
+    Commitment, Kind, NodeInput, ProgramIdentity, PublicInputs, VerifyError, VerifyingKey,
+    ZERO_DIGEST,
 };
 
 use super::{lanes as w, position, Circuit, Frame};
@@ -550,21 +551,32 @@ impl Runner {
     }
 }
 
-/// Why `OPEN` did not open a statement: the plan could not lay it out, or a
-/// call refused.
+/// Why `OPEN` did not open a statement, or the node did not run: the plan
+/// could not lay it out, a call refused, or a batch has no program of the
+/// class.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
     Plan(VerifyError),
     Call(Fail),
+    /// A batch opened under no shape, `None`, or under one off the class's
+    /// menu, its kinds (`docs/spec/recursion.md` §5.1 item 6, §6.5): no
+    /// program of the class verifies it, so the plan refuses it before any
+    /// call. A refusal of the class, not of the batch, which may be valid.
+    Menu(Option<Vec<Kind>>),
 }
+
+/// [`Refusal::Menu`]'s class: none of `verify_block`'s, which may accept the
+/// batch (`docs/spec/recursion.md` §7).
+pub const MENU: VerifyError = VerifyError::Statement("a batch's shape is not on the class's menu");
 
 impl Refusal {
     /// The class: `derive_global_phase`'s, which the plan and the programs
-    /// both name.
+    /// both name; [`MENU`] for a batch off the menu.
     pub fn class(&self) -> &VerifyError {
         match self {
             Refusal::Plan(class) => class,
             Refusal::Call(fail) => &fail.class,
+            Refusal::Menu(_) => &MENU,
         }
     }
 }

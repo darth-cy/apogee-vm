@@ -5,7 +5,9 @@
 //! `SHARD_END`, `PROFILE`, `GROUP`, `TERMINAL` and the response's walk —
 //! each smaller than the whole program it shares a part of; and the node's
 //! native run held to `verifier::verify_block` on a proved block (check 1
-//! of §6.6), `#[ignore]`d with the proving suites.
+//! of §6.6), a padded batch among them, with the mask's and the kinds'
+//! refusals (§5.1) and `Refusal::Menu`, `#[ignore]`d with the proving
+//! suites.
 
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;
@@ -13,9 +15,11 @@ mod common;
 use constants::family;
 use constants::guest_memory::{ADVICE_ORIGIN, PUBLIC_INPUT_ORIGIN, PUBLIC_OUTPUT_ORIGIN};
 use constants::recursion::{phase, seal};
+use constants::transcript_tags as tags;
 use field::{Fp, Fp2};
 use pcs_verify::params::Grouping;
 use pcs_verify::SetupClaim;
+use prover::{BatchCut, ProverSetup};
 use recursion::builder::{At, Builder, LANE_BYTES};
 use recursion::emit::{self, EmitError, Spec, Stores};
 use recursion::native::{self, Item, Refusal};
@@ -33,8 +37,9 @@ use recursion::{Fail, Native, Tape};
 use transcript::{Digest, RATE, WIDTH};
 use verifier_core::node::closing;
 use verifier_core::{
-    blocks_chain, blocks_link, public_io_words, seal as seal_of, BlockClaim, NodeInput,
-    NodeJournal, ProgramIdentity, VerifyError, ZERO_DIGEST,
+    blocks_chain, blocks_link, commitment_digest, derive_global_phase, public_io_words,
+    seal as seal_of, verify_shard_local, BlockClaim, BlockProof, NodeInput, NodeJournal,
+    ProgramIdentity, VerifyError, ZERO_DIGEST,
 };
 
 fn layout() -> Layout {
@@ -719,6 +724,18 @@ fn advice() -> Vec<u8> {
         .collect()
 }
 
+/// The public-io block, proved under a menu of one shape, its statement's
+/// kinds: one batch, every position marked (`docs/spec/recursion.md`
+/// §5.1); and that menu, the node's class's.
+fn public_io() -> (ProverSetup, BlockProof, Vec<Vec<Kind>>) {
+    let setup = common::public_io_setup();
+    let io = common::public_io_io(&advice());
+    let shape = common::statement_kinds(&setup, &io);
+    let cut = BatchCut::for_leaf(vec![shape.clone()], BatchCut::DEFAULT);
+    let block = common::streamed_cut(&setup, &io, cut);
+    (setup, block, vec![shape])
+}
+
 /// The class's kind, with a `Constraint`'s layer and a `Lookup`'s channel,
 /// and no `NonzeroExit` status (`docs/spec/recursion.md` §6.6).
 fn kind(e: &VerifyError) -> (u8, u64) {
@@ -740,12 +757,12 @@ fn kind(e: &VerifyError) -> (u8, u64) {
 #[test]
 #[ignore = "a 2^20 statement; run with --include-ignored --test-threads=1"]
 fn a_proved_block_runs_as_verify_block() {
-    let setup = common::public_io_setup();
-    let block = common::streamed(&setup, &common::public_io_io(&advice()));
+    let (setup, block, menu) = public_io();
     let (vk, public) = (&setup.vk, block.statement().clone());
     verifier::verify_block(vk, &block, &public, 0).expect("verify_block accepts it");
     let i = input(1);
-    let run = native::run(&i, &[Item::Block { vk, block: &block }]).expect("the node accepts it");
+    let run =
+        native::run(&i, &menu, &[Item::Block { vk, block: &block }]).expect("the node accepts it");
 
     let claim = BlockClaim {
         identity: vk.identity,
@@ -779,6 +796,8 @@ fn a_proved_block_runs_as_verify_block() {
     assert_eq!(count("SHARD_END("), shards);
     assert_eq!(count("PROFILE"), batches);
     assert_eq!(count("RESPONSE_END("), batches);
+    // A GROUP a position of the batch's shape.
+    assert_eq!(count("GROUP("), menu[0].len());
 }
 
 /// **Check 1 on tampered blocks**: a GKR round, a fold's nonce, the
@@ -789,14 +808,13 @@ fn a_proved_block_runs_as_verify_block() {
 #[test]
 #[ignore = "a 2^20 statement; run with --include-ignored --test-threads=1"]
 fn a_tampered_block_is_refused_as_verify_block_refuses_it() {
-    let setup = common::public_io_setup();
-    let honest = common::streamed(&setup, &common::public_io_io(&advice()));
+    let (setup, honest, menu) = public_io();
     let vk = &setup.vk;
     let i = input(1);
     let both = |block: &verifier_core::BlockProof| {
         let public = block.statement().clone();
         let native = verifier::verify_block(vk, block, &public, 0).map(|_| ());
-        let node = native::verdict(&native::run(&i, &[Item::Block { vk, block }]));
+        let node = native::verdict(&native::run(&i, &menu, &[Item::Block { vk, block }]));
         (native, node)
     };
 
@@ -831,16 +849,298 @@ fn a_tampered_block_is_refused_as_verify_block_refuses_it() {
 #[test]
 #[ignore = "a 2^20 statement; run with --include-ignored --test-threads=1"]
 fn a_batch_past_the_blocks_shards_has_no_advice() {
-    let setup = common::public_io_setup();
-    let mut block = common::streamed(&setup, &common::public_io_io(&advice()));
+    let (setup, mut block, menu) = public_io();
     let n = block.shards.len() as u32;
     block.openings.last_mut().expect("a batch").end = n + 1;
     let r = native::run(
         &input(1),
+        &menu,
         &[Item::Block {
             vk: &setup.vk,
             block: &block,
         }],
     );
     assert!(matches!(r, Err(Refusal::Plan(VerifyError::Statement(_)))));
+}
+
+// ---------------------------------------------------------------------------
+// Batch shapes (§5.1): padding, the mask, the kinds in the links, the menu
+// ---------------------------------------------------------------------------
+
+/// The add/sub statement's block proved under a menu of one shape, its
+/// statement's kinds and a second of its last kind after them: one batch,
+/// its last position a padding shard (`docs/spec/proof.md` §5.3), as
+/// `verifier/tests/batches.rs` proves it; and that shape.
+fn padded() -> (ProverSetup, BlockProof, Vec<Kind>) {
+    let setup = common::setup();
+    let mut shape = common::statement_kinds(&setup, &common::empty_io());
+    shape.push(*shape.last().expect("a shard"));
+    let cut = BatchCut::for_leaf(vec![shape.clone()], BatchCut::DEFAULT);
+    let block = common::streamed_cut(&setup, &common::empty_io(), cut);
+    (setup, block, shape)
+}
+
+/// A recorded call's program re-run on `data`, its ledger at the `R` the
+/// data begins with.
+fn rerun<T>(data: &[Fp], body: impl FnOnce(&mut Native) -> T) -> Result<T, Fail> {
+    let r = Record::from_lanes(&data[..Record::<Fp>::LANES]);
+    call(&mut ledger_at(&r), data, body)
+}
+
+/// The data of a recorded call of `program`.
+fn data_of(run: &native::Run, program: &str) -> Vec<Fp> {
+    run.calls
+        .iter()
+        .find(|c| c.program == program)
+        .unwrap_or_else(|| panic!("a call of {program}"))
+        .data
+        .clone()
+}
+
+/// The data of the call after one that left `left`: `R′`, then `blobs` in
+/// order.
+fn after(left: &node::Left<Fp2>, blobs: &[Blob]) -> Vec<Fp> {
+    let mut data = left.record.map(|v| v.c0).lanes();
+    for want in blobs {
+        let (_, lanes) = left
+            .blobs
+            .iter()
+            .find(|(b, _)| b == want)
+            .expect("the blob");
+        data.extend(native_lanes(lanes));
+    }
+    data
+}
+
+/// Where position `g`'s own lanes begin in its `GROUP` call's data: its
+/// mask bit, then its point, values and payloads to the data's end.
+fn own_at(root: &Root, g: usize, data: &[Fp]) -> usize {
+    let kind = root.kinds[g];
+    let payloads: usize = root.plan.inputs(g).iter().map(|&(c, l)| c * l).sum();
+    data.len() - (1 + 2 * kind.num_vars as usize + 2 * kind.width() + payloads)
+}
+
+/// **A padded batch runs as `verify_block`** (check 1 of §6.6): a node whose
+/// class's menu holds the shape accepts the block `verify_block` accepts, its
+/// claim the block's and its setup claim one that holds, with a `GROUP` a
+/// position, the padding position's among them, and a `SHARD` a shard.
+/// **`Refusal::Menu`** (§5.1 item 6): a class whose menu lacks the shape,
+/// and a batch under no shape, are refused before any call, though
+/// `verify_block` accepts the one and may the other.
+#[test]
+#[ignore = "proves the add/sub statement, 3.9 GB"]
+fn a_padded_batch_runs_as_verify_block_and_one_off_the_menu_is_refused() {
+    let (setup, block, shape) = padded();
+    let vk = &setup.vk;
+    let opened = block.openings[0].shape.as_ref().expect("under a shape");
+    assert_eq!(opened.kinds, shape);
+    assert_eq!(opened.marked(), shape.len() - 1, "the last position padded");
+    verifier::verify_block(vk, &block, block.statement(), 0).expect("verify_block accepts it");
+    let i = input(1);
+    let menu = vec![shape.clone()];
+    let item = [Item::Block { vk, block: &block }];
+    let run = native::run(&i, &menu, &item).expect("the node accepts it");
+    let public = block.statement();
+    let claim = BlockClaim {
+        identity: vk.identity,
+        io: transcript::io_digest(&public.input, &public.output),
+    };
+    assert_eq!(run.lists.claims, [claim]);
+    verifier_core::check_setup_claim(vk, &run.journal.setup).expect("the node's claim holds");
+    let count = |p: &str| {
+        run.calls
+            .iter()
+            .filter(|c| c.program.starts_with(p))
+            .count()
+    };
+    assert_eq!(count("GROUP("), shape.len(), "a GROUP a position");
+    assert_eq!(count("SHARD("), block.shards.len(), "a SHARD a shard");
+
+    // Off the menu, before START: another shape, no shape at all, a batch
+    // under none.
+    let fewer = vec![shape[..shape.len() - 1].to_vec()];
+    let off = |r: Result<native::Run, Refusal>| r.map(|_| ());
+    assert_eq!(
+        off(native::run(&i, &fewer, &item)),
+        Err(Refusal::Menu(Some(shape.clone())))
+    );
+    assert_eq!(
+        off(native::run(&i, &[], &item)),
+        Err(Refusal::Menu(Some(shape.clone())))
+    );
+    let mut bare = block.clone();
+    bare.openings[0].shape = None;
+    let r = native::run(&i, &menu, &[Item::Block { vk, block: &bare }]);
+    assert_eq!(off(r.clone()), Err(Refusal::Menu(None)));
+    assert_eq!(
+        native::verdict(&r),
+        Err(recursion::programs::open::run::MENU)
+    );
+}
+
+/// **Every mask bit's twin, and a padding position's data not zero, are
+/// refused** (§4.3 item 3, §5.1). On the block, a bit flipped no longer
+/// embeds the batch: `verify_block` and the node both refuse it as
+/// `Statement` (B3). In the advice, each `GROUP` re-run on its honest call's
+/// data altered under the block's own O2a: a marked position's bit cleared
+/// holds its shard's data to zero, `PADDING`; a bit of 2, `MASK`; the padding
+/// position's bit set is taken, and `ROOT_END` refuses the bits taken as not
+/// O2a's lanes, `MASK`; the padding position's point, a value or a payload
+/// lane not zero, `PADDING`.
+#[test]
+#[ignore = "proves the add/sub statement, 3.9 GB"]
+fn every_mask_bit_twin_and_nonzero_padding_are_refused() {
+    let (setup, block, shape) = padded();
+    let vk = &setup.vk;
+    let (i, menu) = (input(1), vec![shape.clone()]);
+    let last = shape.len() - 1;
+
+    // The block's twins: B3, on both sides.
+    for g in 0..shape.len() {
+        let mut twin = block.clone();
+        let mask = &mut twin.openings[0].shape.as_mut().expect("a shape").mask;
+        mask[g] = !mask[g];
+        let want = verifier::verify_block(vk, &twin, twin.statement(), 0).map(|_| ());
+        let got = native::verdict(&native::run(&i, &menu, &[Item::Block { vk, block: &twin }]));
+        assert!(
+            matches!(want, Err(VerifyError::Statement(_))),
+            "bit {g}: {want:?}"
+        );
+        assert!(
+            matches!(got, Err(VerifyError::Statement(_))),
+            "bit {g}: {got:?}"
+        );
+    }
+
+    // The advice's twins.
+    let run = native::run(&i, &menu, &[Item::Block { vk, block: &block }]).expect("accepted");
+    let root = Root::new(&shape, Grouping::Shard).expect("a table plans it");
+    let ledger = layout().ledger;
+    for g in 0..last {
+        let mut d = data_of(&run, &format!("GROUP({g})"));
+        let at = own_at(&root, g, &d);
+        assert_eq!(d[at], Fp::ONE, "position {g} marked");
+        d[at] = Fp::ZERO;
+        let got = rerun(&d, |b| steps::group(b, &ledger, &root, g));
+        assert_eq!(class(got), opening::PADDING, "bit {g} cleared");
+        d[at] = Fp::from_u64(2);
+        let got = rerun(&d, |b| steps::group(b, &ledger, &root, g));
+        assert_eq!(class(got), steps::MASK, "bit {g} of 2");
+    }
+    let honest = data_of(&run, &format!("GROUP({last})"));
+    let at = own_at(&root, last, &honest);
+    assert_eq!(honest[at], Fp::ZERO, "the last position padded");
+    let mut d = honest.clone();
+    d[at] = Fp::ONE;
+    let left = rerun(&d, |b| steps::group(b, &ledger, &root, last)).expect("the bit is taken");
+    let end = after(&left, &[Blob::Batch, Blob::Pending]);
+    let got = rerun(&end, |b| steps::root_end(b, &ledger, &root));
+    assert_eq!(class(got), steps::MASK, "the padding position's bit set");
+
+    // The padding position's data not zero.
+    let kind = shape[last];
+    let point = at + 1;
+    let value = point + 2 * kind.num_vars as usize;
+    let payload = value + 2 * kind.width();
+    assert!(payload < honest.len(), "a payload lane");
+    for (what, lane) in [
+        ("a point lane", point),
+        ("a value lane", value),
+        ("a payload lane", payload),
+    ] {
+        let mut d = honest.clone();
+        d[lane] += Fp::ONE;
+        let got = rerun(&d, |b| steps::group(b, &ledger, &root, last));
+        assert_eq!(class(got), opening::PADDING, "{what}");
+    }
+}
+
+/// `kind` with two of its groups' counts traded where they differ: alike in
+/// variables and column total, its columns split otherwise between its
+/// commitments; `None` where every group it has is of one count.
+fn traded(kind: Kind) -> Option<Kind> {
+    let present = kind.present();
+    for (x, &p) in present.iter().enumerate() {
+        for &q in &present[x + 1..] {
+            if kind.columns[p] != kind.columns[q] {
+                let mut k = kind;
+                k.columns.swap(p, q);
+                return Some(k);
+            }
+        }
+    }
+    None
+}
+
+/// **A kind swapped in the claim chain is refused** (§5.1 item 4): the
+/// producer chain, rebuilt natively a shard at a time from the block, each
+/// link its shard's kind by its circuit, is the one the run's `SHARD`s left;
+/// rebuilt with one shard's kind traded for one alike in variables and
+/// column total it differs, and `ROOT_END`, re-run with it as `B.claims`,
+/// refuses the consumer chain the `GROUP`s made under the shape's kinds as
+/// `CLAIMS` — every check before that one holding.
+#[test]
+#[ignore = "proves the add/sub statement, 3.9 GB"]
+fn a_kind_swapped_in_the_claim_chain_is_refused() {
+    let (setup, block, shape) = padded();
+    let vk = &setup.vk;
+    let public = block.statement();
+    let glob = derive_global_phase(vk, public, 0).expect("the statement");
+    let kinds: Vec<Kind> = block
+        .shards
+        .iter()
+        .map(|p| Kind::of_family(vk, p.family).expect("a config family"))
+        .collect();
+    let chain = |kinds: &[Kind]| {
+        let mut chi = ZERO_DIGEST;
+        for (i, proof) in block.shards.iter().enumerate() {
+            let claims = verify_shard_local(vk, &glob, proof, public).expect("the shard");
+            let j = vk
+                .config
+                .families
+                .iter()
+                .position(|(f, _)| *f == proof.family)
+                .expect("a config family");
+            let d_m = commitment_digest(tags::MEMORY_COMMITMENT, &public.memory_commitments[i]);
+            let d_w = commitment_digest(tags::WITNESS_COMMITMENT, &proof.witness_commitment);
+            let d_s = commitment_digest(tags::SETUP_COMMITMENT, &vk.setup_commitments[j]);
+            chi = shard::run::claim_link(
+                &chi,
+                i as u32,
+                &kinds[i],
+                [&d_m, &d_w, &d_s],
+                &claims.point,
+                &claims.values,
+            );
+        }
+        chi
+    };
+    let (at, swapped) = kinds
+        .iter()
+        .enumerate()
+        .find_map(|(i, k)| traded(*k).map(|t| (i, t)))
+        .expect("a kind of two group counts");
+    let mut other = kinds.clone();
+    other[at] = swapped;
+    assert_ne!(chain(&other), chain(&kinds), "the kind is in the link");
+
+    let menu = std::slice::from_ref(&shape);
+    let run = native::run(&input(1), menu, &[Item::Block { vk, block: &block }]).expect("accepted");
+    let root = Root::new(&shape, Grouping::Shard).expect("a table plans it");
+    let ledger = layout().ledger;
+    let mut d = data_of(&run, "ROOT_END");
+    let b_at = Record::<Fp>::LANES;
+    let mut batch = Batch::from_lanes(&d[b_at..b_at + Batch::<()>::LANES]);
+    assert_eq!(batch.claims, d2(&chain(&kinds)), "the producer chain");
+    assert!(rerun(&d, |b| steps::root_end(b, &ledger, &root)).is_ok());
+    batch.claims = d2(&chain(&other));
+    let lanes = native_lanes(&batch.lanes());
+    d[b_at..b_at + lanes.len()].copy_from_slice(&lanes);
+    let r = Record {
+        batch: seal_of(seal::BATCH, &lanes),
+        ..Record::from_lanes(&d[..b_at])
+    };
+    d[..b_at].copy_from_slice(&r.lanes());
+    let got = rerun(&d, |b| steps::root_end(b, &ledger, &root));
+    assert_eq!(class(got), steps::CLAIMS);
 }

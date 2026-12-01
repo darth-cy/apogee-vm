@@ -8,10 +8,17 @@
 //! Each call's data is laid out here as an honest prover lays it — `R`, the
 //! blobs the program reads, then its own lanes — from the items and the
 //! state the calls before it left. Where an item cannot be laid out (a
-//! statement, a proof or an opening of another shape than its key's), the
-//! run refuses before the call with the native verifier's class
-//! ([`Refusal::Plan`]); everything else is the programs' to refuse
-//! ([`Refusal::Call`]).
+//! statement, a proof or an opening of another shape than its key's, a batch
+//! its shape does not embed), the run refuses before the call with the
+//! native verifier's class ([`Refusal::Plan`]); everything else is the
+//! programs' to refuse ([`Refusal::Call`]).
+//!
+//! Every batch is opened under a shape of the class's **menu**
+//! (`docs/spec/recursion.md` §5.1): `ROOT(𝔰)`, `PROFILE(𝔰)`, `GROUP(𝔰, g)`
+//! and `ROOT_END(𝔰)` are that shape's, a padding position laid out as its
+//! padding shard (`verifier_core::Padding`). A batch under no shape or under
+//! one off the menu has no program: the run refuses it before `START`,
+//! [`Refusal::Menu`].
 //!
 //! The native run takes no frame list: `START` copies zeros, and nothing
 //! reads the frames natively. The plan (D8) builds the list from the calls.
@@ -29,9 +36,9 @@ use pcs_verify::params::{Grouping, GROUPING, SETUP_VARS};
 use pcs_verify::SetupClaim;
 use transcript::{Digest, RATE, WIDTH};
 use verifier_core::{
-    committed_groups, derive_global_phase, public_io_words, record_chain, BlockClaim, BlockProof,
-    GlobalChallenges, NodeInput, NodeJournal, NodeLists, OpeningBatch, ProgramIdentity,
-    PublicInputs, Segment, ShardProof, VerifyError, VerifyingKey,
+    committed_groups, derive_global_phase, public_io_words, record_chain, BatchShape, BlockClaim,
+    BlockProof, GlobalChallenges, NodeInput, NodeJournal, NodeLists, OpeningBatch, Padding,
+    ProgramIdentity, PublicInputs, Segment, ShardProof, VerifyError, VerifyingKey,
 };
 
 use super::batch as steps;
@@ -147,14 +154,51 @@ pub struct Run {
     pub calls: Vec<Call>,
 }
 
-/// The node of `input` over `items`, natively, in [`Layout::native`]: its
-/// journal, lists and calls, or the first refusal.
-pub fn run(input: &NodeInput, items: &[Item]) -> Result<Run, Refusal> {
-    run_in(Layout::native(), input, items)
+/// The node of `input` of a class whose menu is `menu` over `items`,
+/// natively, in [`Layout::native`]: its journal, lists and calls, or the
+/// first refusal.
+pub fn run(input: &NodeInput, menu: &[Vec<Kind>], items: &[Item]) -> Result<Run, Refusal> {
+    run_in(Layout::native(), input, menu, items)
+}
+
+/// The batches `items` open, in order: each block's and child's, and each
+/// batch item.
+fn opened<'a>(items: &[Item<'a>]) -> Vec<&'a OpeningBatch> {
+    let mut out = Vec::new();
+    for item in items {
+        match *item {
+            Item::Block { block, .. } | Item::Child { block, .. } => {
+                out.extend(block.openings.iter());
+            }
+            Item::Batch { batch, .. } => out.push(batch),
+            Item::Open { .. } | Item::Close => {}
+        }
+    }
+    out
+}
+
+/// The shape `batch` is opened under, where it is one of `menu`'s: what
+/// `ROOT(𝔰)`, `GROUP(𝔰, g)` and `ROOT_END(𝔰)` are compiled for
+/// (`docs/spec/recursion.md` §5.1 item 6). A batch under no shape or under
+/// one off the menu has no program of the class, [`Refusal::Menu`].
+pub fn on_menu<'b>(menu: &[Vec<Kind>], batch: &'b OpeningBatch) -> Result<&'b BatchShape, Refusal> {
+    match &batch.shape {
+        Some(shape) if menu.contains(&shape.kinds) => Ok(shape),
+        shape => Err(Refusal::Menu(shape.as_ref().map(|s| s.kinds.clone()))),
+    }
 }
 
 /// [`run`] in `layout`.
-pub fn run_in(layout: Layout, input: &NodeInput, items: &[Item]) -> Result<Run, Refusal> {
+pub fn run_in(
+    layout: Layout,
+    input: &NodeInput,
+    menu: &[Vec<Kind>],
+    items: &[Item],
+) -> Result<Run, Refusal> {
+    // A batch no program of the class verifies, before any call.
+    for batch in opened(items) {
+        on_menu(menu, batch)?;
+    }
     let setup = items
         .iter()
         .find_map(|item| match item {
@@ -485,8 +529,13 @@ impl Runner {
         self.close_base(0)
     }
 
-    /// Every opening batch of `block`, the block `ctx0` holds, into `ctx0`.
+    /// Every opening batch of `block`, the block `ctx0` holds, into `ctx0`:
+    /// first B3 for all of them, each shape embedding its batch, as
+    /// `verify_block` holds them before any shard.
     fn batches(&mut self, vk: &VerifyingKey, block: &BlockProof) -> Result<(), Refusal> {
+        block
+            .check_shapes(vk)
+            .map_err(|e| Refusal::Plan(VerifyError::Statement(e)))?;
         for ob in &block.openings {
             let proofs = block
                 .shards
@@ -734,6 +783,16 @@ impl Runner {
         if proofs.is_empty() || proofs.len() as u64 != u64::from(end.wrapping_sub(a)) {
             return Err(Refusal::Plan(steps::BATCH_LEN));
         }
+        // B3: the shape embeds the batch, the shards' kinds their circuits'
+        // at its marked positions (`BlockProof::check_shapes`).
+        let shape = ob.shape.as_ref().ok_or(Refusal::Menu(None))?;
+        let statement = |why| Refusal::Plan(VerifyError::Statement(why));
+        let kinds = proofs
+            .iter()
+            .map(|p| Kind::of_family(vk, p.family))
+            .collect::<Option<Vec<Kind>>>()
+            .ok_or(statement("an opening batch's proof is of no config family"))?;
+        shape.embeds(&kinds).map_err(statement)?;
 
         // BATCH_BEGIN: the block and the chain at a.
         let mut data: Vec<Fp> = head.identity.to_vec();
@@ -755,8 +814,10 @@ impl Runner {
             }
         }
 
-        // The opening's shards as `pcs_verify` reads them, and their kinds.
-        let mut kinds = Vec::with_capacity(proofs.len());
+        // The opening's positions as `pcs_verify` reads them
+        // (`verify_opening_batch`'s list): each marked one the next shard,
+        // its commitments by its circuit's groups, and every other its
+        // kind's padding shard, formed once the planner plans the shape.
         let mut parts = Vec::with_capacity(proofs.len());
         for (i, proof) in proofs.iter().enumerate() {
             let j = vk
@@ -765,12 +826,7 @@ impl Runner {
                 .iter()
                 .position(|(f, _)| *f == proof.family)
                 .expect("the shards' plan found the family");
-            let circuit = &vk.circuits[j];
-            let columns = committed_groups(&circuit.artifact);
-            kinds.push(Kind {
-                num_vars: circuit.artifact.trace_vars,
-                columns,
-            });
+            let columns = committed_groups(&vk.circuits[j].artifact);
             let memory = &public.memory_commitments[a as usize + i];
             let commitments: Vec<_> = [memory, &proof.witness_commitment, &vk.setup_commitments[j]]
                 .into_iter()
@@ -779,16 +835,26 @@ impl Runner {
                 .collect();
             parts.push(commitments);
         }
-        let shards: Vec<pcs_verify::Shard> = parts
-            .into_iter()
-            .zip(&computed)
-            .map(|(commitments, s)| pcs_verify::Shard {
-                commitments,
-                point: &s.point,
-                values: &s.values,
+        let padding = Padding::new(shape).ok_or_else(|| refused("no table plans the batch"))?;
+        let mut marked =
+            parts
+                .into_iter()
+                .zip(&computed)
+                .map(|(commitments, s)| pcs_verify::Shard {
+                    commitments,
+                    point: &s.point,
+                    values: &s.values,
+                });
+        let positions: Vec<pcs_verify::Shard> = shape
+            .kinds
+            .iter()
+            .zip(&shape.mask)
+            .map(|(kind, &m)| match m {
+                true => marked.next().expect("the shape marks one position a shard"),
+                false => padding.shard(kind),
             })
             .collect();
-        self.opening(&kinds, &shards, &ob.opening)?;
+        self.opening(shape, &positions, &ob.opening)?;
 
         // BATCH_END into its sink.
         let (name, into) = match sink {
@@ -805,13 +871,15 @@ impl Runner {
         Ok(())
     }
 
-    /// The opening of `shards` of `kinds` by `proof`: `ROOT`, `PROFILE`, a
-    /// `GROUP` a group, `ROOT_END`, a `FOLD` a later level, `TERMINAL`, the
-    /// response's walk, then `MERGE`.
+    /// The opening by `proof` of `positions` under `shape`, a shard or a
+    /// padding shard a position: `ROOT(𝔰)` with O2a's mask lanes,
+    /// `PROFILE(𝔰)`, a `GROUP(𝔰, g)` a position with its mask bit,
+    /// `ROOT_END(𝔰)`, a `FOLD` a later level, `TERMINAL`, the response's
+    /// walk, then `MERGE`.
     fn opening(
         &mut self,
-        kinds: &[Kind],
-        shards: &[pcs_verify::Shard],
+        shape: &BatchShape,
+        positions: &[pcs_verify::Shard],
         proof: &verifier_core::Opening,
     ) -> Result<(), Refusal> {
         assert_eq!(
@@ -821,8 +889,9 @@ impl Runner {
         );
         let ledger = self.layout.ledger;
         let state = [Blob::Batch, Blob::Pending];
-        shapes(shards)?;
-        let root = Root::new(kinds, GROUPING).ok_or_else(|| refused("no table plans the batch"))?;
+        shapes(positions)?;
+        let root =
+            Root::new(&shape.kinds, GROUPING).ok_or_else(|| refused("no table plans the batch"))?;
         let schedule = root.plan.schedule.clone();
         check(
             proof.folds.len() == schedule.folds(),
@@ -830,6 +899,12 @@ impl Runner {
         )?;
 
         let mut wr = Lay::default();
+        let mask: Vec<Fp> = shape
+            .mask_lanes()
+            .into_iter()
+            .map(|l| u(l.into()))
+            .collect();
+        wr.lanes(&mask);
         lay_fold(&root.plan, &proof.folds[0], &mut wr)?;
         let at = self.at();
         self.node_call(format!("ROOT({at})"), &state, &wr.0, |b| {
@@ -842,12 +917,13 @@ impl Runner {
 
         for g in 0..root.groups() {
             let group = &schedule.groups[g];
-            let sh = &shards[group.shard];
+            let sh = &positions[group.shard];
             let columns =
                 |c: &[(&pcs_verify::Commitment, usize)]| c.iter().map(|c| c.1).sum::<usize>();
             let from = columns(&sh.commitments[..group.commitments.start]);
             let to = from + columns(&sh.commitments[group.commitments.clone()]);
             let mut wg = Lay::default();
+            wg.lanes(&[u(shape.mask[group.shard].into())]);
             wg.exts(sh.point);
             wg.exts(&sh.values[from..to]);
             for (c, _) in &sh.commitments[group.commitments.clone()] {

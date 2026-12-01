@@ -203,18 +203,26 @@ pub fn shapes(shards: &[Shard]) -> Result<Vec<Shape>, Refusal> {
     Ok(shapes)
 }
 
-/// The kinds of a batch of synthetic shards, which name no family: each
-/// shard's column groups taken as `M`, `W`, `S` in order.
-pub fn kinds_in_order(shards: &[Shard]) -> Vec<Kind> {
+/// The kinds of a batch of synthetic shards, which name no family: shard
+/// `i`'s commitments are of the groups `groups[i]` names, `0` (`M`), `1`
+/// (`W`) and `2` (`S`), ascending, as a circuit's committed layout orders
+/// them (`verifier_core::committed_groups`). A kind comes from the circuit,
+/// here the caller's, never from a shard's commitments counted in order:
+/// `INIT_TEARDOWN`'s two are `M` and `S`, `[2, 0, 1]`
+/// (`docs/spec/recursion.md` §5.1 item 4).
+pub fn kinds_of(shards: &[Shard], groups: &[&[usize]]) -> Vec<Kind> {
+    assert_eq!(shards.len(), groups.len(), "one group list a shard");
     shards
         .iter()
-        .map(|sh| {
+        .zip(groups)
+        .map(|(sh, at)| {
+            assert_eq!(sh.commitments.len(), at.len(), "a group a commitment");
             assert!(
-                sh.commitments.len() <= 3,
-                "a shard has at most three groups"
+                at.windows(2).all(|w| w[0] < w[1]) && at.iter().all(|&k| k < 3),
+                "groups among M, W, S, ascending"
             );
             let mut columns = [0; 3];
-            for (k, c) in sh.commitments.iter().enumerate() {
+            for (&k, c) in at.iter().zip(&sh.commitments) {
                 columns[k] = c.1;
             }
             Kind {
@@ -284,8 +292,12 @@ pub(crate) fn setup_claim(c: &Claim<Fp2>) -> SetupClaim {
 /// `PROFILE`, a `GROUP` a group, each reading `PROFILE`'s `B` profile,
 /// `ROOT_END`, a `FOLD` a later level. `kinds` are the shards' (their
 /// shapes `shards`'), `first` the first shard's statement position, which
-/// the claim chain's links carry. Returns what the terminal and the merge
-/// take, or the first refusal, the plan's or a call's.
+/// the claim chain's links carry with each shard's kind. Returns what the
+/// terminal and the merge take, or the first refusal, the plan's or a call's.
+///
+/// The bodies alone, over a batch of no shape as `pcs_verify::verify` takes
+/// one: no O2a and every group a shard. The node's phase programs add O2a
+/// and the mask around them (`node::batch`, `docs/spec/recursion.md` §5.1).
 pub fn run(
     kinds: &[Kind],
     shards: &[Shard],
@@ -392,7 +404,7 @@ fn run_with(
             let f = n.map(|n| b.load_ext(cur.take(2 * n), n));
             let read = group_with(b, &r, g, &mut p, f.as_deref(), cur);
             let next = match grouping {
-                Grouping::Shard => claim_link(b, &chi, s, &read),
+                Grouping::Shard => claim_link(b, &chi, s, &r.kinds[group_of.shard], &read),
                 Grouping::Commitment => chi,
             };
             (p, next)

@@ -38,7 +38,7 @@ use loader::load_elf;
 use program::{decode_program, ProgramParams};
 use prover::{BatchCut, Program, ProverSetup, StreamingReport};
 use trace::{IoStreams, PhaseTiming, TraceArchive};
-use verifier_core::{BlockProof, Opening, PublicInputs, ShardProof};
+use verifier_core::{BlockProof, Kind, Opening, PublicInputs, ShardProof};
 
 /// The execution family's height: `2^20`, the smallest a family carrying a
 /// timestamp obligation can have (`docs/spec/lookup.md` §3).
@@ -290,6 +290,36 @@ pub fn trace(program: &Program, status: u32) -> TraceArchive {
         Vec::new(),
         PhaseTiming { wall_nanos: 0 },
     )
+}
+
+/// The post-execution archive of one run of `program` on `io`, whatever it
+/// exits with: pass 1, which fixes the statement before its block is proved.
+pub fn archive_of(program: &Program, io: &GuestIo) -> TraceArchive {
+    let (traces, log, profile, execution) =
+        trace_run(&program.image, io, &program.tables, &program.config).expect("the guest traces");
+    TraceArchive::from_execution(
+        traces,
+        log,
+        profile,
+        IoStreams {
+            input: execution.io.input,
+            output: execution.io.output,
+        },
+        io.advice.clone(),
+        PhaseTiming { wall_nanos: 0 },
+    )
+}
+
+/// The kinds of the statement `setup` proves on `io`, in statement order:
+/// the shape of a profile that is that statement (`docs/spec/orchestration.md`
+/// §1.2), which a block bound for recursion is cut by
+/// (`prover::BatchCut::for_leaf`, `BatchCut::for_node`).
+pub fn statement_kinds(setup: &ProverSetup, io: &GuestIo) -> Vec<Kind> {
+    let archive = archive_of(&setup.program, io);
+    let counts = prover::statement_inputs(setup, &archive)
+        .expect("the statement")
+        .shard_counts;
+    setup.statement_kinds(&counts)
 }
 
 /// **The one proving path's backpressure, for the suites.**

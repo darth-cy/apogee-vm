@@ -16,7 +16,7 @@ use recursion::programs::shard::run::{claim_link, shards};
 use recursion::programs::shard::{INPUT_STRING, OUTPUT_STRING};
 use verifier_core::{
     commitment_digest, derive_global_phase, record_chain, statement_shards, string_digest,
-    verify_shard_local, ZERO_DIGEST,
+    verify_shard_local, Kind, ZERO_DIGEST,
 };
 
 /// `guests/public-io`'s advice in its own suite: 64 bytes.
@@ -76,6 +76,7 @@ fn a_proved_blocks_shards_run_as_verify_shard_local() {
             claims = claim_link(
                 &claims,
                 position as u32,
+                &Kind::of(&vk.circuits[j].artifact),
                 [&d_m, &d_w, &d_s],
                 &native.point,
                 &native.values,

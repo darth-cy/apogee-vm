@@ -11,13 +11,18 @@
 //! stage      programs                  B.s     P                                       side
 //! SHARDS     SHARD, WORDS, ROOT        a … b   a public window's walk (programs::shard)
 //! SHARD_END  SHARD_END                 a … b   the shard's digest | the walk's seal
-//! PROFILE    PROFILE                   a       shape | the root fold's Pending | χ
-//! GROUPS     GROUP(g)*, ROOT_END       a + g   shape | Pending | consumer χ | F's seal   F
+//! PROFILE    PROFILE                   a       shape | Positions | the root fold's Pending | χ
+//! GROUPS     GROUP(g)*, ROOT_END       a + m   shape | Positions | Pending | consumer χ   F
+//!                                              | F's seal
 //! FOLDS      FOLD(h)*, TERMINAL        h       class | Passed | the folds' claims so far
 //! RESPONSE   RESPONSE*, RESPONSE_END   —       k | the walk (programs::response)        D
 //! MERGE      MERGE                     —       the opening's claim (ρ*, s*)
 //! END        BATCH_END                 —       none
 //! ```
+//!
+//! In `GROUPS`, `m` counts the marked positions before `g`, and
+//! [`Positions`] are `g`, the mask's lanes `ROOT` absorbed as O2a's and the
+//! bits the `GROUP`s took, packed alike.
 //!
 //! `SHARD` moves `SHARDS` to `SHARD_END` and `SHARD_END` back; `ROOT` moves
 //! `SHARDS` to `PROFILE`, `PROFILE` to `GROUPS`, `ROOT_END` to `FOLDS`,
@@ -28,8 +33,11 @@
 //! which the walk's programs are compiled for) are not lanes of the data:
 //! each program seals `P` with its own as constants, so a program of another
 //! shape, class or `k` than the one that sealed `P` cannot read it. The
-//! batch's own shape is held by the claim chain: `ROOT_END` holds the chain
-//! the `GROUP`s extended to the one the `SHARD`s did (§3.5).
+//! mask is data, held to O2a: `ROOT_END` asserts that every position ran,
+//! that the bits taken are the lanes `ROOT` absorbed and that `B.s = b`, and
+//! holds the chain the `GROUP`s extended to the one the `SHARD`s did (§3.5),
+//! each link carrying its shard's kind, so the shards `a … b − 1` are the
+//! marked positions, in order, kind by kind (§5.1).
 //!
 //! The **side** blob rides beside `P`, held to a seal among `P`'s lanes:
 //! written once and read unchanged, or read once, it is not sealed again
@@ -38,8 +46,9 @@
 //! `RESPONSE` it is `D`, the deferred checks `TERMINAL` computed, which
 //! `RESPONSE_END` makes.
 //!
-//! Every batch is grouped by shard (`Grouping::Shard`), a group a shard, so
-//! `GROUP(g)` takes the shard at `a + g`.
+//! Every batch is grouped by shard (`Grouping::Shard`), a group a position
+//! of its shape, so `GROUP(g)` takes the shard at `B.s` where `g` is marked
+//! and a padding shard, zeros, where it is not (`docs/spec/proof.md` §5.3).
 
 use constants::recursion::{phase, seal};
 use constants::transcript_tags as tags;
@@ -85,6 +94,15 @@ pub const BATCH_LEN: Class =
 /// `ROOT_END`'s: the claims the groups opened are not the ones the shards
 /// left. A native verifier hands the claims over; no step of it refuses this.
 pub const CLAIMS: Class = VerifyError::Malformed("the groups' claims are not the shards'");
+/// `GROUP`'s, a mask bit not boolean, and `ROOT_END`'s, the bits the groups
+/// took not the lanes O2a absorbed. A native verifier reads the mask once;
+/// no step of it refuses this.
+pub const MASK: Class =
+    VerifyError::Malformed("the mask bits the groups took are not the lanes O2a absorbed");
+/// `ROOT_END`'s: the mask does not mark `b − a` positions, `B.s ≠ b`.
+/// `BatchShape::holds`'s refusal at B3 (`docs/spec/proof.md` §5.3).
+pub const MARKED: Class =
+    VerifyError::Statement("a batch shape's mask has not one bit set a shard of its batch");
 
 /// Where `B` lies past `R`, and `P` and the data past `B`.
 const BATCH_AT: u32 = RECORD_BYTES;
@@ -121,16 +139,50 @@ fn consts<V>(xs: &[Fp]) -> Vec<Lane<V>> {
     xs.iter().map(|&x| Lane::Const(x)).collect()
 }
 
-/// `P` in `PROFILE` and `GROUPS`: the shape, the root fold's state, the
-/// consumer chain, and in `GROUPS` the seal of `F`, the `B` profile beside
-/// it.
+/// What `PROFILE` and `GROUPS` carry of a shape's positions
+/// (`docs/spec/recursion.md` §4.3's table): `g`, the next position; the
+/// mask's lanes `ROOT` absorbed as O2a's (`BatchShape::mask_lanes`); and the
+/// bits the `GROUP`s took, packed alike, position `g` at lane `g / 32`, bit
+/// `g mod 32`. `ROOT_END` holds the one to the other.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Positions<V> {
+    pub g: V,
+    pub mask: Vec<V>,
+    pub taken: Vec<V>,
+}
+
+impl<V: Copy> Positions<V> {
+    /// Its lanes: `g`, the mask's, the bits taken; base lanes.
+    pub fn lanes(&self) -> Vec<Lane<V>> {
+        let mut out = vec![Lane::Base(self.g)];
+        out.extend(self.mask.iter().chain(&self.taken).map(|&x| Lane::Base(x)));
+        out
+    }
+
+    /// The positions of `root`'s shape whose lanes lie at the cursor.
+    pub fn load<B: Builder<V = V>>(b: &mut B, root: &Root, cur: &mut Cursor) -> Positions<V> {
+        let n = opening::mask_lanes(root.kinds.len());
+        let xs = b.load(cur.take(1 + 2 * n), 1 + 2 * n);
+        Positions {
+            g: xs[0],
+            mask: xs[1..1 + n].to_vec(),
+            taken: xs[1 + n..].to_vec(),
+        }
+    }
+}
+
+/// `P` in `PROFILE` and `GROUPS`: the shape, the positions, the root fold's
+/// state, the consumer chain, and in `GROUPS` the seal of `F`, the `B`
+/// profile beside it.
 fn groups_p<V: Copy>(
     shape: &LaneDigest,
+    at: &Positions<V>,
     p: &Pending<V>,
     chi: &Digest<V>,
     profile: Option<&Digest<V>>,
 ) -> Vec<Lane<V>> {
     let mut out = consts(shape);
+    out.extend(at.lanes());
     out.extend(p.lanes());
     out.extend(chi.iter().map(|&x| Lane::Base(x)));
     if let Some(f) = profile {
@@ -310,12 +362,16 @@ pub fn batch_begin<B: Builder>(b: &mut B, ledger: &Ledger) -> Left<B::V> {
 
 // -- the opening ---------------------------------------------------------------------
 
-/// `ROOT` of the batch shape `root`, the batch transcript at `at`. Its data:
-/// `R`, `B`, then the root fold's messages (`opening::root`).
+/// `ROOT(𝔰)` of the batch shape `root`, the batch transcript at `at`. Its
+/// data: `R`, `B`, the mask's `⌈G/32⌉` lanes, then the root fold's messages
+/// (`opening::root`).
 ///
-/// `opening::root_entry` holds `B` at the shards' end; then the root fold's
-/// messages; the transcript is parked in `B`, `B.s` set to `a`, and `P` is
-/// the root fold's state with an empty consumer chain, for `PROFILE`.
+/// `opening::root_entry` holds `B` at the shards' end; O2a, `G` and the
+/// kinds constants and the mask's lanes the data's (`opening::o2a`); then
+/// the root fold's messages; the transcript is parked in `B`, `B.s` set to
+/// `a`, and `P` is the positions from `g = 0`, the mask's lanes, no bit
+/// taken, and the root fold's state with an empty consumer chain, for
+/// `PROFILE`.
 pub fn root<B: Builder>(b: &mut B, ledger: &Ledger, root: &Root, at: u8) -> Left<B::V> {
     assert_eq!(
         root.grouping,
@@ -325,21 +381,28 @@ pub fn root<B: Builder>(b: &mut B, ledger: &Ledger, root: &Root, at: u8) -> Left
     let (r, anchor, mut batch) = resume(b, ledger, None);
     let mut sp = opening::root_entry(b, &batch, at);
     let mut cur = Cursor(P_AT);
+    let mask = opening::o2a(b, root, &mut sp, &mut cur);
     let p = opening::root(b, root, &mut sp, &mut cur);
     batch.sponge = shard::park(b, sp);
     batch.stage = set(b, stage::PROFILE);
     batch.s = batch.a;
+    let zero = b.zero();
+    let positions = Positions {
+        g: zero,
+        taken: vec![zero; mask.len()],
+        mask,
+    };
     let chi = zeros(b);
     let pending = pend(
         b,
         &mut batch,
-        Some(groups_p(&shape_digest(root), &p, &chi, None)),
+        Some(groups_p(&shape_digest(root), &positions, &p, &chi, None)),
     );
     finish(b, ledger, r, anchor, &batch, vec![pending])
 }
 
-/// `PROFILE` of the batch shape `root` (§6.4 item 3). Its data: `R`, `B`,
-/// `P` (the root fold's state, then the consumer chain).
+/// `PROFILE(𝔰)` of the batch shape `root` (§6.4 item 3). Its data: `R`,
+/// `B`, `P` (the positions, the root fold's state, then the consumer chain).
 ///
 /// After `ROOT`: `F`, the `B` view's run profile at the root's `ρ` and `r₂`
 /// (`opening::profile`), as long as the shape's longest group view; its
@@ -348,9 +411,10 @@ pub fn profile<B: Builder>(b: &mut B, ledger: &Ledger, root: &Root) -> Left<B::V
     let (r, anchor, mut batch) = resume(b, ledger, Some(stage::PROFILE));
     let shape = shape_digest(root);
     let mut cur = Cursor(P_AT);
+    let positions = Positions::load(b, root, &mut cur);
     let p = Pending::load(b, &root.plan, &mut cur);
     let chi = digest_at(b, &mut cur);
-    held(b, &groups_p(&shape, &p, &chi, None), &batch);
+    held(b, &groups_p(&shape, &positions, &p, &chi, None), &batch);
 
     let f = opening::profile(b, root, &p);
     let side: Vec<Lane<B::V>> = f.iter().map(|&x| Lane::Ext(x)).collect();
@@ -359,7 +423,7 @@ pub fn profile<B: Builder>(b: &mut B, ledger: &Ledger, root: &Root) -> Left<B::V
     let pending = pend(
         b,
         &mut batch,
-        Some(groups_p(&shape, &p, &chi, Some(&sealed))),
+        Some(groups_p(&shape, &positions, &p, &chi, Some(&sealed))),
     );
     finish(
         b,
@@ -371,57 +435,86 @@ pub fn profile<B: Builder>(b: &mut B, ledger: &Ledger, root: &Root) -> Left<B::V
     )
 }
 
-/// `GROUP(g)` of the batch shape `root`. Its data: `R`, `B`, `P` (the root
-/// fold's state, the consumer chain, `F`'s seal), `F`, then the group's
-/// point, values and commitments' payloads (`opening::group_with`).
+/// `GROUP(𝔰, g)`, position `g` of the batch shape `root`. Its data: `R`,
+/// `B`, `P` (the positions, the root fold's state, the consumer chain, `F`'s
+/// seal), `F`, then the mask bit `m_g`, the position's point, values and
+/// commitments' payloads (`opening::group_with`).
 ///
-/// At `B.s = a + g`, the group's shard: its terms added to the root fold's
-/// sums, its `B` view's run profile read from `F`, held to its seal, and
-/// its claims' link extending the consumer chain (§3.5).
+/// At `P.g = g`, which moves to `g + 1`: `m_g` boolean, added to the bits
+/// taken at lane `g / 32` as `m_g·2^(g mod 32)`; the position's terms added
+/// to the root fold's sums, its `B` view's run profile read from `F`, held
+/// to its seal. A marked position is the shard at `B.s`: its link, `κ_g`
+/// its kind, extends the consumer chain (§3.5) and `B.s` moves on. A padding
+/// position's point, values and payloads are held to zero
+/// (`opening::hold_padding`), and it extends no link and leaves `B.s`.
 pub fn group<B: Builder>(b: &mut B, ledger: &Ledger, root: &Root, g: usize) -> Left<B::V> {
     let (r, anchor, mut batch) = resume(b, ledger, Some(stage::GROUPS));
     let shape = shape_digest(root);
     let mut cur = Cursor(P_AT);
+    let mut positions = Positions::load(b, root, &mut cur);
     let mut p = Pending::load(b, &root.plan, &mut cur);
     let chi = digest_at(b, &mut cur);
     let sealed = digest_at(b, &mut cur);
-    held(b, &groups_p(&shape, &p, &chi, Some(&sealed)), &batch);
+    held(
+        b,
+        &groups_p(&shape, &positions, &p, &chi, Some(&sealed)),
+        &batch,
+    );
     let f = side_ext(b, &mut cur, profile_len(&root.plan), &sealed);
-    let shard_of = root.plan.schedule.groups[g].shard as u64;
-    let k = b.base(shard_of);
-    let s = b.add(batch.a, k);
-    b.assert_eq(batch.s, s, ORDER);
-
-    let read = opening::group_with(b, root, g, &mut p, Some(&f), &mut cur);
-    let chi = opening::claim_link(b, &chi, batch.s, &read);
+    assert_is(b, positions.g, g as u64, ORDER);
     let one = b.one();
-    batch.s = b.add(batch.s, one);
+    positions.g = b.add(positions.g, one);
+
+    // The mask bit, boolean, taken at its lane.
+    let m = b.load(cur.take(1), 1)[0];
+    let mm = b.mul(m, m);
+    b.assert_eq(mm, m, MASK);
+    let weight = b.base(1 << (g % 32));
+    positions.taken[g / 32] = b.muladd(m, weight, positions.taken[g / 32]);
+
+    let (shard_of, _) = root.commitments(g);
+    let read = opening::group_with(b, root, g, &mut p, Some(&f), &mut cur);
+    opening::hold_padding(b, root, g, m, &read);
+    // χ′ = χ + m·(link − χ) and s′ = s + m: a marked position's link and
+    // its shard counted, a padding position's neither.
+    let link = opening::claim_link(b, &chi, batch.s, &root.kinds[shard_of], &read);
+    let chi: Digest<B::V> = core::array::from_fn(|j| {
+        let d = b.sub(link[j], chi[j]);
+        b.muladd(m, d, chi[j])
+    });
+    batch.s = b.add(batch.s, m);
     let pending = pend(
         b,
         &mut batch,
-        Some(groups_p(&shape, &p, &chi, Some(&sealed))),
+        Some(groups_p(&shape, &positions, &p, &chi, Some(&sealed))),
     );
     finish(b, ledger, r, anchor, &batch, vec![pending])
 }
 
-/// `ROOT_END` of the batch shape `root`. Its data: `R`, `B`, `P`.
+/// `ROOT_END(𝔰)` of the batch shape `root`. Its data: `R`, `B`, `P`.
 ///
-/// Every group ran (`B.s = b`); the root fold's last checks
-/// (`opening::root_end`); the consumer chain is the producer's, `B.claims`
-/// (§3.5). `P` becomes the class, the root's pass and its setup claim, `B.s`
-/// the next level, 1, and the side blob `F` is done with.
+/// Every position ran (`P.g = G`), the bits taken are the mask's lanes O2a
+/// absorbed, and the mask marked `b − a` of them (`B.s = b`); the root
+/// fold's last checks (`opening::root_end`); the consumer chain is the
+/// producer's, `B.claims` (§3.5): the shards `a … b − 1` are the marked
+/// positions, in order, kind by kind. `P` becomes the class, the root's pass
+/// and its setup claim, `B.s` the next level, 1, and the side blob `F` is
+/// done with.
 pub fn root_end<B: Builder>(b: &mut B, ledger: &Ledger, root: &Root) -> Left<B::V> {
     let (r, anchor, mut batch) = resume(b, ledger, Some(stage::GROUPS));
     let mut cur = Cursor(P_AT);
+    let positions = Positions::load(b, root, &mut cur);
     let p = Pending::load(b, &root.plan, &mut cur);
     let chi = digest_at(b, &mut cur);
     let sealed = digest_at(b, &mut cur);
     held(
         b,
-        &groups_p(&shape_digest(root), &p, &chi, Some(&sealed)),
+        &groups_p(&shape_digest(root), &positions, &p, &chi, Some(&sealed)),
         &batch,
     );
-    b.assert_eq(batch.s, batch.b, ORDER);
+    assert_is(b, positions.g, root.kinds.len() as u64, ORDER);
+    b.assert_all_eq(&positions.taken, &positions.mask, MASK);
+    b.assert_eq(batch.s, batch.b, MARKED);
 
     let (passed, claim) = opening::root_end(b, root, &p);
     b.assert_all_eq(&chi, &batch.claims, CLAIMS);
