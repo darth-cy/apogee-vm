@@ -315,3 +315,28 @@ fn the_tape_is_the_script_and_not_the_values() {
     assert_ne!(moved.digest, base.digest);
     assert_ne!(moved.memory, base.memory);
 }
+
+/// **The layer is a value, not a step of the script**: G1 is
+/// `[PROTOCOL_VERSION, layer]`, two lanes at every layer
+/// (`docs/spec/proof.md` §2), so the phase keeps the pre-fork order at 0, 1
+/// and 256 with one tape, whose first line is G1's, while the digest moves
+/// with the layer.
+#[test]
+fn the_tape_is_the_same_at_every_layer() {
+    let (vk, statement) = key_and_statement();
+    let at_zero = checker::check_global_tape(&vk, &statement, 0).expect("the pre-fork order");
+    assert_eq!(at_zero[0], "absorb PROTOCOL_SUITE 2");
+    let digest = global_commit(&vk, &statement, 0).digest;
+    for layer in [1, constants::MAX_LAYER] {
+        assert_eq!(
+            checker::check_global_tape(&vk, &statement, layer),
+            Ok(at_zero.clone()),
+            "layer {layer}"
+        );
+        assert_ne!(
+            global_commit(&vk, &statement, layer).digest,
+            digest,
+            "layer {layer}"
+        );
+    }
+}

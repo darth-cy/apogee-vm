@@ -428,4 +428,57 @@ mod tests {
             );
         }
     }
+
+    /// **Both entry points refuse a layer above 256**, at step 1, the second
+    /// of check 2 (`docs/spec/proof.md` §2, §6): no proof is made at one. The
+    /// block above, which check 5 refuses at every layer up to 256 — the
+    /// wrap's included — answers `Statement` at 257 and above, before check 5
+    /// reads the statement's boundary, and so does `verify_shard`, before its
+    /// step 5 names the seed. Made the statement of a failed run, the block
+    /// answers `NonzeroExit` at any layer: step 0 comes first.
+    #[test]
+    fn every_entry_point_refuses_a_layer_above_256() {
+        let vk = key();
+        let (statement, block) = shell_block(&vk);
+        let late = Err(VerifyError::MemoryArgument(
+            "a boundary timestamp is not below 2^38",
+        ));
+        for layer in [0, 1, 255, constants::MAX_LAYER] {
+            assert_eq!(
+                verify_block(&vk, &block, &statement, layer),
+                late,
+                "{layer}"
+            );
+        }
+        let above = Err(VerifyError::Statement("the layer is above 256"));
+        let opening = &block.openings[0].opening;
+        for layer in [constants::MAX_LAYER + 1, 1 << 20, u32::MAX] {
+            assert_eq!(
+                verify_block(&vk, &block, &statement, layer),
+                above,
+                "{layer}"
+            );
+            assert_eq!(
+                verify_shard(&vk, &block.shards[0], opening, &statement, layer),
+                above,
+                "{layer}"
+            );
+        }
+        let (mut failed, mut block) = shell_block(&vk);
+        failed.exit_status = 101;
+        failed.boundary.reg_values[9] = 101;
+        block.statement = failed.clone();
+        let refused = Err(VerifyError::NonzeroExit { status: 101 });
+        assert_eq!(verify_block(&vk, &block, &failed, u32::MAX), refused);
+        assert_eq!(
+            verify_shard(
+                &vk,
+                &block.shards[0],
+                &Opening::default(),
+                &failed,
+                u32::MAX
+            ),
+            refused
+        );
+    }
 }

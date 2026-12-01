@@ -331,7 +331,14 @@ pub fn streamed(setup: &ProverSetup, io: &GuestIo) -> BlockProof {
 /// machine: a test's way to a block of several batches from a small
 /// statement (`docs/spec/proof.md` §5.1).
 pub fn streamed_cut(setup: &ProverSetup, io: &GuestIo, cut: BatchCut) -> BlockProof {
-    let (block, report) = prover::prove_block_streaming_batched(setup, io, IN_FLIGHT, cut, 0)
+    streamed_cut_at(setup, io, cut, 0)
+}
+
+/// [`streamed_cut`] at `layer`. Every suite proves an app's block, at layer
+/// 0, but the one that holds a block to the layer it was proved at
+/// (`docs/spec/proof.md` §2).
+pub fn streamed_cut_at(setup: &ProverSetup, io: &GuestIo, cut: BatchCut, layer: u32) -> BlockProof {
+    let (block, report) = prover::prove_block_streaming_batched(setup, io, IN_FLIGHT, cut, layer)
         .expect("the block proves");
     assert_eq!(report.cut, cut, "the report's cut is the one given");
     in_bounds(setup, &block, &report);

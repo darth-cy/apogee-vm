@@ -12,13 +12,14 @@ use common::{shell, statement, vk, ADD, INIT, ZERO};
 use constants::transcript_tags as tags;
 use field::{Fp, Fp2};
 use gkr_verify::SumcheckProof;
-use transcript::Digest;
 use transcript::TranscriptEvent::{Absorb, Challenge};
+use transcript::{io_digest, Digest, Transcript};
 use verifier_core::{
-    batch_transcript, committed_groups, derive_global_phase, global_commit, identity_digest,
-    memory_slots, reduce_shard, shard_challenges, shard_transcript, statement_shards,
-    verify_global_memory, verify_opening_batch, ColumnClaims, Commitment, Opening, OpeningBatch,
-    VerifyError, MAX_BATCH_SHARDS, TRIVIAL_TS_WINDOW,
+    absorb_commitment, absorb_statement_descriptor, batch_transcript, boundary_scalars,
+    committed_groups, derive_global_phase, global_commit, identity_digest, memory_slots,
+    reduce_shard, shard_challenges, shard_transcript, statement_shards, verify_global_memory,
+    verify_opening_batch, ColumnClaims, Commitment, Opening, OpeningBatch, VerifyError,
+    MAX_BATCH_SHARDS, TRIVIAL_TS_WINDOW,
 };
 
 fn refusal(
@@ -124,6 +125,110 @@ fn the_setup_commitments_are_bound_into_every_challenge() {
         let moved = global_commit(&k, &public, 0);
         assert_ne!(moved.memory, honest.memory);
         assert_ne!(moved.digest, honest.digest);
+    }
+}
+
+/// **G1 absorbs the layer** (`docs/spec/proof.md` §2): its message is
+/// `[PROTOCOL_VERSION, layer]`, two lanes whatever the layer, so the script is
+/// one at every layer and the values are not. At layers 0, 1 and 256 the
+/// transcript rebuilt by hand — G1 written out, G2 to G9 as `global_commit`
+/// runs them — draws `global_commit`'s challenges and digest, and
+/// `derive_global_phase` replays the layer it is given; the three layers'
+/// digests and memory challenges differ pairwise.
+#[test]
+fn g1_absorbs_the_layer() {
+    let (key, public) = (vk(), statement());
+    let layers = [0, 1, constants::MAX_LAYER];
+    let globals: Vec<_> = layers
+        .iter()
+        .map(|&layer| global_commit(&key, &public, layer))
+        .collect();
+    for (g, &layer) in globals.iter().zip(&layers) {
+        let log = g.transcript.event_log();
+        assert_eq!(
+            log[0],
+            Absorb {
+                tag: tags::PROTOCOL_SUITE,
+                n: 2
+            },
+            "layer {layer}"
+        );
+        assert_eq!(
+            log,
+            globals[0].transcript.event_log(),
+            "layer {layer}: one script at every layer"
+        );
+
+        let mut t = Transcript::new();
+        t.append_scalars(
+            tags::PROTOCOL_SUITE,
+            &[
+                Fp::from_u64(constants::PROTOCOL_VERSION as u64),
+                Fp::from_u64(layer as u64),
+            ],
+        );
+        absorb_statement_descriptor(&mut t, &key.config, &public.shard_counts, &public.windows);
+        t.append_scalars(tags::PROGRAM_IDENTITY, &key.identity.0);
+        t.append_scalars(
+            tags::PUBLIC_INPUTS,
+            &io_digest(&public.input, &public.output),
+        );
+        for c in &public.memory_commitments {
+            absorb_commitment(&mut t, tags::MEMORY_COMMITMENT, c);
+        }
+        t.append_scalars(tags::MEMORY_BOUNDARY, &boundary_scalars(&public.boundary));
+        let memory: [Fp2; 5] = core::array::from_fn(|_| t.challenge(tags::MEMORY_CHALLENGE));
+        assert_eq!(memory, g.memory, "layer {layer}");
+        assert_eq!(
+            t.challenge(tags::GLOBAL_STATE_DIGEST),
+            g.digest,
+            "layer {layer}"
+        );
+
+        let replay =
+            derive_global_phase(&key, &public, layer).expect("a statement the key describes");
+        assert_eq!(
+            (replay.memory, replay.digest),
+            (g.memory, g.digest),
+            "layer {layer}: the replay is at the layer given"
+        );
+    }
+    for i in 0..layers.len() {
+        for j in i + 1..layers.len() {
+            let (a, b) = (&globals[i], &globals[j]);
+            let pair = (layers[i], layers[j]);
+            assert_ne!(a.digest, b.digest, "layers {pair:?}");
+            for (k, (x, y)) in a.memory.iter().zip(&b.memory).enumerate() {
+                assert_ne!(x, y, "layers {pair:?}: memory challenge {k}");
+            }
+        }
+    }
+}
+
+/// **A shard proof made at one layer is refused at any other**, at step 5,
+/// the check that binds a proof to its statement under its key at its layer
+/// (`docs/spec/proof.md` §2). The shell proof carries layer 0's digest: at
+/// layer 0 it passes step 5 and is refused further on, on its shape; at 1,
+/// 2, 255 and 256 every challenge has moved and step 5 refuses it. The same
+/// shell seeded with layer 1's digest is admitted past step 5 at 1 alone.
+#[test]
+fn a_shard_proof_made_at_one_layer_is_refused_at_any_other() {
+    let (key, public) = (vk(), statement());
+    let at_zero = shell(&key, &public);
+    let seed = VerifyError::Statement("the proof was made for another statement");
+    let shape = VerifyError::Malformed("a GKR transition is not its layer's shape");
+    let run = |proof: &verifier_core::ShardProof, layer| {
+        reduce_shard(&key, proof, &Opening::default(), &public, layer)
+    };
+    assert_eq!(run(&at_zero, 0), Err(shape));
+    for layer in [1, 2, 255, constants::MAX_LAYER] {
+        assert_eq!(run(&at_zero, layer), Err(seed), "layer {layer}");
+    }
+    let mut at_one = at_zero.clone();
+    at_one.global_digest = global_commit(&key, &public, 1).digest;
+    assert_eq!(run(&at_one, 1), Err(shape));
+    for layer in [0, 2, constants::MAX_LAYER] {
+        assert_eq!(run(&at_one, layer), Err(seed), "layer {layer}");
     }
 }
 
@@ -501,6 +606,50 @@ fn a_statement_whose_exit_status_is_not_0_is_refused_first() {
     assert!(
         derive_global_phase(&key, &statement(), 0).is_ok(),
         "0 passes step 0"
+    );
+}
+
+/// **Step 1 refuses a layer above 256** (`docs/spec/proof.md` §2, §6): no
+/// proof is made at one. It is `Statement`, from `derive_global_phase` and so
+/// from `reduce_shard`, after step 0 — a nonzero exit status at such a layer
+/// is still `NonzeroExit` — and before the statement's own checks: a
+/// statement short a shard count is refused for the layer first. 256, the
+/// wrap's, is admitted.
+#[test]
+fn a_layer_above_256_is_refused() {
+    let key = vk();
+    let proof = shell(&key, &statement());
+    let above = VerifyError::Statement("the layer is above 256");
+    for layer in [constants::MAX_LAYER + 1, 1 << 16, u32::MAX] {
+        assert_eq!(
+            derive_global_phase(&key, &statement(), layer),
+            Err(above),
+            "{layer}"
+        );
+        assert_eq!(
+            reduce_shard(&key, &proof, &Opening::default(), &statement(), layer),
+            Err(above),
+            "{layer}"
+        );
+        let mut short = statement();
+        short.shard_counts.pop();
+        assert_eq!(
+            derive_global_phase(&key, &short, layer),
+            Err(above),
+            "{layer}"
+        );
+        let mut failed = statement();
+        failed.exit_status = 101;
+        failed.boundary = common::finals(101);
+        assert_eq!(
+            derive_global_phase(&key, &failed, layer),
+            Err(VerifyError::NonzeroExit { status: 101 }),
+            "{layer}: step 0 first"
+        );
+    }
+    assert!(
+        derive_global_phase(&key, &statement(), constants::MAX_LAYER).is_ok(),
+        "256 passes step 1"
     );
 }
 

@@ -1,7 +1,8 @@
 //! One execution proved as a **block**.
 //!
 //! `#[ignore]`d, and CI does not run it: the statement holds three `2^20`
-//! shards, and the circuit is what makes it big. Run it with
+//! shards, and the circuit is what makes it big. The one exception,
+//! `a_layer_above_256_is_refused_before_any_work`, proves nothing. Run it with
 //!
 //! ```text
 //! cargo test --release -p prover --test block -- --include-ignored --test-threads=1
@@ -399,6 +400,143 @@ fn a4_a6_every_block_twin_is_refused() {
         ),
         "a shard proved under one window does not verify under another"
     );
+}
+
+/// **A block verifies at the layer it was proved at and no other**
+/// (`docs/spec/proof.md` §2): G1 absorbs the layer, so every challenge moves
+/// with it. The honest block, proved at 0 one shard a batch, is refused at 1,
+/// 2, 255 and 256 with the class `docs/spec/proof.md` §6 gives a change to
+/// what G1–G7 absorb: `MemoryArgument` from `verify_block`, whose check 5
+/// runs on the moved challenges before any shard, and `Statement` from
+/// `verify_shard`, at step 5, the seed. At 257 and above both refuse at step
+/// 1, before anything is replayed. The same execution proved at 1 verifies
+/// at 1 and is refused at 0; its statement differs from layer 0's in its
+/// roots alone, which the challenges reach, and its digest moves.
+#[test]
+#[ignore]
+fn a_block_verifies_at_the_layer_it_was_proved_at_and_no_other() {
+    let (setup, _, block) = proved_at(common::ALONE);
+    let statement = block.statement();
+    let moved = Err(VerifyError::MemoryArgument(
+        "the statement's roots do not reconcile",
+    ));
+    let seed = Err(VerifyError::Statement(
+        "the proof was made for another statement",
+    ));
+    assert_eq!(verify_block(&setup.vk, &block, statement, 0), Ok(()));
+    for layer in [1, 2, 255, constants::MAX_LAYER] {
+        assert_eq!(
+            verify_block(&setup.vk, &block, statement, layer),
+            moved,
+            "layer {layer}"
+        );
+        for p in 0..block.shards.len() {
+            assert_eq!(
+                verify_shard(
+                    &setup.vk,
+                    &block.shards[p],
+                    opening(&block, p),
+                    statement,
+                    layer
+                ),
+                seed,
+                "layer {layer}, shard {p}"
+            );
+        }
+    }
+    let above = Err(VerifyError::Statement("the layer is above 256"));
+    for layer in [constants::MAX_LAYER + 1, u32::MAX] {
+        assert_eq!(
+            verify_block(&setup.vk, &block, statement, layer),
+            above,
+            "layer {layer}"
+        );
+        assert_eq!(
+            verify_shard(
+                &setup.vk,
+                &block.shards[0],
+                opening(&block, 0),
+                statement,
+                layer
+            ),
+            above,
+            "layer {layer}"
+        );
+    }
+
+    let at_one = common::streamed_cut_at(&setup, &common::empty_io(), common::ALONE, 1);
+    assert_eq!(
+        verify_block(&setup.vk, &at_one, at_one.statement(), 1),
+        Ok(())
+    );
+    assert_eq!(
+        verify_block(&setup.vk, &at_one, at_one.statement(), 0),
+        moved
+    );
+    assert_eq!(
+        verify_shard(
+            &setup.vk,
+            &at_one.shards[0],
+            opening(&at_one, 0),
+            at_one.statement(),
+            0
+        ),
+        seed
+    );
+    let mut same = at_one.statement().clone();
+    same.memory_roots = statement.memory_roots.clone();
+    assert_eq!(&same, statement, "the roots alone move with the layer");
+    assert_ne!(at_one.statement().memory_roots, statement.memory_roots);
+    assert_ne!(
+        at_one.shards[0].global_digest,
+        block.shards[0].global_digest
+    );
+}
+
+/// **Every proving entry point refuses a layer above 256 before any work**
+/// (`docs/spec/proof.md` §2, `docs/spec/streaming.md` §1): no verifier
+/// accepts a proof made at one, so each answers `ProverError::Layer` before
+/// it runs the guest or reads the archive, which keeps no phase it did not
+/// have. It proves nothing, so it is the one test here CI runs, over the
+/// tiny guest's key and archive, `addsub`'s.
+#[test]
+fn a_layer_above_256_is_refused_before_any_work() {
+    let setup = common::setup();
+    let mut archive = common::archive(&setup.program);
+    let plan = plan_shards(archive.cycle_profile(), &setup.program.config);
+    let io = common::empty_io();
+    for layer in [constants::MAX_LAYER + 1, 1 << 20, u32::MAX] {
+        let refused = || prover::ProverError::Layer { layer };
+        assert_eq!(
+            prover::prove_block_streaming(&setup, &io, common::IN_FLIGHT, layer).unwrap_err(),
+            refused()
+        );
+        assert_eq!(
+            prover::prove_block_streaming_batched(
+                &setup,
+                &io,
+                common::IN_FLIGHT,
+                BatchCut::DEFAULT,
+                layer
+            )
+            .unwrap_err(),
+            refused()
+        );
+        assert_eq!(
+            prove_block(&setup, &mut archive, &plan, BatchCut::DEFAULT, layer).unwrap_err(),
+            refused()
+        );
+        for until in [Phase::PostCommit, Phase::Final] {
+            assert_eq!(
+                advance(&setup, &mut archive, until, BatchCut::DEFAULT, layer),
+                Err(refused())
+            );
+        }
+        assert!(
+            archive.content(Phase::PostCommit).is_none(),
+            "layer {layer}: no global phase was committed"
+        );
+    }
 }
 
 /// Omit one shard, **as an honest prover would prove the truncated
