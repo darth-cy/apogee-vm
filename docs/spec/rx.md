@@ -17,9 +17,9 @@ ecall, the family ids 29 to 32, the address spaces 11 and 12, the channels 5 and
 `loader::load_elf` reads the section (§3.1), and `program::rx` builds the program tables and the
 binomial table (§3.2, §4.3) and lays out the masks and the carries (§5, §7). The executor runs a
 call, `Machine::rx_run` (§2, §4.1), and records its entries (§7), but for a challenge's `PICK` and
-`CHECK`, which it refuses as `DelegationFrame` until it draws §2.4's members. `RX_ARITH` and
-`RX_ROUNDS` have their circuits and fills (§5.3, §5.5); until `RX_IO`'s and `RX_CHAL`'s are built,
-an image declaring `0x0518` has no identity (`NoCircuit`).
+`CHECK`, which it refuses as `DelegationFrame` until it draws §2.4's members. `RX_IO`, `RX_ARITH`
+and `RX_ROUNDS` have their circuits and fills (§5.2, §5.3, §5.5); until `RX_CHAL`'s is built, an
+image declaring `0x0518` has no identity (`NoCircuit`).
 
 **Not here.** `SETUP_EVAL`, family 33, serves only the Groth16 wrap and waits for that pathway's
 decision. The sampler `RX_CHAL` proves, the paper's own unranking of a uniform index into the whole
@@ -415,7 +415,7 @@ that op's boundary 16. The anchor pairs the frame row with its request ([precomp
 frame `Machine::rx_run` refuses has no witness (§4.1). Every word an op accesses is held to
 a word and every lane to a canonical lane, as `POSEIDON2` holds its output ([precompiles.md](precompiles.md)
 §3.1), so the lane `V_j` is what its two words are to every reader, and a store writes a lane's own
-words. A masked-off word still owes its gap, where the fill writes the chunks of `4·call`. 293
+words. A masked-off word still owes its gap, where the fill writes the chunks of `4·call − live`, the gap at `rts_w = 0`. 293
 committed columns (151 `M`, 135 `W`, 7 `S`), 109 obligations (the `RANGE16` tree at 128 leaves, 18
 free), 35 and 50 leaves: 85 tuples a row, the most of any family, which [memory.md](memory.md)
 §4.2's ceiling of `2^65` tuples counts family by family.
