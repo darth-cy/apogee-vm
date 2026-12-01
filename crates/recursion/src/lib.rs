@@ -18,10 +18,12 @@
 //! `FLIP`, the batch's phase programs, `CLOSE`, a child's takeover, and the
 //! node's native run, §3, §4); and what makes a node of them: its classes and
 //! their menus ([`class`]), a class's table of programs ([`table`], §6.4), its
-//! image ([`image`], §2) and the plan of a run ([`plan`], §6.5).
+//! image ([`image`], §2), the plan of a run ([`plan`], §6.5) and what a node
+//! costs ([`cost`], `docs/spec/orchestration.md` §1.4).
 
 pub mod builder;
 pub mod class;
+pub mod cost;
 pub mod emit;
 pub mod image;
 pub mod native;
@@ -31,6 +33,7 @@ pub mod programs;
 pub mod table;
 
 pub use builder::{At, Builder, Class, Lane, Ledger, Saved};
+pub use cost::{cost, Cost, Price};
 pub use emit::{Emit, EmitError, Limits, Program, Spec, Stores, Target};
 pub use image::image;
 pub use native::{Duplex, Fail, Native, Powers, Tape};
