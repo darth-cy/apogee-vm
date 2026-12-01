@@ -21,7 +21,10 @@
 //! - **no constraint is dead**: over the sampled rows, single-cell edits of
 //!   `±1` and `+2^32` make every row-local gate and every lookup refuse at
 //!   least once — the compact form's own among them, `rd_lo_sign_zero`,
-//!   `rd_lo_hi_range` and the sixteen gap obligations.
+//!   `rd_lo_hi_range` and the sixteen gap obligations;
+//! - **each twin breaks what it names**: the forgeries
+//!   `tests/tamper.rs` proves over the driver each break exactly one
+//!   constraint of their row, the one they are named for.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -512,4 +515,99 @@ fn every_compact_row_holds_and_every_constraint_bites() {
     }
     let dead: Vec<&String> = every.difference(&refusing).collect();
     assert!(dead.is_empty(), "no single-cell edit makes {dead:?} refuse");
+}
+
+/// The compact form's twins, row by row. Each forgery `tests/tamper.rs`
+/// proves over the driver breaks exactly one constraint of its row, the one
+/// it is named for, and nothing else on the row. So the
+/// `Lookup { RANGE16 }` the harness reports for the first two is that
+/// obligation's.
+///
+/// - **A gap chunk moved** by one, `c0` or `c1`, on each live query of the
+///   rows the suite samples, breaks `gap_lo_<q>` alone. The chunk is still a
+///   halfword and `2^10·c1` still below `2^16`, but the remainder
+///   `4·cycle + δ − read_ts − 2^16·c0 − 2^32·c1` is not a halfword.
+/// - **`rd_lo_h16` out of range**: the halfword moved by `2^−16` breaks
+///   `rd_lo_hi_range` alone. `sel − 2^16·rd_lo_h16` is then `sel`'s low
+///   halfword plus or minus one, and the edit takes the sign that keeps it a
+///   halfword.
+/// - **`rd_lo_sign = 1`** breaks `rd_lo_sign_zero` alone. `w_extend` reads the
+///   sign only on a `W` row, and the table has none.
+///
+/// On a padding row every mask is 0, so the gap and halfword edits break
+/// nothing. The sign edit still breaks its gate, which no mask gates.
+#[test]
+fn each_compact_twin_breaks_exactly_the_constraint_it_names() {
+    let (program, archive) = traced();
+    let s = Shard::new(&program, &archive);
+    let below = f(1 << 16).inverse().expect("2^16 is a unit");
+    let set = |row: &[Fp], r: usize, name: &str, value: Fp| {
+        let mut row = row.to_vec();
+        row[s.at(name)] = value;
+        s.refused(&row, r)
+    };
+    let queries = ["pc", "rs1", "rs2", "rd"];
+    let mut chunks = 0;
+    // The rows before the loop, its first, and the four after it.
+    for r in (0..13).chain(s.live - 4..s.live) {
+        let honest = s.row(r);
+        let what = format!("row {r} ({})", s.kind(&honest));
+        for q in queries {
+            if honest[s.at(&format!("{q}_mask"))] != Fp::ONE {
+                continue;
+            }
+            for chunk in ["c0", "c1"] {
+                let name = format!("{q}_gap_{chunk}");
+                let moved = honest[s.at(&name)] + Fp::ONE;
+                assert_eq!(
+                    set(&honest, r, &name, moved),
+                    [format!("gap_lo_{q}")],
+                    "{what}: {name} moved by one"
+                );
+                chunks += 1;
+            }
+        }
+        // `2^−16` lower makes `sel − 2^16·rd_lo_h16` one more, `2^−16`
+        // higher one less.
+        let h = honest[s.at("rd_lo_h16")];
+        let off = match honest[s.at("rd_selected")].to_u64() & 0xffff {
+            0xffff => h + below,
+            _ => h - below,
+        };
+        assert_eq!(
+            set(&honest, r, "rd_lo_h16", off),
+            ["rd_lo_hi_range"],
+            "{what}: rd_lo_h16 out of range"
+        );
+        assert_eq!(
+            set(&honest, r, "rd_lo_sign", Fp::ONE),
+            ["rd_lo_sign_zero"],
+            "{what}: rd_lo_sign set"
+        );
+    }
+    assert!(chunks >= 2 * 17, "every sampled row's pc query is live");
+
+    let r = s.live;
+    let padding = s.row(r);
+    for q in queries {
+        assert_eq!(padding[s.at(&format!("{q}_mask"))], Fp::ZERO);
+        for chunk in ["c0", "c1"] {
+            let name = format!("{q}_gap_{chunk}");
+            let broken = set(&padding, r, &name, f(5));
+            assert!(
+                broken.is_empty(),
+                "padding row {r}: {name} breaks {broken:?}"
+            );
+        }
+    }
+    let broken = set(&padding, r, "rd_lo_h16", -below);
+    assert!(
+        broken.is_empty(),
+        "padding row {r}: rd_lo_h16 breaks {broken:?}"
+    );
+    assert_eq!(
+        set(&padding, r, "rd_lo_sign", Fp::ONE),
+        ["rd_lo_sign_zero"],
+        "padding row {r}: rd_lo_sign set"
+    );
 }

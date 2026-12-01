@@ -190,3 +190,12 @@ table's, which here holds no `W` form, so `w_extend` vanishes on every live row 
 row computes reads `rd_lo_sign`. The refusal is load-bearing, as the table's domain is for a
 kind's one-hotness ([lookup.md](lookup.md) §10): a `W` form in the table would prove its high word
 0 whatever its sign.
+
+**What holds it.** `crates/checker/tests/compact.rs` holds the fill to the circuit over a guest of
+every kind the compact table may hold: every gate and lookup refuses some single-cell edit, and each
+twin below breaks exactly the constraint it names. `crates/prover/tests/compact.rs` proves and
+verifies a node's driver ([recursion.md](recursion.md) §2.2) with `POSEIDON2` in `RX_RUN`'s place,
+every shard of its statement `2^16` rows or fewer. Over that statement,
+`crates/checker/tests/tamper.rs` refuses the twins: a gap chunk moved by `gap_lo_<q>` and
+`rd_lo_h16` out of range by `rd_lo_hi_range`, each `Lookup { RANGE16 }`, and `rd_lo_sign = 1` by
+`rd_lo_sign_zero`, `Constraint`.

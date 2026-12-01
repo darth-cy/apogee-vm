@@ -1,5 +1,5 @@
-//! Tamper twins through `TamperHarness`: one statement — `guests/addsub` or
-//! `guests/control` — proved honestly once per test, then proved again with one tamper as an honest prover would prove the
+//! Tamper twins through `TamperHarness`: one statement — `guests/addsub`,
+//! `guests/control` or the compact driver — proved honestly once per test, then proved again with one tamper as an honest prover would prove the
 //! tampered witness, and one shard verified through `verify_shard`, or the
 //! block through `verify_block`. Each twin asserts the class of the check that
 //! refuses it (`docs/spec/proof.md` §6).
@@ -7,9 +7,11 @@
 //! **`#[ignore]`d, and run by name with `--include-ignored --test-threads=1`**:
 //! the add/sub shard is `2^20` rows and a statement's proof peaks at 3.9 GB —
 //! 4.0 GB with the honest statement the harness holds beside a re-proof — and
-//! `control`'s has two execution shards of that height, 5.4 GB. Every family's
-//! rows are held to their circuits row by row in `tests/families.rs`, which
-//! runs in ordinary CI.
+//! `control`'s has two execution shards of that height, 5.4 GB. The driver's
+//! statement (`crates/prover/tests/common`) has six shards of `2^16` rows or
+//! fewer, `ADD_SUB_LUI_AUIPC`'s in its compact form. Every family's
+//! rows are held to their circuits row by row in `tests/families.rs`, and the
+//! compact form's in `tests/compact.rs`, which run in ordinary CI.
 //!
 //! `addsub`'s rows are its 39 cycles in order: row 0 `lui t0`, row 4
 //! `add t2, t0, t1` (carrying out of both words), row 5 `add t3, t1, t1`, row
@@ -27,17 +29,25 @@ use constants::lookup_channel;
 use constraints::memory::CYCLE;
 use constraints::PolyAddress;
 use field::Fp;
+use poly::MultilinearPoly;
 use prover::{shard_columns, ProverSetup};
 use trace::{Role, TraceArchive};
 use verifier::VerifyError;
 
-/// The committed column `name` of `family`'s circuit.
+/// The committed column `name` of `family`'s circuit at `2^20`.
 fn col(family: u32, name: &str) -> PolyAddress {
-    constraints::family_circuit(family, 20)
-        .expect("the family's circuit at 2^20")
+    col_at(family, 20, name)
+}
+
+/// The committed column `name` of `family`'s circuit at `2^vars`. At `2^16`,
+/// `ADD_SUB_LUI_AUIPC`'s circuit is its compact form, whose gap chunks no
+/// other circuit has.
+fn col_at(family: u32, vars: u32, name: &str) -> PolyAddress {
+    constraints::family_circuit(family, vars)
+        .unwrap_or_else(|| panic!("family {family} has no circuit at 2^{vars}"))
         .artifact
         .column(name)
-        .unwrap_or_else(|| panic!("family {family} has no column `{name}`"))
+        .unwrap_or_else(|| panic!("family {family} at 2^{vars} has no column `{name}`"))
 }
 
 /// The columns of the frame's `rd` query, by field: the five a query has and
@@ -629,4 +639,156 @@ fn a_poisoned_generic_table_row_is_refused() {
     assert_eq!(get("mult_generic"), Fp::ZERO);
     let twin = tamper(vec![jbs_cell("generic_result", and_row, Fp::ZERO)]);
     h.assert_rejects(&twin, (JBS, 0), OPENING);
+}
+
+// ---------------------------------------------------------------------------
+// The compact form, over the driver
+// ---------------------------------------------------------------------------
+
+/// `ADD_SUB_LUI_AUIPC`'s compact height's trace variables
+/// (`docs/spec/add-sub.md` §6).
+const COMPACT_VARS: u32 = constraints::add_sub::COMPACT_TRACE_VARS;
+
+/// The driver's add/sub row `addi a0, a0, %lo(FRAMES)`, which forms call 0's
+/// frame base: its `sel` is `DRIVER_FRAMES`, low halfword `0x0800`.
+const BASE_ROW: usize = 1;
+
+/// The driver's exit, its last add/sub row. Before it come `lui`, two `addi`s
+/// and call 0's `ecall`, an `addi` and an `ecall` for each later call, and the
+/// exit's two `addi`s. Every query of the frame is live on it.
+const EXIT_ROW: usize = 2 * common::DRIVER_CALLS as usize + 4;
+
+/// A padding row of the driver's add/sub shard: every mask is 0.
+const DRIVER_PADDING: usize = 1000;
+
+/// The compact form's column `name`, set to `value` at `row` of the driver's
+/// one add/sub shard.
+fn compact_cell(name: &str, row: usize, value: Fp) -> Cell {
+    at(ADD, col_at(ADD, COMPACT_VARS, name), row, value)
+}
+
+/// The driver's one add/sub shard, as the honest fill writes it.
+fn compact_columns(
+    setup: &ProverSetup,
+    archive: &TraceArchive,
+) -> Vec<(PolyAddress, MultilinearPoly)> {
+    shard_columns(setup, archive, ADD, 0, &[]).expect("the honest shard")
+}
+
+/// The value of the compact form's column `name` at `row` of `columns`.
+fn compact_get(columns: &[(PolyAddress, MultilinearPoly)], name: &str, row: usize) -> Fp {
+    let address = col_at(ADD, COMPACT_VARS, name);
+    columns
+        .iter()
+        .find(|(a, _)| *a == address)
+        .unwrap_or_else(|| panic!("the shard has no {address}"))
+        .1
+        .get_base(row)
+}
+
+/// The compact frame's gaps (`docs/spec/memory.md` §2.4), over the driver.
+/// Every shard of the driver's statement is `2^16` rows or fewer, and the
+/// honest statement verifies (the harness asserts it). A gap chunk moved by
+/// one is refused by the `RANGE16` bound on the gap's remainder,
+/// `gap_lo_<q>`.
+///
+/// On the exit row every query of the frame is live and every gap small. Each
+/// query's `c0` is moved, and the `rd` query's `c1`. The chunk stays in range,
+/// but the remainder `4·cycle + δ − read_ts − 2^16·c0 − 2^32·c1` goes
+/// negative: `Lookup { RANGE16 }`. On a padding row, where every mask is 0,
+/// the same chunks moved still verify. `tests/compact.rs`'
+/// `each_compact_twin_breaks_exactly_the_constraint_it_names` holds each edit
+/// to `gap_lo_<q>` alone, row by row.
+#[test]
+#[ignore = "proves the driver's statement: six shards of 2^16 rows or fewer"]
+fn compact_a_moved_gap_chunk_is_refused_by_the_remainders_bound() {
+    let setup = common::driver_setup();
+    let archive = common::driver_archive(&setup.program);
+    let h = TamperHarness::new(&setup, &archive);
+    let columns = compact_columns(&setup, &archive);
+    let get = |name: &str, row: usize| compact_get(&columns, name, row);
+
+    assert_eq!(get("is_exit", EXIT_ROW), Fp::ONE, "the driver's last row");
+    for q in ["pc", "rs1", "rs2", "rd"] {
+        assert_eq!(
+            get(&format!("{q}_mask"), EXIT_ROW),
+            Fp::ONE,
+            "{q} on the exit"
+        );
+        let c0 = format!("{q}_gap_c0");
+        h.assert_rejects(
+            &tamper(vec![compact_cell(
+                &c0,
+                EXIT_ROW,
+                get(&c0, EXIT_ROW) + Fp::ONE,
+            )]),
+            (ADD, 0),
+            lookup(lookup_channel::RANGE16),
+        );
+    }
+    let c1 = get("rd_gap_c1", EXIT_ROW);
+    h.assert_rejects(
+        &tamper(vec![compact_cell("rd_gap_c1", EXIT_ROW, c1 + Fp::ONE)]),
+        (ADD, 0),
+        lookup(lookup_channel::RANGE16),
+    );
+
+    assert_eq!(get("pc_mask", DRIVER_PADDING), Fp::ZERO);
+    let moved: Vec<Cell> = ["pc", "rs1", "rs2", "rd"]
+        .into_iter()
+        .flat_map(|q| ["c0", "c1"].map(|c| format!("{q}_gap_{c}")))
+        .map(|name| compact_cell(&name, DRIVER_PADDING, f(5)))
+        .collect();
+    h.assert_verifies(&tamper(moved), (ADD, 0));
+}
+
+/// The compact form's sign (`docs/spec/add-sub.md` §6). `sel`'s high
+/// halfword takes a `RANGE16` bound in place of a `SIGN` lookup, and
+/// `rd_lo_sign` a gate that holds it 0. Over the driver, on the `addi` that
+/// forms call 0's frame base, where `sel = DRIVER_FRAMES`:
+///
+/// - **`rd_lo_h16` out of range**, `2^−16` below the honest halfword:
+///   `sel − 2^16·rd_lo_h16` is the low halfword plus one, still in range, so
+///   `rd_lo_hi_range` alone refuses it, `Lookup { RANGE16 }`;
+/// - **`rd_lo_sign = 1`**: `rd_lo_sign_zero`, `Constraint`. The same edit on a
+///   padding row is refused too, since the gate is the column itself under no
+///   mask. `w_extend` reads the sign only on a `W` row, and the table has
+///   none.
+///
+/// The halfword moved on a padding row, where its bound's mask is 0, still
+/// verifies.
+#[test]
+#[ignore = "proves the driver's statement: six shards of 2^16 rows or fewer"]
+fn compact_the_low_words_halfword_is_bounded_and_its_sign_held_zero() {
+    let setup = common::driver_setup();
+    let archive = common::driver_archive(&setup.program);
+    let h = TamperHarness::new(&setup, &archive);
+    let columns = compact_columns(&setup, &archive);
+    let get = |name: &str, row: usize| compact_get(&columns, name, row);
+
+    let frames = u64::from(common::DRIVER_FRAMES);
+    assert_eq!(get("rd_selected", BASE_ROW), f(frames));
+    let h16 = get("rd_lo_h16", BASE_ROW);
+    assert_eq!(h16, f(frames >> 16));
+    let below = f(1 << 16).inverse().expect("2^16 is a unit");
+    h.assert_rejects(
+        &tamper(vec![compact_cell("rd_lo_h16", BASE_ROW, h16 - below)]),
+        (ADD, 0),
+        lookup(lookup_channel::RANGE16),
+    );
+
+    assert_eq!(get("rd_lo_sign", BASE_ROW), Fp::ZERO);
+    for row in [BASE_ROW, DRIVER_PADDING] {
+        h.assert_rejects(
+            &tamper(vec![compact_cell("rd_lo_sign", row, Fp::ONE)]),
+            (ADD, 0),
+            CONSTRAINT,
+        );
+    }
+
+    assert_eq!(get("pc_mask", DRIVER_PADDING), Fp::ZERO);
+    h.assert_verifies(
+        &tamper(vec![compact_cell("rd_lo_h16", DRIVER_PADDING, -below)]),
+        (ADD, 0),
+    );
 }
