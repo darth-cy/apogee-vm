@@ -48,21 +48,23 @@
 //! reads, the shard's committed columns and openers, held until the batch's
 //! last shard is proved: a batch is a range of statement order and the shards
 //! are proved in fill order (`docs/spec/streaming.md` §2). The worker that
-//! proves it opens the batch then, one opening at a time ([`crate::eager`]).
+//! proves it opens the batch then, one opening at a time ([`crate::eager`]),
+//! and under [`prove_block_streaming_events`] hands it to the caller, a
+//! [`BatchReady`], before the next opening begins.
 //! And no worker waits on another: there is no fork-join round, so no barrier
 //! for the slowest shard of one to hold the rest behind, and a batch closed
 //! while another is opened is left to the worker opening that one.
 
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use emulator::{EmuError, GuestIo, ShardChunk, StreamedExecution, StreamingRun};
 use rayon::prelude::*;
 use trace::{build_boundary_finals, init_windows, plan_shards, FrameSlice, RowSlice};
 use verifier_core::{
-    statement_shards, window_height, BlockProof, BoundaryFinals, Commitment, OpeningBatch,
-    PublicInputs, ShardProof,
+    statement_shards, window_height, BlockProof, BoundaryFinals, Commitment, GlobalChallenges,
+    OpeningBatch, PublicInputs, ShardProof, VerifyingKey,
 };
 
 use constraints::PolyAddress;
@@ -138,6 +140,85 @@ pub struct StreamingReport {
     pub pass2_execute_ns: u64,
 }
 
+/// One opening batch as the streaming prover opens it: what a recursion leaf
+/// verifies of batch `[a, b)` (`docs/spec/orchestration.md` §2).
+/// [`prove_block_streaming_events`] hands one over a batch, at the batch's
+/// eager opening, before the block is done.
+///
+/// What every batch of a block shares, pass 1's statement and the key, is
+/// shared and not copied; the shard proofs and the opening are copies of the
+/// block's own.
+#[derive(Clone, Debug)]
+pub struct BatchReady {
+    /// The batch's place in batch order.
+    pub batch: usize,
+    /// The block's batch count: a block of one batch is a leaf over the whole
+    /// block, one of several a leaf a batch (`docs/spec/orchestration.md`
+    /// §3).
+    pub batches: usize,
+    /// The batch's shard proofs, statement positions `opening.start` to
+    /// `opening.end`, in order.
+    pub shards: Vec<ShardProof>,
+    /// Its opening: its range and the one Akita proof of its shards' claims.
+    pub opening: OpeningBatch,
+    /// `glob`: the five memory challenges and the global state digest every
+    /// shard of the block and its opening were proved under
+    /// (`docs/spec/proof.md` §2, G8–G9).
+    pub glob: GlobalChallenges,
+    /// The statement as pass 1 fixed it: the strings, the shard counts, the
+    /// window list, the boundary and the memory commitments. Its
+    /// `memory_roots` is empty: each shard proof carries its roots, and the
+    /// block's statement gathers them once every shard is proved.
+    pub statement: Arc<PublicInputs>,
+    /// The key the block is proved under.
+    pub vk: Arc<VerifyingKey>,
+    /// The layer it is proved at (`docs/spec/proof.md` §2).
+    pub layer: u32,
+}
+
+/// The hook a proof hands its batches to: called one batch at a time, so a
+/// `FnMut` behind a lock no opening contends for.
+type Hook<'h> = Mutex<dyn FnMut(BatchReady) + Send + 'h>;
+
+/// A proof's hook and what every batch it hands over shares, built once the
+/// cut is known.
+struct Events<'h> {
+    on_batch: &'h Hook<'h>,
+    /// Every batch's first position, in batch order.
+    starts: Vec<u32>,
+    glob: GlobalChallenges,
+    statement: Arc<PublicInputs>,
+    vk: Arc<VerifyingKey>,
+    layer: u32,
+}
+
+impl Events<'_> {
+    /// Hand over the batch just opened, `shards` its proofs and `opening` its
+    /// opening. The caller is the batch's opener, before the next opening
+    /// begins (`crate::eager`), so the calls come one at a time, in the order
+    /// the batches open.
+    fn raise(&self, shards: &[ShardProof], opening: &OpeningBatch) {
+        let batch = self
+            .starts
+            .binary_search(&opening.start)
+            .expect("an opened batch is one of the cut's");
+        let ready = BatchReady {
+            batch,
+            batches: self.starts.len(),
+            shards: shards.to_vec(),
+            opening: opening.clone(),
+            glob: self.glob,
+            statement: Arc::clone(&self.statement),
+            vk: Arc::clone(&self.vk),
+            layer: self.layer,
+        };
+        // A poisoned hook is one that panicked in another opener, and that
+        // panic is what the caller re-raises.
+        let mut on_batch = self.on_batch.lock().unwrap_or_else(PoisonError::into_inner);
+        (*on_batch)(ready);
+    }
+}
+
 /// The shards in flight every proving path in this repository uses: 8, the
 /// owner's default since 2026-11-16, until a caller knows its machine better.
 ///
@@ -210,7 +291,7 @@ pub fn prove_block_streaming(
 ) -> Result<(BlockProof, StreamingReport), ProverError> {
     crate::check_layer(layer)?;
     crate::cut_override()?;
-    stream(setup, io, max_in_flight, None, layer)
+    stream(setup, io, max_in_flight, None, None, layer)
 }
 
 /// [`prove_block_streaming`], its shards opened in the batches `cut` makes
@@ -229,16 +310,52 @@ pub fn prove_block_streaming_batched(
     layer: u32,
 ) -> Result<(BlockProof, StreamingReport), ProverError> {
     crate::check_layer(layer)?;
-    stream(setup, io, max_in_flight, Some(cut), layer)
+    stream(setup, io, max_in_flight, Some(cut), None, layer)
+}
+
+/// [`prove_block_streaming_batched`], handing each opening batch to
+/// `on_batch` as it is opened (`docs/spec/orchestration.md` §2): the hook a
+/// recursion tree starts a batch's leaf from while the block is still being
+/// proved.
+///
+/// `on_batch` gets one [`BatchReady`] a batch, on the thread that opened the
+/// batch, a pass-2 worker or a window round's task, before the next opening
+/// begins: its calls come one at a time, in the order the batches open. That
+/// is not batch order: a batch whose shards all fill mid-run opens before
+/// batch 0, whose leading window shards exist only at exit
+/// (`docs/spec/streaming.md` §2). It should hand the batch over and return,
+/// since the next opening, and its caller's next shard, wait for it. A panic
+/// in it reaches the caller as itself, as a shard's does.
+///
+/// The block is [`prove_block_streaming_batched`]'s under `cut`, byte for
+/// byte: the hook copies proofs and openings out of the block and puts
+/// nothing in. At `layer`, the caller's (`docs/spec/proof.md` §2), last as
+/// at every entry point: 0 for an app's block.
+pub fn prove_block_streaming_events<F>(
+    setup: &ProverSetup,
+    io: &GuestIo,
+    max_in_flight: usize,
+    cut: BatchCut,
+    on_batch: F,
+    layer: u32,
+) -> Result<(BlockProof, StreamingReport), ProverError>
+where
+    F: FnMut(BatchReady) + Send,
+{
+    crate::check_layer(layer)?;
+    let on_batch = Mutex::new(on_batch);
+    stream(setup, io, max_in_flight, Some(cut), Some(&on_batch), layer)
 }
 
 /// Both passes, under `given` or, for `None`, the machine's cut, derived once
-/// pass 1 has fixed the statement, at `layer`, which the caller has checked.
-fn stream(
+/// pass 1 has fixed the statement, handing each batch to `on_batch` as it is
+/// opened if there is one, at `layer`, which the caller has checked.
+fn stream<'h>(
     setup: &ProverSetup,
     io: &GuestIo,
     max_in_flight: usize,
     given: Option<BatchCut>,
+    on_batch: Option<&'h Hook<'h>>,
     layer: u32,
 ) -> Result<(BlockProof, StreamingReport), ProverError> {
     assert!(max_in_flight >= 1, "max_in_flight must be at least 1");
@@ -286,6 +403,19 @@ fn stream(
             ),
         }
     );
+    // What every batch handed over shares, fixed now: pass 1's statement,
+    // `glob` and the key.
+    let events = on_batch.map(|on_batch| Events {
+        on_batch,
+        starts: batches.iter().map(|&[start, _]| start).collect(),
+        glob: GlobalChallenges {
+            memory: global.memory_challenges,
+            digest: global.digest,
+        },
+        statement: Arc::new(global.statement.clone()),
+        vk: Arc::new(setup.vk.clone()),
+        layer,
+    });
     let (proofs, openings) = pass2(
         setup,
         io,
@@ -293,6 +423,7 @@ fn stream(
         &done,
         max_in_flight,
         batches,
+        events.as_ref(),
         &mut report,
     )?;
     let statement = public_inputs(&global, &proofs);
@@ -507,6 +638,7 @@ fn chunk_source<'a>(
 /// a batch opens it at once, one opening at a time ([`Eager`]), and the
 /// batch's shards go with its opening. The proofs and the batches come back
 /// in statement order.
+#[allow(clippy::too_many_arguments)]
 fn pass2(
     setup: &ProverSetup,
     io: &GuestIo,
@@ -514,6 +646,7 @@ fn pass2(
     pass1: &StreamedExecution,
     max_in_flight: usize,
     batches: Vec<[u32; 2]>,
+    events: Option<&Events<'_>>,
     report: &mut StreamingReport,
 ) -> Result<(Vec<ShardProof>, Vec<OpeningBatch>), ProverError> {
     let started = Instant::now();
@@ -529,12 +662,17 @@ fn pass2(
     // places a batch's last shard opens it — or, while another opening runs,
     // leaves it to that one's caller — before it returns (`crate::eager`).
     // An opening takes its shards' held columns and passes their proofs
-    // through.
+    // through, handing the batch to the caller's hook, if there is one,
+    // before the next opening may begin.
     let eager: Eager<(ShardProof, HeldShard), (Vec<ShardProof>, OpeningBatch)> =
         Eager::new(batches, order.len());
     let open = |start: u32, shards: Vec<(ShardProof, HeldShard)>| {
         let (proofs, held): (Vec<ShardProof>, Vec<HeldShard>) = shards.into_iter().unzip();
-        (proofs, open_batch(&ctx, start, held).0)
+        let opening = open_batch(&ctx, start, held).0;
+        if let Some(events) = events {
+            events.raise(&proofs, &opening);
+        }
+        (proofs, opening)
     };
     let place = |family: FamilyId, index: u32, proof: ShardProof, held: HeldShard| {
         let bytes = held.bytes(setup) as u64;

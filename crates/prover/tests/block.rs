@@ -497,8 +497,8 @@ fn a_block_verifies_at_the_layer_it_was_proved_at_and_no_other() {
 /// (`docs/spec/proof.md` §2, `docs/spec/streaming.md` §1): no verifier
 /// accepts a proof made at one, so each answers `ProverError::Layer` before
 /// it runs the guest or reads the archive, which keeps no phase it did not
-/// have. It proves nothing, so it is the one test here CI runs, over the
-/// tiny guest's key and archive, `addsub`'s.
+/// have, and hands no batch over. It proves nothing, so it is the one test
+/// here CI runs, over the tiny guest's key and archive, `addsub`'s.
 #[test]
 fn a_layer_above_256_is_refused_before_any_work() {
     let setup = common::setup();
@@ -522,6 +522,20 @@ fn a_layer_above_256_is_refused_before_any_work() {
             .unwrap_err(),
             refused()
         );
+        let mut handed = 0;
+        assert_eq!(
+            prover::prove_block_streaming_events(
+                &setup,
+                &io,
+                common::IN_FLIGHT,
+                BatchCut::WHOLE,
+                |_| handed += 1,
+                layer
+            )
+            .unwrap_err(),
+            refused()
+        );
+        assert_eq!(handed, 0, "layer {layer}: no batch was handed over");
         assert_eq!(
             prove_block(&setup, &mut archive, &plan, BatchCut::DEFAULT, layer).unwrap_err(),
             refused()

@@ -128,7 +128,11 @@ Linux and one `sysctl` call on macOS.
 either alone, replaces what it names of the derived cut; it is read before pass 1, and one that
 does not parse is `ProverError::Cut`, before any work. `prover::prove_block_streaming_batched`
 takes a whole cut in place of both, and a smaller `per` is a test's way to several batches from a
-small statement.
+small statement. Two cuts are named for recursion ([orchestration.md](orchestration.md) §1, §4):
+`BatchCut::WHOLE`, `per` the ceiling and no budget, a node's, under which a statement the planner
+plans in at most `MAX_BATCH_SHARDS` shards is one batch; and `BatchCut::for_leaf(shards,
+machine)`, the machine's cut with `per` lowered to `shards`, a leaf's capacity, a block's bound
+for recursion.
 
 **The partition depends on the machine.** Two machines, or one at two values of `max_in_flight`,
 may cut one statement differently: other openings, the same statement and shard proofs, and
@@ -144,7 +148,12 @@ global state digest and its shards' digests, then one Akita proof of every claim
 wire asks ([proof.md](proof.md) §9). One opening runs at a time, so the memory is the window, the
 held shards and one batch's tables; a batch that closes while another is opened waits, and
 batches waiting together open in batch order. The opening is the last use of a batch's columns,
-which are dropped with it.
+which are dropped with it. `prover::prove_block_streaming_events(setup, io, max_in_flight, cut,
+on_batch, layer)` is `prove_block_streaming_batched` that also hands each batch, as it is opened,
+to `on_batch`: a `BatchReady`, its shard proofs, its opening, `glob`, pass 1's statement and the
+key ([orchestration.md](orchestration.md) §2), on the thread that opened it and before the next
+opening begins, so the calls come one at a time, in the order the batches open. The hook reads
+what the block holds anyway, and changes no byte of it.
 
 **What pass 2 holds.** From its GKR pass to its batch's opening a shard keeps its committed
 columns in their compact backing, at most 8 bytes an entry, its `M` and `W` openers, and its

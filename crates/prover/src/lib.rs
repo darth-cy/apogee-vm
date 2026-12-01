@@ -5,6 +5,7 @@
 //! ```text
 //! ProverSetup::new        register every family of the program's VmConfig, build its key
 //! prove_block_streaming   one execution as a block, in two passes: how every block is proved
+//! prove_block_streaming_events  the same under a given cut, each batch handed over as it opens
 //! statement_inputs        an archive's shard counts, windows and boundary
 //! global_commit_phase     run the global transcript over the statement, at a layer
 //! prove_shard             one shard: lookup challenges, GKR, the shard digest
@@ -114,8 +115,9 @@ use verifier_core::{
 pub use fill::{family_fill, Fill, ShardRows, ShardSource};
 pub use phases::{advance, finish, prove_block};
 pub use streaming::{
-    prove_block_streaming, prove_block_streaming_batched, witness_block_streaming, ShardWitness,
-    StreamingReport, WitnessError, WitnessedBlock, DEFAULT_MAX_IN_FLIGHT,
+    prove_block_streaming, prove_block_streaming_batched, prove_block_streaming_events,
+    witness_block_streaming, BatchReady, ShardWitness, StreamingReport, WitnessError,
+    WitnessedBlock, DEFAULT_MAX_IN_FLIGHT,
 };
 
 /// Every way the prover refuses. One flat enum.
@@ -1140,6 +1142,36 @@ impl BatchCut {
         budget: DEFAULT_BATCH_BUDGET,
     };
 
+    /// A recursion node's cut (`docs/spec/orchestration.md` §1): the ceiling
+    /// and no budget, so a statement of at most [`MAX_BATCH_SHARDS`] shards
+    /// that the planner plans is one batch, its leading window shards not
+    /// split off ([`opening_batches`]). A parent verifies a child as one
+    /// batch; a machine that cannot hold that batch's opening does not prove
+    /// the class.
+    pub const WHOLE: BatchCut = BatchCut {
+        per: MAX_BATCH_SHARDS,
+        budget: usize::MAX,
+    };
+
+    /// The cut of a block bound for recursion (`docs/spec/orchestration.md`
+    /// §4): `machine`, the machine's cut, with `per` lowered to `shards`, the
+    /// most a leaf of the class verifies in one batch, which
+    /// `recursion::cost` gives; never raised, and the budget kept. Each batch
+    /// is then one leaf's segment.
+    ///
+    /// `machine` is [`ProverSetup::machine_cut`] of the statement, or, before
+    /// pass 1 has fixed it, [`BatchCut::for_machine`] over a window that
+    /// bounds the statement's ([`ProverSetup::window_bytes`]). A leaf
+    /// verifies at least one shard: `shards` 0 is a caller's error, and a
+    /// panic.
+    pub fn for_leaf(shards: u32, machine: BatchCut) -> BatchCut {
+        assert!(shards >= 1, "a leaf verifies at least one shard a batch");
+        BatchCut {
+            per: machine.per.min(shards),
+            ..machine
+        }
+    }
+
     /// The cut of a machine of `memory` bytes and `cores` cores, proving a
     /// statement whose in-flight window takes `window` bytes
     /// ([`ProverSetup::window_bytes`]): `docs/spec/streaming.md` §2's formula,
@@ -2041,6 +2073,70 @@ mod tests {
             ),
             ON_THE_MEASURING_MACHINE
         );
+    }
+
+    /// **`WHOLE` is one batch** (`docs/spec/orchestration.md` §1): the
+    /// ceiling and no budget, so a statement of at most `MAX_BATCH_SHARDS`
+    /// shards the planner plans is one batch, its leading windows not split
+    /// off, the reference block's 43 and 256 small ones alike. One shard
+    /// past the ceiling, it cannot be: the leading windows are then a batch,
+    /// and the rest another.
+    #[test]
+    fn whole_is_one_batch() {
+        assert_eq!(BatchCut::WHOLE.per, MAX_BATCH_SHARDS);
+        assert_eq!(BatchCut::WHOLE.budget, usize::MAX);
+        assert_eq!(
+            opening_batches(&reference(), REFERENCE_LEAD, BatchCut::WHOLE),
+            [[0, 43]]
+        );
+        let m = MAX_BATCH_SHARDS as usize;
+        assert_eq!(
+            opening_batches(&led(3, m - 4), 4, BatchCut::WHOLE),
+            [[0, MAX_BATCH_SHARDS]]
+        );
+        assert_eq!(
+            opening_batches(&led(3, m - 3), 4, BatchCut::WHOLE),
+            [[0, 4], [4, MAX_BATCH_SHARDS + 1]]
+        );
+        // A batch past the default's budget, which that cut splits.
+        let wide = vec![shape(family::POSEIDON2, 20); m];
+        assert!(root_successor(&wide).expect("a ceiling batch plans") > DEFAULT_BATCH_BUDGET);
+        assert_eq!(
+            opening_batches(&wide, 0, BatchCut::WHOLE),
+            [[0, MAX_BATCH_SHARDS]]
+        );
+    }
+
+    /// **`for_leaf` lowers the machine's `per` to a leaf's shards and changes
+    /// nothing else** (`docs/spec/orchestration.md` §4): never raised past
+    /// the machine's, the budget kept, every batch at most the leaf's.
+    #[test]
+    fn for_leaf_lowers_per_to_the_leafs_shards() {
+        let machine = BatchCut::for_machine(48 * GIB, 18, 26 * GIB);
+        assert_eq!(
+            BatchCut::for_leaf(16, machine),
+            BatchCut {
+                per: 16,
+                budget: machine.budget
+            }
+        );
+        assert_eq!(BatchCut::for_leaf(1, machine).per, 1);
+        assert_eq!(BatchCut::for_leaf(machine.per, machine), machine);
+        assert_eq!(BatchCut::for_leaf(u32::MAX, machine), machine);
+        assert_eq!(BatchCut::for_leaf(100, BatchCut::WHOLE).per, 100);
+        // The reference block for a leaf of 16 shards: its leading windows,
+        // then 16, 16 and 4.
+        let cut = BatchCut::for_leaf(16, BatchCut::DEFAULT);
+        let batches = opening_batches(&reference(), REFERENCE_LEAD, cut);
+        assert_partition(&batches, 43, 16);
+        assert_eq!(batches, [[0, 7], [7, 23], [23, 39], [39, 43]]);
+    }
+
+    /// A leaf verifies at least one shard.
+    #[test]
+    #[should_panic(expected = "a leaf verifies at least one shard")]
+    fn a_leaf_of_no_shard_is_refused() {
+        BatchCut::for_leaf(0, BatchCut::DEFAULT);
     }
 
     /// `APOGEE_BATCH_CUT`'s form replaces what it names and nothing else, and

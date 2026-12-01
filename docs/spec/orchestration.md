@@ -5,8 +5,9 @@ the jobs (§2), the job graph and how it forms the tree (§3), the scheduler on 
 on many (§5), and what a schedule changes (§6). One rule runs through it, the owner's **eager
 rule**: a job starts as soon as its inputs exist and the machine admits it, so no job waits for
 work it does not read. The node is [recursion.md](recursion.md); the block prover, whose batches
-already open as soon as they close, is [streaming.md](streaming.md). Nothing here is built:
-`crates/tree` (§4) and the prover's hooks (§2) are to come.
+already open as soon as they close, is [streaming.md](streaming.md). The prover's hooks are built
+(§2, §4: `prove_block_streaming_events`, `BatchCut::WHOLE`, `BatchCut::for_leaf`); `crates/tree`
+(§4) is to come.
 
 ## 1. Node classes
 
@@ -28,9 +29,11 @@ registered program's batches; an `N18` leaf holds one `VmConfig`'s and is anothe
 of the deployment takes it as its public input ([recursion.md](recursion.md) §1.1).
 
 **A node block is one batch.** A child is verified as one batch ([recursion.md](recursion.md)
-§4.3), so a node is proved under `prover::BatchCut::WHOLE`, `per` the ceiling and no budget: a
-machine whose memory cannot hold that batch's opening cannot prove the class, and the scheduler
-does not run it there (§4).
+§4.3), so a node is proved under `prover::BatchCut::WHOLE`, `per` the ceiling and no budget, under
+which a statement of at most `MAX_BATCH_SHARDS` shards that the planner plans is one batch, its
+leading window shards not split off ([streaming.md](streaming.md) §2): a machine whose memory
+cannot hold that batch's opening cannot prove the class, and the scheduler does not run it there
+(§4).
 
 **A class's capacity** is what a node of it verifies in one run: its `K − 2` prover slots, half of
 them `FLIP`s, and its families' heights, every call within one shard of `RX_ARITH` and `RX_CHAL`.
@@ -49,9 +52,24 @@ them `FLIP`s, and its families' heights, every call within one shard of `RX_ARIT
 `BatchReady` is what a leaf needs of one batch `[a, b)`: the shard proofs of its positions, its
 `Opening`, `glob`, the statement's memory commitments and window list, the strings where it holds a
 public window, and the key. The prover makes it at the batch's eager opening ([streaming.md](streaming.md)
-§2): `prover::prove_block_streaming_events(setup, io, max_in_flight, cut, layer, on_batch)` calls
-`on_batch` with each batch as it is opened, in the order they open, and returns the block as
-`prove_block_streaming_batched` does.
+§2): `prover::prove_block_streaming_events(setup, io, max_in_flight, cut, on_batch, layer)`, the
+layer last as at every entry point, calls `on_batch` with each batch as it is opened, in the order
+they open, and returns the block as `prove_block_streaming_batched` does. A `prover::BatchReady`
+holds:
+
+```text
+batch, batches   its place in batch order, and the block's batch count
+shards           its shard proofs, statement positions a … b − 1
+opening          its OpeningBatch: a, b and its Opening
+glob             the five memory challenges and the global state digest (proof.md §2, G8–G9)
+statement        pass 1's PublicInputs, shared: the strings, counts, window list, boundary and
+                 memory commitments; no roots, which the shard proofs carry
+vk, layer        the key, shared, and the layer the block is proved at
+```
+
+`batches` tells the scheduler at a block's first event whether the block is one batch (E2, §3) or
+several (E1). `on_batch` runs on the thread that opened the batch, before the next opening begins,
+so its calls come one at a time; it hands the batch over and returns.
 
 ### 2.1 A node job
 
@@ -61,8 +79,8 @@ public window, and the key. The prover makes it at the batch's eager opening ([s
    advice ([recursion.md](recursion.md) §6.5); a refusal there is the items' `VerifyError`, and no
    VM runs;
 2. the node's image and key, `tree::NodeSetup`, built once a class;
-3. `prove_block_streaming` over that setup and `GuestIo { input: NodeInput, advice }`, at `layer`,
-   under `BatchCut::WHOLE`;
+3. `prove_block_streaming_batched` over that setup and `GuestIo { input: NodeInput, advice }`,
+   under `BatchCut::WHOLE`, at `layer`;
 4. the `NodeProof`: the block, its `PublicInputs`, and its `NodeLists` ([proof.md](proof.md) §10.5).
 
 A leaf's layer is 1, a join's one more than its highest child's, at most 255.
@@ -117,8 +135,12 @@ of every shard (E2).
 - **Cores.** Every job's own parallelism is rayon's global pool ([streaming.md](streaming.md) §5),
   which running jobs share; `max_in_flight` is the machine's, as `prove_block_streaming` takes it.
 - **The cut for recursion.** A block bound for recursion is cut so that each batch fits its leaf:
-  `BatchCut::for_leaf(class, machine)` is the machine's cut ([streaming.md](streaming.md) §2) with
-  `per` lowered to the shards the leaf class verifies, by `recursion::cost`.
+  `BatchCut::for_leaf(shards, machine)` is `machine`, the machine's cut ([streaming.md](streaming.md)
+  §2), with `per` lowered to `shards`, the most a leaf of the class verifies in one batch, which
+  `recursion::cost` gives; the prover, below `recursion`, takes the count and not the class. The
+  machine's cut reads the statement's in-flight window, which pass 1 fixes; before pass 1 the
+  scheduler bounds it by `max_in_flight` shards of each of the program's families
+  (`ProverSetup::window_bytes`), and passes the cut to `prove_block_streaming_events`.
 - **Failure.** A job's refusal stops the run with its error, the earliest in submission order, as
   the streaming pipeline returns its earliest failure ([streaming.md](streaming.md) §5); no partial
   final proof is written.

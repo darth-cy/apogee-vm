@@ -211,7 +211,9 @@ the prover's ([streaming.md](streaming.md) §2). Three things bound it:
   of its classes, holds about 262,000 permutations, and a shard costs it its GKR pass, 780 to
   1,350, and a permutation a root block, 200 to 1,180: about 150 to 250 shards at `2^20` and 100
   to 170 at `2^22` (estimates, design §2.3, §3.4). 256 is about the most one leaf takes; a block
-  bound for recursion is cut to its leaf by the prover's `per` ([streaming.md](streaming.md) §2).
+  bound for recursion is cut to its leaf by the prover's `per`, `prover::BatchCut::for_leaf`, and
+  a node's own block is one batch, `prover::BatchCut::WHOLE` ([orchestration.md](orchestration.md)
+  §1, §4; [streaming.md](streaming.md) §2).
 
 ### 5.2 The batch transcript
 
