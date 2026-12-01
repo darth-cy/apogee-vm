@@ -176,6 +176,12 @@ pub mod transcript_tags {
     /// `docs/spec/program.md` §8.
     pub const FAMILY_CIRCUIT: u64 = 31;
 
+    /// Bytes and challenges. Every message of the circuit check's own sponge
+    /// (`host::check`): the program identity, the public input and the
+    /// advice, then the challenges it evaluates the circuits at. On no proof
+    /// path. `docs/spec/streaming.md` §7.
+    pub const CIRCUIT_CHECK: u64 = 32;
+
     /// Scalars. `[global state digest, a, b]`, the digest's two lanes first:
     /// the first message of opening batch `[a, b)`'s transcript, a fresh
     /// sponge (`docs/spec/proof.md` §5.2, O1). It binds the batch's opening to
@@ -194,9 +200,7 @@ pub mod transcript_tags {
     /// transcript's absorb sequence with them, which is what makes a tape
     /// diffable against the order `docs/spec/proof.md` §2 specifies.
     ///
-    /// One entry per tag above, `"RETIRED"` at the retired 13, and `"RESERVED"`
-    /// at 32: branch `s-coordination` assigns it to `CIRCUIT_CHECK`, the circuit
-    /// check's sponge, and no message on this branch carries it. The lookup
+    /// One entry per tag above, and `"RETIRED"` at the retired 13. The lookup
     /// itself lives in `checker::tape`.
     pub const NAMES: [&str; 34] = [
         "PROTOCOL_SUITE",
@@ -230,7 +234,7 @@ pub mod transcript_tags {
         "PCS_CHALLENGE",
         "PCS_DIGEST",
         "FAMILY_CIRCUIT",
-        "RESERVED",
+        "CIRCUIT_CHECK",
         "OPENING_BATCH",
         "SHARD_DIGEST",
     ];
