@@ -416,12 +416,12 @@ the last challenge's inverse, from exact ring values an evaluated check never fo
 **The response** (R7). The transcript absorbs `z` as **lanes**: with `Z = ⌊√S_max⌋` and `w` the bit
 length of `2Z`, each coefficient is the field `z + Z ∈ [0, 2Z]`, a lane holds `k = ⌊63/w⌋` fields,
 `Σ_{i<k} f_i·2^{w·i}`, coefficients in order and the last lane's tail zero. The verifier refuses a
-field above `2Z` or a lane with a bit at or above `k·w`, so every lane is below `2^63 < p` and the
-absorbed lanes determine `z`. On the wire the response is the lanes, three coefficients a lane while
-`w ≤ 21` (the **node profile**: a node absorbs what it reads), or v2.0.0's Rice code with parameter
-`⌊log₂ σ⌋`, `σ² = S_max/N_z`, decoded under a unary cap (the **native profile**). The two are one
-proof in two encodings, with one transcript; `Opening`'s wire form names its own
-([proof.md](proof.md) §9).
+field above `2Z`, a lane with a bit at or above `k·w` and a nonzero field past the last
+coefficient, so every lane is below `2^63 < p` and the absorbed lanes are the one encoding of `z`.
+On the wire the response is the lanes, three coefficients a lane while `w ≤ 21` (the **node
+profile**: a node absorbs what it reads), or v2.0.0's Rice code with parameter `⌊log₂ σ⌋`,
+`σ² = S_max/N_z`, decoded under a unary cap (the **native profile**). The two are one proof in two
+encodings, with one transcript; `Opening`'s wire form names its own ([proof.md](proof.md) §9).
 
 **Nonces.** A fold's or the terminal's challenges follow a nonce below `NONCES = 256`: the prover
 takes the first at which every coordinate is accepted (§2) and every response meets its bounds —
