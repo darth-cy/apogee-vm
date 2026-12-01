@@ -511,7 +511,7 @@ could make run and §3.3 does not read: a RAM word a program touches twice, and 
 `PICK`s read two power blocks, whose sums would mix the powers of two bases. A rate block is one op
 where it can be: its squeezes, the absorbs over them and the permutation share an op, the lanes
 absorbed from RAM where they lie, and an op keeps its state instead only where a value it squeezed or
-loaded is used before the block ends.
+loaded is used before the block ends, or a lane to absorb lies off the op's base.
 
 ### 6.4 Tables
 
