@@ -1,9 +1,10 @@
 //! The verifier's contraction, run by run, against its reference, the walk
 //! (`docs/spec/pcs.md` §4): one value, one set of row targets and one `κ̃` at
 //! every fold of every schedule here, under either grouping, at several random
-//! draws of `r₂`, the challenges and every other public input. The shapes and
-//! levels are synthetic, to reach every case; the menu's are `verifier-core`'s
-//! `tests/contract.rs`.
+//! draws of `r₂`, the challenges and every other public input — each fold's
+//! successor aligned (R10) and no term of its walk on a padding entry. The
+//! shapes and levels are synthetic, to reach every case; the menu's are
+//! `verifier-core`'s `tests/contract.rs`.
 
 mod common;
 

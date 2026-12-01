@@ -1,14 +1,22 @@
 //! The planner over the menu (`docs/spec/pcs.md` §5): every registered shape
 //! alone, the reference block as one batch, and batches of `MAX_BATCH_SHARDS`
 //! shards — of every menu shape, and of the menu's largest together — plan
-//! under either grouping, every view within the setup a key carries; and the
-//! ceiling's room under the planner's own limit (`docs/spec/proof.md` §5.1).
+//! under either grouping, every view within the setup a key carries; the
+//! ceiling's room under the planner's own limit (`docs/spec/proof.md` §5.1);
+//! every fold's successor is aligned (§4, R10), and the tail after the root is
+//! one a root successor's class.
+
+#[path = "../../pcs-verify/tests/common/mod.rs"]
+mod common;
 
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::time::Instant;
 
+use common::check_aligned;
 use constants::family;
 use constraints::family_circuit;
+use pcs_verify::params::{Level, Terminal};
 use pcs_verify::relation::Layout;
 use pcs_verify::{setup_need, Grouping, Schedule, Shape, SETUP_LEN};
 use verifier_core::opening_shape;
@@ -62,8 +70,44 @@ fn every_menu_shape_alone_plans_as_its_root() {
     }
 }
 
+/// Every fold of `s` has an aligned successor: every local run a power of two
+/// at a multiple of itself, every segment inside its class.
+fn aligned(s: &Schedule) {
+    for h in 0..s.folds() {
+        let parts = s.parts(h);
+        check_aligned(&parts, &Layout::new(&parts));
+    }
+}
+
+/// Every menu shape alone, under either grouping, has an aligned successor
+/// at every fold, and any two of one root class one tail (R10): the tails a
+/// node verifies are as few as the classes.
+#[test]
+fn every_menu_successor_is_aligned_and_its_tail_its_class() {
+    let mut tails: BTreeMap<usize, (Vec<Level>, Terminal)> = BTreeMap::new();
+    for (f, vars, shape) in menu() {
+        for g in GROUPINGS {
+            let s = Schedule::new(std::slice::from_ref(&shape), g).unwrap();
+            aligned(&s);
+            let class = Layout::new(&s.parts(0)).class();
+            let tail = (s.levels.clone(), s.terminal.clone());
+            let first = tails.entry(class).or_insert_with(|| tail.clone());
+            assert_eq!(
+                *first, tail,
+                "family {f} at 2^{vars}, {g:?}: one class, one tail"
+            );
+        }
+    }
+    println!(
+        "{} root classes on the menu: {:?}",
+        tails.len(),
+        tails.keys()
+    );
+}
+
 /// The reference block's 43 shards (the measured Amazon run of 2026-11-22)
-/// open as one batch, within the setup, under either grouping.
+/// open as one batch, within the setup, under either grouping, every fold's
+/// successor aligned.
 #[test]
 fn the_reference_block_plans_as_one_batch() {
     use family as x;
@@ -97,6 +141,15 @@ fn the_reference_block_plans_as_one_batch() {
     assert_eq!(shapes.len(), 43);
     for g in GROUPINGS {
         assert!(plans(&shapes, g), "{g:?}");
+        let s = Schedule::new(&shapes, g).unwrap();
+        aligned(&s);
+        let root = Layout::new(&s.parts(0));
+        println!(
+            "{g:?}: root successor {} of class 2^{}, folds {}",
+            root.len,
+            root.vars(),
+            s.folds()
+        );
     }
 }
 
@@ -142,7 +195,7 @@ fn a_batch_of_max_batch_shards_plans() {
             let took = start.elapsed().as_secs_f64();
             match s.filter(|s| setup_need(s) <= SETUP_LEN) {
                 Some(s) => println!(
-                    "{name}, {g:?}: {} groups, folds {}, level 1 input {}, setup {}, planned in {took:.3}s",
+                    "{name}, {g:?}: {} groups, folds {}, level 1 input (the root class) {}, setup {}, planned in {took:.3}s",
                     s.groups.len(),
                     s.folds(),
                     s.levels.first().map_or(0, |l| l.input_len),

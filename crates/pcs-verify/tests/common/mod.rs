@@ -1,16 +1,18 @@
 //! The run-by-run contraction against its reference, the walk
 //! (`docs/spec/pcs.md` §4): a fold's relation, each of its terms contracted
 //! chunk by chunk by `verify::Contraction`, against `contract::contract`, at
-//! random public inputs of the fold's real shape. Shared by this crate's
-//! `tests/contract.rs`, on synthetic levels and shapes, and `verifier-core`'s,
-//! on the menu.
+//! random public inputs of the fold's real shape; and the aligned layout
+//! (R10) it walks: every local run a power of two at a multiple of itself,
+//! every segment inside the class `2^μ`, and no term on a padding entry.
+//! Shared by this crate's `tests/contract.rs` and `tests/plan.rs`, on
+//! synthetic levels and shapes, and `verifier-core`'s, on the menu.
 
 #![allow(dead_code)]
 
 use field::{Fp, Fp2};
 use pcs_verify::contract::{contract, kappa};
-use pcs_verify::params::{Level, Method, D_C, D_F2};
-use pcs_verify::relation::{norm_binding, relation, Layout, Opening, Public};
+use pcs_verify::params::{Level, Method, D_C, D_F1, D_F2, Q_BITS};
+use pcs_verify::relation::{norm_binding, relation, Layout, Opening, Pat, Public, Seg, CHUNK};
 use pcs_verify::sample::fold_challenges;
 use pcs_verify::verify::{kappa_at, log2_ceil, pack_claims, Contraction};
 use pcs_verify::{setup_need, Schedule};
@@ -44,6 +46,170 @@ impl Rng {
     }
 }
 
+/// The aligned layout of a fold over `parts` (`docs/spec/pcs.md` §4, R10):
+/// the segments in order, disjoint, each from a chunk, the last ending at
+/// `len`, inside the class `2^μ`; every local run — a block's partials, a
+/// block's inner image under one row, a response's digit plane, a row's
+/// quotient, a chain's first image and its two quotients — a power of two
+/// long, at a multiple of its length, inside its segment; each group's runs
+/// in order and disjoint, its response at a multiple of its plane.
+pub fn check_aligned(parts: &[(&Level, Vec<usize>)], lay: &Layout) {
+    let l = parts[0].0;
+    let (delta, places) = (l.open_digits, l.places());
+    assert!(places.is_power_of_two() && delta <= places && places < 2 * delta);
+    let class = lay.class();
+    assert!(class.is_power_of_two() && lay.len <= class && class < 2 * lay.len.max(1));
+    assert_eq!(1 << lay.vars(), class);
+    let segments = [
+        lay.z,
+        lay.e,
+        lay.t,
+        lay.q_fold,
+        lay.q_inner,
+        lay.q_outer,
+        lay.q_open,
+        lay.c1,
+        lay.q1,
+        lay.c2,
+        lay.q2,
+    ];
+    let mut end = 0;
+    for (i, s) in segments.iter().enumerate() {
+        assert!(
+            s.start >= end && s.start.is_multiple_of(CHUNK),
+            "segment {i} in order"
+        );
+        end = s.start + s.len;
+    }
+    assert_eq!(end, lay.len, "the last segment ends the layout");
+    let mut runs: Vec<(Seg, usize, usize)> = Vec::new();
+    let fold = l.d_op() * places;
+    for lam in 0..lay.blocks {
+        runs.push((lay.e, lay.e.start + lam * fold, fold));
+    }
+    assert_eq!(lay.e.len, lay.blocks * fold);
+    let (mut z_end, mut t_end) = (lay.z.start, lay.t.start);
+    for ((g, _), at) in parts.iter().zip(&lay.groups) {
+        let plane = g.m * g.src_digits * g.d_a;
+        assert_eq!(
+            at.z.start,
+            z_end.next_multiple_of(plane),
+            "a response at its plane"
+        );
+        assert_eq!(at.z.len, g.fold_digits * plane);
+        z_end = at.z.start + at.z.len;
+        for u in 0..g.fold_digits {
+            runs.push((lay.z, at.z.start + u * plane, plane));
+        }
+        let image = g.d_a * places;
+        assert_eq!((at.t.start, at.t.len), (t_end, at.blocks * g.n_a * image));
+        t_end += at.t.len;
+        for i in 0..at.blocks * g.n_a {
+            runs.push((lay.t, at.t.start + i * image, image));
+        }
+        assert_eq!((at.q_fold.len, at.q_inner.len), (fold, g.n_a * image));
+        runs.push((lay.q_fold, at.q_fold.start, fold));
+        for a in 0..g.n_a {
+            runs.push((lay.q_inner, at.q_inner.start + a * image, image));
+        }
+    }
+    assert_eq!(
+        (z_end, t_end),
+        (lay.z.start + lay.z.len, lay.t.start + lay.t.len)
+    );
+    for q in [lay.q_outer, lay.q_open] {
+        let row = D_C * places;
+        assert!(q.len.is_multiple_of(row));
+        for r in 0..q.len / row {
+            runs.push((q, q.start + r * row, row));
+        }
+    }
+    if l.compress {
+        for ch in 0..lay.chains() {
+            runs.push((lay.q1, lay.q1.start + ch * D_F1 * places, D_F1 * places));
+            runs.push((lay.c2, lay.c2.start + ch * D_F1 * Q_BITS, D_F1 * Q_BITS));
+            runs.push((lay.q2, lay.q2.start + ch * D_F2 * places, D_F2 * places));
+        }
+        assert_eq!(lay.c2.len, lay.chains() * D_F1 * Q_BITS);
+    }
+    for (s, start, len) in runs {
+        assert!(
+            len.is_power_of_two() && start.is_multiple_of(len),
+            "a run of {len} at {start}"
+        );
+        assert!(
+            s.start <= start && start + len <= s.start + s.len,
+            "a run in its segment"
+        );
+    }
+}
+
+/// The entries of a fold's successor some row binds (`docs/spec/pcs.md` §4):
+/// every group's response; in `e`, `t` and every quotient a value's first `δ`
+/// places of its `δ̂`; the chains' binary digits. Everything else — a padding
+/// place, a gap before an aligned segment or response, the entries from `len`
+/// to `2^μ` — is padding, which no row reads.
+pub struct Data {
+    /// `(start, end, unit)`, sorted and disjoint: `unit` 0 for a span of
+    /// digits only, else the entries of one place.
+    spans: Vec<(usize, usize, usize)>,
+    delta: usize,
+    places: usize,
+}
+
+impl Data {
+    pub fn new(parts: &[(&Level, Vec<usize>)], lay: &Layout) -> Data {
+        let l = parts[0].0;
+        let mut spans = Vec::new();
+        let mut span = |s: Seg, unit: usize| spans.push((s.start, s.start + s.len, unit));
+        for at in &lay.groups {
+            span(at.z, 0);
+            for s in [at.t, at.q_fold, at.q_inner] {
+                span(s, CHUNK);
+            }
+        }
+        for s in [lay.e, lay.q_outer, lay.q_open] {
+            span(s, CHUNK);
+        }
+        span(lay.c1, 0);
+        span(lay.c2, 0);
+        span(lay.q1, D_F1);
+        span(lay.q2, D_F2);
+        spans.retain(|s| s.0 < s.1);
+        spans.sort_unstable();
+        for w in spans.windows(2) {
+            assert!(w[0].1 <= w[1].0, "regions overlap");
+        }
+        assert!(spans.last().is_none_or(|s| s.1 <= lay.len));
+        Data {
+            spans,
+            delta: l.open_digits,
+            places: l.places(),
+        }
+    }
+
+    /// Whether entry `x` holds a digit some row binds.
+    pub fn at(&self, x: usize) -> bool {
+        let i = self.spans.partition_point(|s| s.0 <= x);
+        i > 0 && {
+            let (start, end, unit) = self.spans[i - 1];
+            x < end && (unit == 0 || ((x - start) / unit) % self.places < self.delta)
+        }
+    }
+
+    /// Whether a term on chunk `c` under `p` weighs only such entries: every
+    /// entry of the pattern's support, `R_32` or `R_16` elements a half or a
+    /// quarter of the chunk.
+    pub fn holds(&self, c: usize, p: Pat) -> bool {
+        let support = match p {
+            Pat::Half(i) => 32 * i..32 * i + 32,
+            Pat::Quarter(i) => 16 * i..16 * i + 16,
+            _ => 0..CHUNK,
+        };
+        support.step_by(D_F2).all(|k| self.at(c * CHUNK + k))
+    }
+}
+
 /// What a fold's input claims look like: at the root one point a group, of
 /// its shard's variables, and a value a column; after it the previous
 /// successor's point, of `log2_ceil` of its length, and one value.
@@ -53,11 +219,14 @@ pub enum Claims {
 }
 
 /// Check fold `parts`, `claims` its input's, at one random draw of its public
-/// inputs from `seed`: the walk and the runs give one contraction, one set of
+/// inputs from `seed`: its layout is aligned, the walk puts no term on a
+/// padding entry, and the walk and the runs give one contraction, one set of
 /// row targets and one `κ̃`.
 pub fn check_fold(parts: &[(&Level, Vec<usize>)], claims: &Claims, setup: &[Fp], seed: u64) {
     let mut rng = Rng(seed);
     let lay = Layout::new(parts);
+    check_aligned(parts, &lay);
+    let data = Data::new(parts, &lay);
     let l = parts[0].0;
     let challenges = fold_challenges(rng.fp2(), rng.u64() as u32 % 256, l.family, lay.blocks)
         .expect("a coordinate refuses below 2^-62");
@@ -116,18 +285,25 @@ pub fn check_fold(parts: &[(&Level, Vec<usize>)], claims: &Claims, setup: &[Fp],
         opening: &opening,
         payloads: &payloads,
     };
-    let mu = log2_ceil(lay.len);
+    let mu = lay.vars();
     let eq_rows = eq_table(&rng.fp2s(log2_ceil(lay.rows())));
     let (r2, r_virt, eta) = (rng.fp2s(mu), rng.fp2s(mu), rng.fp2());
     let norm = l.s_max.map(|_| (eta, r_virt.as_slice()));
 
-    // The walk: every term, chunk by chunk.
+    // The walk: every term, chunk by chunk, each on entries a row binds.
     let mut walk = Contraction::new(&public, norm.map(|(_, r)| r), &r2);
     let walked = relation(&public, &mut |row, c, p, w| {
+        assert!(
+            data.holds(c, p),
+            "row {row}: a term on padding, chunk {c}, {p:?}"
+        );
         walk.add(eq_rows[row] * w, c, p)
     });
     if let Some((eta, r)) = norm {
-        norm_binding(l, &lay, eta, r, &mut |c, p, w| walk.add(w, c, p));
+        norm_binding(l, &lay, eta, r, &mut |c, p, w| {
+            assert!(data.holds(c, p), "the norm binding on padding, chunk {c}");
+            walk.add(w, c, p)
+        });
     }
     // The runs.
     let (value, targets) = contract(&public, &eq_rows, &r2, norm);
@@ -162,6 +338,7 @@ pub fn check_schedule(s: &Schedule, draws: u64, seed: u64) {
         for d in 0..draws {
             check_fold(&parts, &claims, &setup, seed ^ ((h as u64) << 32) ^ d);
         }
-        claims = Claims::After(log2_ceil(Layout::new(&parts).len));
+        // The next fold opens this one's whole witness, its class.
+        claims = Claims::After(Layout::new(&parts).vars());
     }
 }

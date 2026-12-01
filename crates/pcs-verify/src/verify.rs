@@ -384,7 +384,8 @@ pub fn batch_weights(t: &mut Transcript, n: usize) -> Vec<Fp2> {
 }
 
 /// The successor's payload lengths: per slice of level `next`, or the
-/// terminal's inner images.
+/// terminal's inner images, over `input_len`, fold `h`'s successor's class
+/// ([`Layout::class`]).
 pub fn successor_shape(s: &Schedule, h: usize, input_len: usize) -> (usize, usize) {
     match s.next(h) {
         Some(n) => {
@@ -499,8 +500,8 @@ fn fold(
     let root = t.challenge(PCS_CHALLENGE);
     let chal = fold_challenges(root, f.nonce, l.family, lay.blocks)
         .ok_or("a challenge coordinate refuses the nonce")?;
-    // 3. The successor.
-    let (count, each) = successor_shape(s, h, lay.len);
+    // 3. The successor: its class, padding included, is the next input.
+    let (count, each) = successor_shape(s, h, lay.class());
     check(
         f.successor.len() == count,
         "the successor has the wrong slices",
@@ -519,8 +520,9 @@ fn fold(
     if let Some(d) = &f.digest {
         t.append_scalars(PCS_MESSAGE, d);
     }
-    // 4. Ring reduction, range, norm, relation (paper Fig. 6).
-    let mu = log2_ceil(lay.len);
+    // 4. Ring reduction, range, norm, relation (paper Fig. 6), over the
+    // witness's `2^μ` entries.
+    let mu = lay.vars();
     let rows = lay.rows();
     let alpha = t.challenge(PCS_CHALLENGE);
     let tau0 = challenges(t, mu);
@@ -990,7 +992,7 @@ pub fn verify_grouped(
     let mut len = 0;
     for (h, f) in proof.folds.iter().enumerate() {
         let (r2, v) = fold(t, setup, &s, h, &inc, f)?;
-        len = Layout::new(&s.parts(h)).len;
+        len = Layout::new(&s.parts(h)).class();
         inc = vec![Incoming {
             point: r2,
             values: vec![v],

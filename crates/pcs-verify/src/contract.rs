@@ -10,11 +10,14 @@
 //! its weights' **bucket sums**, each bucket of 64 chunks' weights against the
 //! low table, against the high table at the buckets the run covers. A run's
 //! bucket sums depend on where it starts only through the start's low six
-//! bits, and the layout starts a vector's runs at one offset or a few — a
-//! block's inner images are `704·n_A` chunks at the root, a multiple of 64, a
-//! response digit's ring element 32 — so they are formed once an offset, and
-//! a run costs one product a bucket. The value is the walk's exactly: the same
-//! terms, summed in another order in a field.
+//! bits, and the aligned layout (R10) starts a vector's runs at one offset or
+//! a few — a block's inner image is `32·δ̂` chunks at the root, a response
+//! digit's ring element 32, every run at a multiple of its length — so they
+//! are formed once an offset, and a run costs one product a bucket. A vector
+//! over a value's digits is laid in its `δ̂` places, zero on the padding; a
+//! setup view's row, in its commitment's `δ` geometry, is spread to them. The
+//! value is the walk's exactly: the same terms, summed in another order in a
+//! field.
 //!
 //! [`relation`]: crate::relation::relation
 //! [`Contraction`]: crate::verify::Contraction
@@ -189,14 +192,47 @@ fn dot(x: &[Fp], w: &[Fp2]) -> Fp2 {
 }
 
 /// The runs of one row of a `B` or `D` view, `width` wide: a run of the
-/// prefix, formed once a view and row.
-fn row_runs(cache: &mut Vec<((usize, usize), Runs)>, e: &Prefix, width: usize, r: usize) -> usize {
+/// prefix, formed once a view and row, its columns `p·δ + u` spread to the
+/// witness's places `p·δ̂ + u` (`delta`, `places`), zero on the padding.
+fn row_runs(
+    cache: &mut Vec<((usize, usize), Runs)>,
+    e: &Prefix,
+    width: usize,
+    r: usize,
+    (delta, places): (usize, usize),
+) -> usize {
     if let Some(i) = cache.iter().position(|(k, _)| *k == (width, r)) {
         return i;
     }
-    let w = e.0[r * width..(r + 1) * width].to_vec();
+    debug_assert!(width.is_multiple_of(delta));
+    let mut w = vec![Fp2::ZERO; width / delta * places];
+    for (p, piece) in e.0[r * width..(r + 1) * width]
+        .chunks_exact(delta)
+        .enumerate()
+    {
+        w[p * places..p * places + delta].copy_from_slice(piece);
+    }
     cache.push(((width, r), Runs::new(w)));
     cache.len() - 1
+}
+
+/// `f(y, u)` over a run of `pieces` values' digits in their `δ̂` places,
+/// `y·δ̂ + u`, zero at a padding place `u ≥ δ`.
+fn spread(
+    pieces: usize,
+    (delta, places): (usize, usize),
+    f: impl Fn(usize, usize) -> Fp2,
+) -> Vec<Fp2> {
+    (0..pieces * places)
+        .map(|j| {
+            let (y, u) = (j / places, j % places);
+            if u < delta {
+                f(y, u)
+            } else {
+                Fp2::ZERO
+            }
+        })
+        .collect()
 }
 
 /// What [`relation`]`(p)` into the walk's [`Contraction`] at `r₂`, under the
@@ -221,7 +257,8 @@ pub fn contract(
     debug_assert_eq!(p.parts.len(), lay.groups.len());
     debug_assert_eq!(p.challenges.len(), lay.blocks);
     debug_assert_eq!(D_C, CHUNK);
-    let delta = l.open_digits;
+    let (delta, places) = (l.open_digits, l.places());
+    let geometry = (delta, places);
     let fold_digits = p.parts.iter().map(|(g, _)| g.fold_digits).max();
     let b = base_powers(l.log_b, delta.max(fold_digits.unwrap_or(0)));
     let bx: Vec<Fp2> = b.iter().map(|&x| Fp2::from(x)).collect();
@@ -266,37 +303,33 @@ pub fn contract(
     let mut row = 0;
 
     // The vectors of weights every group's runs share: a full-field value's
-    // digits, `b^u`; a block's partials' digits under the carrier, `y·δ + u ↦
-    // β_t·b^u·α^(64h)` for `y = t·halves + h`, which the fold row's quotient
-    // also has; and a block's inner image's digits, `y·δ + u ↦ b^u·α^(64y)`,
-    // which each inner row's quotient also has.
+    // digits, `b^u`, from its first place; a block's partials' digits under
+    // the carrier, `y·δ̂ + u ↦ β_t·b^u·α^(64h)` for `y = t·halves + h`, which
+    // the fold row's quotient also has; and a block's inner image's digits,
+    // `y·δ̂ + u ↦ b^u·α^(64y)`, which each inner row's quotient also has.
     let mut digits = Runs::new(bx[..delta].to_vec());
     let halves = l.family.dim / CHUNK;
     let mut carrier = Runs::new(match p.opening {
-        Opening::Pack(_) => (0..s_op * delta)
-            .map(|j| {
-                let (y, u) = (j / delta, j % delta);
-                BETA[y / halves] * b[u] * a64[y % halves]
-            })
-            .collect(),
+        Opening::Pack(_) => spread(s_op, geometry, |y, u| {
+            BETA[y / halves] * b[u] * a64[y % halves]
+        }),
         Opening::Trace { .. } => Vec::new(),
     });
-    let mut inner = Runs::new(
-        (0..s_a * delta)
-            .map(|j| a64[j / delta] * b[j % delta])
-            .collect(),
-    );
+    let mut inner = Runs::new(spread(s_a, geometry, |y, u| a64[y] * b[u]));
 
     for (gi, ((gl, _), ga)) in p.parts.iter().zip(&lay.groups).enumerate() {
         let blocks = ga.first..ga.first + ga.blocks;
         let fd = gl.fold_digits;
+        // Its response: ring element `xp = x·δ_com + l` of plane `u` is
+        // `s_A` chunks from `(u·m_a + xp)·s_A`.
+        let m_a = gl.m * gl.src_digits;
         // The group's fold row (paper (102)/(103), quotient-lifted (113)/(115)).
         match p.opening {
             Opening::Pack(groups) => {
                 let pg = &groups[gi];
                 let dc = l.family.dim;
                 let pows = powers(p.alpha, dc);
-                let len = s_op * delta;
+                let len = s_op * places;
                 let mut e = Fp2::ZERO;
                 for lam in blocks.clone() {
                     let c = p.challenges[lam].eval(&pows);
@@ -309,9 +342,10 @@ pub fn contract(
                 for x in 0..gl.m {
                     let mut zx = Fp2::ZERO;
                     for lc in 0..gl.src_digits {
+                        let xp = gl.src_digits * x + lc;
                         let mut zl = Fp2::ZERO;
                         for u in 0..fd {
-                            let start = at(ga.z) + (fd * (gl.src_digits * x + lc) + u) * s_a;
+                            let start = at(ga.z) + (u * m_a + xp) * s_a;
                             zl += ring.sum(&eq, start, s_a) * b[u];
                         }
                         zx += zl * src[lc];
@@ -326,13 +360,15 @@ pub fn contract(
                 let (q1, q3) = (alpha[l.d_a / 4], alpha[3 * l.d_a / 4]);
                 let mut e = Fp2::ZERO;
                 for lam in blocks.clone() {
-                    e += chal[lam] * digits.sum(&eq, at(lay.e) + lam * delta, delta);
+                    e += chal[lam] * digits.sum(&eq, at(lay.e) + lam * places, delta);
                 }
-                let mut response = Runs::new(bx[..fd].to_vec());
+                // At `d_A = 64` a response element is a chunk, and plane `u`
+                // the run of `m` chunks from `u·m` under `a_x(α)`.
+                let ax: Vec<Fp2> = (0..gl.m).map(|x| embed_eval(eq_pos[x], q1, q3)).collect();
+                let mut positions = Runs::new(ax);
                 let mut z = Fp2::ZERO;
-                for x in 0..gl.m {
-                    let ax = embed_eval(eq_pos[x], q1, q3);
-                    z += ax * response.sum(&eq, at(ga.z) + fd * x, fd);
+                for u in 0..fd {
+                    z += positions.sum(&eq, at(ga.z) + u * gl.m, gl.m) * b[u];
                 }
                 let q = wrap(l.d_a) * digits.sum(&eq, at(ga.q_fold), delta);
                 total += eq_rows[row] * gp(Pat::Alpha) * (e - z - q);
@@ -342,7 +378,6 @@ pub fn contract(
 
         // Its n_A inner rows (paper (104), (114)): every row reads each
         // response digit's ring element, whose run sums are found once.
-        let m_a = gl.m * gl.src_digits;
         let key = (gl.n_a, m_a, gl.d_a);
         let at_a = match a_views.iter().position(|(k, _)| *k == key) {
             Some(i) => i,
@@ -355,11 +390,11 @@ pub fn contract(
         let response: Vec<Fp2> = (0..m_a)
             .map(|xp| {
                 (0..fd).fold(Fp2::ZERO, |acc, u| {
-                    acc + ring.sum(&eq, at(ga.z) + (fd * xp + u) * s_a, s_a) * b[u]
+                    acc + ring.sum(&eq, at(ga.z) + (u * m_a + xp) * s_a, s_a) * b[u]
                 })
             })
             .collect();
-        let len = s_a * delta;
+        let len = s_a * places;
         for a in 0..gl.n_a {
             let mut t = Fp2::ZERO;
             for (lam, &c) in chal[blocks.clone()].iter().enumerate() {
@@ -403,20 +438,20 @@ pub fn contract(
     };
 
     // Outer rows (paper (105)): each slice's inner images against its group's
-    // `B`, a prefix of the view's row.
+    // `B`, a prefix of the view's row spread to the places.
     let mut b_runs: Vec<((usize, usize), Runs)> = Vec::new();
     for ((gl, _), ga) in p.parts.iter().zip(&lay.groups) {
         let width = slice_width(gl);
-        let per_block = gl.n_a * s_a * delta;
+        let per_block = gl.n_a * s_a * places;
         for sl in ga.slices.clone() {
             let (first, blocks) = lay.slices[sl];
             let within = first - ga.first;
             for r in 0..gl.n_b {
                 let start = at(ga.t) + within * per_block;
-                let k = row_runs(&mut b_runs, &prefix, width, r);
+                let k = row_runs(&mut b_runs, &prefix, width, r, geometry);
                 let t = b_runs[k].1.sum(&eq, start, blocks * per_block);
                 let img = image(sl, r, row, &mut targets);
-                let q_at = at(lay.q_outer) + (lay.outer_row(sl) + r) * delta;
+                let q_at = at(lay.q_outer) + (lay.outer_row(sl) + r) * places;
                 let q = wrap(D_C) * digits.sum(&eq, q_at, delta);
                 total += eq_rows[row] * gp(Pat::Alpha) * (t + img - q);
                 row += 1;
@@ -425,18 +460,18 @@ pub fn contract(
     }
 
     // Opening rows (paper (106)): each opening slice's partials against `D`,
-    // a prefix of the view's row.
+    // a prefix of the view's row spread to the places.
     let d_width = open_width(l);
-    let per_block = s_op * delta;
+    let per_block = s_op * places;
     let mut d_runs: Vec<((usize, usize), Runs)> = Vec::new();
     for (o, &(first, blocks)) in lay.opens.iter().enumerate() {
-        debug_assert!(blocks * per_block <= d_width);
+        debug_assert!(blocks * s_op * delta <= d_width);
         for r in 0..l.n_d {
             let start = at(lay.e) + first * per_block;
-            let k = row_runs(&mut d_runs, &prefix, d_width, r);
+            let k = row_runs(&mut d_runs, &prefix, d_width, r, geometry);
             let e = d_runs[k].1.sum(&eq, start, blocks * per_block);
             let img = image(lay.slices.len() + o, r, row, &mut targets);
-            let q_at = at(lay.q_open) + (o * l.n_d + r) * delta;
+            let q_at = at(lay.q_open) + (o * l.n_d + r) * places;
             let q = wrap(D_C) * digits.sum(&eq, q_at, delta);
             total += eq_rows[row] * gp(Pat::Alpha) * (e + img - q);
             row += 1;
@@ -476,7 +511,7 @@ pub fn contract(
             let mut s = first_map[i].1.sum(&eq, at(lay.c1) + first / CHUNK, m1 / 2);
             s += recompose.sum(&eq, at(lay.c2) + ch * c2_len, c2_len);
             for u in 0..delta {
-                let k = ch * delta + u;
+                let k = ch * places + u;
                 let c = (lay.q1.start + k * D_F1) / CHUNK;
                 s -= half[k % 2] * wrap(D_F1) * b[u] * eq.at(c);
             }
@@ -496,7 +531,7 @@ pub fn contract(
             let mut s = second_map.sum(&eq, at(lay.c2) + ch * c2_len, m2 / 4);
             targets[row] = eval(&p.payloads[ch], &alpha);
             for u in 0..delta {
-                let k = ch * delta + u;
+                let k = ch * places + u;
                 let c = (lay.q2.start + k * D_F2) / CHUNK;
                 s -= quarter[k % 4] * wrap(D_F2) * b[u] * eq.at(c);
             }
@@ -512,21 +547,17 @@ pub fn contract(
             for (gi, pg) in groups.iter().enumerate() {
                 let top = pg.r_tail[6];
                 let hi = [Fp2::ONE - top, top];
-                let mut partials = Runs::new(
-                    (0..4 * delta)
-                        .map(|j| {
-                            let (y, u) = (j / delta, j % delta);
-                            BETA[y / 2] * b[u] * hi[y % 2]
-                        })
-                        .collect(),
-                );
+                debug_assert_eq!(s_op, 4);
+                let mut partials = Runs::new(spread(s_op, geometry, |y, u| {
+                    BETA[y / 2] * b[u] * hi[y % 2]
+                }));
                 let mut sum = Fp2::ZERO;
                 for cl in &pg.claims {
                     let eq_blk = eq_table(&cl.r_blk);
                     let mut s = Fp2::ZERO;
                     for lb in 0..cl.blocks {
-                        let start = at(lay.e) + (cl.first + lb) * s_op * delta;
-                        s += eq_blk[lb] * partials.sum(&eq, start, 4 * delta);
+                        let start = at(lay.e) + (cl.first + lb) * s_op * places;
+                        s += eq_blk[lb] * partials.sum(&eq, start, s_op * places);
                     }
                     sum += cl.weight * s;
                     targets[row] += cl.weight * cl.value;
@@ -543,7 +574,7 @@ pub fn contract(
             let eq_blk = eq_table(rho_blk);
             let mut sum = Fp2::ZERO;
             for lam in 0..lay.blocks {
-                sum += eq_blk[lam] * digits.sum(&eq, at(lay.e) + lam * delta, delta);
+                sum += eq_blk[lam] * digits.sum(&eq, at(lay.e) + lam * places, delta);
             }
             total += eq_rows[row] * gp(Pat::Trace) * *theta * sum;
             targets[row] = *value;
@@ -561,10 +592,12 @@ pub fn contract(
         let rest: Fp2 = r_virt[6 + bits..]
             .iter()
             .fold(Fp2::ONE, |acc, &r| acc * (Fp2::ONE - r));
-        let mut response = Runs::new(bx[..fd].to_vec());
+        // Plane `a`: the run of `m` chunks from `a·m` under `eq(r_virt, x)`.
+        let mut positions = Runs::new(low);
+        let z = at(lay.groups[0].z);
         let mut sum = Fp2::ZERO;
-        for x in 0..l.m {
-            sum += low[x] * response.sum(&eq, at(lay.z) + fd * x, fd);
+        for a in 0..fd {
+            sum += positions.sum(&eq, z + a * l.m, l.m) * b[a];
         }
         total += gp(Pat::Virt) * eta * rest * sum;
     }

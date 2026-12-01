@@ -6,7 +6,8 @@
 //! before the batch that opens it is known. A schedule is a deterministic,
 //! integer-only function of a batch's shapes, in order, and its grouping, so
 //! the prover and the verifier derive the same one; everything after the root
-//! is a function of the root's successor length alone. It stays inside the
+//! is a function of the root successor's class `2^μ` alone, and a root level
+//! is still chosen on v2.0.0's layout ([`v2_successor_len`]). It stays inside the
 //! paper's analyzed family F1–F3 (Def. 9.2): levels 0 and 1 fold by direct
 //! coefficient packing under coefficient-ℓ∞ bounds, every later level and the
 //! terminal by evaluation trace under Euclidean bounds, every ring row is
@@ -23,7 +24,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::ops::Range;
 
-use crate::relation::{setup_len, Layout};
+use crate::relation::{setup_len, Layout, CHUNK};
 use crate::ring::{digit_top, full_digits};
 use crate::sample::Family;
 use crate::table::{L2_64, LINF};
@@ -146,6 +147,15 @@ impl Level {
     /// Base-field entries per block.
     pub fn block_len(&self) -> usize {
         self.d_a * self.m
+    }
+
+    /// The places a full-field value's `δ` digits take in a successor
+    /// witness, `δ̂ = 2^⌈log₂ δ⌉`, the last `δ̂ − δ` padding
+    /// (`docs/spec/pcs.md` §4, Alignment): 32 at `b⋆ = 2^3`, 16 at `2^4`,
+    /// `2^5` and `2^6`. A commitment's views, and so a setup view's columns,
+    /// keep `δ` (§3).
+    pub fn places(&self) -> usize {
+        self.open_digits.next_power_of_two()
     }
 }
 
@@ -273,8 +283,10 @@ impl Shape {
     /// (`docs/spec/pcs.md` §3, §5): packing at `d_A = 2048` over full-field
     /// sources, blocks within a column, each column group sliced on its own,
     /// its block length the admitted one with the shortest successor of the
-    /// shard opened alone (`Grouping::Shard`). `None` for a shape out of range,
-    /// or one no table row covers, which no registered shape is.
+    /// shard opened alone (`Grouping::Shard`) as v2.0.0 laid it out
+    /// ([`v2_successor_len`]): R10 moves no root level and no commitment.
+    /// `None` for a shape out of range, or one no table row covers, which no
+    /// registered shape is.
     pub fn root(&self) -> Option<Level> {
         if self.num_vars < 12 || self.columns.is_empty() || self.columns.contains(&0) {
             return None;
@@ -286,8 +298,8 @@ impl Shape {
             .try_fold(0usize, |acc, &c| acc.checked_add(c.checked_mul(rows)?))?;
         let successor = |l: &Level| {
             let per_column = rows / l.block_len();
-            let blocks = self.columns.iter().map(|c| c * per_column).collect();
-            Layout::new(&[(l, blocks)]).len
+            let blocks: Vec<usize> = self.columns.iter().map(|c| c * per_column).collect();
+            v2_successor_len(l, &blocks)
         };
         best(len, &[ROOT_LOG_B], successor, |m, log_b| {
             if m * 2048 > rows {
@@ -339,6 +351,43 @@ fn commitment_shape(root: &Level, num_vars: u32, columns: usize) -> (usize, usiz
     let blocks = columns.saturating_mul((1usize << num_vars) / root.block_len());
     let len = if root.compress { D_F2 } else { root.n_b * D_C };
     (blocks.div_ceil(root.slice_blocks), len)
+}
+
+/// The successor length of a root level `l` over its commitments' blocks
+/// `commitments`, one group, as v2.0.0 laid it out — `δ` digits a value, a
+/// response's digits innermost, no alignment, each segment from the next
+/// chunk — which the root rule alone reads (`docs/spec/pcs.md` §5). The root
+/// rule is frozen on it, so R10 moves no root level, no commitment and no
+/// line of `root-geometry.txt`; every fold lays its successor out by
+/// [`Layout`].
+pub fn v2_successor_len(l: &Level, commitments: &[usize]) -> usize {
+    debug_assert_eq!(commitments.iter().sum::<usize>(), l.blocks);
+    let delta = l.open_digits;
+    let slices: usize = commitments.iter().map(|c| c.div_ceil(l.slice_blocks)).sum();
+    let opens = l.blocks.div_ceil(l.open_blocks);
+    let outer = slices * l.n_b;
+    let fold = l.d_op() * delta;
+    let mut segments = vec![
+        l.m * l.src_digits * l.fold_digits * l.d_a,
+        l.blocks * fold,
+        l.blocks * l.n_a * l.d_a * delta,
+        fold,
+        l.n_a * l.d_a * delta,
+        outer * D_C * delta,
+        opens * l.n_d * D_C * delta,
+    ];
+    if l.compress {
+        let chains = slices + opens;
+        segments.extend([
+            (outer + opens * l.n_d) * D_C * Q_BITS,
+            chains * D_F1 * delta,
+            chains * D_F1 * Q_BITS,
+            chains * D_F2 * delta,
+        ]);
+    }
+    segments
+        .into_iter()
+        .fold(0, |at, len| (at + len).next_multiple_of(CHUNK))
 }
 
 impl Schedule {
@@ -396,7 +445,10 @@ impl Schedule {
             g.level.open_blocks = open_blocks;
             g.level.n_d = n_d;
         }
-        let len = Layout::new(&root_parts(shapes, &groups)).len;
+        // Everything after the root is planned from the root successor's
+        // class alone, each later level's input its predecessor's whole
+        // witness, padding included (R10).
+        let len = Layout::new(&root_parts(shapes, &groups)).class();
         let (levels, terminal) = tail(len)?;
         let s = Schedule {
             shapes: shapes.to_vec(),
@@ -454,12 +506,14 @@ fn root_parts<'a>(shapes: &[Shape], groups: &'a [Group]) -> Vec<(&'a Level, Vec<
         .collect()
 }
 
-/// Every fold after the root, and the terminal, from the root's successor
-/// length alone (`docs/spec/pcs.md` §5): level 1 packs, every later level
-/// traces, over packed sources of twice the digit bound, and another fold is
-/// taken while it costs less than the terminal bytes it saves. `None` if a
-/// level or a terminal it weighs has no admitted candidate.
+/// Every fold after the root, and the terminal, from the root successor's
+/// class `len = 2^μ` alone (`docs/spec/pcs.md` §5, R10): level 1 packs, every
+/// later level traces, over packed sources of twice the digit bound, each
+/// level's input its predecessor's class, and another fold is taken while it
+/// costs less than the terminal bytes it saves. `None` if a level or a
+/// terminal it weighs has no admitted candidate.
 fn tail(mut len: usize) -> Option<(Vec<Level>, Terminal)> {
+    debug_assert!(len.is_power_of_two(), "a class");
     let mut levels: Vec<Level> = Vec::new();
     let mut src = 1u128 << (ROOT_LOG_B - 1);
     loop {
@@ -468,7 +522,7 @@ fn tail(mut len: usize) -> Option<(Vec<Level>, Terminal)> {
         // The root compresses; compression stops at most once.
         let compress = levels.last().is_none_or(|l| l.compress) && len > 1 << 19;
         let next = if levels.is_empty() {
-            best(len, &[3, 4], successor_len, |m, log_b| {
+            best(len, &[3, 4], successor_end, |m, log_b| {
                 level(
                     len,
                     Method::Pack,
@@ -483,7 +537,7 @@ fn tail(mut len: usize) -> Option<(Vec<Level>, Terminal)> {
                 )
             })
         } else {
-            best(len, &[4, 5, 6], successor_len, |m, log_b| {
+            best(len, &[4, 5, 6], successor_end, |m, log_b| {
                 level(
                     len,
                     Method::Trace,
@@ -501,9 +555,7 @@ fn tail(mut len: usize) -> Option<(Vec<Level>, Terminal)> {
         let next_len = successor_len(&next);
         let next_src = 1u128 << next.log_b;
         let later = terminal(next_len, next_src)?;
-        if level_bytes(&next) + terminal_bytes(&later, next_len, next_src)
-            >= terminal_bytes(&here, len, packed)
-        {
+        if level_bytes(&next) + terminal_bytes(&later, next_len) >= terminal_bytes(&here, len) {
             return Some((levels, here));
         }
         src = 1u128 << (next.log_b - 1);
@@ -514,7 +566,9 @@ fn tail(mut len: usize) -> Option<(Vec<Level>, Terminal)> {
 
 /// The admitted candidate with the shortest successor, over block lengths
 /// `m = 2^0 … 2^14` and the digit bases `2^log_b` of `logs`, a tie going to
-/// the smaller `m`, then the smaller base. A candidate is admitted if its
+/// the smaller `m`, then the smaller base: at the root v2.0.0's layout's
+/// length, after it the aligned layout's end, whose class is never larger
+/// than another candidate's whose end is. A candidate is admitted if its
 /// ranks are covered, it has at least two blocks, and its every view lies in
 /// the first [`SETUP_LEN`] coefficients.
 fn best(
@@ -609,10 +663,25 @@ pub fn collision_sq(family: Family, s_max: u128) -> u128 {
     64 * (family.l1() as u128).pow(2) * s_max
 }
 
-/// The successor witness length of a fold after the root, whose input is one
-/// group: the end of its [`Layout`].
+/// The successor witness of a fold after the root, whose input is one group:
+/// its class `2^μ` ([`Layout::class`]), the next level's or the terminal's
+/// input, padding included (`docs/spec/pcs.md` §4, §5).
 pub fn successor_len(l: &Level) -> usize {
+    Layout::new(&[(l, vec![l.blocks])]).class()
+}
+
+/// The end of the successor layout of a fold after the root: the planner's
+/// measure of a candidate, finer than its class.
+fn successor_end(l: &Level) -> usize {
     Layout::new(&[(l, vec![l.blocks])]).len
+}
+
+/// The terminal response's lanes (`docs/spec/pcs.md` §7.2, R7): with
+/// `Z = ⌊√S_max⌋`, `w` the bit length of `2Z`, each coefficient the field
+/// `z + Z ∈ [0, 2Z]` and `⌊63/w⌋` of them a lane. Returns `(w, ⌊63/w⌋)`.
+pub fn lanes(s_max: u128) -> (u32, usize) {
+    let w = 128 - (2 * crate::verify::isqrt(s_max)).leading_zeros();
+    (w, (63 / w.max(1)) as usize)
 }
 
 /// The terminal over `len` entries of packed magnitude at most `src`: the
@@ -633,21 +702,25 @@ fn terminal(len: usize, src: u128) -> Option<Terminal> {
             })
         })
         .filter(|t| t.n_a * t.m * t.d_a <= SETUP_LEN)
-        .min_by_key(|t| terminal_bytes(t, len, src))
+        .min_by_key(|t| terminal_bytes(t, len))
 }
 
-/// Estimated terminal bytes: every inner image and partial but the last, two
-/// digests, and the Rice-coded response at about `log2 σ + 2` bits a
-/// coefficient.
-fn terminal_bytes(t: &Terminal, len: usize, src: u128) -> usize {
+/// The terminal's bytes over `len` entries (`docs/spec/pcs.md` §5, §7.2):
+/// every block's inner image and partial (R6), a quotient of `d − 1`
+/// coefficients for each of the `n_A` rows of (159) and for (160) (R5), and
+/// the response in lanes (R7). What every terminal sends alike — the tensor
+/// reduction, its setup sumcheck and the merge — weighs no candidate.
+fn terminal_bytes(t: &Terminal, len: usize) -> usize {
     let blocks = len.div_ceil(t.d_a * t.m);
-    let var = blocks as u128 * t.family.l2_sq() as u128 * src * src / 8;
-    let bits = (128 - var.leading_zeros()) as usize / 2 + 2;
-    (blocks - 1) * (t.n_a + 1) * t.d_a * 8 + 128 + t.m * t.d_a * bits / 8
+    let images = blocks * (t.n_a + 1) * t.d_a;
+    let quotients = (t.n_a + 1) * (t.d_a - 1);
+    let response = (t.m * t.d_a).div_ceil(lanes(t.s_max).1.max(1));
+    8 * (images + quotients + response)
 }
 
 /// Estimated bytes of one fold over `len` entries: its sumcheck rounds and
-/// payloads, one opening payload a slice.
+/// payloads, one opening payload a slice, and its setup sumcheck — `σ_S`, 22
+/// rounds of two values and `s` (`docs/spec/pcs.md` §4.1).
 fn level_bytes(l: &Level) -> usize {
     let len = l.input_len;
     let succ = successor_len(l);
@@ -669,5 +742,6 @@ fn level_bytes(l: &Level) -> usize {
     } else {
         (l.n_b + opens * l.n_d) * D_C
     };
-    16 * (mu as usize * (range + 3) + tensor) + 8 * payload
+    let setup = 2 + 2 * 22;
+    16 * (mu as usize * (range + 3) + tensor + setup) + 8 * payload
 }

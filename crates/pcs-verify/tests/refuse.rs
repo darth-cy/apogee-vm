@@ -185,20 +185,23 @@ fn every_refusal_comes_in_order_before_any_message() {
     }
 }
 
-/// A batch each shard of which plans alone, and 32 of which plan together,
-/// but 64 of which have a root successor past every table row: refused as
-/// unplanned once its commitments fit, never a panic.
+/// A batch each shard of which plans alone, and 16 of which plan together,
+/// but 32 of which have a root successor past every table row: refused as
+/// unplanned once its commitments fit, never a panic. A shard's aligned root
+/// successor is about `2^31.2` entries (R10), so 16 have the class `2^36`,
+/// whose terminal's Euclidean instance has a row (`⌈log₂ η²⌉ = 66`), and 32
+/// the class `2^37`, whose has none (67).
 #[test]
 fn a_batch_no_table_plans_is_refused_after_its_commitments() {
     let big = shape(28, &[128]);
     let one = good(&big);
     for g in GROUPINGS {
-        assert!(Schedule::new(&vec![big.clone(); 32], g).is_some(), "{g:?}");
-        assert!(Schedule::new(&vec![big.clone(); 64], g).is_none(), "{g:?}");
+        assert!(Schedule::new(&vec![big.clone(); 16], g).is_some(), "{g:?}");
+        assert!(Schedule::new(&vec![big.clone(); 32], g).is_none(), "{g:?}");
     }
     let case = Case {
-        name: "64 shards of 2^28 rows by 128 columns",
-        shards: vec![one; 64],
+        name: "32 shards of 2^28 rows by 128 columns",
+        shards: vec![one; 32],
         want: "no table plans the batch",
     };
     for g in GROUPINGS {

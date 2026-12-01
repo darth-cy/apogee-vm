@@ -2,7 +2,14 @@
 //! shapes and its grouping. The menu's shapes are `verifier-core`'s
 //! `tests/plan.rs`; these are synthetic, to reach every case.
 
-use pcs_verify::params::{successor_len, try_linf_rank, Level, D_C, OPEN_SLICE};
+mod common;
+
+use std::collections::BTreeMap;
+
+use common::check_aligned;
+use pcs_verify::params::{
+    successor_len, try_linf_rank, v2_successor_len, Level, Terminal, D_C, OPEN_SLICE,
+};
 use pcs_verify::relation::{open_width, Layout};
 use pcs_verify::{setup_need, Commitment, Grouping, Schedule, Shape, SETUP_LEN};
 
@@ -141,21 +148,29 @@ fn groups_follow_the_grouping_under_their_shards_geometry() {
             )
         };
         assert_eq!(same(&shard), same(&group));
+        // A response a group, each at a multiple of its plane.
         let per = |s: &Schedule| -> usize {
             s.groups
                 .iter()
                 .map(|g| g.level.m * g.level.src_digits * g.level.fold_digits * g.level.d_a)
                 .sum()
         };
-        assert_eq!((shard.z.len, group.z.len), (per(&by_shard), per(&by_group)));
-        let d_op = by_shard.groups[0].level.d_op() * by_shard.groups[0].level.open_digits;
+        let responses = |l: &Layout| -> usize { l.groups.iter().map(|g| g.z.len).sum() };
+        assert_eq!(
+            (responses(&shard), responses(&group)),
+            (per(&by_shard), per(&by_group))
+        );
+        assert!(shard.z.len >= per(&by_shard) && group.z.len >= per(&by_group));
+        let first = &by_shard.groups[0].level;
+        let d_op = first.d_op() * first.places();
         assert_eq!(shard.q_fold.len, batch.len() * d_op);
         assert_eq!(group.q_fold.len, column_groups * d_op);
     }
 }
 
 /// `parts`, `next` and `folds` route every fold: the root's groups, then one
-/// witness a fold, each the last one's successor.
+/// witness a fold, each the last one's whole successor, its class `2^μ`
+/// (`docs/spec/pcs.md` §5, R10), in whole blocks.
 #[test]
 fn every_fold_reads_the_last_ones_successor() {
     for batch in batches() {
@@ -168,7 +183,7 @@ fn every_fold_reads_the_last_ones_successor() {
                 assert_eq!(part.0, &group.level);
                 assert_eq!(part.1.iter().sum::<usize>(), group.level.blocks);
             }
-            let mut len = Layout::new(&root).len;
+            let mut len = Layout::new(&root).class();
             for h in 1..s.folds() {
                 let l = &s.levels[h - 1];
                 assert_eq!(s.next(h - 1), Some(l));
@@ -179,8 +194,13 @@ fn every_fold_reads_the_last_ones_successor() {
                     "fold {h} opens fold {}'s successor",
                     h - 1
                 );
+                assert!(len.is_power_of_two() && l.blocks * l.block_len() == len);
                 len = successor_len(l);
+                assert_eq!(len, Layout::new(&s.parts(h)).class());
             }
+            assert!(len.is_power_of_two());
+            let tm = &s.terminal;
+            assert_eq!(len % (tm.d_a * tm.m), 0, "the terminal's blocks are whole");
             assert_eq!(s.next(s.folds() - 1), None, "the terminal opens the last");
         }
     }
@@ -245,6 +265,55 @@ fn every_n_d_is_the_tables_rank_at_one_opening_slice() {
         assert_eq!((root.open_blocks, open_width(root)), (37, 3256), "{g:?}");
         assert!(s.groups.iter().all(|g| g.level.n_d == 2), "{g:?}");
     }
+}
+
+/// Every fold's successor is aligned (`docs/spec/pcs.md` §4, R10): every local
+/// run a power of two at a multiple of itself, its segments in order,
+/// disjoint and inside its class — at the root of every batch under either
+/// grouping, and at every later level.
+#[test]
+fn every_successor_is_aligned() {
+    for batch in batches() {
+        for g in GROUPINGS {
+            let s = Schedule::new(&batch, g).unwrap();
+            for h in 0..s.folds() {
+                let parts = s.parts(h);
+                check_aligned(&parts, &Layout::new(&parts));
+            }
+        }
+    }
+}
+
+/// Everything after the root is a function of the root successor's class
+/// alone (`docs/spec/pcs.md` §5, R10): one shard of `c` columns at `2^12` to
+/// `2^14`, `c` 1 to 48, has a few root classes, and any two batches of one
+/// class have one tail. A root level is still chosen on v2.0.0's layout,
+/// which the aligned one never undercuts.
+#[test]
+fn the_tail_is_a_function_of_the_root_successors_class() {
+    let mut tails: BTreeMap<usize, (Vec<Level>, Terminal)> = BTreeMap::new();
+    let mut shared = 0;
+    for vars in 12..=14 {
+        for c in 1..=48 {
+            let batch = [shape(vars, &[c, 1])];
+            let s = Schedule::new(&batch, Grouping::Shard).unwrap();
+            let root = Layout::new(&s.parts(0));
+            let l = &s.groups[0].level;
+            let blocks = s.parts(0)[0].1.clone();
+            assert!(v2_successor_len(l, &blocks) <= root.len, "{batch:?}");
+            let tail = (s.levels.clone(), s.terminal.clone());
+            match tails.get(&root.class()) {
+                Some(t) => {
+                    assert_eq!(t, &tail, "{batch:?}: one class, one tail");
+                    shared += 1;
+                }
+                None => {
+                    tails.insert(root.class(), tail);
+                }
+            }
+        }
+    }
+    assert!(shared > 0 && tails.len() < 3 * 48, "classes are shared");
 }
 
 /// Every view of every schedule lies in the setup a key carries.

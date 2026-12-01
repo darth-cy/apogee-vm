@@ -24,7 +24,8 @@ use rayon::prelude::*;
 use transcript::Transcript;
 
 use crate::commit::{
-    commit, full_field_digits_into, image_digits_into, inner_images, Digits, Opener, Slice, Source,
+    commit, full_field_digits_into, image_digits_into, inner_images, placed_digits_into,
+    spread_digits_into, Digits, Opener, Slice, Source,
 };
 use crate::ntt::Crt;
 use crate::sumcheck::{prove as sumcheck, prove_packed, Table};
@@ -211,17 +212,18 @@ fn interval(log: u32, delta: usize) -> (i128, i128) {
     (-((1i128 << (log - 1)) * geometric), t)
 }
 
-/// The full-field digits of short rows of dimension `d < 64`,
-/// `(row·δ + u)·d + k` (the compression quotients').
-fn small_digits(x: &[Fp], log: u32, d: usize) -> Vec<i8> {
+/// The full-field digits of short rows of dimension `d < 64` in `places`
+/// places a value, `(row·places + u)·d + k`, the padding zero (the compression
+/// quotients', `docs/spec/pcs.md` §4).
+fn small_digits(x: &[Fp], log: u32, d: usize, places: usize) -> Vec<i8> {
     let delta = full_digits(log);
-    let mut out = vec![0i8; x.len() * delta];
+    let mut out = vec![0i8; x.len() * places];
     let mut ds = vec![0i32; delta];
     for (i, &v) in x.iter().enumerate() {
         digits(lift(v, log, delta), log, delta, &mut ds);
         let (row, k) = (i / d, i % d);
         for (u, &dv) in ds.iter().enumerate() {
-            out[(row * delta + u) * d + k] = dv as i8;
+            out[(row * places + u) * d + k] = dv as i8;
         }
     }
     out
@@ -360,19 +362,26 @@ fn fold(t: &mut Transcript, setup: &[Fp], s: &Schedule, h: usize, groups: &[Inpu
             }
         })
         .collect();
-    // The successor witness (paper (75), (76)), each run written where it
-    // lies: first `ê`, every block's partial digits in the fold's order.
-    let mut w = vec![0i8; lay.len];
+    // The successor witness (paper (75), (76)), its class `2^μ` of entries,
+    // each run written where it lies and every padding entry zero
+    // (`docs/spec/pcs.md` §4): first `ê`, every block's partial digits in the
+    // fold's order, a value's `δ` digits in its `δ̂` places.
+    let places = l.places();
+    let mut w = vec![0i8; lay.class()];
     let per_block = l.d_op() * l.open_digits;
-    w[lay.e.start..lay.e.start + lay.e.len]
+    let mut e_digits = vec![0i8; lay.blocks * per_block];
+    e_digits
         .par_chunks_mut(per_block)
         .zip(&partials)
         .for_each(|(out, e)| full_field_digits_into(e, l.log_b, out));
+    w[lay.e.start..lay.e.start + lay.e.len]
+        .par_chunks_mut(l.d_op() * places)
+        .zip(e_digits.par_chunks(per_block))
+        .for_each(|(out, e)| spread_digits_into(e, l.open_digits, places, out));
     // Every opening slice on its own, as a commitment's outer slices are: its
     // image of its own run of ê — the fold's blocks in order, whatever their
-    // group — its quotient and its chain. Then every payload, in order,
-    // before any challenge.
-    let e_digits = &w[lay.e.start..lay.e.start + lay.e.len];
+    // group, in the view's compact `δ` geometry — its quotient and its chain.
+    // Then every payload, in order, before any challenge.
     let opens: Vec<Slice> = lay
         .opens
         .par_iter()
@@ -484,25 +493,36 @@ fn fold(t: &mut Transcript, setup: &[Fp], s: &Schedule, h: usize, groups: &[Inpu
         .expect("some nonce admits the honest responses");
     t.append_scalar(PCS_MESSAGE, Fp::from_u64(nonce as u64));
     let _ = t.challenge(PCS_CHALLENGE);
-    // Each group's response in its run: ring element `xp`'s digits fill
-    // `[δ_f·xp·d_A, δ_f·(xp + 1)·d_A)` of it, `δ_f` the group's.
+    // Each group's response in its run, digit plane by digit plane: digit
+    // `u` of ring element `xp`'s coefficient `k` at `(u·m_a + xp)·d_A + k`,
+    // `δ_f` the group's planes of `m_a·d_A` (`docs/spec/pcs.md` §4). Each
+    // element's digits are found once, then laid plane by plane.
     let z_runs = runs(&mut w, lay.groups.iter().map(|ga| ga.z));
     z_runs
         .into_par_iter()
         .zip(&parts)
         .zip(&zr)
         .for_each(|((run, (gl, _)), r)| {
-            run.par_chunks_mut(gl.fold_digits * gl.d_a)
-                .zip(&z[r.clone()])
-                .for_each(|(out, zx)| {
-                    let mut ds = vec![0i32; gl.fold_digits];
+            let (fd, d) = (gl.fold_digits, gl.d_a);
+            let elements: Vec<Vec<i8>> = z[r.clone()]
+                .par_iter()
+                .map(|zx| {
+                    let mut out = vec![0i8; fd * d];
+                    let mut ds = vec![0i32; fd];
                     for (k, &v) in zx.iter().enumerate() {
-                        digits(v as i128, gl.log_b, gl.fold_digits, &mut ds);
+                        digits(v as i128, gl.log_b, fd, &mut ds);
                         for (u, &dv) in ds.iter().enumerate() {
-                            out[u * gl.d_a + k] = dv as i8;
+                            out[u * d + k] = dv as i8;
                         }
                     }
-                });
+                    out
+                })
+                .collect();
+            let m_a = elements.len();
+            run.par_chunks_mut(d).enumerate().for_each(|(i, out)| {
+                let (u, xp) = (i / m_a, i % m_a);
+                out.copy_from_slice(&elements[xp][u * d..(u + 1) * d]);
+            });
         });
     // Each group's blocks' inner-image digits, in its run.
     let t_runs = runs(&mut w, lay.groups.iter().map(|ga| ga.t));
@@ -511,7 +531,7 @@ fn fold(t: &mut Transcript, setup: &[Fp], s: &Schedule, h: usize, groups: &[Inpu
         .zip(&parts)
         .zip(&lay.groups)
         .for_each(|((run, (gl, _)), ga)| {
-            run.par_chunks_mut(gl.n_a * gl.d_a * l.open_digits)
+            run.par_chunks_mut(gl.n_a * gl.d_a * places)
                 .enumerate()
                 .for_each(|(i, out)| {
                     let (c, b) = locate(ga.first + i);
@@ -571,7 +591,7 @@ fn fold(t: &mut Transcript, setup: &[Fp], s: &Schedule, h: usize, groups: &[Inpu
         .into_iter()
         .zip(&q_fold)
     {
-        full_field_digits_into(q, l.log_b, run);
+        placed_digits_into(q, l.log_b, places, run);
     }
     // A group's inner rows: A·z against Σ ι(c_λ)·t_λ over its blocks, `A` its
     // level's view. Each response element's spectrum is formed once and
@@ -648,7 +668,7 @@ fn fold(t: &mut Transcript, setup: &[Fp], s: &Schedule, h: usize, groups: &[Inpu
         .into_iter()
         .zip(&q_inner)
     {
-        full_field_digits_into(q, l.log_b, run);
+        placed_digits_into(q, l.log_b, places, run);
     }
     // 4. The rest of the successor witness: every outer slice's quotients —
     // the fold's commitments' in order, an opener's once in every group it is
@@ -660,12 +680,12 @@ fn fold(t: &mut Transcript, setup: &[Fp], s: &Schedule, h: usize, groups: &[Inpu
         .flat_map(|s| s.quotient.iter().copied())
         .collect();
     let at = |s: Seg| s.start..s.start + s.len;
-    full_field_digits_into(&q_outer, l.log_b, &mut w[at(lay.q_outer)]);
+    placed_digits_into(&q_outer, l.log_b, places, &mut w[at(lay.q_outer)]);
     let q_open: Vec<Fp> = opens
         .iter()
         .flat_map(|s| s.quotient.iter().copied())
         .collect();
-    full_field_digits_into(&q_open, l.log_b, &mut w[at(lay.q_open)]);
+    placed_digits_into(&q_open, l.log_b, places, &mut w[at(lay.q_open)]);
     if l.compress {
         let chains: Vec<&crate::commit::Chain> = slices
             .iter()
@@ -680,16 +700,17 @@ fn fold(t: &mut Transcript, setup: &[Fp], s: &Schedule, h: usize, groups: &[Inpu
         let (mut c1, mut q1, mut c2, mut q2) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for c in &chains {
             c1.extend_from_slice(&c.bits1);
-            q1.extend(small_digits(&c.q1, l.log_b, D_F1));
+            q1.extend(small_digits(&c.q1, l.log_b, D_F1, places));
             c2.extend_from_slice(&c.bits2);
-            q2.extend(small_digits(&c.q2, l.log_b, D_F2));
+            q2.extend(small_digits(&c.q2, l.log_b, D_F2, places));
         }
         put(&mut w, lay.c1.start, &c1);
         put(&mut w, lay.q1.start, &q1);
         put(&mut w, lay.c2.start, &c2);
         put(&mut w, lay.q2.start, &q2);
     }
-    // 5. Commit to it, or at the final fold bind the terminal's inner state.
+    // 5. Commit to it — the next level's input, `2^μ` entries — or at the
+    // final fold bind the terminal's inner state.
     let (successor, succ_msg, digest_msg) = match s.next(h) {
         Some(n) => {
             let o = commit(setup, n, &Source::Digits(&w));
@@ -704,7 +725,7 @@ fn fold(t: &mut Transcript, setup: &[Fp], s: &Schedule, h: usize, groups: &[Inpu
         }
     };
     debug_assert_eq!(
-        successor_shape(s, h, lay.len),
+        successor_shape(s, h, lay.class()),
         (succ_msg.len(), succ_msg.first().map_or(0, |p| p.len()))
     );
     for p in &succ_msg {
@@ -714,7 +735,7 @@ fn fold(t: &mut Transcript, setup: &[Fp], s: &Schedule, h: usize, groups: &[Inpu
         t.append_scalars(PCS_MESSAGE, d);
     }
     // 6. Ring reduction, range, norm (paper Fig. 6).
-    let mu = log2_ceil(lay.len);
+    let mu = lay.vars();
     let rows = lay.rows();
     let alpha = t.challenge(PCS_CHALLENGE);
     let tau0 = challenges(t, mu);

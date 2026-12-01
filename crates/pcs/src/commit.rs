@@ -386,18 +386,50 @@ pub fn full_field_digits(x: &[Fp], log: u32) -> Vec<i8> {
     out
 }
 
-/// [`full_field_digits`] written into `out`, which is exactly as long: a
-/// fold writes each run of its witness where it lies.
+/// [`full_field_digits`] written into `out`, which is exactly as long.
 pub fn full_field_digits_into(x: &[Fp], log: u32, out: &mut [i8]) {
+    placed_digits_into(x, log, full_digits(log), out)
+}
+
+/// [`full_field_digits`] with each value's `k` digits in `places ≥ k` places,
+/// `((y·places + u)·64 + c)`, the last `places − k` zero: a successor
+/// witness's layout, `places` its `δ̂` (`docs/spec/pcs.md` §4, Alignment). A
+/// fold writes each run of its witness where it lies; `out` is exactly as
+/// long.
+pub fn placed_digits_into(x: &[Fp], log: u32, places: usize, out: &mut [i8]) {
     let k = full_digits(log);
-    assert_eq!(out.len(), x.len() * k, "a run of k digits a coefficient");
+    assert!(
+        places >= k && x.len().is_multiple_of(D_C),
+        "a value's digits fit its places"
+    );
+    assert_eq!(out.len(), x.len() * places, "a run of places a coefficient");
     let mut ds = vec![0i32; k];
     for (i, &v) in x.iter().enumerate() {
         digits(lift(v, log, k), log, k, &mut ds);
         let (y, c) = (i / D_C, i % D_C);
         for (u, &d) in ds.iter().enumerate() {
-            out[(y * k + u) * D_C + c] = d as i8;
+            out[(y * places + u) * D_C + c] = d as i8;
         }
+        for u in k..places {
+            out[(y * places + u) * D_C + c] = 0;
+        }
+    }
+}
+
+/// Compact digits, `δ` a value in each 64-coefficient piece's run, spread to
+/// `places` a value, the rest zero: `out[(p·places + u)·64 + c] =
+/// compact[(p·δ + u)·64 + c]`. A setup view reads the compact form, the
+/// witness holds the spread one.
+pub fn spread_digits_into(compact: &[i8], delta: usize, places: usize, out: &mut [i8]) {
+    let (from, to) = (delta * D_C, places * D_C);
+    assert_eq!(
+        compact.len() / from * to,
+        out.len(),
+        "pieces in, pieces out"
+    );
+    for (src, dst) in compact.chunks_exact(from).zip(out.chunks_exact_mut(to)) {
+        dst[..from].copy_from_slice(src);
+        dst[from..].fill(0);
     }
 }
 
@@ -433,9 +465,10 @@ pub fn image_digits(l: &Level, t: &[Fp]) -> Vec<i8> {
     full_field_digits(t, l.log_b)
 }
 
-/// [`image_digits`] written into `out`.
+/// [`image_digits`] in a successor witness's places, `(((a·s + y)·δ̂ + u)·64
+/// + k)`, written into `out`.
 pub fn image_digits_into(l: &Level, t: &[Fp], out: &mut [i8]) {
-    full_field_digits_into(t, l.log_b, out)
+    placed_digits_into(t, l.log_b, l.places(), out)
 }
 
 /// Commit `src` under level `l`'s shape, its blocks cut into slices of
@@ -460,5 +493,46 @@ pub fn commit(setup: &[Fp], l: &Level, src: &Source) -> Opener {
         commitment: Commitment(payloads),
         inner,
         slices,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pcs_verify::ring::recompose;
+
+    /// Values of every size, residues near `0`, `q/2` and `q`.
+    fn values() -> Vec<Fp> {
+        let q = field::A64_C5;
+        let picks = [0, 1, 7, 1 << 40, q / 2 - 1, q / 2, q / 2 + 1, q - 2, q - 1];
+        (0..2 * D_C as u64)
+            .map(|i| Fp::from_u64(picks[i as usize % picks.len()].wrapping_add(i * 0x9e37)))
+            .collect()
+    }
+
+    /// At every `b⋆`, a value's digits in its `δ̂` places are its `δ` digits,
+    /// then zeros (`docs/spec/pcs.md` §4, Alignment): the compact digits a
+    /// view reads spread to the witness's places, and every place's
+    /// recomposition the value.
+    #[test]
+    fn placed_digits_are_the_compact_ones_spread() {
+        let x = values();
+        for log in [3, 4, 5, 6] {
+            let delta = full_digits(log);
+            let places = delta.next_power_of_two();
+            let compact = full_field_digits(&x, log);
+            let mut placed = vec![1i8; x.len() * places];
+            placed_digits_into(&x, log, places, &mut placed);
+            let mut spread = vec![1i8; x.len() * places];
+            spread_digits_into(&compact, delta, places, &mut spread);
+            assert_eq!(placed, spread, "b⋆ = 2^{log}");
+            for (i, &v) in x.iter().enumerate() {
+                let (y, c) = (i / D_C, i % D_C);
+                let at = |u: usize| placed[(y * places + u) * D_C + c] as i32;
+                let ds: Vec<i32> = (0..delta).map(at).collect();
+                assert_eq!(recompose(&ds, log), v, "b⋆ = 2^{log}, value {i}");
+                assert!((delta..places).all(|u| at(u) == 0), "padding is zero");
+            }
+        }
     }
 }

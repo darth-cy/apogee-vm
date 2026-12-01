@@ -4,8 +4,10 @@
 //! verifier's contraction gives — on a batched root of three groups under two
 //! root levels whose opening slices cross a group boundary, on a packing level
 //! and on a trace level, each over more than `OPEN_SLICE` blocks. And every row
-//! reads exactly its own group's, slice's or opening slice's runs: the groups'
-//! runs tile their regions, and every partial digit is in one opening slice.
+//! reads exactly its own group's, slice's or opening slice's runs, and of them
+//! only a value's `δ` digit places, never its `δ̂ − δ` padding (R10): the
+//! groups' runs tile their regions, each response at a multiple of its plane,
+//! and every partial digit is in one opening slice.
 //!
 //! The levels are synthetic: a root's at `d_A = 256`, not 2048, keeps the dense
 //! table at a few million entries while every per-group field differs.
@@ -237,23 +239,35 @@ fn chunks(s: Seg) -> Range<usize> {
     s.start / CHUNK..(s.start + s.len) / CHUNK
 }
 
+/// The digit chunks of `pieces` values' digits from chunk `from`, each
+/// value's `δ` digits in its `δ̂` places: `from + p·δ̂ + u`, `u < δ`.
+fn placed(from: usize, pieces: usize, delta: usize, places: usize) -> Vec<usize> {
+    (0..pieces)
+        .flat_map(|p| (0..delta).map(move |u| from + p * places + u))
+        .collect()
+}
+
 /// Every row reads its own group's runs, its own slice's inner images or its
-/// own opening slice's partials, and the groups' runs tile their regions.
+/// own opening slice's partials, at their digit places only, and the groups'
+/// runs tile their regions.
 fn reads_own_runs(p: &Public) {
     let lay = p.layout;
     let l = p.parts[0].0;
-    let (s_op, s_a, delta) = (l.d_op() / CHUNK, l.d_a / CHUNK, l.open_digits);
-    // The groups tile the blocks, the slices and every per-group region.
-    let mut next = (
-        0,
-        0,
-        [lay.z, lay.t, lay.q_fold, lay.q_inner].map(|s| s.start),
-    );
+    let (s_op, s_a) = (l.d_op() / CHUNK, l.d_a / CHUNK);
+    let (delta, places) = (l.open_digits, l.places());
+    // The groups tile the blocks, the slices and every per-group region but
+    // the responses, each of which starts at the first multiple of its plane.
+    let mut next = (0, 0, [lay.t, lay.q_fold, lay.q_inner].map(|s| s.start));
+    let mut z_end = lay.z.start;
     for ((g, commitments), at) in p.parts.iter().zip(&lay.groups) {
         assert_eq!((at.first, at.blocks), (next.0, g.blocks));
         assert_eq!(at.slices.start, next.1);
-        let runs = [at.z, at.t, at.q_fold, at.q_inner];
+        let runs = [at.t, at.q_fold, at.q_inner];
         assert_eq!(runs.map(|s| s.start), next.2);
+        let plane = g.m * g.src_digits * g.d_a;
+        assert_eq!(at.z.start, z_end.next_multiple_of(plane));
+        assert_eq!(at.z.len, g.fold_digits * plane);
+        z_end = at.z.start + at.z.len;
         // Its commitments' slices, in order, none across a commitment.
         let (mut block, mut sl) = (at.first, at.slices.start);
         for &c in commitments {
@@ -268,26 +282,28 @@ fn reads_own_runs(p: &Public) {
         next = (block, sl, runs.map(|s| s.start + s.len));
     }
     assert_eq!((next.0, next.1), (lay.blocks, lay.slices.len()));
-    for (end, region) in next.2.iter().zip([lay.z, lay.t, lay.q_fold, lay.q_inner]) {
+    assert_eq!(z_end, lay.z.start + lay.z.len);
+    for (end, region) in next.2.iter().zip([lay.t, lay.q_fold, lay.q_inner]) {
         assert_eq!(*end, region.start + region.len);
     }
 
     let mut reads: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); lay.rows()];
     relation(p, &mut |row, c, _, _| {
-        assert!(c < lay.len / CHUNK, "a term past the witness");
+        assert!(c < lay.len / CHUNK, "a term past the layout");
         reads[row].insert(c);
     });
     let read =
         |row: usize, s: Seg| -> Vec<usize> { reads[row].range(chunks(s)).copied().collect() };
     let partials = |first: usize, blocks: usize| -> Vec<usize> {
         let e = lay.e.start / CHUNK;
-        (e + first * s_op * delta..e + (first + blocks) * s_op * delta).collect()
+        placed(e + first * s_op * places, blocks * s_op, delta, places)
     };
     let (mut row, mut image_rows) = (0, Vec::new());
     for ((g, _), at) in p.parts.iter().zip(&lay.groups) {
-        // Its fold row: its blocks' partials, its response, its quotient.
+        // Its fold row: its blocks' partials, its response, every plane, and
+        // its quotient's digits.
         let z: Vec<usize> = chunks(at.z).collect();
-        let q: Vec<usize> = chunks(at.q_fold).collect();
+        let q = placed(chunks(at.q_fold).start, s_op, delta, places);
         assert_eq!(read(row, lay.e), partials(at.first, at.blocks));
         assert_eq!(
             (read(row, lay.z), read(row, lay.q_fold)),
@@ -303,30 +319,28 @@ fn reads_own_runs(p: &Public) {
         for a in 0..g.n_a {
             let own = read(row, lay.t);
             assert!(own.iter().all(|c| chunks(at.t).contains(c)));
-            let q = chunks(at.q_inner).start + a * s_a * delta;
+            let q = chunks(at.q_inner).start + a * s_a * places;
             assert_eq!(read(row, lay.z), z);
-            assert_eq!(
-                read(row, lay.q_inner),
-                (q..q + s_a * delta).collect::<Vec<_>>()
-            );
+            assert_eq!(read(row, lay.q_inner), placed(q, s_a, delta, places));
             assert_eq!(reads[row].len(), own.len() + z.len() + s_a * delta);
             t.extend(own);
             row += 1;
         }
+        let images = placed(chunks(at.t).start, at.blocks * g.n_a * s_a, delta, places);
         assert_eq!(
             t,
-            chunks(at.t).collect(),
-            "its inner rows read its blocks' images"
+            images.into_iter().collect(),
+            "its inner rows read its blocks' images, at their digit places"
         );
     }
     for ((g, _), at) in p.parts.iter().zip(&lay.groups) {
         // Every outer row: its slice's blocks' images, under its group's level.
-        let per_block = g.n_a * s_a * delta;
+        let pieces = g.n_a * s_a;
         for sl in at.slices.clone() {
             let (first, blocks) = lay.slices[sl];
-            let from = chunks(at.t).start + (first - at.first) * per_block;
+            let from = chunks(at.t).start + (first - at.first) * pieces * places;
             for _ in 0..g.n_b {
-                let own: Vec<usize> = (from..from + blocks * per_block).collect();
+                let own = placed(from, blocks * pieces, delta, places);
                 assert_eq!(read(row, lay.t), own);
                 assert!(read(row, lay.e).is_empty() && read(row, lay.z).is_empty());
                 image_rows.push(row);
@@ -335,7 +349,7 @@ fn reads_own_runs(p: &Public) {
         }
     }
     // Every opening row: its slice's partials only, and each partial digit in
-    // exactly one slice, so in `n_D` rows.
+    // exactly one slice, so in `n_D` rows; a padding place in none.
     let mut times = vec![0; lay.e.len / CHUNK];
     for &(first, blocks) in &lay.opens {
         for _ in 0..l.n_d {
@@ -349,10 +363,10 @@ fn reads_own_runs(p: &Public) {
             row += 1;
         }
     }
-    assert!(
-        times.iter().all(|&n| n == l.n_d),
-        "the opening slices partition ê"
-    );
+    for (c, &n) in times.iter().enumerate() {
+        let want = if c % places < delta { l.n_d } else { 0 };
+        assert_eq!(n, want, "the opening slices partition ê's digits");
+    }
     // Every image row's quotients next after the last's, outer rows' in
     // `q_outer` and opening rows' in `q_open`, ranks mixed; and with
     // compression its image's binary digits, every one in exactly one row.
@@ -361,7 +375,7 @@ fn reads_own_runs(p: &Public) {
         let mut next = chunks(region).start;
         for &r in rows {
             assert_eq!(read(r, region), (next..next + delta).collect::<Vec<_>>());
-            next += delta;
+            next += places;
         }
         assert_eq!(next, chunks(region).end);
     }

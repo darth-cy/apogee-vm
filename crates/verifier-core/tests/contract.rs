@@ -129,7 +129,8 @@ fn largest_batches(n: usize) -> [Vec<Shape>; 2] {
 fn check_largest(batches: &[Vec<Shape>], seed: u64) {
     for (i, batch) in batches.iter().enumerate() {
         let s = Schedule::new(batch, Grouping::Shard).expect("the menu plans");
-        println!("root successor {}", Layout::new(&s.parts(0)).len);
+        let root = Layout::new(&s.parts(0));
+        println!("root successor {} of class {}", root.len, root.class());
         check(batch, 1, seed + 10 * i as u64);
     }
 }
