@@ -6,6 +6,15 @@ from, the sponge, the framing and every tag, and §5 states what the constructio
 Implementation: `crates/transcript`, `#![no_std]`, over `crates/field`
 ([primitives.md](primitives.md) §1).
 
+**Suites.** A **transcript suite** fixes what a lane is, the permutation and its `PROTOCOL_ID`, the
+sponge, the framing and the tag table; a proof's every transcript, and every digest it absorbs, is
+under one suite. This page is the suite **A64**: lanes in `Fp`, challenges in `Fp2`,
+Poseidon2-A64-C5. Every proof of layers 0 to 255 is under A64 — an app's block and every recursion
+node ([proof.md](proof.md) §2) — so a node evaluates the hash its children were proved under. A
+suite for the wrap's proof, whose hash a pairing circuit evaluates, would be another page with its
+own `PROTOCOL_ID`; none exists. G1's message, `[PROTOCOL_VERSION, layer]`, names the format and the
+layer, not the suite, which the `PROTOCOL_ID` separates.
+
 ## 1. Poseidon2-A64-C5
 
 ### 1.1 The field
@@ -104,10 +113,11 @@ need not be framed.
 
 A **challenge** is one element of the quadratic extension `Fp2`: two independent uniform lanes
 of a fresh permutation, `c0` then `c1` in the order they leave the rate. A protocol draws as many as it needs, each under its own tag absorb. A **digest** is the
-whole rate of one more permutation, 8 lanes. Every digest (program identity, `io_digest`
-([public-values.md](public-values.md) §5), `sumcheck::witness_digest`, and the shard digest, which
-ends a shard's transcript after its challenges ([proof.md](proof.md) §4, §5)) is a fresh sponge of
-typed messages ended by `digest()`, never by a challenge under one of its message tags.
+whole rate of one more permutation, 8 lanes. Every digest (program identity and a circuit digest
+([program.md](program.md) §8), `io_digest` ([public-values.md](public-values.md) §5),
+`sumcheck::witness_digest`, and the shard digest, which ends a shard's transcript after its
+challenges ([proof.md](proof.md) §4, §5)) is a fresh sponge of typed messages ended by `digest()`,
+never by a challenge under one of its message tags.
 
 The framing carries no kind, so each tag names exactly one of scalars, bytes or a challenge (§4): a
 tag of two kinds would make `append_bytes(T, b"")` and `append_scalars(T, [])` the same `T, 0`.
@@ -128,8 +138,9 @@ chunks) or
 
 ## 4. Tags
 
-`Tag = u64`: `constants::transcript_tags`, 33 tags numbered from 1 to 34 and named by
-`transcript_tags::NAMES[tag − 1]`; 0 is not a tag, and 13 is retired, never to be reassigned.
+`Tag = u64`: `constants::transcript_tags`, 33 tags numbered from 1 to 35 and named by
+`transcript_tags::NAMES[tag − 1]`; 0 is not a tag, and 13 and 30 are retired, never to be
+reassigned.
 Kinds: **S** scalars, `Fp` or `Fp2` (†† marks `Fp2`, two lanes a value), **B** bytes, **C**
 challenge. Where: G1–G9, the shard transcript and the batch transcript are
 [proof.md](proof.md) §2, §4, §5.2; identity [program.md](program.md) §8; GKR [gkr.md](gkr.md) §5;
@@ -138,7 +149,7 @@ check [streaming.md](streaming.md) §7. † marks a tag on no proof path.
 
 | tag | | | where |
 | --- | --- | --- | --- |
-| 1 | `PROTOCOL_SUITE` | S | G1: `[PROTOCOL_VERSION]` |
+| 1 | `PROTOCOL_SUITE` | S | G1: `[PROTOCOL_VERSION, layer]` |
 | 2 | `PUBLIC_INPUTS` | S | G6: `io_digest`'s 8 lanes |
 | 3 | `SUMCHECK_ROUND` | S †† | a sumcheck round's coefficients |
 | 4 | `SUMCHECK_CHALLENGE` | C | a round's challenge; first, a zerocheck's eq-randomizers |
@@ -167,11 +178,12 @@ check [streaming.md](streaming.md) §7. † marks a tag on no proof path.
 | 27 | `WITNESS_COMMITMENT` | S | shard, S2a: the shard's witness commitment |
 | 28 | `PCS_MESSAGE` | S, S †† | the opening: every prover message |
 | 29 | `PCS_CHALLENGE` | C | the opening: every challenge |
-| 30 | `PCS_DIGEST` | S | a terminal digest's own sponge |
-| 31 | `FAMILY_CIRCUIT` | B | identity: one family's circuit, as a key carries it |
+| 30 | — | | retired with the terminal's digests (Akita-R's R6, [pcs.md](pcs.md) §7.2): no message carries it |
+| 31 | `FAMILY_CIRCUIT` | B | a circuit digest's sponge: one family's circuit, as a key carries it |
 | 32 | `CIRCUIT_CHECK` | B, C | the circuit check's sponge: the identity, the input and the advice, then its challenges † |
 | 33 | `OPENING_BATCH` | S | batch, O1: `[digest.c0, digest.c1, a, b]` |
 | 34 | `SHARD_DIGEST` | S | batch, O2: one shard's digest (S5), 8 lanes |
+| 35 | `CIRCUIT_DIGEST` | S | identity: one family's circuit digest, 8 lanes |
 
 ## 5. Security
 
@@ -225,7 +237,10 @@ matrix, so the generation itself has to be verifiable [JLS26].
   Poseidon is open [Kho26]. The quantum figures in §5.1 are the best known generic attacks.
 - [CO25]'s Fiat–Shamir theorem is in the classical ideal-permutation model.
 - For any hash, Fiat–Shamir over GKR admits false proofs of statements whose circuit evaluates that
-  hash [KRS25]. Excluding them is the protocol's concern, not the transcript's.
+  hash [KRS25]. Excluding them is the protocol's concern, not the transcript's. Its part: G1
+  absorbs the proof's layer, and a recursion node, which evaluates this hash, verifies only proofs
+  of lower layers, so it never computes a challenge of its own proof's stream
+  ([proof.md](proof.md) §2).
 
 ### References
 

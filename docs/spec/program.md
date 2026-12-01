@@ -228,7 +228,19 @@ A digest, `ProgramIdentity`, on the wire its 8 lanes' canonical bytes in order, 
 | 2 | `VM_CONFIG` | §7's |
 | 3 | `PROGRAM_ENTRY` | `[entry_pc]` |
 | 4 | `SETUP_COMMITMENT` | once per family of the config, in its order: its setup commitment's payloads, empty for a family with none |
-| 5 | `FAMILY_CIRCUIT` | once per family of the config, in its order: its circuit as a key carries it (`verifier_core::circuit_bytes`: the family, the artifact's bytes, the channel specs) |
+| 5 | `CIRCUIT_DIGEST` | once per family of the config, in its order: its **circuit digest**'s 8 lanes |
+
+A family's **circuit digest** (`verifier_core::circuit_digest`) is `digest()` of a fresh transcript
+after one message, `FAMILY_CIRCUIT`: its circuit as a key carries it (`verifier_core::circuit_bytes`:
+the family, the artifact's bytes, the channel specs). The identity is a two-level hash, and binds
+what the bytes did: two circuits with one digest are a collision of the 512-bit digest
+([transcript.md](transcript.md) §5.1). A recursion node recomputes a child's identity from its
+config, entry pc and setup commitments, supplied as advice, and the circuits' digests, constants of
+the node program: about 100 permutations, where absorbing the bytes of every circuit, 1.7 MiB for a
+leaf's, took about 31,000. Message 5 is stage B's identity change, and the only one: message 4's
+setup commitments stay v2.0.0's, their root levels unmoved ([pcs.md](pcs.md) §5). It moves every
+program's identity; a key or proof made on one side of it is refused on the other as an ordinary
+identity or key mismatch, `CODE_VERSION` still 1.
 
 A family's **setup columns** (`program::setup_columns`) are an instruction family's decoded-table
 columns in tuple order, or `INIT_TEARDOWN`'s **image column** (`program::image_init_column`), row
@@ -242,8 +254,8 @@ Computing an identity commits every setup column, so it needs every family's cir
 `program_identity` refuses a config with a family no circuit proves at its height (`NoCircuit`).
 
 **It binds** the entry pc; the family set, every height, `bytecode_size_words` and the code version;
-every circuit that proves the config, so a key made by another registry has another identity and a
-key cached by identity is never another registry's; every instruction the sweep found, with its pc,
+every circuit that proves the config, through its digest, so a key made by another registry has
+another identity and a key cached by identity is never another registry's; every instruction the sweep found, with its pc,
 length, operands and kind, and that no other pc holds one; every file byte of the image (`.text`,
 `.rodata`, `.data`); and the generic table. One ELF at two settings of the heights has two identities.
 `crates/program/tests/identity.rs`' `every_code_and_image_byte_moves_the_identity` holds an
