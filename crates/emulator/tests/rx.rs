@@ -31,12 +31,15 @@ use pcs_verify::sample::{Shell, Stream, CHALLENGE_DOMAIN, U192};
 use program::{decode_program, rx_check};
 use trace::FamilyTraces;
 
-/// `rx-ops`' program: its ops, and those of each family. Two `RX_IO` loads
-/// and three stores; the `TABLE`s of 128 powers and of a root and a nonce, a
-/// `FAMILY_128` challenge's five `PICK`s and `CHECK` and a `FAMILY_64` one's
-/// six and `CHECK`; the rest `RX_ARITH`'s.
-const OPS: usize = 450;
-const OPS_IO: usize = 5;
+/// `rx-ops`' program: its ops, and those of each family. Two `RX_IO` loads,
+/// the duplex's three and four stores; the `TABLE`s of 128 powers and of a
+/// root and a nonce, a `FAMILY_128` challenge's five `PICK`s and `CHECK` and
+/// a `FAMILY_64` one's six and `CHECK`; the rest `RX_ARITH`'s.
+const OPS: usize = 456;
+const OPS_IO: usize = 2 + 3 + 4;
+/// The duplex's constants, `ka` and `kb`, as `guests/rx-ops` fixes them.
+const KA: u64 = 0x5a;
+const KB: u64 = 13;
 const OPS_CHAL: usize = 128 + 2 + 6 + 7;
 const OPS_ARITH: usize = OPS - OPS_IO - OPS_CHAL;
 
@@ -210,8 +213,10 @@ fn native_challenge(fam64: bool, root: Fp2, nonce: Fp, i: u64, alpha: Fp2) -> Fp
     shell.unrank(index).sparse().eval(&powers(alpha, dim))
 }
 
-/// `rx-ops`' journal natively (`guests/rx-ops`): ten values over `Fp2`, two
-/// lanes each, then three base values.
+/// `rx-ops`' journal natively (`guests/rx-ops`): eleven values over `Fp2`,
+/// two lanes each, then three base values, then the duplex's rate: its
+/// state kept from `IV` with lane 0 `ka` and lane 9 `kb`, squeezed at lanes 0
+/// and 1, then lane 10 over lane 2 and permuted.
 fn ops_journal(input: &[u8]) -> Vec<u8> {
     let fp = |i| Fp::from_u64(lane(input, i));
     let fp2 = |i| Fp2 {
@@ -221,6 +226,11 @@ fn ops_journal(input: &[u8]) -> Vec<u8> {
     let (a, b, c) = (fp2(0), fp2(2), fp2(4));
     let (x, idx) = (lane(input, 6), lane(input, 7));
     let (alpha, root, nonce) = (fp2(8), fp2(10), fp(12));
+    let mut kept = transcript::initial_state();
+    (kept[0], kept[9]) = (Fp::from_u64(KA), Fp::from_u64(KB));
+    let mut rate = kept;
+    rate[2] = kept[10];
+    transcript::poseidon2_permute(&mut rate);
     let pairs = [
         Fp2 {
             c0: Fp::from_u64(3),
@@ -238,28 +248,34 @@ fn ops_journal(input: &[u8]) -> Vec<u8> {
         },
         native_challenge(false, root, nonce, 3, alpha),
         native_challenge(true, root, nonce, 5, alpha),
+        Fp2 {
+            c0: kept[0],
+            c1: kept[1],
+        },
     ];
     let bases = [0, x >> 16, x & 0xffff];
     pairs
         .iter()
         .flat_map(|v| [v.c0.to_u64(), v.c1.to_u64()])
         .chain(bases)
+        .chain(rate[..8].iter().map(|x| x.to_u64()))
         .flat_map(u64::to_le_bytes)
         .collect()
 }
 
 /// `rx-ops` journals every value natively: `CONST`, `ADD`, `SUB`, `MUL`,
-/// `MULADD`, `INV`, `ASSERT_EQ`'s, `READ`'s and both challenges' `c(α)`,
-/// `ASSERT_ZERO`'s 0, and `SPLIT`'s parts, each `RANGE`d. Its one call
-/// records the frame and an entry an op: five of `RX_IO`, the `RX_ARITH`
-/// ones, 143 of `RX_CHAL`, and two permutations, each a `CHECK`'s, of which
-/// it reads pairs 0 and 1 (`narrow` 1).
+/// `MULADD`, `INV`, `ASSERT_EQ`'s, `READ`'s, both challenges' `c(α)` and the
+/// duplex's squeezed pair, `ASSERT_ZERO`'s 0, `SPLIT`'s parts, each
+/// `RANGE`d, and the duplex's rate. Its one call records the frame and an
+/// entry an op: nine of `RX_IO`, the `RX_ARITH` ones, 143 of `RX_CHAL`, and
+/// three permutations, each `CHECK`'s, of which it reads pairs 0 and 1
+/// (`narrow` 1), then the duplex's, read whole (`narrow` 0).
 #[test]
 fn rx_ops_journals_every_value_and_both_challenges_as_the_native_verifier_draws_them() {
     let input = rx_ops_input();
     let (traces, execution) = run("rx-ops", &input);
     let want = ops_journal(&input);
-    assert_eq!(execution.io.output.len(), want.len(), "23 lanes");
+    assert_eq!(execution.io.output.len(), want.len(), "33 lanes");
     for (i, (got, want)) in execution
         .io
         .output
@@ -273,9 +289,13 @@ fn rx_ops_journals_every_value_and_both_challenges_as_the_native_verifier_draws_
     assert_eq!(entries(&traces, family::RX_IO), 1 + OPS_IO);
     assert_eq!(entries(&traces, family::RX_ARITH), OPS_ARITH);
     assert_eq!(entries(&traces, family::RX_CHAL), OPS_CHAL);
-    assert_eq!(entries(&traces, family::RX_ROUNDS), 2);
+    assert_eq!(entries(&traces, family::RX_ROUNDS), 3);
     let rounds = traces.delegation(family::RX_ROUNDS).expect("a buffer");
-    assert_eq!(rounds.carry[1], [1, 1], "a CHECK's permutation is narrow");
+    assert_eq!(
+        rounds.carry[1],
+        [1, 1, 0],
+        "a CHECK's permutation is narrow"
+    );
     let cycle = traces.delegation(family::RX_IO).expect("a buffer").cycle[0];
     for f in [
         family::RX_IO,
@@ -308,7 +328,7 @@ fn section_of(image: &ProgramImage) -> Vec<u8> {
 }
 
 /// Each guest declares `RX_RUN` alone and carries its programs, `rx-chain`
-/// two of 101 and 4,201 ops and `rx-ops` one of 450, which derivation
+/// two of 101 and 4,201 ops and `rx-ops` one of 456, which derivation
 /// admits. Its section is in the ELF once, the bytes the loader read, and in
 /// no segment: no op word is in RAM.
 #[test]

@@ -20,8 +20,13 @@
 //!   `FAMILY_128` challenge at coordinate 3 over the 128 powers and a
 //!   `FAMILY_64` one at coordinate 5 over the first 64, both at that root
 //!   and nonce, each `c(α)` taken by an `IN2` from its `CHECK`'s ports;
-//! - ten values by `OUT2` and three by `OUT1` to the ports of three `RX_IO`
-//!   ops, which store them at `dp + 128`.
+//! - a duplex: a fresh state, its lane 0 the constant `ka` and its lane 9
+//!   `kb`, kept; read back, its lanes 0 and 1 squeezed, which an `IN2`
+//!   takes, and its lane 10 written over its lane 2, then permuted; read
+//!   back, and its rate stored;
+//! - eleven values by `OUT2` and three by `OUT1` to the ports of four
+//!   `RX_IO` ops, which store them at `dp + 128`, the duplex's rate after
+//!   them.
 //!
 //! # The public input
 //!
@@ -36,29 +41,37 @@
 //! # The journal
 //!
 //! ```text
-//!   23 lanes, u64 LE each: CONST, a + b, a − b, a·b, a·b + c, 1/a,
-//!   a·(1/a), the READ, c(α) of FAMILY_128 and of FAMILY_64, two lanes
-//!   each (c0 then c1); then ASSERT_ZERO's 0, ⌊x/2^16⌋ and x mod 2^16
+//!   33 lanes, u64 LE each: CONST, a + b, a − b, a·b, a·b + c, 1/a,
+//!   a·(1/a), the READ, c(α) of FAMILY_128 and of FAMILY_64 and the
+//!   squeezed pair, two lanes each (c0 then c1); then ASSERT_ZERO's 0,
+//!   ⌊x/2^16⌋ and x mod 2^16; then the duplex's 8 lanes of rate
 //! ```
 
 use guest_sdk::rx::{self, Io, Lane, Record};
 
 /// The input's lanes, at `dp`: 8 by the first load, 5 by the second.
 const INPUT: usize = 13;
-/// The journal's lanes, at `dp + 128`.
-const OUTPUT: usize = 23;
-/// The guest's lanes the call reads and writes: the two loads' 16 and the
-/// three stores' 24.
-const LANES: usize = 16 + 24;
+/// The lanes the stores write, from `dp + 128`, and the duplex's rate after
+/// them: the journal.
+const STORED: usize = 2 * OUT2S + OUT1S;
+const STATE: usize = 8;
+/// The stores, 8 lanes each but the last.
+const STORES: usize = STORED.div_ceil(8);
+/// The guest's lanes the call reads and writes: the two loads' 16, then
+/// the journal's.
+const LANES: usize = 16 + STORED + STATE;
+/// The duplex's constants, a message's tag and length.
+const KA: u64 = 0x5a;
+const KB: u64 = 13;
 /// The powers, `α^0 … α^{DIM−1}`: `FAMILY_128`'s block, whose first 64 are
 /// `FAMILY_64`'s.
 const DIM: usize = rx::dim(false);
 /// The values sent by `OUT2`, then by `OUT1`.
-const OUT2S: usize = 10;
+const OUT2S: usize = 11;
 const OUT1S: usize = 3;
 /// The ops: two loads, eight inputs, the 21 arithmetic ops, the powers and
-/// their `TABLE`s, the root's and the nonce's, two challenges, the outputs
-/// and three stores.
+/// their `TABLE`s, the root's and the nonce's, two challenges, the duplex's
+/// three and its squeeze's `IN2`, the outputs and the stores.
 const N: usize = 2
     + 8
     + 21
@@ -67,9 +80,10 @@ const N: usize = 2
     + 4
     + (rx::picks(false) + 2)
     + (rx::picks(true) + 2)
+    + 4
     + OUT2S
     + OUT1S
-    + 3;
+    + STORES;
 
 /// `p − 2^16`: `CONST (−2^16, 0)`.
 const MINUS_2_16: u64 = guest_sdk::rx::fp_sub(0, 1 << 16);
@@ -140,10 +154,44 @@ const OPS: [Record; N] = {
     let c128 = p.challenge(false, powers, fold, 3);
     let c64 = p.challenge(true, powers, fold, 5);
 
+    // The duplex.
+    let mut lanes = [Lane::NONE; 8];
+    lanes[0] = Lane::NONE.ka().ar();
+    lanes[1] = Lane::NONE.kb().ac();
+    let kept = p.io(Io {
+        fresh: true,
+        keep: true,
+        lanes,
+        ka: KA,
+        kb: KB,
+        ..Io::NONE
+    });
+    let mut lanes = [Lane::NONE; 8];
+    lanes[0] = Lane::NONE.sq();
+    lanes[1] = Lane::NONE.sq();
+    lanes[2] = Lane::NONE.xc().ar();
+    let permuted = p.io(Io {
+        rd: true,
+        prev: rx::back(kept + 1, kept),
+        perm: true,
+        lanes,
+        ..Io::NONE
+    });
+    let squeezed = p.in2(rx::squeezed(permuted, 0));
+    p.io(Io {
+        rd: true,
+        prev: rx::back(squeezed + 1, permuted),
+        lanes: [Lane::NONE.xr().store(); 8],
+        base: 128 + 8 * STORED as u64,
+        ..Io::NONE
+    });
+
     // The outputs, lane `l` of the journal to slot `l mod 8` of store
     // `l / 8`, which follow them.
     let stores = p.next() + OUT2S + OUT1S;
-    let pairs = [k, sum, diff, prod, fma, inverse, eq, picked, c128, c64];
+    let pairs = [
+        k, sum, diff, prod, fma, inverse, eq, picked, c128, c64, squeezed,
+    ];
     let mut i = 0;
     while i < OUT2S {
         let l = 2 * i;
@@ -158,10 +206,10 @@ const OPS: [Record; N] = {
         i += 1;
     }
     let mut s = 0;
-    while s < 3 {
+    while s < STORES {
         let mut lanes = [Lane::NONE; 8];
         let mut j = 0;
-        while j < 8 && 8 * s + j < OUTPUT {
+        while j < 8 && 8 * s + j < STORED {
             lanes[j] = Lane::NONE.pin().store();
             j += 1;
         }
@@ -191,10 +239,10 @@ fn main() {
         lanes[i] = u64::from_le_bytes(lane.try_into().expect("8 bytes"));
     }
     let mut frame = rx::Frame::new(0, N as u32, lanes.as_mut_ptr().cast());
-    // SAFETY: the call loads lanes 0–12 of `lanes` and stores lanes 16–38,
+    // SAFETY: the call loads lanes 0–12 of `lanes` and stores lanes 16–48,
     // all in `lanes`, which no reference holds across it.
     unsafe { rx::rx_run(&mut frame) };
-    for lane in &lanes[16..16 + OUTPUT] {
+    for lane in &lanes[16..] {
         guest_sdk::commit(&lane.to_le_bytes());
     }
 }

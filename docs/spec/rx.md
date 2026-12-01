@@ -21,8 +21,8 @@ call, `Machine::rx_run` (§2, §4.1), drawing each challenge's member as a nativ
 (§5.2–§5.5), `RX_CHAL`'s at `2^16` to `2^20` alone (§4.3). The guest SDK's `rx` module encodes
 records at compile time, writes the section (§3.1) and makes the call (§4.1), for the test guests
 `guests/rx-chain`, a hash chain of one `RX_IO` op and one permutation a link (§8), and
-`guests/rx-ops`, every `RX_ARITH` op and a challenge of each family, whose blocks prove and verify
-end to end.
+`guests/rx-ops`, every `RX_ARITH` op, a challenge of each family and a duplex, whose blocks prove
+and verify end to end.
 
 **Not here.** `SETUP_EVAL`, family 33, serves only the Groth16 wrap and waits for that pathway's
 decision. The sampler `RX_CHAL` proves, the paper's own unranking of a uniform index into the whole
