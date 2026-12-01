@@ -99,11 +99,18 @@ pub fn weight_dense(p: &Public, eq_rows: &[Fp2], r2: &[Fp2]) -> Vec<Fp2> {
     omega
 }
 
-/// `ω̃(ρ)` (`docs/spec/pcs.md` §4.2): for now the extension of
-/// [`weight_dense`]'s table at `ρ`, linear in the views' entries and reading
-/// no setup. R9's factored form replaces it, held to this.
+mod weight;
+
+pub use weight::{weights, Use};
+
+/// `ω̃(ρ)` (`docs/spec/pcs.md` §4.2): every use's part from its factors
+/// ([`weights`]), reading no setup coefficient and forming no table of the
+/// setup's length. [`weight_dense`]'s table, extended at `ρ`, is its
+/// reference.
 pub fn weight_at(p: &Public, eq_rows: &[Fp2], r2: &[Fp2], rho: &[Fp2]) -> Fp2 {
-    extension(weight_dense(p, eq_rows, r2), rho)
+    let mut total = Fp2::ZERO;
+    weights(p, eq_rows, r2, rho, &mut |_, w| total += w);
+    total
 }
 
 /// The multilinear extension at `point` of `table`, zero past its end:
