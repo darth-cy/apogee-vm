@@ -3,14 +3,16 @@
 //!
 //! ```text
 //! PASS 1 -- EXECUTE                      PASS 2 -- REEXECUTE + PROVE
-//!   max_in_flight workers, one executor    the same, over the same execution
+//!   max_in_flight workers, one executor    the same, over the same execution,
+//!                                          under the cut pass 1 fixed
 //!   a worker with no shard claims one:     a worker with no shard claims one:
 //!     it steps the guest until a buffer      it steps the guest until a buffer
 //!     fills, and drops the shard             fills, fills that shard's
-//!                                            columns, proves it, and holds
-//!                                            its columns for its batch
-//!                                          at exit: the window shards, then
-//!                                            each opening batch, in order
+//!                                            columns, proves it, holds its
+//!                                            columns for its batch, and opens
+//!                                            the batch if the shard closed it
+//!                                          at exit: the window shards, each
+//!                                            opening the batch it closes
 //!   the statement, then G1-G9              the block
 //! ```
 //!
@@ -43,11 +45,13 @@
 //! its columns, its forward pass and its proof — is built by the worker that
 //! claimed it, after it claimed it, so `max_in_flight` bounds every shard
 //! heavier than rows. What outlives the worker is what its opening batch
-//! reads, the shard's committed columns and openers, held to the exit: a batch
-//! is a range of statement order and the shards are proved in fill order
-//! (`docs/spec/streaming.md` §2). And no worker waits on another: there is no
-//! fork-join round, so no barrier for the slowest shard of one to hold the
-//! rest behind.
+//! reads, the shard's committed columns and openers, held until the batch's
+//! last shard is proved: a batch is a range of statement order and the shards
+//! are proved in fill order (`docs/spec/streaming.md` §2). The worker that
+//! proves it opens the batch then, one opening at a time ([`crate::eager`]).
+//! And no worker waits on another: there is no fork-join round, so no barrier
+//! for the slowest shard of one to hold the rest behind, and a batch closed
+//! while another is opened is left to the worker opening that one.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -68,6 +72,7 @@ use program::FamilyId;
 
 #[cfg(feature = "debug-info")]
 use crate::debug;
+use crate::eager::Eager;
 use crate::{
     global_commit_of, memory_commitment, open_batch, opening_batches, public_inputs, shard_counts,
     window_of, BatchCut, GlobalCommitState, HeldShard, ProverError, ProverSetup, ProvingContext,
@@ -96,7 +101,9 @@ pub struct StreamingReport {
     /// It does not count a shard the executor has filled and no worker has
     /// claimed yet. That is rows and nothing else, at most one shard of them
     /// per family — the executor's own buffers, under a new owner. Nor a
-    /// proved shard held for its opening batch, which is `held_bytes`.
+    /// proved shard held for its opening batch, which is `held_bytes`. A
+    /// worker that opens the batch its shard closed counts that shard until
+    /// the opening ends.
     pub peak_in_flight: usize,
     pub max_in_flight: usize,
     /// The cut the statement's shards were opened under: the caller's, or the
@@ -105,14 +112,20 @@ pub struct StreamingReport {
     pub cut: BatchCut,
     /// How many opening batches the statement's shards were cut into.
     pub batches: usize,
-    /// The bytes pass 2 held for the openings at their peak, the moment they
-    /// begin: every proved shard's committed columns and `M` and `W` openers
-    /// ([`HeldShard::bytes`]), none dropped before its batch is opened, at
-    /// exit (`docs/spec/streaming.md` §2).
+    /// The most bytes pass 2 held for the openings at once: proved shards'
+    /// committed columns and `M` and `W` openers ([`HeldShard::bytes`]), each
+    /// from its GKR pass to the end of its batch's opening, which begins as
+    /// soon as the batch's last shard is proved (`docs/spec/streaming.md` §2).
+    /// It depends on the schedule, as the moments batches close do: a cut of
+    /// one batch holds every shard at its peak at any schedule.
     pub held_bytes: u64,
-    /// The openings' wall clock: every batch opened in turn, at exit. A part
-    /// of `pass2_ns`.
+    /// The openings' wall clock, every batch's summed: they run one at a time,
+    /// beside the shards in flight. A part of `pass2_ns`.
     pub open_ns: u64,
+    /// The openings' wall clock after the last shard was proved: from then to
+    /// the end of the last opening, the tail no shard's proof overlaps. A part
+    /// of `pass2_ns`.
+    pub open_tail_ns: u64,
     /// Pass 1's wall clock: the execution, the statement and G1-G9.
     pub pass1_ns: u64,
     /// The executor's time in pass 1, summed over every step any worker took.
@@ -155,10 +168,12 @@ pub const DEFAULT_MAX_IN_FLIGHT: usize = 8;
 /// family's partial buffer becomes a shard at once — and those are the buffers
 /// the executor held anyway.
 ///
-/// The block does not depend on it. Shards are placed by their statement
-/// position, each proof is a function of the global state and its own columns
-/// alone, the opening batches are cut from the statement, and
+/// Under one cut the block does not depend on it. Shards are placed by their
+/// statement position, each proof is a function of the global state and its
+/// own columns alone, the opening batches are cut from the statement, and
 /// `tests/streaming.rs` proves the bytes equal at `max_in_flight` 1 and 8.
+/// Under the machine's cut it sizes the in-flight window the budget is left
+/// from, so it can move the batches, and nothing else.
 ///
 /// **The cut is the machine's.** Once pass 1 has fixed the statement, the
 /// shards are cut into opening batches by [`ProverSetup::machine_cut`]: from
@@ -168,11 +183,15 @@ pub const DEFAULT_MAX_IN_FLIGHT: usize = 8;
 /// [`ProverError::Cut`] before any work. Two machines may cut one statement
 /// differently: other openings, blocks the verifier accepts all the same.
 ///
-/// **The openings come last.** Each proved shard's committed columns and
-/// openers are held until the execution is over and every shard proved; then
-/// the shards are opened in the cut's opening batches
-/// ([`crate::opening_batches`]), one batch at a time, in order, each batch's
-/// columns dropped with its opening (`docs/spec/streaming.md` §2).
+/// **Each batch opens as soon as it closes.** Each proved shard's committed
+/// columns and openers are held until the last shard of its opening batch
+/// ([`crate::opening_batches`]) is proved; the worker, or the window round's
+/// task, that proved that one opens the batch before it takes its next shard,
+/// beside the shards still in flight, and the batch's columns go with its
+/// opening. One opening runs at a time; a batch that closes meanwhile waits
+/// for it, and batches waiting together open lowest first. No batch's
+/// opening reads another's, so the order reaches no byte
+/// (`docs/spec/streaming.md` §2).
 ///
 /// **Only an execution that exits 0 is proved.** Any other status is
 /// [`ProverError::NonzeroExit`], the moment pass 1's execution ends and before
@@ -471,10 +490,11 @@ fn chunk_source<'a>(
 /// different columns produces a proof that fails verification.
 ///
 /// Each proved shard is held — its committed columns and openers
-/// ([`HeldShard`]) — until every shard is proved; then the statement's shards
-/// are opened in `batches`, the cut's ([`opening_batches`]), one batch at a
-/// time, in order, each batch's shards dropped with its opening. The proofs
-/// and the batches come back in statement order.
+/// ([`HeldShard`]) — until its batch of `batches`, the cut's
+/// ([`opening_batches`]), closes: the worker or round task whose shard closes
+/// a batch opens it at once, one opening at a time ([`Eager`]), and the
+/// batch's shards go with its opening. The proofs and the batches come back
+/// in statement order.
 fn pass2(
     setup: &ProverSetup,
     io: &GuestIo,
@@ -491,25 +511,41 @@ fn pass2(
         setup,
         global: global.clone(),
     };
+    report.batches = batches.len();
+
+    // Each proved shard is placed by its statement position; the call that
+    // places a batch's last shard opens it — or, while another opening runs,
+    // leaves it to that one's caller — before it returns (`crate::eager`).
+    // An opening takes its shards' held columns and passes their proofs
+    // through.
+    let eager: Eager<(ShardProof, HeldShard), (Vec<ShardProof>, OpeningBatch)> =
+        Eager::new(batches, order.len());
+    let open = |start: u32, shards: Vec<(ShardProof, HeldShard)>| {
+        let (proofs, held): (Vec<ShardProof>, Vec<HeldShard>) = shards.into_iter().unzip();
+        (proofs, open_batch(&ctx, start, held).0)
+    };
+    let place = |family: FamilyId, index: u32, proof: ShardProof, held: HeldShard| {
+        let bytes = held.bytes(setup) as u64;
+        eager.place(position(&order, family, index), (proof, held), bytes, &open);
+    };
 
     let run = StreamingRun::new(&setup.program.image, io, &setup.program.tables, config)
         .map_err(|e| ProverError::Trace(e.to_string()))?;
     let piped = pipeline(2, run, max_in_flight, |chunk| {
         let height = setup.registration(chunk.family).height;
         let source = chunk_source(setup, io, chunk, height);
-        prove_source(&ctx, chunk.family, chunk.index, &source)
+        let (proof, held) = prove_source(&ctx, chunk.family, chunk.index, &source)?;
+        // The worker opens what its shard closes before it gives the shard
+        // back: an opening holds the worker's place in the window.
+        place(chunk.family, chunk.index, proof, held);
+        Ok(())
     })?;
     report.pass2_execute_ns = piped.execute_ns;
     let mut peak = piped.peak_in_flight;
     let done = piped.done;
-    let mut proved: Vec<Option<(ShardProof, HeldShard)>> = (0..order.len()).map(|_| None).collect();
-    for ((family, index), shard) in piped.results {
-        let at = position(&order, family, index);
-        assert!(
-            proved[at].replace(shard).is_none(),
-            "streaming: shard ({}, {index}) was proved twice",
-            program::family_name(family)
-        );
+    let mut filled = vec![false; order.len()];
+    for ((family, index), ()) in piped.results {
+        filled[position(&order, family, index)] = true;
     }
 
     // The two passes ran the same execution. Everything the statement carries
@@ -542,72 +578,60 @@ fn pass2(
     );
 
     // The window families last, over pass 2's own final state, in rounds under
-    // the same bound.
+    // the same bound; a round's task opens what its shard closes, as a worker
+    // does.
     let windows = global.statement.windows.clone();
-    let mut pending: Vec<(FamilyId, u32)> = Vec::new();
-    for (at, (family, index)) in order.iter().enumerate() {
-        if proved[at].is_none() {
-            pending.push((*family, *index));
-        }
-    }
+    let pending: Vec<ShardId> = order
+        .iter()
+        .zip(&filled)
+        .filter(|(_, filled)| !**filled)
+        .map(|(id, _)| *id)
+        .collect();
     for round in pending.chunks(max_in_flight) {
         peak = peak.max(round.len());
-        let shards = first_error(
+        first_error(
             round
                 .par_iter()
                 .map(|&(family, index)| {
                     let source = window_source(setup, io, &done, &windows, family, index);
-                    prove_source(&ctx, family, index, &source)
+                    let (proof, held) = prove_source(&ctx, family, index, &source)?;
+                    place(family, index, proof, held);
+                    Ok(())
                 })
                 .collect(),
         )?;
-        for ((family, index), shard) in round.iter().zip(shards) {
-            let at = position(&order, *family, *index);
-            proved[at] = Some(shard);
-        }
     }
     report.peak_in_flight = report.peak_in_flight.max(peak);
 
-    let (proofs, held): (Vec<ShardProof>, Vec<HeldShard>) = order
-        .iter()
-        .zip(proved)
-        .map(|((family, index), shard)| {
-            shard.ok_or_else(|| {
-                ProverError::Trace(format!(
-                    "streaming: no shard ({}, {index}) reached pass 2",
-                    program::family_name(*family)
-                ))
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .unzip();
-
-    // The openings, at exit: every shard is proved and held, and nothing has
-    // been dropped yet, so this is pass 2's peak of held columns. Each batch
-    // takes its shards off the front, in statement order, and drops them with
-    // its opening, which runs over rayon.
-    let opened = Instant::now();
-    report.held_bytes = held.iter().map(|h| h.bytes(setup) as u64).sum();
-    let mut held = held.into_iter();
-    let openings: Vec<OpeningBatch> = batches
-        .into_iter()
-        .map(|[start, end]| {
-            let batch: Vec<HeldShard> = held.by_ref().take((end - start) as usize).collect();
-            open_batch(&ctx, start, batch).0
-        })
-        .collect();
-    report.batches = openings.len();
-    report.open_ns = opened.elapsed().as_nanos() as u64;
+    if let Some(at) = eager.unplaced() {
+        let (family, index) = order[at];
+        return Err(ProverError::Trace(format!(
+            "streaming: no shard ({}, {index}) reached pass 2",
+            program::family_name(family)
+        )));
+    }
+    // Every shard is placed, so every batch has closed and been opened; the
+    // proofs come back batch by batch, which is statement order.
+    let (opened, measured) = eager.finish();
+    let mut proofs = Vec::with_capacity(order.len());
+    let mut openings = Vec::with_capacity(opened.len());
+    for (batch, opening) in opened {
+        proofs.extend(batch);
+        openings.push(opening);
+    }
+    report.held_bytes = measured.held_peak;
+    report.open_ns = measured.open_ns;
+    report.open_tail_ns = measured.tail_ns;
     report.pass2_ns = started.elapsed().as_nanos() as u64;
     dlog!(
         Phase,
-        "apogee stream   pass 2 done shards={} batches={} held_bytes={} open_ms={:.1} ms={:.1} \
-         execute_ms={:.1} peak_in_flight={}/{}",
+        "apogee stream   pass 2 done shards={} batches={} held_bytes={} open_ms={:.1} \
+         tail_ms={:.1} ms={:.1} execute_ms={:.1} peak_in_flight={}/{}",
         proofs.len(),
         openings.len(),
         report.held_bytes,
         report.open_ns as f64 / 1e6,
+        report.open_tail_ns as f64 / 1e6,
         report.pass2_ns as f64 / 1e6,
         report.pass2_execute_ns as f64 / 1e6,
         peak,
@@ -877,8 +901,9 @@ struct Piped<T> {
 /// next shard the moment it has finished its own, and `work` run on every shard
 /// the execution fills.
 ///
-/// These are the prover's only threads and its only lock
-/// (`docs/spec/streaming.md` §5). What they buy over fork-join is the one
+/// These are the prover's only threads, and this is its one lock but pass
+/// 2's openings' ([`crate::eager`]), which `work` takes and the pipeline never
+/// does (`docs/spec/streaming.md` §5). What they buy over fork-join is the one
 /// thing fork-join cannot say: *start the next shard when any one finishes*,
 /// with fewer shards in flight than the pool has cores.
 ///
@@ -898,10 +923,12 @@ struct Piped<T> {
 /// - **No barrier.** A worker claims its next shard when its own is done, not
 ///   when its neighbours' are.
 /// - **No deadlock and no lost failure.** There is one lock, never held while
-///   a shard is worked and never taken twice. A failure stops every claim after
-///   it, and the one returned is the earliest in fill order, which is the same
-///   one at any worker count ([`Source::fail`]). A panic stops the claims too,
-///   and is re-raised as itself once every worker has stopped.
+///   a shard is worked or a batch opened, never taken twice, and never held
+///   together with the openings', which is held only to count. A failure stops
+///   every claim after it, and the one returned is the earliest in fill order,
+///   which is the same one at any worker count ([`Source::fail`]). A panic
+///   stops the claims too, and is re-raised as itself once every worker has
+///   stopped.
 ///
 /// What it does not decide is anything a proof reads: the block is assembled by
 /// statement position afterwards, so the order shards finish in reaches

@@ -9,8 +9,10 @@
 //!
 //! Pass 1 commits each shard's `M` columns as the shard fills, and the global
 //! transcript absorbs the ordered list before the memory challenges. Pass 2
-//! holds every proved shard's committed columns to the exit, and opens the
-//! statement's opening batches there, in order.
+//! holds each proved shard's committed columns until its opening batch's last
+//! shard is proved, and the worker that proves that one opens the batch, one
+//! opening at a time: when a batch opens depends on the schedule, and its
+//! bytes do not.
 //!
 //! # What holds the streamed block
 //!
@@ -61,9 +63,11 @@ fn ranges(block: &BlockProof) -> Vec<[u32; 2]> {
 ///
 /// Shards are placed by their statement position, each proof is a function
 /// of the global state and its own columns, and the batches are cut from the
-/// statement and opened at exit in order, so the schedule cannot reach a
-/// challenge — the same argument `docs/spec/streaming.md` §5 makes about the
-/// thread count, and the same one that makes `max_in_flight` safe to tune.
+/// statement, each opened in its own transcript whenever its last shard is
+/// proved, so the schedule cannot reach a challenge — the same argument
+/// `docs/spec/streaming.md` §5 makes about the thread count, and the same one
+/// that makes `max_in_flight` safe to tune. At one in flight and at eight a
+/// batch closes at other moments, and the bytes are the same.
 /// `tests/block.rs`'s `the_block_does_not_depend_on_the_thread_count` is the
 /// other half: this one varies the worker count, that one the pool.
 fn same_at_one_and_eight(
@@ -95,19 +99,27 @@ fn same_at_one_and_eight(
         one.shard_proofs().len(),
         "{label}: the report's shard count is the block's"
     );
-    // The openings' measures: one batch per opening, every held column a
-    // function of the statement, the openings a part of pass 2.
+    // The openings' measures: one batch per opening, under the cut given,
+    // the openings and their tail parts of pass 2. What is held at once
+    // depends on when batches close, so only a cut of one batch, which closes
+    // with the last shard and holds every shard then, holds the same at both.
     for r in [&r1, &r8] {
         assert_eq!(r.batches, one.openings().len(), "{label}: the batch count");
+        assert_eq!(r.cut, cut, "{label}: the cut given");
         assert!(
-            r.held_bytes > 0 && r.open_ns > 0 && r.open_ns <= r.pass2_ns,
+            r.held_bytes > 0
+                && r.open_ns > 0
+                && r.open_ns <= r.pass2_ns
+                && r.open_tail_ns <= r.pass2_ns,
             "{label}: {r:?}"
         );
     }
-    assert_eq!(
-        r1.held_bytes, r8.held_bytes,
-        "{label}: the held columns are the statement's"
-    );
+    if one.openings().len() == 1 {
+        assert_eq!(
+            r1.held_bytes, r8.held_bytes,
+            "{label}: one batch holds every shard as it closes"
+        );
+    }
     (one, r8)
 }
 

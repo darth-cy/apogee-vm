@@ -66,8 +66,9 @@ host = { path = "crates/host" }
 # source.
 test-support = { path = "tools/test-support" }
 
-# Data parallelism. Beside it the workspace has one thread scope and one lock,
-# the streaming prover's shard pipeline (`docs/spec/streaming.md` §5); no
+# Data parallelism. Beside it the workspace has one thread scope, the
+# streaming prover's shard pipeline, and two locks, the pipeline's and its
+# opening batches', never held together (`docs/spec/streaming.md` §5); no
 # async, no channels.
 rayon = "1"
 

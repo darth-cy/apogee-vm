@@ -83,6 +83,7 @@ macro_rules! debug_only {
 
 #[cfg(feature = "debug-info")]
 pub mod debug;
+mod eager;
 mod fill;
 mod phases;
 mod streaming;

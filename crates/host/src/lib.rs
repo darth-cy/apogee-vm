@@ -116,8 +116,10 @@ pub fn setup(elf: &[u8], params: &ProgramParams) -> Result<ProverSetup, String> 
 /// `prover::prove_block_streaming`, which executes the guest
 /// twice — once to its statement, once to prove each shard as it fills — and
 /// never works more than `max_in_flight` shards at once, one per worker,
-/// keeping of each proved shard what its opening batch reads until the
-/// batches are opened at exit. `max_in_flight` must be at least 1;
+/// keeping of each proved shard what its opening batch reads until the batch
+/// is opened, as soon as its last shard is proved. The batches are cut to
+/// this machine's memory and cores, or to `APOGEE_BATCH_CUT`
+/// (`docs/spec/streaming.md` §2). `max_in_flight` must be at least 1;
 /// `docs/spec/streaming.md` §5 is what it bounds and why the caller chooses it.
 ///
 /// A guest whose run is fatal — a misaligned access, a read outside the

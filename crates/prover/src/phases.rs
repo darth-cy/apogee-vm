@@ -3,7 +3,7 @@
 //! which fills them in order and reads back whatever an imported archive
 //! already holds.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gkr::BaseLayer;
 use rayon::prelude::*;
@@ -17,6 +17,7 @@ use verifier_core::{
 
 #[cfg(feature = "debug-info")]
 use crate::debug;
+use crate::eager::Eager;
 use crate::{
     commitment_of, global_commit_phase, open_batch, opening_batches, public_inputs, shard_columns,
     statement_inputs, BatchCut, GlobalCommitState, ProverError, ProverSetup, ProvingContext,
@@ -81,17 +82,23 @@ fn encode_gkrs(shards: &[ShardGkr]) -> Vec<u8> {
     let mut w = Writer::new();
     w.count(shards.len());
     for s in shards {
-        w.u32(s.family);
-        w.u32(s.index);
-        w.u64(s.ts_window[0]);
-        w.u64(s.ts_window[1]);
-        write_commitment(&mut w, &s.witness_commitment);
-        w.fp2s(&s.outputs);
-        write_gkr(&mut w, &s.gkr);
-        w.fp2s(&s.point);
-        write_snapshot(&mut w, &s.transcript.snapshot());
+        encode_gkr(&mut w, s);
     }
     w.bytes
+}
+
+/// One shard's `PostGkr` entry, written when its GKR pass ends: the eager
+/// region's openings consume the [`ShardGkr`] before the section is whole.
+fn encode_gkr(w: &mut Writer, s: &ShardGkr) {
+    w.u32(s.family);
+    w.u32(s.index);
+    w.u64(s.ts_window[0]);
+    w.u64(s.ts_window[1]);
+    write_commitment(w, &s.witness_commitment);
+    w.fp2s(&s.outputs);
+    write_gkr(w, &s.gkr);
+    w.fp2s(&s.point);
+    write_snapshot(w, &s.transcript.snapshot());
 }
 
 fn decode_gkrs(bytes: &[u8]) -> Read<Vec<ShardGkr>> {
@@ -224,6 +231,10 @@ fn first_error<T>(results: Vec<Result<T, ProverError>>) -> Result<Vec<T>, Prover
     results.into_iter().collect()
 }
 
+/// One batch's opening as the archived path makes it: its shards' proofs and
+/// the batch, or the first column a rebuild refused.
+type Opened = Result<(Vec<ShardProof>, OpeningBatch), ProverError>;
+
 fn archive_error(phase: Phase) -> impl Fn(&'static str) -> ProverError {
     move |e| ProverError::Archive(format!("{phase:?}: {e}"))
 }
@@ -232,10 +243,10 @@ fn fill(
     archive: &mut TraceArchive,
     phase: Phase,
     content: Vec<u8>,
-    since: Instant,
+    wall: Duration,
 ) -> Result<(), ProverError> {
     let timing = PhaseTiming {
-        wall_nanos: since.elapsed().as_nanos() as u64,
+        wall_nanos: wall.as_nanos() as u64,
     };
     archive
         .fill(phase, content, timing)
@@ -249,6 +260,15 @@ fn fill(
 /// finishes to the same bytes as an uninterrupted run under the same `cut`,
 /// the opening batches the post-opening phase opens (`docs/spec/streaming.md`
 /// §2), which the streaming path takes too.
+///
+/// **The openings are eager** where this call makes both the GKR passes and
+/// the openings: a batch is opened as soon as its shards' GKR passes are
+/// done, by the rayon task whose shard closed it, beside the later shards',
+/// one opening at a time (`docs/spec/streaming.md` §6). `PostGkr` is filled
+/// when the last GKR pass is done and `PostOpening` when the last opening
+/// is, each timed over its own span. An archive that holds `PostGkr` has
+/// every batch closed, and opens them one at a time in batch order: the
+/// openings at the end, which are the eager ones byte for byte.
 ///
 /// The columns are never stored. A phase that needs them rebuilds them from
 /// the post-execution section and `setup`, which is deterministic.
@@ -269,7 +289,7 @@ pub fn advance(
             let inputs = statement_inputs(setup, archive)?;
             let global = global_commit_phase(&setup.vk, &inputs);
             let content = encode_global(&global);
-            fill(archive, Phase::PostCommit, content, since)?;
+            fill(archive, Phase::PostCommit, content, since.elapsed())?;
             global
         }
     };
@@ -295,6 +315,34 @@ pub fn advance(
     // cannot reach a challenge. `map` over an indexed parallel iterator
     // collects in order, so the result is statement order whatever the thread
     // count (`docs/spec/streaming.md` §5).
+    //
+    // Where this call makes the openings too, they are made in the same
+    // region, by `docs/spec/streaming.md` §2's rule (§6): a batch is opened
+    // as soon as its shards' GKR passes are done, by the task whose shard
+    // closed it, beside the later shards', one opening at a time.
+    let eagerly = until >= Phase::PostOpening
+        && archive.content(Phase::PostGkr).is_none()
+        && archive.content(Phase::PostOpening).is_none();
+    let shapes = setup.statement_shapes(&ctx.global.statement.shard_counts);
+    // A batch's opening over shards whose GKR passes are done: each shard's
+    // columns rebuilt from the archive and its `M` and `W` commitments'
+    // openers recomputed from them, in parallel; its proof its GKR pass's;
+    // then the batch opened, its columns dropped with it.
+    let open = |archive: &TraceArchive, start: u32, gkrs: Vec<ShardGkr>| -> Opened {
+        let proved = first_error(
+            gkrs.into_par_iter()
+                .map(|gkr| {
+                    let base = base(archive, (gkr.family, gkr.index))?;
+                    let memory = setup.commit_group(gkr.family, &base, 0);
+                    let witness = setup.commit_group(gkr.family, &base, 1);
+                    Ok(ctx.proof_part(gkr, base, memory, witness))
+                })
+                .collect(),
+        )?;
+        let (proofs, held): (Vec<ShardProof>, Vec<_>) = proved.into_iter().unzip();
+        Ok((proofs, open_batch(&ctx, start, held).0))
+    };
+    let mut opened_early: Option<(Vec<ShardProof>, Vec<OpeningBatch>, Instant)> = None;
     let gkrs = match archive.content(Phase::PostGkr) {
         Some(bytes) => decode_gkrs(bytes).map_err(archive_error(Phase::PostGkr))?,
         None => {
@@ -307,69 +355,106 @@ pub fn advance(
             // `begin` lines with no `done` name the shards that were in flight.
             dlog!(
                 Phase,
-                "apogee block    gkr region begin shards={} rayon-threads={}",
+                "apogee block    gkr region begin shards={} rayon-threads={} openings={}",
                 shards.len(),
-                rayon::current_num_threads()
+                rayon::current_num_threads(),
+                if eagerly { "eager" } else { "later" }
             );
-            let proved = first_error(
-                shards
-                    .par_iter()
-                    .map(|&(family, index)| {
-                        base(read_only, (family, index)).map(|base| {
-                            let witness = setup.commit_group(family, &base, 1);
-                            ctx.gkr_part(family, index, &base, &commitment_of(witness.as_ref()))
+            let gkr = |(family, index): (u32, u32)| -> Result<ShardGkr, ProverError> {
+                let base = base(read_only, (family, index))?;
+                let witness = setup.commit_group(family, &base, 1);
+                Ok(ctx.gkr_part(family, index, &base, &commitment_of(witness.as_ref())))
+            };
+            if eagerly {
+                // Each task writes its shard's entry of the section before the
+                // shard is placed, since the opening that takes the shard
+                // consumes it. Nothing is held between the two but the GKR
+                // pass's output: the opening rebuilds the columns.
+                let batches: Eager<ShardGkr, Opened> =
+                    Eager::new(opening_batches(&shapes, cut), shards.len());
+                let open_here = |start: u32, gkrs: Vec<ShardGkr>| open(read_only, start, gkrs);
+                let entries = first_error(
+                    shards
+                        .par_iter()
+                        .enumerate()
+                        .map(|(at, &shard)| {
+                            let gkr = gkr(shard)?;
+                            let mut entry = Writer::new();
+                            encode_gkr(&mut entry, &gkr);
+                            batches.place(at, gkr, 0, &open_here);
+                            Ok(entry.bytes)
                         })
-                    })
-                    .collect(),
-            )?;
-            dlog!(
-                Phase,
-                "apogee block    gkr region done shards={}",
-                proved.len()
-            );
-            let gkrs = proved;
-            let content = encode_gkrs(&gkrs);
-            fill(archive, Phase::PostGkr, content, since)?;
-            gkrs
+                        .collect(),
+                )?;
+                dlog!(
+                    Phase,
+                    "apogee block    gkr region done shards={}",
+                    entries.len()
+                );
+                let (opened, measured) = batches.finish();
+                let gkr_done = measured.all_placed.unwrap_or(since);
+                let mut content = Writer::new();
+                content.count(entries.len());
+                for entry in &entries {
+                    content.raw(entry);
+                }
+                fill(
+                    archive,
+                    Phase::PostGkr,
+                    content.bytes,
+                    gkr_done.duration_since(since),
+                )?;
+                let mut proofs = Vec::with_capacity(shards.len());
+                let mut openings = Vec::with_capacity(opened.len());
+                for batch in opened {
+                    let (batch_proofs, opening) = batch?;
+                    proofs.extend(batch_proofs);
+                    openings.push(opening);
+                }
+                opened_early = Some((proofs, openings, gkr_done));
+                Vec::new()
+            } else {
+                let gkrs = first_error(shards.par_iter().map(|&shard| gkr(shard)).collect())?;
+                dlog!(
+                    Phase,
+                    "apogee block    gkr region done shards={}",
+                    gkrs.len()
+                );
+                let content = encode_gkrs(&gkrs);
+                fill(archive, Phase::PostGkr, content, since.elapsed())?;
+                gkrs
+            }
         }
     };
     if until == Phase::PostGkr {
         return Ok(());
     }
 
-    // PostOpening.
+    // PostOpening. Its openings were made in the region above, or, where the
+    // archive held `PostGkr`, every batch is closed and they are made now,
+    // one batch at a time in batch order, under the streaming path's cut
+    // (`docs/spec/streaming.md` §2, §6).
     let (proofs, openings) = match archive.content(Phase::PostOpening) {
         Some(bytes) => decode_opened(bytes).map_err(archive_error(Phase::PostOpening))?,
         None => {
-            let since = Instant::now();
-            // The opening region, one batch at a time, under the streaming
-            // path's cut (`docs/spec/streaming.md` §2): each shard of the batch
-            // has its columns rebuilt from the archive and its `M` and `W`
-            // commitments' openers recomputed from them, in parallel; its proof
-            // is its GKR pass's; and the batch is opened, its columns dropped
-            // before the next batch's are built.
-            let read_only: &TraceArchive = archive;
-            let mut gkrs = gkrs.into_iter();
-            let mut proofs = Vec::with_capacity(shards.len());
-            let mut openings = Vec::new();
-            let shapes = setup.statement_shapes(&ctx.global.statement.shard_counts);
-            for [start, end] in opening_batches(&shapes, cut) {
-                let batch: Vec<ShardGkr> = gkrs.by_ref().take((end - start) as usize).collect();
-                let proved = first_error(
-                    batch
-                        .into_par_iter()
-                        .map(|gkr| {
-                            let base = base(read_only, (gkr.family, gkr.index))?;
-                            let memory = setup.commit_group(gkr.family, &base, 0);
-                            let witness = setup.commit_group(gkr.family, &base, 1);
-                            Ok(ctx.proof_part(gkr, base, memory, witness))
-                        })
-                        .collect(),
-                )?;
-                let (batch_proofs, held): (Vec<ShardProof>, Vec<_>) = proved.into_iter().unzip();
-                proofs.extend(batch_proofs);
-                openings.push(open_batch(&ctx, start, held).0);
-            }
+            let (proofs, openings, since) = match opened_early {
+                Some(made) => made,
+                None => {
+                    let since = Instant::now();
+                    let read_only: &TraceArchive = archive;
+                    let mut gkrs = gkrs.into_iter();
+                    let mut proofs = Vec::with_capacity(shards.len());
+                    let mut openings = Vec::new();
+                    for [start, end] in opening_batches(&shapes, cut) {
+                        let batch: Vec<ShardGkr> =
+                            gkrs.by_ref().take((end - start) as usize).collect();
+                        let (batch_proofs, opening) = open(read_only, start, batch)?;
+                        proofs.extend(batch_proofs);
+                        openings.push(opening);
+                    }
+                    (proofs, openings, since)
+                }
+            };
             dlog!(
                 Phase,
                 "apogee block    openings done shards={} batches={}",
@@ -377,7 +462,7 @@ pub fn advance(
                 openings.len()
             );
             let content = encode_opened(&proofs, &openings);
-            fill(archive, Phase::PostOpening, content, since)?;
+            fill(archive, Phase::PostOpening, content, since.elapsed())?;
             (proofs, openings)
         }
     };
@@ -390,7 +475,7 @@ pub fn advance(
         let since = Instant::now();
         let public = public_inputs(&ctx.global, &proofs);
         let content = encode_final(&public, &proofs, &openings);
-        fill(archive, Phase::Final, content, since)?;
+        fill(archive, Phase::Final, content, since.elapsed())?;
     }
     Ok(())
 }

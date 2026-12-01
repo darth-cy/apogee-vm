@@ -660,6 +660,89 @@ fn the_cut_moves_the_openings_and_nothing_else() {
     }
 }
 
+/// **Eager openings are the openings at the end** (`docs/spec/streaming.md`
+/// §2, §6). The streaming path opens each batch as soon as its last shard is
+/// proved, and the archived path as soon as its shards' GKR passes are done;
+/// the block assembled by hand from the per-shard component — every shard
+/// proved first, in statement order, and every batch opened after, in batch
+/// order — is both of theirs, byte for byte. At one shard a batch the first
+/// add/sub shard's batch closes mid-run and opens while the execution goes
+/// on, the last shards' batches close together at the exit; at two and four,
+/// a batch holding `INIT_TEARDOWN`'s shard waits for the window round with
+/// shards proved long before.
+#[test]
+#[ignore]
+fn eager_openings_are_the_openings_at_the_end() {
+    let setup = common::shards_setup();
+    let io = common::empty_io();
+    for per in [1, 2, 4] {
+        let cut = BatchCut {
+            per,
+            ..BatchCut::DEFAULT
+        };
+        let at_the_end = opened_at_the_end(&setup, &common::shards_archive(&setup.program), cut);
+        assert_eq!(
+            ranges(&at_the_end),
+            opening_batches(&setup.statement_shapes(at_the_end.shard_counts()), cut),
+            "per {per}"
+        );
+        assert_eq!(
+            verify_block(&setup.vk, &at_the_end, at_the_end.statement()),
+            Ok(()),
+            "per {per}"
+        );
+        let streamed = common::streamed_cut(&setup, &io, cut);
+        assert!(
+            streamed.to_bytes() == at_the_end.to_bytes(),
+            "per {per}: the streamed block's eager openings are not the openings at the end"
+        );
+        let mut archive = common::shards_archive(&setup.program);
+        let plan = plan_shards(archive.cycle_profile(), &setup.program.config);
+        let archived =
+            prove_block(&setup, &mut archive, &plan, cut).expect("the archived block proves");
+        assert!(
+            archived.to_bytes() == at_the_end.to_bytes(),
+            "per {per}: the archived block's eager openings are not the openings at the end"
+        );
+    }
+}
+
+/// The block of `archive`'s execution under `cut`, its openings made at the
+/// end: every shard proved from the per-shard component in statement order
+/// and held, then every batch opened in batch order, as the prover did before
+/// its openings were eager.
+fn opened_at_the_end(setup: &ProverSetup, archive: &TraceArchive, cut: BatchCut) -> BlockProof {
+    let inputs = statement_inputs(setup, archive).expect("the statement");
+    let ctx = ProvingContext {
+        setup,
+        global: global_commit_phase(&setup.vk, &inputs),
+    };
+    let (proofs, held): (Vec<ShardProof>, Vec<_>) =
+        statement_shards(&setup.program.config, &inputs.shard_counts)
+            .into_iter()
+            .map(|(family, index)| {
+                let columns = shard_columns(setup, archive, family, index, &inputs.windows)
+                    .expect("the shard's columns");
+                let (proof, held, _) = prove_shard_columns(&ctx, family, index, columns);
+                (proof, held)
+            })
+            .unzip();
+    let mut held = held.into_iter();
+    let openings = opening_batches(&setup.statement_shapes(&inputs.shard_counts), cut)
+        .into_iter()
+        .map(|[start, end]| {
+            let batch = held.by_ref().take((end - start) as usize).collect();
+            open_batch(&ctx, start, batch).0
+        })
+        .collect();
+    BlockProof {
+        config: setup.vk.config.clone(),
+        statement: public_inputs(&ctx.global, &proofs),
+        shards: proofs,
+        openings,
+    }
+}
+
 /// A multi-family block. `guests/mem` touches six execution families —
 /// add/sub, jump/branch/slt, mul/div and the three memory-op families — and
 /// writes near the top of RAM, so its block also carries a `ZERO_WINDOWS`

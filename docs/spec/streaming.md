@@ -245,11 +245,13 @@ at most `max_in_flight`, which are all that a `ThreadPool::install` around the c
 round's task whose shard closes a batch opens it, as a worker does.
 
 **The knob.** `max_in_flight`, at least 1, is an argument because only the caller knows the
-machine; `host::prove` takes it from its caller. `prover::DEFAULT_MAX_IN_FLIGHT`, 8, is what every
-proving path in the repository passes: on an r8i.8xlarge at `2^20` execution shards, 4 → 8 cut
-the business guests' prove time by 16–25% for 10–13 GiB more peak, the CPU-seconds unchanged, and
-16 added nothing for an 11-shard statement. `StreamingReport::peak_in_flight` is the most
-shards claimed or in one round at once in either pass.
+machine; `host::prove` takes it from its caller. Under the machine's cut it also sizes the window
+the budget is left from (§2), so it can move the batches, and nothing else.
+`prover::DEFAULT_MAX_IN_FLIGHT`, 8, is what every proving path in the repository passes: on an
+r8i.8xlarge at `2^20` execution shards, 4 → 8 cut the business guests' prove time by 16–25% for
+10–13 GiB more peak, the CPU-seconds unchanged, and 16 added nothing for an 11-shard statement.
+`StreamingReport::peak_in_flight` is the most shards claimed or in one round at once in either
+pass.
 
 ## 6. The retained archived path
 
