@@ -606,3 +606,70 @@ pub fn driver_setup() -> ProverSetup {
 pub fn driver_archive(program: &Program) -> TraceArchive {
     trace(program, DRIVER_RESULT)
 }
+
+// ---------------------------------------------------------------------------
+// The RX guests
+// ---------------------------------------------------------------------------
+
+/// The RX guests' heights: every family at `2^16`, RX's four at their
+/// `RANGE16` floor, but each cycle-owning family at `2^20`, where compiled
+/// code's word forms have a circuit (`docs/spec/program.md` §5).
+pub fn rx_params() -> ProgramParams {
+    let executed: Vec<u32> = (0..family::COUNT)
+        .filter(|&f| family::CYCLE_OWNING[f as usize])
+        .collect();
+    heights(&executed)
+}
+
+/// `guests/rx-chain` or `guests/rx-ops`, which call `RX_RUN`
+/// (`docs/spec/rx.md`), at [`rx_params`].
+pub fn rx_program(name: &str) -> Program {
+    program_of(name, &rx_params())
+}
+
+pub fn rx_setup(name: &str) -> ProverSetup {
+    ProverSetup::new(rx_program(name)).unwrap_or_else(|e| panic!("{name} registers: {e:?}"))
+}
+
+/// The RX guests' runs, their inputs those `crates/emulator/tests/common`
+/// gives them, whose suite holds each journal to its native values:
+/// `rx-chain`'s 50 calls of 100 links from a seed of eight lanes, two
+/// `RX_ROUNDS` shards at `2^16`; `rx-ops`' thirteen lanes, one shard of each
+/// RX family.
+pub fn rx_io(name: &str) -> GuestIo {
+    let p = field::A64_C5;
+    let lanes: Vec<u64> = match name {
+        "rx-chain" => vec![0, 1, 1 << 32, p - 1, 0x1234_5678_9abc_def0, 7, 1 << 63, 42],
+        "rx-ops" => vec![
+            5,
+            7,
+            11,
+            p - 3,
+            1 << 40,
+            9,
+            0xabcd_1234_5678,
+            2,
+            3,
+            1,
+            0x1111,
+            0x2222,
+            77,
+        ],
+        other => panic!("{other} is not an RX guest"),
+    };
+    let calls: &[u8] = match name {
+        "rx-chain" => &50u32.to_le_bytes(),
+        _ => &[],
+    };
+    GuestIo {
+        input: [
+            calls,
+            &lanes
+                .iter()
+                .flat_map(|l| l.to_le_bytes())
+                .collect::<Vec<u8>>(),
+        ]
+        .concat(),
+        advice: Vec::new(),
+    }
+}

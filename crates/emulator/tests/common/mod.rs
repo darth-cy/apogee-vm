@@ -135,8 +135,58 @@ pub fn input_of(name: &str) -> Vec<u8> {
             &0u32.to_le_bytes(),
         ]
         .concat(),
+        "rx-chain" => rx_chain_input(),
+        "rx-ops" => rx_ops_input(),
         other => panic!("no input chosen for {other}"),
     }
+}
+
+/// `guests/rx-chain`'s links a call, its program's `LINKS`.
+pub const RX_CHAIN_LINKS: u32 = 100;
+
+/// `guests/rx-chain`'s calls here: 5,000 links, 80,000 `RX_ROUNDS` rows, so
+/// two shards at `2^16`, the first ending inside call 41.
+pub const RX_CHAIN_CALLS: u32 = 50;
+
+/// `guests/rx-chain`'s public input: [`RX_CHAIN_CALLS`] calls, and a seed of
+/// eight lanes below `p`, `p − 1` and `2^63` among them.
+pub fn rx_chain_input() -> Vec<u8> {
+    let seed: [u64; 8] = [
+        0,
+        1,
+        1 << 32,
+        field::A64_C5 - 1,
+        0x1234_5678_9abc_def0,
+        7,
+        1 << 63,
+        42,
+    ];
+    let mut input = RX_CHAIN_CALLS.to_le_bytes().to_vec();
+    input.extend(seed.iter().flat_map(|l| l.to_le_bytes()));
+    input
+}
+
+/// `guests/rx-ops`' public input, thirteen lanes below `p`: `a`, `b`, `c`,
+/// `x`, `idx`, `α`, the root and the nonce. `a ≠ 0`, `x < 2^48` and
+/// `idx < 4`, as the guest owes its call.
+pub fn rx_ops_input() -> Vec<u8> {
+    let p = field::A64_C5;
+    let lanes: [u64; 13] = [
+        5,
+        7,
+        11,
+        p - 3,
+        1 << 40,
+        9,
+        0xabcd_1234_5678,
+        2,
+        3,
+        1,
+        0x1111,
+        0x2222,
+        77,
+    ];
+    lanes.iter().flat_map(|l| l.to_le_bytes()).collect()
 }
 
 /// The advice each traced guest runs on here: `precompiles`' long program of

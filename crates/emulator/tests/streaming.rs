@@ -7,7 +7,7 @@
 //! which is the whole basis on which a streamed block can be the block
 //! `prove_block` would have made.
 //!
-//! Four claims, over the same guests `tests/trace.rs` runs:
+//! Four claims, over the guests `tests/trace.rs` runs and the two RX ones:
 //!
 //! 1. the chunks are exactly the shards `trace::plan_shards` counts, and each
 //!    chunk's rows are exactly that slice of `trace_run`'s buffer, row for row;
@@ -31,7 +31,7 @@ use trace::{plan_shards, FamilyTraces, FrameSlice, MemoryEventLog};
 
 /// The guests this file streams, and the height each family takes: `2^16`,
 /// which cuts no shard at all for most of them.
-const GUESTS: [(&str, u32); 11] = [
+const GUESTS: [(&str, u32); 13] = [
     ("fib", 16),
     ("heap", 16),
     ("atomics", 16),
@@ -54,6 +54,13 @@ const GUESTS: [(&str, u32); 11] = [
     // least height on the menu its decoded tables fit: its code runs past pc
     // `2^17`, a row being `pc/2`.
     ("precompiles", 18),
+    // The recursion coprocessor's guests (`docs/spec/rx.md`), its four
+    // families at `2^16`. `rx-chain`'s 5,000 links fill `RX_ROUNDS`' 4,096
+    // permutations mid-call, a shard that may end inside a call; `rx-ops`'
+    // one call fills a shard of each, its `RX_ARITH` and `RX_CHAL` entries
+    // whole (§7).
+    ("rx-chain", 16),
+    ("rx-ops", 16),
 ];
 
 /// Every family at `2^height`; for `precompiles`, the delegation families at
