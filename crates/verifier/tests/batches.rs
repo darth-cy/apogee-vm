@@ -5,7 +5,9 @@
 //! for an opening moved to another range, order or statement, or changed.
 //! And each batch's setup claim (steps 11 and 12, B6 and B7): returned by
 //! its opening unchecked, the same under any key, and refused at step 12
-//! alone under a key whose setup the block was not proved over.
+//! alone under a key whose setup the block was not proved over. And the
+//! reference proof's seven bit-flipped copies, one bit of each message stage
+//! B adds to an opening, each refused as `Opening`.
 //!
 //! `#[ignore]`d with the rest of the proving suites: the first test proves
 //! the add/sub statement twice, which peaks at 3.9 GB each. It needs a block
@@ -13,20 +15,29 @@
 //! four shards as one, so it proves them at two shards a batch: `[0, 1)`,
 //! `INIT_TEARDOWN`'s shard alone, for the leading window shards end batch 0
 //! (`docs/spec/streaming.md` §2), then `[1, 3)` and `[3, 4)`, the output
-//! window alone. The second proves it once, at one shard a batch.
+//! window alone. The second proves it once, at one shard a batch. The third
+//! reads the dev server's reference proof from the archive
+//! `APOGEE_REFERENCE_PROOF` names, or else proves the add/sub statement once
+//! at the default cut.
 
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::Path;
+
 use constants::family;
 use emulator::GuestIo;
 use field::{Fp, Fp2};
+use pcs_verify::proof::Profile;
+use pcs_verify::verify::recode;
+use pcs_verify::{Schedule, Shape, GROUPING};
 use prover::BatchCut;
 use verifier::{verify_block, verify_shard, BlockProof, SetupClaim, VerifyError, VerifyingKey};
 use verifier_core::wire::Writer;
 use verifier_core::{
-    check_setup_claim, derive_global_phase, verify_global_memory, verify_opening_batch,
-    verify_shard_local, ColumnClaims, Setup,
+    check_setup_claim, derive_global_phase, opening_shape, verify_global_memory,
+    verify_opening_batch, verify_shard_local, ColumnClaims, Response, Setup,
 };
 
 /// Step 12's refusal.
@@ -366,6 +377,116 @@ fn a_false_setup_claim_is_refused_at_step_12_and_nowhere_before() {
                 0
             ),
             Err(unreconciled)
+        );
+    }
+}
+
+/// The block the seven copies are made from, and its key: the dev server's
+/// reference proof when `APOGEE_REFERENCE_PROOF` names its archive as
+/// `<directory>/<stem>` (`verifier::proof_archive`, which every proving run
+/// writes), and otherwise the add/sub statement's, proved here at the
+/// default cut.
+fn reference() -> (VerifyingKey, BlockProof) {
+    let Ok(path) = std::env::var("APOGEE_REFERENCE_PROOF") else {
+        let setup = common::setup();
+        let block = common::streamed(&setup, &common::empty_io());
+        return (setup.vk.clone(), block);
+    };
+    let path = Path::new(&path);
+    let dir = path
+        .parent()
+        .expect("APOGEE_REFERENCE_PROOF is <directory>/<stem>");
+    let stem = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .expect("APOGEE_REFERENCE_PROOF is <directory>/<stem>");
+    let (vk, _, public, block) =
+        verifier::proof_archive::read_proof(dir, stem).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(&public, block.statement(), "the archive's statement");
+    (vk, block)
+}
+
+/// **The reference proof's seven bit-flipped copies are each refused**
+/// (`docs/spec/proof.md` §6, §9; `docs/spec/pcs.md` §4.1, §7.2, §7.3): one
+/// bit flipped on the wire in each of the seven messages stage B adds to an
+/// opening — batch 0's first fold's `σ_S`, the first value of its scan's first
+/// round, and its `s`; the response's first lane; the terminal's first
+/// quotient coefficient; the first value of the merge's first round; and
+/// `s*`. Batch 0's response is carried in lanes, the node profile, which
+/// verifies as the native one does, to the same claims (R7). The bit is the
+/// low one of the message's first byte, so each copy decodes, to another
+/// opening, and `verify_block` refuses it as `Opening`, never by a panic.
+#[test]
+#[ignore = "proves the add/sub statement, 3.9 GB, unless APOGEE_REFERENCE_PROOF names a proof archive"]
+fn the_reference_proofs_seven_bit_flipped_copies_are_refused() {
+    let (vk, block) = reference();
+    let public = block.statement();
+    let verify = |b: &BlockProof| verify_block(&vk, b, public, 0);
+    let claims = verify(&block).unwrap_or_else(|e| panic!("the reference proof verifies: {e}"));
+
+    // Batch 0's response in lanes, under the batch's schedule.
+    let mut node = block.clone();
+    let o = &node.openings[0];
+    let shapes: Vec<Shape> = node.shards[o.start as usize..o.end as usize]
+        .iter()
+        .map(|p| {
+            let circuit = vk.circuit(p.family).expect("a family of the key");
+            opening_shape(&circuit.artifact)
+        })
+        .collect();
+    let s = Schedule::new(&shapes, GROUPING).expect("a table plans the batch");
+    let terminal = &mut node.openings[0].opening.terminal;
+    terminal.response =
+        recode(&s.terminal, &terminal.response, Profile::Node).expect("an honest response");
+    assert_eq!(verify(&node), Ok(claims), "the node profile");
+
+    // Each message's first byte: its value's, first met in batch 0's
+    // opening, the seven in wire order.
+    let bytes = node.to_bytes();
+    let (start, len) = opening_at(&node, 0);
+    let opening = &node.openings[0].opening;
+    let (fold, t) = (&opening.folds[0], &opening.terminal);
+    let Response::Lanes(lanes) = &t.response else {
+        unreachable!("recoded to lanes")
+    };
+    let at = |value: &[u8]| {
+        let within = bytes[start..start + len]
+            .windows(value.len())
+            .position(|w| w == value)
+            .expect("a message of the opening");
+        start + within
+    };
+    let seven = [
+        ("σ_S", at(&fold.setup.sigma.to_bytes())),
+        (
+            "a scan round's value",
+            at(&fold.setup.rounds[0][0].to_bytes()),
+        ),
+        ("s", at(&fold.setup.s.to_bytes())),
+        ("a lane", at(&lanes[0].to_bytes())),
+        (
+            "a quotient's coefficient",
+            at(&t.quotients[0][0].to_bytes()),
+        ),
+        (
+            "a merge round's value",
+            at(&t.merge.rounds[0][0].to_bytes()),
+        ),
+        ("s*", at(&t.merge.s.to_bytes())),
+    ];
+    for pair in seven.windows(2) {
+        assert!(pair[0].1 < pair[1].1, "{} before {}", pair[0].0, pair[1].0);
+    }
+    for (name, byte) in seven {
+        let mut flipped = bytes.clone();
+        flipped[byte] ^= 1;
+        let copy = BlockProof::from_bytes(&flipped)
+            .unwrap_or_else(|e| panic!("{name}: the copy decodes: {e}"));
+        assert_ne!(copy.openings[0], node.openings[0], "{name}");
+        let got = catch_unwind(AssertUnwindSafe(|| verify(&copy)));
+        assert!(
+            matches!(got, Ok(Err(VerifyError::Opening(_)))),
+            "{name}: {got:?}"
         );
     }
 }
