@@ -593,7 +593,7 @@ fn shard_end_absorbs_the_digest_and_leaves_the_walk_pending() {
         let walk: transcript::Digest = core::array::from_fn(|_| Fp::from_u64(rng.next_u64()));
         // The transcript after O1 and the O2s before this shard's.
         let earlier = &digests[..shards_before as usize];
-        let t = batch_transcript(glob.digest, 0, 4, earlier);
+        let t = batch_transcript(glob.digest, 0, 4, earlier, None);
         let mut blob = begin(&ZERO_DIGEST, &glob, [0, 4], &ZERO_DIGEST);
         let sponge = native(|b| {
             let mut sp = b.fresh();
