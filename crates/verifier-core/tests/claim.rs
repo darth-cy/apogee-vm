@@ -8,7 +8,9 @@
 //! The second is a real opening of the synthetic statement's public input
 //! window, committed and opened by `pcs` over the prefix its batch reads: it
 //! passes step 11 under any key, with one claim, and only step 12 tells the
-//! key it was proved over from a key whose setup differs.
+//! key it was proved over from a key whose setup differs. The third is the
+//! same opening under the global phase of another layer, which step 11
+//! refuses: the layer G1 absorbs binds the opening too.
 
 mod common;
 
@@ -20,8 +22,9 @@ use poly::{MultilinearPoly, PolyBacking};
 use transcript::Digest;
 use verifier_core::{
     batch_transcript, check_setup_claim, committed_groups, derive_global_phase, opening_shape,
-    verify_opening_batch, ColumnClaims, Commitment, GkrProof, OpeningBatch, Setup, SetupClaim,
-    ShardProof, VerifyError, VerifyingKey, SETUP_VARS, TRIVIAL_TS_WINDOW,
+    verify_opening_batch, ColumnClaims, Commitment, GkrProof, GlobalChallenges, OpeningBatch,
+    PublicInputs, Setup, SetupClaim, ShardProof, VerifyError, VerifyingKey, SETUP_VARS,
+    TRIVIAL_TS_WINDOW,
 };
 
 /// Step 12's refusal.
@@ -143,22 +146,24 @@ fn check_setup_claim_holds_a_true_claim_and_refuses_a_false_one_as_opening() {
     );
 }
 
-/// **Step 11 returns a batch's setup claim unchecked, and step 12 alone
-/// refuses a false one** (`docs/spec/proof.md` §6, steps 11 and 12). The
-/// synthetic statement's public input window, position 2, gets three `M`
+/// A batch of one shard, opened as the prover opens it at layer 0: the
+/// statement, its global phase, the shard's proof and claims, the batch, and
+/// the setup prefix it was opened over.
+struct Opened {
+    prefix: Vec<Fp>,
+    public: PublicInputs,
+    global: GlobalChallenges,
+    proof: ShardProof,
+    claims: ColumnClaims,
+    batch: OpeningBatch,
+}
+
+/// The synthetic statement's public input window, position 2, given three `M`
 /// columns of `2^12` random entries, committed under its root level over the
-/// setup prefix its batch reads; the batch `[2, 3)` is opened by `pcs` in the
-/// batch transcript, its claims the columns' values at a random point.
-///
-/// The opening passes step 11 under the key of that prefix and, with the same
-/// claim, under keys whose setup differs — one coefficient moved, the stream
-/// read 64 coefficients further, none at all — for the opening reads no
-/// setup. Step 12 holds the claim under the first key and refuses it under
-/// every other: a false claim, refused there and nowhere before. The opening
-/// with its merge's `s*` moved is refused at step 11 under either kind of
-/// key, before there is a claim for step 12 to check.
-#[test]
-fn step_11_returns_a_batch_s_claim_unchecked_and_step_12_alone_refuses_a_false_one() {
+/// setup prefix its batch reads, which moves the global phase with them; the
+/// batch `[2, 3)` opened by `pcs` in the batch transcript, its claims the
+/// columns' values at a random point under a stand-in digest.
+fn opened() -> Opened {
     let mut rng = test_support::Rng::new(0x0b11);
     let position = 2;
     let (start, end) = (position as u32, position as u32 + 1);
@@ -233,6 +238,37 @@ fn step_11_returns_a_batch_s_claim_unchecked_and_step_12_alone_refuses_a_false_o
         end,
         opening,
     };
+    Opened {
+        prefix,
+        public,
+        global,
+        proof,
+        claims,
+        batch,
+    }
+}
+
+/// **Step 11 returns a batch's setup claim unchecked, and step 12 alone
+/// refuses a false one** (`docs/spec/proof.md` §6, steps 11 and 12), on
+/// [`opened`]'s batch.
+///
+/// The opening passes step 11 under the key of that prefix and, with the same
+/// claim, under keys whose setup differs — one coefficient moved, the stream
+/// read 64 coefficients further, none at all — for the opening reads no
+/// setup. Step 12 holds the claim under the first key and refuses it under
+/// every other: a false claim, refused there and nowhere before. The opening
+/// with its merge's `s*` moved is refused at step 11 under either kind of
+/// key, before there is a claim for step 12 to check.
+#[test]
+fn step_11_returns_a_batch_s_claim_unchecked_and_step_12_alone_refuses_a_false_one() {
+    let Opened {
+        prefix,
+        public,
+        global,
+        proof,
+        claims,
+        batch,
+    } = opened();
     let step_11 = |key: &VerifyingKey, batch: &OpeningBatch| {
         verify_opening_batch(
             key,
@@ -279,4 +315,37 @@ fn step_11_returns_a_batch_s_claim_unchecked_and_step_12_alone_refuses_a_false_o
     late.opening.terminal.merge.s += Fp2::ONE;
     assert_eq!(step_11(&honest, &late), Err(close), "s* moved");
     assert_eq!(step_11(&others[0].0, &late), Err(close), "s* moved");
+}
+
+/// **The layer binds the opening too** (`docs/spec/proof.md` §2, §5.2, §6
+/// step 11): G1 absorbs the layer, so the global digest O1 absorbs is the
+/// layer's, and an opening is made in a batch transcript of its layer alone.
+/// [`opened`]'s batch, made at layer 0, passes step 11 there; under the
+/// global phase of layer 1, 2, 255 or 256 — the same key, statement, proof
+/// and claims, another digest — step 11 refuses it, `Opening`.
+#[test]
+fn an_opening_made_at_one_layer_is_refused_at_step_11_at_any_other() {
+    let o = opened();
+    let key = keyed(&o.prefix);
+    let step_11 = |global: &GlobalChallenges| {
+        verify_opening_batch(
+            &key,
+            global,
+            &o.public,
+            core::slice::from_ref(&o.proof),
+            core::slice::from_ref(&o.claims),
+            &o.batch,
+        )
+    };
+    let claim = step_11(&o.global).unwrap_or_else(|e| panic!("step 11 at layer 0: {e}"));
+    assert_eq!(check_setup_claim(&key, &claim), Ok(()));
+    for layer in [1, 2, 255, constants::MAX_LAYER] {
+        let global = derive_global_phase(&key, &o.public, layer).expect("a layer of at most 256");
+        assert_ne!(global.digest, o.global.digest, "layer {layer}");
+        let got = step_11(&global);
+        assert!(
+            matches!(got, Err(VerifyError::Opening(_))),
+            "layer {layer}: {got:?}"
+        );
+    }
 }
