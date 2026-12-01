@@ -1,21 +1,38 @@
 //! Akita's openings, end to end at small shapes: an honest opening verifies,
-//! and an opening of anything else does not.
+//! and an opening of anything else does not; the setup claim it returns, the
+//! merge of every scan's, holds, closes the proof's transcript, and is bound.
 
 mod common;
 
 use common::{case, prove, schedule, Case};
+use constants::transcript_tags::{PCS_CHALLENGE, PCS_MESSAGE};
 use field::{Fp, Fp2};
 use pcs::params::OPEN_SLICE;
 use pcs::relation::Layout;
-use pcs::{verify, Commitment, Shard};
-use transcript::Transcript;
+use pcs::{check_claim, setup_eval, verify, Commitment, SetupClaim, Shard, SETUP_VARS};
+use transcript::{Transcript, TranscriptEvent};
 
+/// Verify `proof` of the case's one shard with `commitments` and `values`,
+/// and check the setup claim it returns against the case's setup: the whole
+/// of an opening's acceptance (`docs/spec/pcs.md` §7.3).
 fn check(
     c: &Case,
     commitments: &[Commitment],
     values: &[Fp2],
     proof: &pcs::Proof,
 ) -> Result<(), pcs::Error> {
+    let claim = verify_claim(c, commitments, values, proof, &mut Transcript::new())?;
+    check_claim(&c.setup, &claim)
+}
+
+/// `verify`'s answer alone, in `t`: the merged setup claim, unchecked.
+fn verify_claim(
+    c: &Case,
+    commitments: &[Commitment],
+    values: &[Fp2],
+    proof: &pcs::Proof,
+    t: &mut Transcript,
+) -> Result<SetupClaim, pcs::Error> {
     let shard = Shard {
         commitments: commitments
             .iter()
@@ -25,7 +42,7 @@ fn check(
         point: &c.point,
         values,
     };
-    verify(&mut Transcript::new(), &c.setup, &[shard], proof)
+    verify(t, &c.setup, &[shard], proof)
 }
 
 #[test]
@@ -191,4 +208,102 @@ fn opening_slices_cut_at_256_blocks() {
     );
     assert_eq!((at.open_blocks, over.open_blocks), (256, 256));
     assert_eq!(at.n_d, over.n_d, "n_d is ranked at one slice's width");
+}
+
+/// The claim `verify` returns is the merge's (`docs/spec/pcs.md` §7.3): at
+/// `s*`, true of the setup for an honest opening, and refused by
+/// `check_claim` with `s* + 1` or a coordinate of `ρ*` moved. Every merge
+/// message is bound: the first round's either value, the last round's, and
+/// `s*`, each changed, fail the merge's close; a round dropped or added, or
+/// one of degree 3, is refused by its length.
+#[test]
+fn the_merged_claim_holds_and_every_merge_message_is_bound() {
+    let c = case(5, 12, &[4, 2]);
+    let proof = prove(&c, &mut Transcript::new());
+    let commitments: Vec<Commitment> = c.openers.iter().map(|o| o.commitment.clone()).collect();
+    let verified =
+        |p: &pcs::Proof| verify_claim(&c, &commitments, &c.values, p, &mut Transcript::new());
+    let claim = verified(&proof).expect("an honest opening verifies");
+    assert_eq!(claim.s, proof.terminal.merge.s, "the claim is the merge's");
+    assert_eq!(proof.terminal.merge.rounds.len(), SETUP_VARS);
+    assert_eq!(setup_eval(&c.setup, &claim.rho), claim.s);
+    assert_eq!(check_claim(&c.setup, &claim), Ok(()));
+    let (mut s, mut moved) = (claim, claim);
+    s.s += Fp2::ONE;
+    moved.rho[SETUP_VARS - 1] += Fp2::ONE;
+    for false_claim in [s, moved] {
+        assert_eq!(
+            check_claim(&c.setup, &false_claim),
+            Err("the setup claim does not hold")
+        );
+    }
+    type Edit = fn(&mut pcs::Proof);
+    let close = "the merge does not close";
+    let cases: [(&str, Edit, &str); 7] = [
+        (
+            "the first round's value at 0",
+            |p| p.terminal.merge.rounds[0][0] += Fp2::ONE,
+            close,
+        ),
+        (
+            "the first round's value at 2",
+            |p| p.terminal.merge.rounds[0][1] += Fp2::ONE,
+            close,
+        ),
+        (
+            "the last round's value at 2",
+            |p| p.terminal.merge.rounds.last_mut().unwrap()[1] += Fp2::ONE,
+            close,
+        ),
+        ("s*", |p| p.terminal.merge.s += Fp2::ONE, close),
+        (
+            "a round dropped",
+            |p| drop(p.terminal.merge.rounds.pop()),
+            "the merge has the wrong rounds",
+        ),
+        (
+            "a round added",
+            |p| p.terminal.merge.rounds.push(vec![Fp2::ZERO; 2]),
+            "the merge has the wrong rounds",
+        ),
+        (
+            "a round of degree 3",
+            |p| p.terminal.merge.rounds[5].push(Fp2::ZERO),
+            "a sumcheck round has the wrong degree",
+        ),
+    ];
+    for (name, edit, why) in cases {
+        let mut p = proof.clone();
+        edit(&mut p);
+        assert_eq!(verified(&p).map(drop), Err(why), "{name}");
+    }
+}
+
+/// The merge closes the proof (`docs/spec/pcs.md` §7.2, item 8): the
+/// verifier's last transcript operations are `ζ`, drawn after every other
+/// message, each scan's `s` among them; then the merge's 22 rounds, each
+/// absorbed before its challenge; then `s*`.
+#[test]
+fn the_merge_is_the_proofs_last_messages() {
+    let c = case(6, 12, &[4, 2]);
+    let proof = prove(&c, &mut Transcript::new());
+    let commitments: Vec<Commitment> = c.openers.iter().map(|o| o.commitment.clone()).collect();
+    let mut t = Transcript::new();
+    verify_claim(&c, &commitments, &c.values, &proof, &mut t).expect("an honest opening verifies");
+    let challenge = TranscriptEvent::Challenge { tag: PCS_CHALLENGE };
+    let round = TranscriptEvent::Absorb {
+        tag: PCS_MESSAGE,
+        n: 4,
+    };
+    let mut merge = vec![challenge];
+    for _ in 0..SETUP_VARS {
+        merge.extend([round, challenge]);
+    }
+    merge.push(TranscriptEvent::Absorb {
+        tag: PCS_MESSAGE,
+        n: 2,
+    });
+    let log = t.event_log();
+    assert!(log.len() > merge.len());
+    assert_eq!(&log[log.len() - merge.len()..], merge.as_slice());
 }

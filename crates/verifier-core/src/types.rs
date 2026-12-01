@@ -21,7 +21,7 @@ use constraints::memory::check_memory;
 use constraints::{CircuitArtifact, FamilyCircuit, PolyAddress, VirtualKind};
 use field::{Fp, Fp2};
 use gkr_verify::{BoundaryFinals, GkrProof, SumcheckProof};
-use pcs_verify::proof::{Fold, Scan, Stage, Tensor, Terminal};
+use pcs_verify::proof::{Fold, Merge, Scan, Stage, Tensor, Terminal};
 use pcs_verify::{Commitment, Setup, Shape};
 use transcript::{Digest, Transcript};
 
@@ -393,6 +393,8 @@ pub fn write_opening(w: &mut Writer, p: &Opening) {
     write_digest(w, &t.digest);
     w.u32(t.nonce);
     w.bytes(&t.response);
+    write_rounds(w, &t.merge.rounds);
+    w.fp2(t.merge.s);
 }
 
 /// [`write_opening`]'s reader.
@@ -451,6 +453,10 @@ pub fn read_opening(r: &mut Reader) -> Read<Opening> {
         digest: read_digest(r)?,
         nonce: r.u32()?,
         response: r.bytes()?.to_vec(),
+        merge: Merge {
+            rounds: read_rounds(r)?,
+            s: r.fp2()?,
+        },
     };
     Ok(Opening { folds, terminal })
 }

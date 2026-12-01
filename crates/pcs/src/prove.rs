@@ -9,7 +9,7 @@ use pcs_verify::params::{
     Grouping, Level, Method, Schedule, Shape, Terminal as TerminalParams, D_F1, D_F2, GROUPING,
     NONCES,
 };
-use pcs_verify::proof::{Fold, Proof, Stage, Tensor, Terminal};
+use pcs_verify::proof::{Fold, Merge, Proof, Stage, Tensor, Terminal};
 use pcs_verify::relation::{
     norm_binding, open_width, relation, view, Layout, Opening, Patterns, Public, Seg, CHUNK,
 };
@@ -130,11 +130,18 @@ pub fn open_grouped(
     }
     let (images, w) = last.expect("the final fold binds the terminal state");
     let _ = images;
-    let terminal = terminal(t, &s.terminal, &point, &w);
+    let mut terminal = terminal(t, &s.terminal, &point, &w);
+    // The merge (`docs/spec/pcs.md` §7.3): every claim, in transcript order,
+    // into the one the verifier returns.
+    let (merge, merged) = crate::setup::merge(t, setup, &claims);
     debug_assert!(
-        claims.iter().all(|c| setup_eval(setup, &c.rho) == c.s),
-        "every setup claim holds"
+        claims
+            .iter()
+            .chain([&merged])
+            .all(|c| setup_eval(setup, &c.rho) == c.s),
+        "every setup claim holds, the merged one too"
     );
+    terminal.merge = merge;
     Proof { folds, terminal }
 }
 
@@ -1127,5 +1134,6 @@ fn terminal(t: &mut Transcript, tm: &TerminalParams, point: &[Fp2], w: &[i8]) ->
         digest: pd,
         nonce,
         response: rice_encode(&z, rice_k(tm)),
+        merge: Merge::default(),
     }
 }

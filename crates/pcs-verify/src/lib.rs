@@ -13,7 +13,8 @@
 //!   term local or the setup's;
 //! - [`contract`]: the local terms contracted against `eq(r₂, ·)` run by run;
 //! - [`local`]: the same, `m_local(r₂)`, from its run families' factors (R9);
-//! - [`setup`]: the setup's part, its weight, its scan and the setup claim;
+//! - [`setup`]: the setup's part, its weight, its scan, the setup claim, the
+//!   merge of a proof's claims and a claim's check;
 //! - [`proof`]: the messages;
 //! - [`verify`]: the verifier of an opening batch.
 //!
@@ -41,5 +42,5 @@ pub mod verify;
 pub use params::{Grouping, Schedule, Shape, GROUPING, SETUP_LEN, SETUP_VARS};
 pub use proof::{Commitment, Proof};
 pub use sample::Setup;
-pub use setup::SetupClaim;
+pub use setup::{check_claim, setup_eval, SetupClaim};
 pub use verify::{setup_need, verify, verify_grouped, Error, Shard};

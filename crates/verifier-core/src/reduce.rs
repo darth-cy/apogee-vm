@@ -477,7 +477,11 @@ fn open_batch(
     // O1, O2, then O3 in the batch transcript.
     let digests: Vec<Digest> = claims.iter().map(|c| c.digest).collect();
     let mut t = batch_transcript(global.digest, start, end, &digests);
-    pcs_verify::verify(&mut t, &vk.pcs.0, &opened, opening).map_err(VerifyError::Opening)
+    let claim =
+        pcs_verify::verify(&mut t, &vk.pcs.0, &opened, opening).map_err(VerifyError::Opening)?;
+    // Step 12 at once, on the batch's merged setup claim, until the block's
+    // verifier checks every batch's after the last (`docs/spec/proof.md` §6).
+    pcs_verify::check_claim(&vk.pcs.0, &claim).map_err(VerifyError::Opening)
 }
 
 /// The memory argument's **statement half**, `docs/spec/proof.md` §6

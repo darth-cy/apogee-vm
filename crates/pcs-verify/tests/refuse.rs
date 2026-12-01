@@ -86,7 +86,7 @@ fn run(
     proof: &Proof,
 ) -> (Result<(), &'static str>, bool) {
     let mut t = Transcript::new();
-    let got = verify_grouped(&mut t, setup, &case.shards(), grouping, proof);
+    let got = verify_grouped(&mut t, setup, &case.shards(), grouping, proof).map(drop);
     let untouched = t.event_log().is_empty() && t.snapshot() == Transcript::new().snapshot();
     (got, untouched)
 }

@@ -8,8 +8,8 @@ use field::{Fp, Fp2};
 use pcs::params::Level;
 use pcs::sample::setup_prefix;
 use pcs::{
-    commit, open_grouped, setup_need, shared_setup, verify_grouped, Grouping, Opener, Proof,
-    Schedule, Setup, Shape, Shard, ShardOpener, Source,
+    check_claim, commit, open_grouped, setup_need, shared_setup, verify_grouped, Grouping, Opener,
+    Proof, Schedule, Setup, Shape, Shard, ShardOpener, Source,
 };
 use poly::{MultilinearPoly, PolyBacking};
 use transcript::Transcript;
@@ -286,14 +286,16 @@ pub fn shards(b: &Batch) -> Vec<Shard<'_>> {
 }
 
 /// Verify `proof` of `shards`, a batch over `b`'s setup, under `grouping`, in
-/// a fresh transcript.
+/// a fresh transcript, then check the setup claim it returns against that
+/// setup: the whole of an opening's acceptance (`docs/spec/pcs.md` §7.3).
 pub fn check(
     b: &Batch,
     shards: &[Shard],
     grouping: Grouping,
     proof: &Proof,
 ) -> Result<(), pcs::Error> {
-    verify_grouped(&mut Transcript::new(), &b.setup.0, shards, grouping, proof)
+    let claim = verify_grouped(&mut Transcript::new(), &b.setup.0, shards, grouping, proof)?;
+    check_claim(&b.setup.0, &claim)
 }
 
 /// The menu's family kinds side by side: `M`, `W` and `S` twice — under

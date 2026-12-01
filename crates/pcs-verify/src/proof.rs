@@ -78,8 +78,29 @@ impl Default for Scan {
     }
 }
 
+/// The merge of a proof's setup claims (`docs/spec/pcs.md` §7.3), the wire's
+/// `merge`: [`crate::params::SETUP_VARS`] rounds of degree 2 for
+/// `T* = Σ_x S̃(x)·W̃_ζ(x)`, round `j` binding variable `j` of `S̃`; and `s*`,
+/// which claims `S̃(ρ*) = s*` at their point.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Merge {
+    pub rounds: Vec<Round>,
+    pub s: Fp2,
+}
+
+/// The empty merge: no round and a zero `s*`.
+impl Default for Merge {
+    fn default() -> Merge {
+        Merge {
+            rounds: Vec::new(),
+            s: Fp2::ZERO,
+        }
+    }
+}
+
 /// The terminal (paper §8.2): every partial but the last in the clear, the
-/// last's digest, and the Rice-coded response.
+/// last's digest, and the Rice-coded response; then the merge of the proof's
+/// setup claims.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Terminal {
     pub tensor: Tensor,
@@ -87,6 +108,7 @@ pub struct Terminal {
     pub digest: [Fp; 8],
     pub nonce: u32,
     pub response: Vec<u8>,
+    pub merge: Merge,
 }
 
 /// An opening proof.
@@ -111,6 +133,7 @@ impl Default for Proof {
                 digest: [Fp::ZERO; 8],
                 nonce: 0,
                 response: Vec::new(),
+                merge: Merge::default(),
             },
         }
     }

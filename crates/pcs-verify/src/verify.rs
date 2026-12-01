@@ -17,7 +17,7 @@ use crate::proof::{Commitment, Fold, Proof, Round, Tensor};
 use crate::relation::{view, Claim, Layout, Opening, PackGroup, Pat, Patterns, Public, CHUNK};
 use crate::ring::{embed_mul, fp, mul, trace_weights, Sparse};
 use crate::sample::fold_challenges;
-use crate::setup::{scan, setup_eval, sigma, weight_at, SetupClaim};
+use crate::setup::{merge, scan, sigma, weight_at, SetupClaim};
 
 /// Why an opening was refused: the check that failed.
 pub type Error = &'static str;
@@ -928,15 +928,20 @@ pub struct Shard<'a> {
 }
 
 /// Verify that every shard of an opening batch, in order, takes its values
-/// at its point, under the protocol's grouping, [`GROUPING`]. `t` is the
-/// caller's live transcript, which has absorbed everything that fixes the
-/// batch: every shard's commitments, point and claims.
+/// at its point given the setup claim this returns, under the protocol's
+/// grouping, [`GROUPING`]. `t` is the caller's live transcript, which has
+/// absorbed everything that fixes the batch: every shard's commitments,
+/// point and claims.
+///
+/// The claim `(ρ*, s*)`, the merge of every scan's (`docs/spec/pcs.md`
+/// §7.3), is returned unchecked: the opening is accepted only once
+/// [`check_claim`](crate::setup::check_claim) holds it to the prefix.
 pub fn verify(
     t: &mut Transcript,
     setup: &[Fp],
     shards: &[Shard],
     proof: &Proof,
-) -> Result<(), Error> {
+) -> Result<SetupClaim, Error> {
     verify_grouped(t, setup, shards, GROUPING, proof)
 }
 
@@ -947,7 +952,7 @@ pub fn verify_grouped(
     shards: &[Shard],
     grouping: Grouping,
     proof: &Proof,
-) -> Result<(), Error> {
+) -> Result<SetupClaim, Error> {
     // The refusals of `docs/spec/pcs.md` §7.2, in its order, each over every
     // shard, and every one before any message is read.
     check(!shards.is_empty(), "an opening batch has no shard")?;
@@ -1058,13 +1063,9 @@ pub fn verify_grouped(
         digest,
         &proof.terminal,
     )?;
-    // Until the merge (§7.3) returns one claim for the caller's acceptance to
-    // check, each fold's is checked here, against the prefix the terminal
-    // still reads, after every message: a scan binds its fold only with it.
-    check(
-        claims.iter().all(|c| setup_eval(setup, &c.rho) == c.s),
-        "a setup claim does not hold",
-    )
+    // The merge (§7.3): every claim, in transcript order, into the one the
+    // caller's acceptance checks.
+    merge(t, &claims, &proof.terminal.merge)
 }
 
 /// The setup prefix every view of a schedule reads: its root groups', with

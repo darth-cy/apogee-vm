@@ -1,7 +1,9 @@
 //! The setup's part of a fold's relation (R4, `docs/spec/pcs.md` §4.1, §7.3):
 //! its weight `ω` on the setup's coefficients, the scan that proves
 //! `σ_S = Σ_p S[p]·ω(p)` down to a claim `S̃(ρ) = s`, and that claim, which
-//! the verifier of an opening records and never checks.
+//! the verifier of an opening records and never checks: it merges a proof's
+//! claims into one ([`merge`]) and returns that, for whoever acts on the
+//! proof to check ([`check_claim`]).
 //!
 //! At the fused sumcheck's `r₂` a fold's rows weigh the witness by
 //! `m_{τ₁}(r₂) = m_local(r₂) + σ_S` (162). `σ_S` is every term [`terms`] tags
@@ -22,27 +24,37 @@
 //! reads no setup coefficient. The claim `S̃(ρ) = s` it leaves holds the
 //! scan, and so the fold, to the setup only once it is checked against the
 //! prefix ([`setup_eval`], §7.3).
+//!
+//! The merge (C4, §7.3), at the terminal's end, draws `ζ` after every claim's
+//! `s` and proves `Σ_j ζ^j·s_j = Σ_x S̃(x)·W̃_ζ(x)`, `W̃_ζ = Σ_j ζ^j·eq(ρ_j, ·)`,
+//! by one more sumcheck of [`SETUP_VARS`] rounds, down to one claim
+//! `S̃(ρ*) = s*`: if a merged claim is false, `(ρ*, s*)` is true with
+//! probability at most `(J + 43)/|E|` (packet (C4.1)). The merge and the
+//! claim's check are written over the claims' variable count `N`, which is
+//! [`SETUP_VARS`] in every proof and small under test.
 
 use alloc::vec;
 use alloc::vec::Vec;
 
-use constants::transcript_tags::PCS_MESSAGE;
+use constants::transcript_tags::{PCS_CHALLENGE, PCS_MESSAGE};
 use field::{Fp, Fp2};
-use poly::eq_table;
+use poly::{eq_eval, eq_table};
 use transcript::Transcript;
 
 use crate::params::SETUP_VARS;
-use crate::proof::Scan;
+use crate::proof::{Merge, Scan};
 use crate::relation::{terms, Kind, Public};
 use crate::ring::powers;
 use crate::verify::{absorb_rounds, check, replay, Contraction, Error};
 
 /// A setup claim (`docs/spec/pcs.md` §7.3): `S̃(ρ) = s`, `S̃` the setup
-/// prefix's multilinear extension over [`SETUP_VARS`] variables, variable `j`
-/// bit `j` of a coefficient's index.
+/// prefix's multilinear extension over `N` variables — [`SETUP_VARS`], every
+/// proof's — variable `j` bit `j` of a coefficient's index. A claim of fewer
+/// variables is one on the prefix's first `2^N` coefficients, what the merge
+/// and the check are run on under test.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SetupClaim {
-    pub rho: [Fp2; SETUP_VARS],
+pub struct SetupClaim<const N: usize = SETUP_VARS> {
+    pub rho: [Fp2; N],
     pub s: Fp2,
 }
 
@@ -174,4 +186,64 @@ pub fn scan(
         "the setup sumcheck does not close",
     )?;
     Ok(SetupClaim { rho, s: p.s })
+}
+
+/// The merge's target `T* = Σ_{j<J} ζ^j·s_j` (`docs/spec/pcs.md` §7.3),
+/// `claims` in transcript order.
+pub fn merge_target<const N: usize>(claims: &[SetupClaim<N>], zeta: Fp2) -> Fp2 {
+    claims
+        .iter()
+        .rev()
+        .fold(Fp2::ZERO, |acc, c| acc * zeta + c.s)
+}
+
+/// `W̃_ζ(x) = Σ_{j<J} ζ^j·Π_{i<N}(ρ_{j,i}·x_i + (1 − ρ_{j,i})·(1 − x_i))`
+/// (`docs/spec/pcs.md` §7.3), `claims` in transcript order: `N` products a
+/// claim, variable `i` bit `i` of an index, as in the scans, the merge's
+/// rounds and [`setup_eval`].
+pub fn merged_weight<const N: usize>(claims: &[SetupClaim<N>], zeta: Fp2, x: &[Fp2; N]) -> Fp2 {
+    claims
+        .iter()
+        .rev()
+        .fold(Fp2::ZERO, |acc, c| acc * zeta + eq_eval(&c.rho, x))
+}
+
+/// Verify the merge `p` of `claims`, every setup claim of a proof in
+/// transcript order, each `s` already absorbed by its scan
+/// (`docs/spec/pcs.md` §7.3): `ζ`, drawn after every claim; the target
+/// `T* = Σ_j ζ^j·s_j`; `N` rounds of degree 2 for `Σ_x S̃(x)·W̃_ζ(x)`, round
+/// `j` binding variable `j`, each absorbed before its challenge; then `s*`,
+/// absorbed; and the last round's value held to `s*·W̃_ζ(ρ*)`. Returns the
+/// merged claim `(ρ*, s*)`, unchecked ([`check_claim`]).
+pub fn merge<const N: usize>(
+    t: &mut Transcript,
+    claims: &[SetupClaim<N>],
+    p: &Merge,
+) -> Result<SetupClaim<N>, Error> {
+    check(!claims.is_empty(), "the merge has no claim")?;
+    check(p.rounds.len() == N, "the merge has the wrong rounds")?;
+    let zeta = t.challenge(PCS_CHALLENGE);
+    let point = absorb_rounds(t, &p.rounds, 2)?;
+    t.append_ext(PCS_MESSAGE, &[p.s]);
+    let rho: [Fp2; N] = core::array::from_fn(|j| point[j]);
+    let fin = replay(&p.rounds, &rho, merge_target(claims, zeta));
+    check(
+        fin == p.s * merged_weight(claims, zeta, &rho),
+        "the merge does not close",
+    )?;
+    Ok(SetupClaim { rho, s: p.s })
+}
+
+/// Check `claim` against the prefix it is on (`docs/spec/pcs.md` §7.3):
+/// `S̃(ρ) = s` by [`setup_eval`], `2^N` multiply-adds. It reads the fixed
+/// prefix and the claim alone and draws no challenge, so it may run at any
+/// time after the claim is fixed; an opening is accepted only with it, on
+/// the claim [`crate::verify()`] returns (`docs/spec/proof.md` §6, step 12).
+/// `prefix` is the one the claims were made over: a key's setup, its first
+/// [`crate::params::SETUP_LEN`] coefficients.
+pub fn check_claim<const N: usize>(prefix: &[Fp], claim: &SetupClaim<N>) -> Result<(), Error> {
+    check(
+        setup_eval(prefix, &claim.rho) == claim.s,
+        "the setup claim does not hold",
+    )
 }
