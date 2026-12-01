@@ -6,7 +6,8 @@ publish.workspace = true
 
 # The verifier compiler, `std` (`docs/spec/recursion.md` §6): the builder every
 # node program is written over, its native back end and its RX back end, the
-# programs and the node; the classes, a class's table, its image and the plan.
+# programs and the node; the classes, a class's table, its image, the plan and
+# a node proved over it.
 [dependencies]
 # `guest_memory::ADVICE_ORIGIN`, where the native back end's tape lies.
 constants.workspace = true
@@ -28,6 +29,13 @@ pcs.workspace = true
 transcript.workspace = true
 # `VerifyError`, the class a false assertion refuses with.
 verifier-core.workspace = true
+# A node proved over its plan (`docs/spec/orchestration.md` §2.1): the
+# prover's setup of a class's image and `prove_block_streaming_batched` under
+# `BatchCut::for_node`; `GuestIo`, what the host hands the executor; and
+# `verify_block`, which holds a leaf at its layer.
+prover.workspace = true
+emulator.workspace = true
+verifier.workspace = true
 
 [dev-dependencies]
 # `gkr::forward` and `gkr::prove`, which make the honest shard proofs
@@ -39,14 +47,9 @@ gkr-verify.workspace = true
 # A seeded RNG, and `guest_elf` through `crates/prover/tests/common`, whose
 # proved statement `tests/open_recorded.rs` opens.
 test-support.workspace = true
-emulator.workspace = true
 loader.workspace = true
 program.workspace = true
-prover.workspace = true
 trace.workspace = true
-# `verify_block`, which `tests/node.rs` holds the node's run to (check 1 of
-# `docs/spec/recursion.md` §6.6).
-verifier.workspace = true
 # `host::check`, which `tests/rx_vs_native.rs` holds a node's execution to,
 # every shard against its circuit (check 2 of `docs/spec/recursion.md` §6.6).
 host.workspace = true

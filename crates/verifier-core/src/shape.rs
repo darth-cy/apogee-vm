@@ -286,20 +286,26 @@ pub fn read_batch_shape(r: &mut Reader) -> Read<BatchShape> {
 }
 
 /// A deployment's **profile** (`docs/spec/orchestration.md` §1.2): an app
-/// config's families, each at its height with a count, a family at count 0
-/// left out. Its [`Profile::shape`] is its statement order at those counts,
-/// each position the kind of its family's circuit at its height: a batch
-/// shape a block of that config bound for recursion is cut by.
+/// config's families, each at its height with a count, a family of no shard
+/// at 0. Its [`Profile::shape`] is its statement order at those counts, each
+/// position the kind of its family's circuit at its height: a batch shape a
+/// block of that config bound for recursion is cut by.
+///
+/// A family at 0 has no position but stays: a block's `OPEN` walks every
+/// family of its config, so a class's table opens each of a profile's
+/// families (`docs/spec/recursion.md` §6.4), and a profile that left one out
+/// would name another config, whose programs no block of this one reaches.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Profile {
-    /// `(family, height, count)`, every count at least 1.
+    /// `(family, height, count)`, a count of 0 a family of no shard.
     pub families: Vec<(u32, u32, u32)>,
 }
 
 impl Profile {
-    /// The profile of `config` at `counts`, one count per config family: its
-    /// families of a nonzero count, at their heights. Counts that are not one
-    /// per family are a caller's error and panic.
+    /// The profile of `config` at `counts`, one count per config family:
+    /// every family of the config at its height and count, a family of no
+    /// shard at 0. Counts that are not one per family are a caller's error
+    /// and panic.
     pub fn of(config: &crate::VmConfig, counts: &[u32]) -> Profile {
         assert_eq!(
             config.families.len(),
@@ -310,7 +316,6 @@ impl Profile {
             .families
             .iter()
             .zip(counts)
-            .filter(|(_, c)| **c > 0)
             .map(|(&(f, h), &c)| (f, h, c))
             .collect();
         Profile { families }
@@ -499,5 +504,46 @@ mod tests {
             Err("a batch shape's mask bit is not 0 or 1")
         );
         assert!(read_batch_shape(&mut Reader::new(&w.bytes[..20])).is_err());
+    }
+
+    /// A profile names its config's every family, one of no shard at 0
+    /// (`docs/spec/orchestration.md` §1.2): `Profile::of` keeps it in config
+    /// order, where it adds no position to the shape and no shard to the
+    /// count, and the profile still serves the config.
+    #[test]
+    fn a_profile_keeps_a_family_of_no_shard() {
+        let config = crate::VmConfig {
+            families: vec![
+                (family::ADD_SUB_LUI_AUIPC, 1 << 20),
+                (family::BITWISE, 1 << 20),
+                (family::INIT_TEARDOWN, 1 << 16),
+                (family::ZERO_WINDOWS, 1 << 16),
+                (family::PUBLIC_INPUT, family::PUBLIC_WINDOW_HEIGHT),
+                (family::PUBLIC_OUTPUT, family::PUBLIC_WINDOW_HEIGHT),
+            ],
+            bytecode_size_words: 1 << 20,
+        };
+        let p = Profile::of(&config, &[2, 0, 1, 0, 1, 1]);
+        assert_eq!(
+            p.families,
+            [
+                (family::ADD_SUB_LUI_AUIPC, 1 << 20, 2),
+                (family::BITWISE, 1 << 20, 0),
+                (family::INIT_TEARDOWN, 1 << 16, 1),
+                (family::ZERO_WINDOWS, 1 << 16, 0),
+                (family::PUBLIC_INPUT, family::PUBLIC_WINDOW_HEIGHT, 1),
+                (family::PUBLIC_OUTPUT, family::PUBLIC_WINDOW_HEIGHT, 1),
+            ]
+        );
+        assert_eq!(p.shards(), 5);
+        assert!(p.serves(&config));
+        // The counted families alone place positions: the shape is the one
+        // of the profile without the families at 0.
+        let counted = Profile {
+            families: p.families.iter().copied().filter(|f| f.2 > 0).collect(),
+        };
+        let shape = p.shape().expect("the registry's circuits");
+        assert_eq!(Some(&shape), counted.shape().as_ref());
+        assert_eq!(shape.len(), 5);
     }
 }

@@ -2,9 +2,15 @@
 //! over its items and lays out what the VM's calls read — the frame list,
 //! each call's data in the advice — against the class's table.
 //!
+//! The advice is laid out as its **payload**, as the host hands it to the
+//! executor (`GuestIo::advice`), which writes the payload's length as word 0
+//! at `ADVICE_ORIGIN` itself (`docs/spec/public-values.md` §3, §6): payload
+//! byte `i` lies at `START_DATA + i`, `ADVICE_ORIGIN + 4 + i`.
+//!
 //! ```text
-//! advice   word 0          its byte length, this word included
-//!          ADVICE_ORIGIN + 4             the frame list: slots 1 … K − 2, PROG COUNT DATA 0;
+//! advice   ADVICE_ORIGIN                 word 0, the payload's byte length: the executor's
+//! payload  START_DATA = ADVICE_ORIGIN + 4
+//!                                        the frame list: slots 1 … K − 2, PROG COUNT DATA 0;
 //!                                        START's data (slot 0's frame in the image)
 //!          image::finish_data(class)     FINISH's: R, the node blob, the running claim
 //!          then                          each phase call's data, in call order
@@ -16,7 +22,6 @@
 //! rpc and op count in the table, found by the name the run gave it
 //! ([`crate::table::names`]).
 
-use constants::guest_memory::ADVICE_ORIGIN;
 use field::Fp;
 use verifier_core::NodeInput;
 
@@ -58,6 +63,8 @@ impl Slot {
 #[derive(Clone, Debug)]
 pub struct Plan {
     pub frames: Vec<Slot>,
+    /// The advice's payload, word 0 excluded: byte `i` at `START_DATA + i`.
+    /// The host pads it to the class's windows (`crate::prove::io`).
     pub advice: Vec<u8>,
     pub run: Run,
     pub rows: Rows,
@@ -122,12 +129,12 @@ pub fn lay(table: &Table, run: Run) -> Result<Plan, PlanError> {
             .ok_or_else(|| PlanError::NoProgram(name.into()))
     };
 
-    // The frame list, then FINISH's data at the image's pointer, then each
-    // call's.
+    // The payload: the frame list, then FINISH's data at the image's
+    // pointer, then each call's.
     let list = FRAME_BYTES as usize * slots;
-    let mut advice = vec![0u8; 4 + list];
+    let mut advice = vec![0u8; list];
     debug_assert_eq!(
-        ADVICE_ORIGIN as usize + advice.len(),
+        START_DATA as usize + advice.len(),
         finish_data(class) as usize
     );
     let finish = entry(names::FINISH)?;
@@ -141,7 +148,7 @@ pub fn lay(table: &Table, run: Run) -> Result<Plan, PlanError> {
         let data = match call.data.is_empty() {
             true => 0,
             false => {
-                let at = ADVICE_ORIGIN as u64 + advice.len() as u64;
+                let at = u64::from(START_DATA) + advice.len() as u64;
                 advice.extend(bytes_of(&call.data));
                 u32::try_from(at).map_err(|_| PlanError::Capacity {
                     what: "advice bytes",
@@ -158,19 +165,18 @@ pub fn lay(table: &Table, run: Run) -> Result<Plan, PlanError> {
         });
     }
     frames.resize(slots, Slot::unused());
-    let start_at = (START_DATA - ADVICE_ORIGIN) as usize;
+    // The frame list, the payload's first bytes, at START's data pointer.
     for (j, f) in frames.iter().enumerate() {
-        let at = start_at + FRAME_BYTES as usize * j;
+        let at = FRAME_BYTES as usize * j;
         for (w, word) in f.words().iter().enumerate() {
             advice[at + 4 * w..at + 4 * w + 4].copy_from_slice(&word.to_le_bytes());
         }
     }
     let len = advice.len() as u64;
-    advice[..4].copy_from_slice(&(len as u32).to_le_bytes());
 
-    // The capacity: the advice in its k windows, and every slot's call, a
-    // frame row of RX_IO's whether it runs or not, within one shard of each
-    // RX family.
+    // The capacity: the payload and its length word in the k windows, and
+    // every slot's call, a frame row of RX_IO's whether it runs or not,
+    // within one shard of each RX family.
     if len > class.advice_bytes() {
         return Err(PlanError::Capacity {
             what: "advice bytes",

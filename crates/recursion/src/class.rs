@@ -122,10 +122,13 @@ impl Class {
         }
     }
 
-    /// The advice's bytes at most: `k` windows of `WINDOW_HEIGHT` words, the
-    /// length word among them.
+    /// The advice's bytes at most, its payload as the host hands it to the
+    /// executor (`docs/spec/recursion.md` §2.4): `k` windows of
+    /// `WINDOW_HEIGHT` words less word 0, the payload's length, which the
+    /// executor writes before it. A payload of exactly this many bytes fills
+    /// the `k` windows, as the host pads a node's (`crate::prove::io`).
     pub fn advice_bytes(self) -> u64 {
-        4 * u64::from(self.windows()) * u64::from(WINDOW_HEIGHT)
+        4 * (u64::from(self.windows()) * u64::from(WINDOW_HEIGHT) - 1)
     }
 
     /// The R-profile at its heights, the config a node image derives
@@ -151,16 +154,17 @@ impl Class {
     }
 
     /// Its node's statement as a profile (`docs/spec/orchestration.md`
-    /// §1.1): one shard of every family but `ADVICE_WINDOWS`, `k` of it, and
-    /// `ZERO_WINDOWS`, none.
+    /// §1.1, §1.2): one shard of every family but `ADVICE_WINDOWS`, `k` of
+    /// it, and `ZERO_WINDOWS`, at 0, as a profile names a family of no shard;
+    /// `Profile::of` its config at a node's shard counts.
     pub fn profile(self) -> Profile {
         let families = self
             .config()
             .into_iter()
-            .filter(|&(f, _)| f != family::ZERO_WINDOWS)
             .map(|(f, h)| {
                 let count = match f {
                     family::ADVICE_WINDOWS => self.windows(),
+                    family::ZERO_WINDOWS => 0,
                     _ => 1,
                 };
                 (f, h, count)

@@ -46,9 +46,9 @@ const NOT_BASE: VerifyError = VerifyError::Malformed("a lane that is not a base 
 const TOUCHED_TWICE: VerifyError = VerifyError::Malformed("a call touches a word twice");
 
 /// What a call reads (`docs/spec/recursion.md` §2.4): the advice's bytes as
-/// they lie from [`ADVICE_ORIGIN`], word 0 its byte length, the frame list
-/// and every call's data; and `dp`, the call's data pointer, an absolute
-/// address. Nothing in it is trusted.
+/// they lie from [`ADVICE_ORIGIN`], word 0 the payload's byte length, the
+/// frame list and every call's data; and `dp`, the call's data pointer, an
+/// absolute address. Nothing in it is trusted.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Tape {
     /// The advice, byte 0 at [`ADVICE_ORIGIN`].

@@ -377,8 +377,19 @@ struct Opened {
     /// A node's statement: `(f, h, count)` in statement order. `None` for a
     /// base config.
     statement: Option<Vec<(u32, u32, u32)>>,
-    /// The `(f, h)` its blocks have shards of.
+    /// The `(f, h)` its blocks have shards of: its profile's counted
+    /// families. A family at 0 is walked by `OPEN` and has no position.
     shards: Vec<(u32, u32)>,
+}
+
+/// The `(f, h)` of `profile`'s counted families.
+fn counted(profile: &Profile) -> Vec<(u32, u32)> {
+    profile
+        .families
+        .iter()
+        .filter(|&&(.., count)| count > 0)
+        .map(|&(f, h, _)| (f, h))
+        .collect()
 }
 
 impl Opened {
@@ -390,10 +401,13 @@ impl Opened {
             kind: NODE,
             families: class.config(),
             statement: Some(statement),
-            shards: profile.families.iter().map(|&(f, h, _)| (f, h)).collect(),
+            shards: counted(&profile),
         }
     }
 
+    /// A profile's config, every family of it (`docs/spec/orchestration.md`
+    /// §1.2), a family at 0 among them: `HEADER(m)` counts them and the walk
+    /// takes each one's `IDENTITY` and `FAMILY`.
     fn base(profile: &Profile) -> Opened {
         let hw = profile
             .families
@@ -419,7 +433,7 @@ impl Opened {
             kind: BASE,
             families,
             statement: None,
-            shards: profile.families.iter().map(|&(f, h, _)| (f, h)).collect(),
+            shards: counted(profile),
         }
     }
 }

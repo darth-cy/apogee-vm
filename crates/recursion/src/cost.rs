@@ -76,7 +76,8 @@ impl Price {
 
     fn compute(class: Class) -> Price {
         let (mut cells, mut committed) = (0, 0);
-        for (f, h, count) in class.profile().families {
+        // A family at 0, `ZERO_WINDOWS`, proves no shard.
+        for (f, h, count) in class.profile().families.into_iter().filter(|f| f.2 > 0) {
             let circuit = constraints::family_circuit(f, h.trailing_zeros()).unwrap_or_else(|| {
                 panic!("{}: no circuit of family {f} at height {h}", class.name())
             });
@@ -144,7 +145,8 @@ pub struct Cost {
     /// Its calls in the prover slots 1 to `K − 2`: every call but `START`
     /// and `FINISH`, the `FLIP` after each phase call among them.
     pub calls: u64,
-    /// Its advice's bytes, as the plan lays it.
+    /// Its advice's bytes, as the plan lays it: the payload, word 0, its
+    /// length, the executor's (`docs/spec/recursion.md` §2.4).
     pub advice: u64,
     /// Each RX family's part of the class's table, which derivation holds
     /// below the family's height.
@@ -235,11 +237,11 @@ pub fn cost_of(table: &Table, run: &Run) -> Result<Cost, PlanError> {
             .ok_or_else(|| PlanError::NoProgram(name.into()))
     };
     let lane = u64::from(LANE_BYTES);
-    // The advice: its length word, the frame list of slots 1 to K − 2,
-    // FINISH's data, then each call's.
+    // The advice's payload: the frame list of slots 1 to K − 2, FINISH's
+    // data, then each call's.
     let slots = u64::from(class.slots()) - 2;
     let finish = &calls[calls.len() - 1];
-    let mut advice = 4 + u64::from(FRAME_BYTES) * slots + lane * finish.data.len() as u64;
+    let mut advice = u64::from(FRAME_BYTES) * slots + lane * finish.data.len() as u64;
     let mut rows = entry(names::START)?
         .rows()
         .plus(&entry(names::FINISH)?.rows());
