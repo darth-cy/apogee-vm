@@ -6,13 +6,14 @@ the proofs of lower nodes. It is an ordinary program, proved by the VM under the
 RV64 code only calls `RX_RUN` ([rx.md](rx.md)); the verification is RX programs, which a
 **verifier compiler** writes from one description of the verifier, run natively or emitted as RX
 (§6). This page is the node: what it proves (§1), its image (§2), how its calls keep state (§3)
-and what they check (§4, §5), and the compiler (§6). Segments and closing, the records nodes pass
-between them, are [proof.md](proof.md) §10; classes, joins and the scheduler are
+and what they check (§4, §5), the batch shapes a class's programs are compiled for (§5.1), and the
+compiler (§6). Segments and closing, the records nodes pass between them, are [proof.md](proof.md)
+§10; classes, their menus of batch shapes, joins and the scheduler are
 [orchestration.md](orchestration.md). The node's numbers are `constants::recursion` and tags 36 to
 41 ([transcript.md](transcript.md) §4), and its formats and digests `verifier_core::node`; of
 `crates/recursion` (§6), the builder, its back ends, the programs and the node's run, segments,
-children and closings among them, are built, and the tables, the image and the plan, §2's
-constants with them, are to come.
+children and closings among them, are built, and the batch shapes and their padding (§5.1), the
+tables, the image and the plan, §2's constants with them, are to come.
 
 A node of layer `ℓ` verifies only proofs of lower layers, its own proof is made at `ℓ`
 ([proof.md](proof.md) §2), and the pathway that ends at a top node is post-quantum: its final
@@ -110,7 +111,8 @@ RX_IO, RX_ARITH, RX_CHAL, RX_ROUNDS                              the class's hei
 ```
 
 No other family: the image holds no instruction of one and declares only `RX_RUN`. The node runs
-no stack and no heap and touches no zero window.
+no stack and no heap and touches no zero window, and its shard counts are its class's: one
+statement shape a class ([orchestration.md](orchestration.md) §1.1).
 
 ### 2.2 Layout and driver
 
@@ -249,7 +251,7 @@ asserts the two equal has read exactly the producer's entries, in its order. The
 
 | list | producer | consumer | equal at |
 | --- | --- | --- | --- |
-| a batch's claims, one link a shard | `SHARD` (§4.3) | `GROUP` (§4.3) | `ROOT_END` |
+| a batch's claims, one link a shard | `SHARD` (§4.3) | `GROUP` at a marked position (§4.3) | `ROOT_END` |
 | a block's key table, one entry a family but `INIT_TEARDOWN` and `ZERO_WINDOWS` | `IDENTITY` (§4.2) | `FAMILY` (§4.2) | `STATEMENT_END` |
 | a block's statement header: each family's `(f, h, count)`, then the windows | `HEADER`, `WINDOW` | `IDENTITY`, `POSITION` | `STATEMENT_END` |
 | a block's circuit digests, one a family | `IDENTITY` | `ADMIT` | `ADMIT` |
@@ -363,7 +365,8 @@ and makes a segment of it ([proof.md](proof.md) §10.2):
    shard's record ([proof.md](proof.md) §10.1), its index from the advice, its window as `POSITION`
    computes it (a `ZERO_WINDOWS` id from the advice), `d_M` and `d_S` from the advice, extending
    the chain from `h_s`; the roots into the products; and the claim chain's link
-   `seal(LINK, [s, d_M, d_W, d_S, u, values])`, `d_W` the witness commitment's digest. Step 10a is
+   `seal(LINK, [s, κ, d_M, d_W, d_S, u, values])`, `κ` the kind of `(f, h)` (§5.1), four lanes and
+   a constant of the program, and `d_W` the witness commitment's digest. Step 10a is
    the record's: it carries the proof's roots, and closing holds the chain to `h_star` (C3), so
    the index, the window, `d_M` and `d_S` are held there too. A circuit naming a challenge slot no
    shard draws is refused at its GKR pass as `Malformed`, as `verify` refuses it.
@@ -386,14 +389,20 @@ and makes a segment of it ([proof.md](proof.md) §10.2):
    start `h_a` and the chain `h_s`, the products, the claim chain, the strings' digests seen, the
    pending blob's seal (0 when no walk runs) and the batch sponge, its position then its 16 lanes.
    `ROOT` starts at `s = b` with no walk pending.
-3. `ROOT`, `GROUP(f, h)`, `FOLD(level)`, `TERMINAL`: step 11 over the batch's `Opening`, as
-   [pcs.md](pcs.md) §7 verifies it. `ROOT` runs the root fold's messages to the fused and setup
-   sumchecks' ends; one `GROUP` call a group, in order, reads its commitments' payloads, point and
-   values from the advice, digests the payloads and extends the consumer claim chain, draws its
-   blocks' challenges from the fold's root and nonce, and adds its terms to `m_local(r₂)` and
-   `ω̃(ρ)` ([pcs.md](pcs.md) §4.2); `ROOT_END` makes the fold's last checks; one `FOLD` a level of the
-   tail, a fixed program of the successor's class (R10); `TERMINAL`; then [pcs.md](pcs.md) §7.3's
-   merge of the proof's claims to one, which `MERGE` (§4.5) takes into the node's.
+3. `ROOT(𝔰)`, `GROUP(𝔰, g)`, `ROOT_END(𝔰)`, `FOLD(level)`, `TERMINAL`: step 11 over the batch's
+   `Opening` under its batch shape `𝔰` (§5.1), as [pcs.md](pcs.md) §7 verifies it. `ROOT(𝔰)`
+   absorbs O2a ([proof.md](proof.md) §5.2), `𝔰`'s length and kinds constants of the program and the
+   mask's lanes from the advice, then runs the root fold's messages to the fused and setup
+   sumchecks' ends. One `GROUP(𝔰, g)` call a position of `𝔰`, in order, takes its mask bit `m_g`
+   from the advice, boolean; draws its blocks' challenges from the fold's root and nonce at the
+   coordinates §5.1 fixes; and adds its terms to `m_local(r₂)` and `ω̃(ρ)` ([pcs.md](pcs.md) §4.2).
+   At a marked position it reads its shard's commitments' payloads, point and values from the
+   advice, digests the payloads and extends the consumer claim chain with the shard's link, `s`
+   the next shard and `κ` the kind `𝔰` has at `g`; at a padding position it holds all three to
+   zero, the padding shard's ([proof.md](proof.md) §5.3), and extends nothing. `ROOT_END(𝔰)` makes
+   the fold's last checks; one `FOLD` a level of the tail, a fixed program of the successor's class
+   (R10); `TERMINAL`; then [pcs.md](pcs.md) §7.3's merge of the proof's claims to one, which
+   `MERGE` (§4.5) takes into the node's.
 
    The batch blob keeps its fields; its stage orders the programs, `s` counts within a stage, and
    the pending seal holds the state a stage carries between calls, whose lanes ride beside the blob
@@ -401,28 +410,30 @@ and makes a segment of it ([proof.md](proof.md) §10.2):
 
    | stage | programs | `s` | the pending state |
    | --- | --- | --- | --- |
-   | 2 `GROUPS`, from `ROOT` | `GROUP(g)`, then `ROOT_END` | `a + g` | the shape; the root fold's state; the consumer claim chain |
+   | 2 `GROUPS`, from `ROOT` | `GROUP(𝔰, g)` for `g < G` in order, then `ROOT_END(𝔰)` | the next shard: `a` plus the marked positions before `g` | the shape; `g`; the mask's lanes `ROOT` absorbed, and the bits taken, packed alike; the root fold's state; the consumer claim chain |
    | 3 `FOLDS`, from `ROOT_END` | `FOLD(h)`, then `TERMINAL` | `h` | the class; the last fold's claim and successor chain; the folds' setup claims |
    | 4 `MERGE`, from `TERMINAL` | `MERGE` | — | the opening's claim `(ρ*, s*)` |
    | 5 `END`, from `MERGE` | `BATCH_END` | — | none |
 
-   A batch is grouped by shard, a group a shard, so `GROUP(g)` takes the shard at `a + g` and the
-   groups' count is `b − a`. The **shape**, the digest of the batch shape `ROOT`, `GROUP` and
-   `ROOT_END` are compiled for (one `LIST` link over the grouping, the shard count and each shard's
-   column counts), and the **class**, the root's, of which the tail and the terminal are functions
-   (R10), are no lanes of the advice: each program seals the state with its own as constants, so a
-   program of another shape or class cannot read a state another sealed. `ROOT_END` holds the
-   consumer chain to the producer's, which pins the shape to the shards': each link carries the
-   shard's point, values and commitment digests at its circuit's shape. The batch transcript ends
-   at `TERMINAL`.
+   A batch is grouped by shard, a group a position of its shape, so the groups' count is `G` and
+   `GROUP(𝔰, g)` takes the shard at `s` where `g` is marked and a padding shard where it is not.
+   The **shape**, the digest of `𝔰` (one `LIST` link over the grouping, `G` and each position's
+   kind), and the **class**, the root's, of which the tail and the terminal are functions (R10),
+   are no lanes of the advice: each program seals the state with its own as constants, so a program
+   of another shape or class cannot read a state another sealed. The mask is data, held to O2a:
+   `ROOT_END(𝔰)` asserts that every position ran, that the bits taken are the lanes `ROOT` absorbed
+   and that `s = b`, so the mask marks `b − a` positions; and it holds the consumer chain to the
+   producer's, which holds the shards `a … b − 1`, in order, to the marked positions, kind by kind
+   (§5.1): each link carries the shard's kind, point, values and commitment digests. The batch
+   transcript ends at `TERMINAL`.
 4. `BATCH_END`: the segment, then its **sink**, the advice's choice, held by the sink's checks:
    into `ctx0` or `ctx1` ([proof.md](proof.md) §10.3's per-segment checks — C2 the context's
    `identity` and `glob`, C3 its cursor at `(a, h_a)`, moved to `(b, h_b)`, C4 each string carried
    at most once and its digest, C5 the products multiplied in), or appended to the node's `segs`
    as its 60 lanes ([proof.md](proof.md) §10.2), `nsegs` and `items` counting it.
 
-A child's block is one batch ([orchestration.md](orchestration.md) §1): its `BATCH` sinks into
-`ctx0`, opened for it as `NODE`.
+A child's block is one batch under its class's shape, every position marked
+([orchestration.md](orchestration.md) §1.1): its `BATCH` sinks into `ctx0`, opened for it as `NODE`.
 
 ### 4.4 `CLOSE` and the takeover
 
@@ -477,7 +488,7 @@ claim, from the `BATCH` of its block, is merged there.
 | --- | --- | --- | --- |
 | `IDLE` | 0 | `START`, `STATEMENT_END`, `BATCH_END`, `CLOSE` of a `BASE`, the last `TAKE_SEGMENTS` | `HEADER`, `BATCH_BEGIN`, `CLOSE`, `FINISH` |
 | `OPEN_k` | `1 + k` | `HEADER` | `WINDOW`, `IDENTITY`, `ADMIT`, `STRING`, `GLOBAL`, `FAMILY`, `POSITION`, `STATEMENT_END`, in §4.2's order, by a stage and counters in `ctx_k` |
-| `BATCH` | 3 | `BATCH_BEGIN` | `SHARD` while `s < b`, a public window's followed by its `WORDS`; `ROOT` at `s = b`; then `GROUP`, `ROOT_END`, `FOLD`, `TERMINAL`, `MERGE`, `BATCH_END` by counters in the batch blob |
+| `BATCH` | 3 | `BATCH_BEGIN` | `SHARD` while `s < b`, a public window's followed by its `WORDS`; `ROOT` at `s = b`; then `GROUP`, one a position of the batch's shape, `ROOT_END`, `FOLD`, `TERMINAL`, `MERGE`, `BATCH_END` by counters in the batch blob |
 | `TAKE` | 4 | `CLOSE` of a `NODE` | `TAKE`, `MERGE`, `TAKE_CLAIMS`, `TAKE_SEGMENTS` |
 
 `STATEMENT_END` returns to `IDLE` with `ctx_k` open. `HEADER(k)` needs `ctx_k` closed, `BATCH_BEGIN`
@@ -502,23 +513,78 @@ are `constants::recursion::seal`.
 | `BATCH_BEGIN`, `BATCH_END` | —; sink | 1, 1 a batch | O1; [proof.md](proof.md) §10.2 |
 | `SHARD` | `(f, h)`, position | 1 a shard | steps 4–10a; S1–S5; O2 |
 | `WORDS` | string, lanes a call, last | 1 a piece of a public window | 10c; `string_digest` |
-| `ROOT`, `ROOT_END` | the root's shape class | 1, 1 a batch | [pcs.md](pcs.md) §7.2's root fold |
-| `GROUP` | `(f, h)` | 1 a group | a group's terms (R8, R9) |
+| `ROOT`, `ROOT_END` | the batch shape `𝔰` (§5.1); `ROOT` also the position | 1, 1 a batch | O2a; [pcs.md](pcs.md) §7.2's root fold |
+| `GROUP` | `(𝔰, g)` | 1 a position of `𝔰` | a group's terms (R8, R9) |
 | `FOLD`, `TERMINAL` | level class; terminal class | 1 a level; 1 | the tail (R10); §7.2's terminal (R5–R7) |
 | `MERGE` | first | 1 a claim | [pcs.md](pcs.md) §7.3 |
 | `CLOSE` | `k`, kind | 1 a context | 10b; [proof.md](proof.md) §10.3 |
 | `TAKE`, `TAKE_CLAIMS`, `TAKE_SEGMENTS` | —; entries a call, last; entries a call, sink, last | 1; walks | §4.4 |
 
-A parameter `(f, h)` ranges over the families and heights the class's table supports
-([orchestration.md](orchestration.md) §1): every registered circuit at every menu height for a
-**universal** table, one `VmConfig`'s for a **specialized** one, the R-profile's at a join's. Every
-program's ops fit one call: fewer than `2^20`, its `RX_ARITH` and `RX_CHAL` ops within the class's
-heights ([rx.md](rx.md) §7); a step too large for one is split into calls by its blob's counters.
+A parameter `(f, h)` ranges over the families and heights of the shapes on the class's menu, and
+`𝔰` over those shapes (§5.1, [orchestration.md](orchestration.md) §1.2). Every program's ops fit
+one call: fewer than `2^20`, its `RX_ARITH` and `RX_CHAL` ops within the class's heights
+([rx.md](rx.md) §7); a step too large for one is split into calls by its blob's counters.
 
-**A reference leaf** (one base block of 43 shards in one batch, [orchestration.md](orchestration.md)
-§1's `N20`): `START`; `OPEN(0, BASE)`, about 15 `IDENTITY`, 15 `FAMILY` and 43 `POSITION` calls;
-`BATCH(ctx0)`, 43 `SHARD`, `ROOT`, 43 `GROUP`, about 6 tail and terminal calls and a `MERGE`;
-`CLOSE(0)`; `FINISH`: about 175 phase calls and as many `FLIP`s.
+**A reference leaf** (one base block of 43 shards in one batch under the reference shape, every
+position marked, [orchestration.md](orchestration.md) §1.2's `N20`): `START`; `OPEN(0, BASE)`,
+about 15 `IDENTITY`, 15 `FAMILY` and 43 `POSITION` calls; `BATCH(ctx0)`, 43 `SHARD`, `ROOT`, 43
+`GROUP`, about 6 tail and terminal calls and a `MERGE`; `CLOSE(0)`; `FINISH`: about 175 phase calls
+and as many `FLIP`s.
+
+### 5.1 Batch shapes
+
+`ROOT`, `GROUP` and `ROOT_END` are compiled for a **batch shape** `𝔰 = [κ_0, …, κ_{G−1}]`, a list
+of kinds, each a shard's `(v, |M|, |W|, |S|)` ([proof.md](proof.md) §5.3). Shapes are fixed per
+class, the node's size: a class's are those of its **menu** ([orchestration.md](orchestration.md)
+§1.2), every class's node shape, then the shapes of the profiles whose leaf class it is. The menus
+start from the reference block's mix alone, the reference deployment's one profile; the mixes of
+the programs the Suite mints are profiles added later, each a change of its leaf class's table
+(§6.4) and so of its identity.
+
+Padding is accepted. A batch a node verifies is opened under a shape of its class's menu, its
+`b − a` shards at the positions its mask marks and a **padding shard** at every other, which
+commits to zeros, at point `0^v` with values 0 ([proof.md](proof.md) §5.3); the shape and the
+mask of the real positions are O2a's message, under `BATCH_SHAPE` (tag 42, [proof.md](proof.md)
+§5.2), which `ROOT` absorbs (§4.3). The shape, under `Grouping::Shard`, is the root's schedule
+(`pcs_verify::Schedule::new` over its kinds' shapes, `programs::opening::Root::new(kinds, Shard)`);
+the mask is data, and a padding position runs what a marked one runs, on zeros. So every constant
+of the three programs is a function of `𝔰`, and of `g` for `GROUP(𝔰, g)`:
+
+1. **Blocks.** A kind `κ` has `n(κ) = (|M| + |W| + |S|)·2^v / (2048·m)` root blocks, `m` its root
+   level's block length (`root-geometry.txt`'s `blocks`), in any batch. Position `g`'s blocks are
+   `[F_g, F_g + n(κ_g))`, `F_g = Σ_{i<g} n(κ_i)`, [pcs.md](pcs.md) §7.1's numbering, and the
+   shape's are `B = F_G`.
+2. **Coordinates.** `GROUP(𝔰, g)` evaluates block `λ`'s challenge at `α` and, the root being a
+   packing level, at `α^stride` (the paper's (114)), each a `CHECK` of coordinate `λ`: every `i`
+   it decodes ([rx.md](rx.md) §5.4) is a constant of `(𝔰, g)`, and is the coordinate
+   `pcs_verify::verify` draws for that block. In the reference shape
+   ([orchestration.md](orchestration.md) §1.2) position 7, `ADD_SUB_LUI_AUIPC` at `2^22`, 608
+   blocks, draws coordinates 60 to 667, after `INIT_TEARDOWN`'s 12 blocks and six `ZERO_WINDOWS`
+   shards' 8 each; position 42, `MPT_ROUNDS` at `2^16`, draws 5,484 to 5,586, a shard or a padding
+   shard there alike. `ROOT` and `ROOT_END` draw none; `FOLD` and `TERMINAL` draw `[0, B_h)` of
+   their level, constants of the root's class (R10).
+3. **Offsets.** Every place of the root's layout a term reads — a response's planes, a block's
+   partials and images, a row's quotients, a slice's chain, each segment's start — the rows' and the
+   claims' numbering, `μ` and the root's class are functions of `𝔰` ([pcs.md](pcs.md) §4): constants
+   of the programs.
+4. **Kinds held.** `SHARD(f, h, at)` puts its kind in its claim link (§4.3) and `GROUP(𝔰, g)`
+   `κ_g` in its own, so `ROOT_END`'s chain equality holds the shards `a … b − 1`, in order, to the
+   marked positions, kind by kind, besides their digests, points and values. Without the kind, two
+   kinds alike in variables, column total and every commitment's payload count could trade columns
+   between commitments, and the opening would check a claim against another column. A kind comes
+   from the circuit: its trace variables and its committed layout's `M`, `W` and `S` column counts
+   by group (`verifier_core::committed_groups`), never counted off a shard's commitments in order.
+   `INIT_TEARDOWN`'s counts are `[2, 0, 1]` ([memory.md](memory.md) §3.3), not `[2, 1, 0]`.
+5. **A class's programs.** A class's table holds, for each shape on its menu, `ROOT(𝔰)` at the four
+   positions `SHARD` leaves the batch sponge at (§4.3), `GROUP(𝔰, g)` for every `g < G` and
+   `ROOT_END(𝔰)`; and the tail of each root class its shapes reach. A shape's `GROUP` calls hold
+   `258·G + 12·B` `RX_CHAL` ops: two 128-entry power tables and the root's two entries a call, two
+   challenges of six ops a block.
+6. **Refusals.** A batch opened under no shape, or under one not on the class's menu, has no
+   program: `recursion::plan` refuses it, `Refusal::Menu`, before any VM runs — a refusal of the
+   class, not of the batch, which may be valid. No frame list makes the node accept a batch that no
+   menu shape embeds either: the programs exist for the menu's shapes alone, and item 4 makes the
+   shape a batch is verified under embed it.
 
 ## 6. The verifier compiler
 
@@ -570,20 +636,46 @@ base.
 
 ### 6.4 Tables
 
-A class's **table** is the list of programs `recursion::table(class, scope)` emits, in a fixed
-order, concatenated into `.apogee.rx`; a program's `rpc_0` is its offset. The circuits' digests
-`IDENTITY` absorbs are constants of the table, from `verifier_core::circuit_digest` over the
-registry at emission. A universal leaf table holds every `(f, h)` the registry builds, about a
-million ops (design §5.5, an estimate), so a universal leaf is `N20` or above; a specialized
-table, for one `VmConfig`, fits `N18` and is another identity in the admitted list; a join's holds
-the R-profile's programs alone.
+A class's **table** is the list of programs `recursion::table(class, menu)` emits, in a fixed
+order, concatenated into `.apogee.rx`; a program's `rpc_0` is its offset. It is a function of the
+class's menu ([orchestration.md](orchestration.md) §1.2): `SHARD(f, h, at)` at its four positions
+and `IDENTITY` and `POSITION` at their walk positions (§3.5) for every `(f, h)` of the menu's
+shapes, which hold the R-profile's at every class's heights; §5.1's programs for each shape; one
+tail a root class; and the fixed programs. The circuits' digests `IDENTITY` absorbs are constants
+of the table, from `verifier_core::circuit_digest` over the registry at emission. There is no
+universal table: a shape names its kinds, and a leaf verifies the configs of its class's profiles,
+each table another identity in the admitted list.
+
+Each RX family's part lies below the family's height ([rx.md](rx.md) §3.2). As the programs are
+built, [orchestration.md](orchestration.md) §1.3 estimates the reference deployment's tables:
+`RX_CHAL`'s 131,500 ops at `N20` and 51,300 at `N22`, within `2^18` and `2^20`, and `RX_IO`'s
+within its column; `RX_ARITH`'s about 3.4 and 1.5 million, above both classes' `2^20`. The node's
+`RX_ARITH` table stays near `2^20` by sharing three program parts, each emitted once and run as
+calls of its own, its state carried between them in the batch blob (§4.3):
+
+1. `SHARD`'s GKR pass, with all `SHARD` does but O2's absorb, is one program a `(f, h)`, shared by
+   its four positions; O2's absorb, at the batch sponge's position `at`, is a small program of each
+   position.
+2. `TERMINAL`'s response (R7) is checked by a walk of fixed programs that every tail shares, as
+   `WORDS` reads a window.
+3. The `B` view's run profile ([pcs.md](pcs.md) §4.1, §4.2), which every `GROUP` call of a root
+   reads, is computed once a root and carried to them.
+
+Item 1 saves about 1.2 million of `N20`'s `RX_ARITH` ops, items 2 and 3 about 0.6 million each:
+shared, `N20`'s is about 1.0 million, 95% of `2^20`, and `N22`'s about 0.5 million (estimates,
+±25%). As built each program holds its own parts, as §4 and §5 name them; the sharing comes with
+the tables.
 
 ### 6.5 The plan
 
 `recursion::plan(class, node_input, items) -> (frames, advice)` runs the native back end and lays
 out what each call reads: the frame list (slot, program, count, `dp`), each call's record and blobs,
-proof bytes and hints (the merges' rounds, the walks' entries), with `COUNT = 0` in every slot past
-the last call and a `FLIP` after every phase call. The host proves the node over that advice
+proof bytes and hints (the merges' rounds, the walks' entries, the masks), with `COUNT = 0` in
+every slot past the last call and a `FLIP` after every phase call. A batch's `ROOT`, `GROUP` and
+`ROOT_END` are those of the shape its `OpeningBatch` names, and §6.4's shared parts run as calls
+of their own. Before any VM runs, it refuses a batch under no shape or one off the menu,
+`Refusal::Menu` (§5.1), and items beyond the class's capacity
+([orchestration.md](orchestration.md) §1.1). The host proves the node over that advice
 ([orchestration.md](orchestration.md) §2); the executor computes RX's own hints (`INV`, `SPLIT`,
 positions) itself ([rx.md](rx.md) §4.1).
 
@@ -618,6 +710,9 @@ positions) itself ([rx.md](rx.md) §4.1).
   `verify_block` refuses at its step 10a as `MemoryArgument`, the node refuses at C3 as `Statement`.
   Acceptance is the same. A tamper twin, its statement rebuilt from the tampered witness, reaches
   C5 as `MemoryArgument` unless a shard check refuses it first, where `verify_block` names B5.
+- **A batch off its class's menu**, or under no shape: no program of the class verifies it, and
+  the plan refuses it as `Refusal::Menu` (§5.1) where `verify_block` may accept. It is a refusal of
+  the class, not of the batch, so §6.6's first check runs on the menu's batches.
 - **A setup claim.** A node holds no setup prefix; it merges every claim (§4.5), and the final
   verifier checks the last one ([proof.md](proof.md) §10.4).
 - **Its own identity.** Whoever accepts its proof compares it with an admitted one (§1.4).
