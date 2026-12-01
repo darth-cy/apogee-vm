@@ -21,6 +21,7 @@ members = [
     "crates/verifier",
     "crates/prover",
     "crates/host",
+    "crates/recursion",
     "tools/kat-gen",
     "tools/bench",
     "tools/profiler",
@@ -60,6 +61,7 @@ verifier-core = { path = "crates/verifier-core" }
 verifier = { path = "crates/verifier" }
 prover = { path = "crates/prover" }
 host = { path = "crates/host" }
+recursion = { path = "crates/recursion" }
 
 # Test-only, and a dev-dependency everywhere it appears: a seeded RNG, SHA-256,
 # the hex codec the committed vectors are written in, and the guests built from

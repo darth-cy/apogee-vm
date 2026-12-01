@@ -1,0 +1,23 @@
+[package]
+name = "recursion"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# The verifier compiler, `std` (`docs/spec/recursion.md` §6): the builder every
+# node program is written over and its native back end. The RX back end, the
+# programs, the node, the tables, the image and the plan are to come.
+[dependencies]
+# `guest_memory::ADVICE_ORIGIN`, where the native back end's tape lies.
+constants.workspace = true
+field.workspace = true
+# The challenge families and their sampler, `sample::Shell`, which the native
+# back end draws a folding challenge with, and `ring::powers`.
+pcs-verify.workspace = true
+transcript.workspace = true
+# `VerifyError`, the class a false assertion refuses with.
+verifier-core.workspace = true
+
+[dev-dependencies]
+# A seeded RNG.
+test-support.workspace = true
