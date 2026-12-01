@@ -81,7 +81,10 @@ Below it a virtual table holds only part of its range, which costs completeness,
 naming such a height fails to load ([proof.md](proof.md) §7). On the height menu
 ([program.md](program.md) §7) a family carrying `TIMESTAMP` is at `2^20` or more, and one carrying
 `RANGE16` at `2^16` or more. The packed table needs `2^18` rows (§9), and every family that reads
-it carries `TIMESTAMP`. Above `table_vars` a table repeats, which §7 makes harmless.
+it carries `TIMESTAMP`. `ADD_SUB_LUI_AUIPC` carries `TIMESTAMP` and reads the packed table at
+`2^20` and above, and does neither at `2^16`, its compact form ([add-sub.md](add-sub.md) §6),
+whose channels are `RANGE16` and `DECODER`. Above `table_vars` a table repeats, which §7 makes
+harmless.
 
 ## 4. Gated keys
 

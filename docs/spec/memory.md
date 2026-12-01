@@ -70,7 +70,8 @@ W[s]                  <q>_gap_hi, for s < w
 W[w .. w+4]           rd_inv, rd_is_zero, rd_selected, rd_selected_hi
 ```
 
-That is `1 + 5w + 2·regs` `M` columns and `w + 4` `W` columns, the family's own following
+That is `1 + 5w + 2·regs` `M` columns and `w + 4` `W` columns (`2w + 4` in the compact frame,
+§2.4), the family's own following
 ([circuits.md](circuits.md) §2). The honest fill (`trace::build_memory_columns`,
 `trace::build_frame_witness`, over a shard's `trace::RowSlice`) sets a mask to 1 where the row is
 live and has the query, and every column of an absent query or a padding row to 0.
@@ -143,7 +144,28 @@ gap_lo_<q>   TIMESTAMP, selector m:   4·cycle + δ_q − read_ts − 2^19·hi  
 - **Gap.** Both chunks below `2^19` put `gap = 4·cycle + δ_q − read_ts` in `[0, 2^38)`, so
   `read_ts < 4·cycle + Δ` as integers, every timestamp being an integer below `2^38` (§4.2). The pc query's `δ = −4` puts a row's pc write at least 4 after the one it reads, so
   consecutive rows' timestamps never interleave (§9). The frame's construction asserts two
-  obligations per query.
+  obligations per query, four in the compact frame.
+
+**The compact frame**, `ADD_SUB_LUI_AUIPC`'s at `ADD_SUB_COMPACT_HEIGHT = 2^16` and no other
+circuit's ([add-sub.md](add-sub.md) §6), bounds the gaps where `TIMESTAMP`'s table, `2^19` rows,
+does not fit: on `RANGE16`, as a delegation frame does ([precompiles.md](precompiles.md) §1). A
+query has two chunks, `c0 = <q>_gap_c0` at `W[2s]` and `c1 = <q>_gap_c1` at `W[2s + 1]`, the x0
+gadget's four following at `W[2w .. 2w + 4]`, and four obligations in place of `gap_hi_<q>` and
+`gap_lo_<q>`, the circuit's first `4w`, query by query in slot order:
+
+```text
+gap_c0_<q>    RANGE16, selector m:   c0
+gap_c1_<q>    RANGE16, selector m:   c1
+gap_top_<q>   RANGE16, selector m:   2^10·c1                            c1 < 2^6, given gap_c1_<q>
+gap_lo_<q>    RANGE16, selector m:   4·cycle + δ_q − read_ts − 2^16·c0 − 2^32·c1
+```
+
+With `c0` and the remainder below `2^16` and `c1` below `2^6` the gap is in `[0, 2^38)`, as with
+the two 19-bit chunks, so nothing else on this page depends on the form. `gap_top_<q>` bounds
+nothing alone, and the assembly runs `lookup::check_copowers` over each `c1` under its query's `m`
+([lookup.md](lookup.md) §11). The fill writes `c0 = ⌊gap/2^16⌋ mod 2^16` and `c1 = ⌊gap/2^32⌋`
+for `<q>_gap_hi = ⌊gap/2^19⌋`, 0 where the query is absent; `trace::build_frame_witness` and
+`checker::frame_witness_from_log` take the frame's form beside its queries.
 
 ## 3. RAM windows
 
@@ -361,7 +383,9 @@ bound ([lookup.md](lookup.md) §1, §3). Every circuit bounds a value one way:
 - a **result** `r = e mod 2^32` of an exact `0 ≤ e < 2^33`: a witnessed `wrap`, the gates
   `wrap − wrap·wrap = 0` and `e − r − 2^32·wrap = 0`, and `r` bounded as above; a wider carry is
   a family's own construction;
-- a **timestamp gap**: two 19-bit `TIMESTAMP` chunks, no wrap (§2.4).
+- a **timestamp gap**: two 19-bit `TIMESTAMP` chunks, or, in the compact frame and every
+  delegation frame, two `RANGE16` chunks, the top one also scaled by `2^10`, and the remainder;
+  no wrap (§2.4, [precompiles.md](precompiles.md) §1).
 
 ## 8. Construction-time rules
 

@@ -139,7 +139,13 @@ program table's are ([rx.md](rx.md) §3.2); other families' tables have none.
   below `2^32`, so no live row is the padding row.
 - **Reach.** Derivation fails (`TableTooShort`) unless the family's own last instruction has
   `pc ≤ 2h − 4`; another family's code may lie beyond it. Code is linked from `RAM_ORIGIN = 2^16`,
-  so a family reaches 1.9375 MiB of it at `2^20` and 7.9375 MiB at `2^22`, the largest height.
+  so a family reaches 1.9375 MiB of it at `2^20` and 7.9375 MiB at `2^22`, the largest height,
+  and `ADD_SUB_LUI_AUIPC` 64 KiB at `2^16`, its compact height.
+- **No word form at the compact height.** Where `ADD_SUB_LUI_AUIPC`'s height is
+  `constants::family::ADD_SUB_COMPACT_HEIGHT = 2^16`, derivation fails
+  (`CompactWordForm { pc, word }`) on an `addiw`, `addw` or `subw`, compressed or not, in the
+  sweep that claims the slots, so the lowest such pc is named: the compact form has no sign for
+  their results ([add-sub.md](add-sub.md) §6). At `2^20` and above they are rows like any other.
 
 Every `Instruction` slot is a live row of exactly one table, and no table has another
 (`check_partition`).
@@ -190,8 +196,10 @@ things constrain it:
 - the window rules (`verifier_core::window_height`, `WindowRule`; [memory.md](memory.md) §3.5),
   and RAM window 0, `[0, 4·h_w)`, holding every file byte of the image (`ImageOutsideWindow`);
 - the floor of the family's lookup channels, below which the registry has no circuit and no key
-  can be built: `2^20` for an instruction family, `2^16` for every delegation family but
-  `POSEIDON2_ROUNDS`, which reads no lookup ([lookup.md](lookup.md) §3).
+  can be built: `2^20` for an instruction family, but `ADD_SUB_LUI_AUIPC`, which also has its
+  compact form at `2^16`, without its word forms (§5), and nothing at `2^18`
+  ([add-sub.md](add-sub.md) §6); `2^16` for every delegation family but `POSEIDON2_ROUNDS`, which
+  reads no lookup ([lookup.md](lookup.md) §3).
 
 `bytecode_size_words`, `2^20` (4 MiB) by default, is a declared ceiling on the words from
 `RAM_ORIGIN` to the image's last file byte (`ProgramTooLarge`); no circuit reads it.

@@ -5,7 +5,8 @@
 `constraints::add_sub::artifact` is its circuit, on `crates/constraints/src/family.rs`'s builder.
 Every `ecall` is a row of it, so the circuit also proves the exit and a delegation's request. This
 page specifies what it adds beside the memory frame ([memory.md](memory.md) §2); its shape is
-[circuits.md](circuits.md) §1's.
+[circuits.md](circuits.md) §1's. §1–§5 are the circuit at `2^20` and above; at `2^16` it is §6's
+compact form.
 
 ## 1. Columns
 
@@ -130,3 +131,62 @@ is refused by the row alone, and every gate and lookup refuses some single-cell 
   ([execution-trace.md](execution-trace.md) §10).
 - No row touches RAM: an `ecall` row reads `a7` and `a0`, and an exit writes `a0`; a delegation's
   frame is its family's row's.
+
+## 6. The compact form
+
+At `constants::family::ADD_SUB_COMPACT_HEIGHT = 2^16` the family's circuit is its **compact form**,
+`constraints::add_sub::compact_artifact` with `compact_channels()`, the registry's at that height
+and at no other ([circuits.md](circuits.md) §1); §1–§5's circuit, at `2^20` and above, does not
+move. `TIMESTAMP`'s table needs `2^19` rows and the generic table `2^18` ([lookup.md](lookup.md)
+§3, §9), so the compact form has neither channel: its channels are `RANGE16` and `DECODER`. It
+serves a guest of `lui`, `addi` and `ecall`, a recursion node's driver, in a sixteenth of the rows
+`2^20` takes; its table reaches 64 KiB of code ([program.md](program.md) §5). It is §1–§3's but
+for three things:
+
+1. **The gaps.** The frame is the compact frame ([memory.md](memory.md) §2.4): each query's gap is
+   two `RANGE16` chunks, `<q>_gap_c0` and `<q>_gap_c1`, and four obligations under its mask, in
+   place of one `TIMESTAMP` chunk and two obligations.
+2. **The sign.** `rd_lo_hi_range`, `rd_lo_h16` on `RANGE16` under `m_pc`, takes the place of
+   `rd_lo_get_sign`, and the gate `rd_lo_sign_zero`, `rd_lo_sign` itself, directly before
+   `w_extend`, holds the sign 0.
+3. **The `W` forms.** Derivation refuses `addiw`, `addw` and `subw` at this height
+   (`CompactWordForm`, [program.md](program.md) §5), so no row of its table is one.
+
+To the column:
+
+```text
+M[0 .. 27)     the frame (memory.md §2.1): cycle; pc rs1 rs2 rd, each mask addr read_ts read_value
+               write_value; rs1 rs2 rd, each read_hi write_hi
+M[27]          delegates
+W[0 .. 8)      pc_gap_c0 pc_gap_c1 rs1_gap_c0 rs1_gap_c1 rs2_gap_c0 rs2_gap_c1 rd_gap_c0 rd_gap_c1
+W[8 .. 12)     rd_inv rd_is_zero rd_selected rd_selected_hi
+W[12 .. 18)    decoded_next_pc decoded_rs1 decoded_rs2 decoded_rd decoded_imm decoded_extra_mask
+W[18 .. 27)    kind_system kind_addi kind_auipc kind_add kind_sub kind_lui kind_addiw kind_addw
+               kind_subw
+W[27 .. 37)    imm_negative is_exit is_fence c0 c1 rd_lo_h16 rd_lo_sign rd_hi_h16 pc_wrap
+               next_pc_h16
+W[37 .. 39)    mult_range16 mult_decoder
+S[0 .. 7)      table_pc table_next_pc table_rs1 table_rs2 table_rd table_imm table_extra_mask
+V              range16
+
+gates          the 59 of the circuit at 2^20, the frame's 14 first, in that circuit's order, and
+               rd_lo_sign_zero directly before w_extend: 60
+obligations    the frame's 16, four a query in slot order (memory.md §2.4); then, under m_pc,
+               rd_lo_hi_range rd_lo_lo_range rd_hi_hi_range rd_hi_lo_range next_pc_hi_range
+               next_pc_lo_range on RANGE16; last, decode_row on DECODER
+channels       RANGE16, table V[range16], counted by W[37];  DECODER, table S[0 .. 7), by W[38]
+outputs        read_root, write_root, RANGE16's (num, den), DECODER's
+```
+
+74 committed columns, 22 `RANGE16` obligations (the tree at 32 leaves, 9 free) and `decode_row`,
+4 and 4 leaves. `rd_lo_h16` and its two obligations are `Family::word`'s over `sel`, `rd_lo_sign`
+the column after it. The fill (`prover::family_fill`'s `add_sub`) is §1's but for the frame's
+chunks, which [memory.md](memory.md) §2.4 gives, and `rd_lo_sign`, which it writes 0.
+
+**Why it is sound.** §4 holds with three substitutions. A gap's chunks put it in `[0, 2^38)` as
+two 19-bit chunks do ([memory.md](memory.md) §2.4), so the memory argument is unchanged. `sel` is
+a word by its two halfword bounds, as `sel_hi` is. On a live row `decode_row` makes the kind the
+table's, which here holds no `W` form, so `w_extend` vanishes on every live row and nothing a live
+row computes reads `rd_lo_sign`. The refusal is load-bearing, as the table's domain is for a
+kind's one-hotness ([lookup.md](lookup.md) §10): a `W` form in the table would prove its high word
+0 whatever its sign.

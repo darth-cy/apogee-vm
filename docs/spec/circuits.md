@@ -64,9 +64,14 @@ its batch's ([proof.md](proof.md) §5.1, §9, [pcs.md](pcs.md) §7).
 
 **Heights.** The registry returns `None` above `MAX_TRACE_VARS` = 30, and below the floor
 [lookup.md](lookup.md) §3 derives from the family's channels: 19 with `TIMESTAMP`, else 16 with
-`RANGE16`, else 0. A height changes `trace_vars`, each list's variable count and the number of
-halving lists, one per variable and as wide as the outputs, and no gate below them: at `2^20`
-`ADD_SUB_LUI_AUIPC` has 336 inner columns, 42,162 bytes and a 28,584-byte proof.
+`RANGE16`, else 0. `ADD_SUB_LUI_AUIPC` has a second circuit, its compact form
+([add-sub.md](add-sub.md) §6), at `constants::family::ADD_SUB_COMPACT_HEIGHT = 2^16` and no
+other height: channels `RANGE16` and `DECODER`, 28 `M`, 39 `W` and 7 `S` columns, 60 gates,
+0/22/0/1 obligations, 6 row-wise lists and 256 inner columns. The registry's arm takes that height
+before the floor applies, so the family has a circuit at 16 and from 19, none at 17 or 18. A
+height changes `trace_vars`, each list's variable count and the number of halving lists, one per
+variable and as wide as the outputs, and no gate below them: at `2^20` `ADD_SUB_LUI_AUIPC` has
+336 inner columns, 42,162 bytes and a 28,584-byte proof.
 
 **Shared circuits.** `PUBLIC_OUTPUT`'s circuit is `ZERO_WINDOWS`' and `ADVICE_WINDOWS`' is
 `PUBLIC_INPUT`'s, byte for byte at one height, all `constraints::memory` constructors
@@ -101,9 +106,10 @@ runs `memory::check_memory` ([memory.md](memory.md) §8) and `lookup::check_disc
 constructor panics on a refusal, so every circuit that exists has passed them. Its callers:
 
 - `memory::frame_with_channels_artifact(queries, trace_vars, FamilySpec)`, the execution families:
-  [memory.md](memory.md) §2's frame over `memory::frame_queries(family)`, then the family's witness
-  columns after the frame's `w + 3`, setup columns from `S[0]`, virtual tables, enforcing gates
-  after the frame's, lookups after its `2w` gap obligations, and a non-empty channel list; its
+  [memory.md](memory.md) §2's frame over `memory::frame_queries(family)`, or its compact frame
+  (§2.4 there, `ADD_SUB_LUI_AUIPC` at `2^16`), then the family's witness columns after the frame's
+  `w + 4` (`2w + 4`), setup columns from `S[0]`, virtual tables, enforcing gates after the frame's,
+  lookups after its `2w` gap obligations (`4w`), and a non-empty channel list; its
   own `M` columns after the frame's, and a leaf folded into `rd`'s write leaf (`ADD_SUB_LUI_AUIPC`'s
   request, [precompiles.md](precompiles.md) §2);
 - the window constructors ([memory.md](memory.md) §3);
@@ -121,8 +127,9 @@ decoded row as `W` columns, bound by `decode_row` to its table at the row's `pc`
 `decoded_mask_bits`, the mask as boolean kind bits, one-hot by the table's domain
 ([lookup.md](lookup.md) §10, [program.md](program.md) §6); a `next_pc_rule`
 ([memory.md](memory.md) §5); a bound on each register value it writes
-([memory-ops.md](memory-ops.md) §5); and channels ordered `TIMESTAMP`, `RANGE16`, `GENERIC` if
-read, `DECODER`. Every circuit's channels ascend by id ([lookup.md](lookup.md) §11).
+([memory-ops.md](memory-ops.md) §5); and channels ordered `TIMESTAMP`, but in the compact frame,
+`RANGE16` and `GENERIC` where used, `DECODER`. Every circuit's channels ascend by id
+([lookup.md](lookup.md) §11).
 
 `prover::family_fill(family)` is the prover's side: a `prover::Fill` writes a shard's committed
 columns but the multiplicities, which `trace::build_multiplicities` counts. `prover::register`
