@@ -1,0 +1,739 @@
+//! `OPEN` (`docs/spec/recursion.md` §4.2), run natively, held to
+//! `verifier_core` (§6.6): on synthetic statements, the context it opens
+//! carries `derive_global_phase`'s `glob` at layer 0, `identity_digest`'s
+//! identity, `record_chain`'s `h_n`, the strings' digests and
+//! `boundary_factors`' pair; a statement `derive_global_phase` refuses is
+//! refused with its class, by a program or, for a statement whose lists the
+//! walk cannot lay out, by the plan; and a walk that is not the statement's —
+//! a family out of order, a count unused or overrun, a family skipped, an
+//! admitted identity, a stale record or blob, a program's other variant — is
+//! refused. `tests/open_recorded.rs` opens a proved statement.
+
+use std::mem::discriminant;
+
+use constants::family::{
+    self, ADD_SUB_LUI_AUIPC as ADD, ADVICE_WINDOWS as ADV, INIT_TEARDOWN as INIT,
+    JUMP_BRANCH_SLT as JBS, POSEIDON2, PUBLIC_INPUT as PIN, PUBLIC_OUTPUT as POUT,
+    ZERO_WINDOWS as ZERO,
+};
+use constants::guest_memory::ADVICE_ORIGIN;
+use constants::transcript_tags as tags;
+use field::{Fp, Fp2};
+use recursion::programs::frame::{self, Context, BASE, BLOB, LEDGER, ORDER};
+use recursion::programs::open::run::{open, plan, recomputed_identity, Refusal, Runner, Step};
+use recursion::programs::open::{lanes, Frame};
+use transcript::io_digest;
+use verifier_core::{
+    committed_groups, derive_global_phase, identity_digest, memory_slots, opening_shape,
+    record_chain, statement_shards, string_digest, BoundaryFinals, Commitment, FamilyCircuit,
+    NodeInput, ProgramIdentity, PublicInputs, Setup, VerifyError, VerifyingKey, VmConfig,
+    ZERO_DIGEST,
+};
+
+/// The window families' height in every key here.
+const WINDOW_HEIGHT: u32 = 1 << 16;
+
+/// A ledger below the advice: `LEDGER_IN`, then `LEDGER_OUT`, 8 lanes each.
+/// The image's addresses are D8's; any two below the advice serve.
+fn frame() -> Frame {
+    Frame {
+        ledger: frame::ledger(ADVICE_ORIGIN - 128, ADVICE_ORIGIN - 64),
+        ctx: 0,
+    }
+}
+
+/// A node of layer 1 admitting `admitted`.
+fn node(admitted: Vec<ProgramIdentity>) -> NodeInput {
+    NodeInput { layer: 1, admitted }
+}
+
+/// A node admitting one identity no key here has.
+fn input() -> NodeInput {
+    node(vec![ProgramIdentity([Fp::from_u64(7); 8])])
+}
+
+/// A commitment of group `g` (`M`, `W`, `S`) of `circuit`'s shape, its lanes
+/// zero.
+fn zeros(circuit: &FamilyCircuit, g: usize) -> Commitment {
+    let columns = committed_groups(&circuit.artifact)[g];
+    let (slices, len) = opening_shape(&circuit.artifact).commitment_shape(columns);
+    Commitment(vec![vec![Fp::ZERO; len]; slices])
+}
+
+/// The window families, and `executed` at their heights, ascending.
+fn families(executed: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    let mut out = executed.to_vec();
+    out.extend([
+        (INIT, WINDOW_HEIGHT),
+        (ZERO, WINDOW_HEIGHT),
+        (PIN, family::PUBLIC_WINDOW_HEIGHT),
+        (POUT, family::PUBLIC_WINDOW_HEIGHT),
+        (ADV, WINDOW_HEIGHT),
+    ]);
+    out.sort_unstable();
+    out
+}
+
+/// The key over `families`, its circuits the registry's, its setup
+/// commitments zero lanes of their shapes, its identity consistent.
+fn key_of(families: Vec<(u32, u32)>) -> VerifyingKey {
+    let config = VmConfig {
+        families,
+        bytecode_size_words: 1 << 20,
+    };
+    let circuits: Vec<_> = config
+        .families
+        .iter()
+        .map(|&(f, h)| {
+            config
+                .circuit(f, h.trailing_zeros())
+                .expect("a registered circuit")
+        })
+        .collect();
+    let setup_commitments: Vec<_> = circuits.iter().map(|c| zeros(c, 2)).collect();
+    let entry_pc = 0x1_0000;
+    VerifyingKey {
+        code_version: family::CODE_VERSION,
+        identity: identity_digest(
+            family::CODE_VERSION,
+            &config,
+            entry_pc,
+            &setup_commitments,
+            &circuits,
+        ),
+        entry_pc,
+        config,
+        setup_commitments,
+        circuits,
+        pcs: Setup::default(),
+    }
+}
+
+/// The add/sub key of `verifier-core`'s suites.
+fn key() -> VerifyingKey {
+    key_of(families(&[(ADD, 1 << 20)]))
+}
+
+/// The finals of a run that exits with `status`, as `verifier-core`'s suites
+/// write them.
+fn finals(status: u32) -> BoundaryFinals {
+    let mut b = BoundaryFinals {
+        reg_ts: [0; 32],
+        pc_ts: 4 * 30,
+        reg_values: [0; 31],
+    };
+    b.reg_ts[10] = 4 * 30 + 3;
+    b.reg_values[9] = status.into();
+    for r in 1..8 {
+        b.reg_ts[r] = 4 * r as u64 + 1;
+        b.reg_values[r - 1] = (r as u64) << 33 | r as u64;
+    }
+    b
+}
+
+/// A statement under `vk`: `counts` a family by id (0 for any other), the
+/// window ids, the strings; each shard's memory commitment zero lanes of its
+/// shape and its roots distinct.
+fn statement(
+    vk: &VerifyingKey,
+    counts: &[(u32, u32)],
+    windows: Vec<u32>,
+    input: Vec<u8>,
+    output: Vec<u8>,
+) -> PublicInputs {
+    let shard_counts: Vec<u32> = vk
+        .config
+        .families
+        .iter()
+        .map(|(f, _)| counts.iter().find(|(g, _)| g == f).map_or(0, |(_, c)| *c))
+        .collect();
+    let shards = statement_shards(&vk.config, &shard_counts);
+    let root = |x: u64| Fp2 {
+        c0: Fp::from_u64(x),
+        c1: Fp::from_u64(x * 3 + 1),
+    };
+    PublicInputs {
+        input,
+        output,
+        exit_status: 0,
+        shard_counts,
+        windows,
+        boundary: finals(0),
+        memory_commitments: shards
+            .iter()
+            .map(|(f, _)| zeros(vk.circuit(*f).expect("a config family"), 0))
+            .collect(),
+        memory_roots: (0..shards.len() as u64)
+            .map(|i| [root(2 * i + 1), root(2 * i + 2)])
+            .collect(),
+    }
+}
+
+/// The one shard each of `INIT_TEARDOWN` and the public pair every statement
+/// has, and `more`.
+fn counts(more: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    let mut out = vec![(INIT, 1), (PIN, 1), (POUT, 1)];
+    out.extend_from_slice(more);
+    out
+}
+
+fn bytes(n: usize, seed: u8) -> Vec<u8> {
+    (0..n)
+        .map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed))
+        .collect()
+}
+
+/// `verifier-core`'s statement: one init, one add/sub, the public pair.
+fn basic() -> (VerifyingKey, PublicInputs) {
+    let vk = key();
+    let p = statement(&vk, &counts(&[(ADD, 1)]), vec![], vec![1, 2, 3], vec![]);
+    (vk, p)
+}
+
+/// Statements that exercise every walk: several shards of a family, zero
+/// and advice windows, families below and above the window families, and
+/// strings across 7-byte lanes, 8-lane blocks and the bulk pieces.
+fn cases() -> Vec<(VerifyingKey, PublicInputs)> {
+    let vk = key();
+    let mut out = vec![basic()];
+    out.push((
+        vk.clone(),
+        statement(
+            &vk,
+            &counts(&[(ADD, 5), (ZERO, 3), (ADV, 2)]),
+            vec![1, 5, 9],
+            b"input".to_vec(),
+            b"output".to_vec(),
+        ),
+    ));
+    out.push((
+        vk.clone(),
+        statement(
+            &vk,
+            &counts(&[(ADD, 2), (ZERO, 9)]),
+            (1..=9).map(|i| 3 * i).collect(),
+            bytes(20, 1),
+            bytes(20, 2),
+        ),
+    ));
+    let wide = key_of(families(&[
+        (ADD, 1 << 20),
+        (JBS, 1 << 20),
+        (POSEIDON2, 1 << 16),
+    ]));
+    out.push((
+        wide.clone(),
+        statement(
+            &wide,
+            &counts(&[(ADD, 2), (JBS, 1), (POSEIDON2, 2), (ZERO, 1)]),
+            vec![2],
+            vec![],
+            bytes(40, 9),
+        ),
+    ));
+    // A family the config carries and no shard proves, at each place.
+    out.push((
+        wide.clone(),
+        statement(&wide, &counts(&[(POSEIDON2, 1)]), vec![], vec![4], vec![]),
+    ));
+    for (i, o) in [
+        (0, 0),
+        (1, 6),
+        (7, 8),
+        (56, 57),
+        (63, 100),
+        (7 * 8 * 32 + 3, 2000),
+        (16380, 16380),
+    ] {
+        out.push((
+            vk.clone(),
+            statement(&vk, &counts(&[(ADD, 1)]), vec![], bytes(i, 3), bytes(o, 5)),
+        ));
+    }
+    out
+}
+
+/// Each context field against `verifier_core`'s derivation of it.
+fn assert_derived(ctx: &Context<Fp2>, vk: &VerifyingKey, public: &PublicInputs, what: &str) {
+    let base = |x: u64| Fp2::from(Fp::from_u64(x));
+    let digest = |d: &transcript::Digest| d.map(Fp2::from);
+    let global = derive_global_phase(vk, public, 0).expect("the statement is the key's");
+    let glob: Vec<Fp2> = global
+        .memory
+        .iter()
+        .copied()
+        .chain([global.digest])
+        .collect();
+    assert_eq!(ctx.glob.to_vec(), glob, "{what}: glob");
+    let identity = identity_digest(
+        vk.code_version,
+        &vk.config,
+        vk.entry_pc,
+        &vk.setup_commitments,
+        &vk.circuits,
+    );
+    assert_eq!(ctx.identity, digest(&identity.0), "{what}: identity");
+    assert_eq!(identity, vk.identity, "{what}: the key's identity");
+    let chain = record_chain(vk, public);
+    assert_eq!(ctx.h_star, digest(chain.last().unwrap()), "{what}: h_n");
+    assert_eq!(
+        ctx.io,
+        digest(&io_digest(&public.input, &public.output)),
+        "{what}: io"
+    );
+    assert_eq!(
+        ctx.d_in,
+        digest(&string_digest(tags::PUBLIC_INPUT_STREAM, &public.input)),
+        "{what}: d_in"
+    );
+    assert_eq!(
+        ctx.d_out,
+        digest(&string_digest(tags::PUBLIC_OUTPUT_STREAM, &public.output)),
+        "{what}: d_out"
+    );
+    let n: u64 = public.shard_counts.iter().map(|&c| u64::from(c)).sum();
+    assert_eq!(ctx.n, base(n), "{what}: n");
+    let (w_b, r_b) =
+        gkr_verify::boundary_factors(&memory_slots(&global.memory), vk.entry_pc, &public.boundary);
+    assert_eq!(ctx.factors, [w_b, r_b], "{what}: factors");
+    assert_eq!(
+        [ctx.kind, ctx.layer],
+        [base(BASE), base(0)],
+        "{what}: a base block"
+    );
+    assert_eq!(ctx.next, base(0), "{what}: the cursor at 0");
+    assert_eq!(
+        ctx.chain,
+        ZERO_DIGEST.map(Fp2::from),
+        "{what}: the cursor at h_0"
+    );
+    assert_eq!(ctx.products, [base(1), base(1)], "{what}: products 1");
+    assert_eq!(ctx.seen, [base(0), base(0)], "{what}: no string seen");
+    assert_eq!(ctx.child, ZERO_DIGEST.map(Fp2::from), "{what}: no child");
+}
+
+/// **The opened context is `verifier_core`'s derivation**, statement for
+/// statement: `glob`, the identity, `h_n`, the strings, `n`, the factors.
+#[test]
+fn open_derives_what_verifier_core_derives() {
+    for (i, (vk, public)) in cases().into_iter().enumerate() {
+        let what = format!("case {i}");
+        let ctx = open(frame(), &input(), &vk, &public).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        assert_derived(&ctx, &vk, &public, &what);
+    }
+}
+
+/// The ledger moves one record a call: after `OPEN`, `R` is `IDLE` with
+/// `ctx_0` the context's seal and nothing else changed, and `LEDGER_IN`
+/// holds its seal.
+#[test]
+fn open_leaves_the_ledger_idle_with_the_context_sealed() {
+    let (vk, public) = basic();
+    let steps = plan(&vk, &public, &input().admitted).expect("the plan lays it out");
+    let mut runner = Runner::new(frame(), &input());
+    let before = runner.record;
+    let ctx = runner.run(&steps).expect("OPEN accepts");
+    assert_eq!(runner.calls, steps.len());
+    let after = runner.record;
+    assert_eq!(after.phase, Fp::ZERO, "IDLE");
+    assert_eq!(after.node, before.node);
+    assert_eq!(after.ctx[1], before.ctx[1]);
+    assert_eq!(after.batch, before.batch);
+    let lanes = frame::native_lanes(&ctx.lanes());
+    assert_eq!(
+        after.ctx[0],
+        verifier_core::seal(constants::recursion::seal::CONTEXT, &lanes)
+    );
+    let sigma = verifier_core::seal(constants::recursion::seal::LEDGER, &after.lanes());
+    for (j, x) in sigma.iter().enumerate() {
+        let at = frame().ledger.input + 8 * j as u32;
+        assert_eq!(
+            runner.native.peek_lane(at),
+            x.to_u64(),
+            "LEDGER_IN lane {j}"
+        );
+    }
+}
+
+/// The class `derive_global_phase` refuses `public` with, and `OPEN`'s.
+fn classes(vk: &VerifyingKey, public: &PublicInputs) -> (VerifyError, Refusal) {
+    let native = derive_global_phase(vk, public, 0).expect_err("refused natively");
+    let node = open(frame(), &input(), vk, public).expect_err("refused by OPEN");
+    (native, node)
+}
+
+/// **A statement the walk lays out and `derive_global_phase` refuses, a
+/// program refuses with its class**: the exit status (step 0), every window
+/// rule and the public strings' ceiling (step 2).
+#[test]
+fn a_statement_tamper_is_refused_by_a_program_with_the_native_class() {
+    let vk = key();
+    let mut cases: Vec<(&str, PublicInputs)> = Vec::new();
+    for status in [42, 101, 70, 71, 1, u32::MAX] {
+        let mut p = basic().1;
+        p.exit_status = status;
+        p.boundary = finals(status);
+        cases.push(("a nonzero exit status", p));
+    }
+    // A nonzero exit status with a window rule broken too: step 0 first.
+    let mut p = statement(&vk, &counts(&[(ADD, 1), (ZERO, 1)]), vec![], vec![], vec![]);
+    p.exit_status = 3;
+    cases.push(("step 0 before step 2", p));
+    cases.push((
+        "two INIT_TEARDOWN shards",
+        statement(
+            &vk,
+            &[(INIT, 2), (PIN, 1), (POUT, 1)],
+            vec![],
+            vec![],
+            vec![],
+        ),
+    ));
+    cases.push((
+        "no PUBLIC_INPUT shard",
+        statement(&vk, &[(INIT, 1), (POUT, 1)], vec![], vec![], vec![]),
+    ));
+    cases.push((
+        "two PUBLIC_OUTPUT shards",
+        statement(
+            &vk,
+            &[(INIT, 1), (PIN, 1), (POUT, 2)],
+            vec![],
+            vec![],
+            vec![],
+        ),
+    ));
+    cases.push((
+        "a ZERO_WINDOWS shard without its window",
+        statement(&vk, &counts(&[(ZERO, 1)]), vec![], vec![], vec![]),
+    ));
+    cases.push((
+        "a window without its shard",
+        statement(&vk, &counts(&[]), vec![4], vec![], vec![]),
+    ));
+    cases.push((
+        "windows not increasing",
+        statement(&vk, &counts(&[(ZERO, 2)]), vec![5, 5], vec![], vec![]),
+    ));
+    cases.push((
+        "windows decreasing",
+        statement(&vk, &counts(&[(ZERO, 2)]), vec![6, 5], vec![], vec![]),
+    ));
+    cases.push((
+        "a window id past 2^29/h − 1",
+        statement(&vk, &counts(&[(ZERO, 1)]), vec![1 << 13], vec![], vec![]),
+    ));
+    cases.push((
+        "the window id 0",
+        statement(&vk, &counts(&[(ZERO, 1)]), vec![0], vec![], vec![]),
+    ));
+    cases.push((
+        "an input past its window",
+        statement(&vk, &counts(&[]), vec![], vec![1; 16381], vec![]),
+    ));
+    cases.push((
+        "an output past its window",
+        statement(&vk, &counts(&[]), vec![], vec![], vec![2; 16381]),
+    ));
+    for (what, p) in cases {
+        let (native, node) = classes(&vk, &p);
+        let Refusal::Call(fail) = &node else {
+            panic!("{what}: a program refuses, not the plan: {node:?}");
+        };
+        assert_eq!(
+            discriminant(&native),
+            discriminant(&fail.class),
+            "{what}: {native:?} natively, {fail:?} by OPEN"
+        );
+    }
+}
+
+/// The window families' heights and presence, which `window_height` holds:
+/// keys the registry builds, refused by `HEADER` as `Statement`.
+#[test]
+fn a_config_whose_window_families_break_their_rules_is_refused() {
+    let mut keys = Vec::new();
+    // ADVICE_WINDOWS at another height than INIT_TEARDOWN's.
+    let mut f = families(&[(ADD, 1 << 20)]);
+    let adv = f.iter().position(|(g, _)| *g == ADV).unwrap();
+    f[adv].1 = 1 << 18;
+    keys.push(("one window height", key_of(f)));
+    // ADVICE_WINDOWS missing.
+    let mut f = families(&[(ADD, 1 << 20)]);
+    f.retain(|(g, _)| *g != ADV);
+    keys.push(("every window family", key_of(f)));
+    // A window height that puts the public windows outside window 0.
+    let mut f = families(&[(ADD, 1 << 20)]);
+    for (g, h) in f.iter_mut() {
+        if [INIT, ZERO, ADV].contains(g) {
+            *h = family::PUBLIC_WINDOW_HEIGHT;
+        }
+    }
+    keys.push(("public windows in window 0", key_of(f)));
+    for (what, vk) in keys {
+        let p = statement(&vk, &counts(&[(ADD, 1)]), vec![], vec![], vec![]);
+        let (native, node) = classes(&vk, &p);
+        assert!(
+            matches!(native, VerifyError::Statement(_)),
+            "{what}: {native:?}"
+        );
+        assert!(
+            matches!(node.class(), VerifyError::Statement(_)),
+            "{what}: {node:?}"
+        );
+    }
+}
+
+/// **A statement whose lists the walk cannot lay out is the plan's**: counts
+/// not one a family, roots or commitments not one a shard, a commitment not
+/// of its family's shape, a key's circuits not its config's — each refused
+/// as `Statement`, natively and by the plan.
+#[test]
+fn a_statement_the_walk_cannot_lay_out_is_refused_by_the_plan() {
+    let (vk, honest) = basic();
+    let mut cases: Vec<(&str, VerifyingKey, PublicInputs)> = Vec::new();
+    let mut p = honest.clone();
+    p.shard_counts.pop();
+    cases.push(("one count a family", vk.clone(), p));
+    let mut p = honest.clone();
+    p.memory_roots.pop();
+    cases.push(("one root pair a shard", vk.clone(), p));
+    let mut p = honest.clone();
+    p.memory_commitments.pop();
+    cases.push(("one commitment a shard", vk.clone(), p));
+    let mut p = honest.clone();
+    p.memory_commitments[1].0[0].pop();
+    cases.push(("a commitment's shape", vk.clone(), p));
+    let add = vk
+        .config
+        .families
+        .iter()
+        .position(|(f, _)| *f == ADD)
+        .unwrap();
+    let mut p = honest.clone();
+    p.shard_counts[add] = 2;
+    cases.push(("a count past the roots", vk.clone(), p));
+    let mut p = honest.clone();
+    p.shard_counts[add] = u32::MAX;
+    cases.push(("a count's total past 2^32", vk.clone(), p));
+    let mut k = vk.clone();
+    k.circuits.pop();
+    cases.push(("the key's circuits", k, honest.clone()));
+    let mut k = vk.clone();
+    k.config.families.swap(1, 2);
+    cases.push((
+        "the key's circuits in its config's order",
+        k,
+        honest.clone(),
+    ));
+    for (what, k, p) in cases {
+        let (native, node) = classes(&k, &p);
+        assert!(
+            matches!(native, VerifyError::Statement(_)),
+            "{what}: {native:?}"
+        );
+        assert!(
+            matches!(node, Refusal::Plan(VerifyError::Statement(_))),
+            "{what}: {node:?}"
+        );
+    }
+}
+
+/// Runs `steps` from `START`'s ledger: the first refusal, if any.
+fn run(steps: &[Step], input: &NodeInput) -> Result<Context<Fp2>, recursion::Fail> {
+    Runner::new(frame(), input).run(steps)
+}
+
+/// A statement with a family of several shards, zero windows and families on
+/// both sides of the window families, and its steps.
+fn walked() -> (VerifyingKey, PublicInputs, Vec<Step>) {
+    let (vk, public) = cases().swap_remove(3);
+    let steps = plan(&vk, &public, &input().admitted).expect("the plan lays it out");
+    (vk, public, steps)
+}
+
+fn index(steps: &[Step], f: impl Fn(&Step) -> bool) -> usize {
+    steps.iter().position(f).expect("the step is planned")
+}
+
+fn is_family(f: u32) -> impl Fn(&Step) -> bool {
+    move |s| matches!(s, Step::Family { family, .. } if *family == f)
+}
+
+fn is_position(f: u32) -> impl Fn(&Step) -> bool {
+    move |s| matches!(s, Step::Position { circuit, .. } if circuit.family == f)
+}
+
+/// **The statement walk is the statement's**: a family out of statement
+/// order, a count unused, a shard past a count, a family skipped, a window
+/// consumed out of order — each refused.
+#[test]
+fn a_walk_not_the_statements_is_refused() {
+    let (_, _, steps) = walked();
+    assert!(run(&steps, &input()).is_ok(), "the honest walk opens");
+    let class_of = |steps: &[Step]| run(steps, &input()).expect_err("refused").class;
+
+    // ADD's family moved before INIT_TEARDOWN's: statement order is INIT,
+    // ZERO, then ascending.
+    let mut s = steps.clone();
+    let add = index(&s, is_family(ADD));
+    let group: Vec<Step> = s.drain(add..add + 3).collect();
+    let init = index(&s, is_family(INIT));
+    s.splice(init..init, group);
+    assert_eq!(
+        class_of(&s),
+        VerifyError::Statement("a family out of statement order in the statement walk")
+    );
+
+    // A family run twice.
+    let mut s = steps.clone();
+    let jbs = index(&s, is_family(JBS));
+    let again = s[jbs..jbs + 2].to_vec();
+    s.splice(jbs + 2..jbs + 2, again);
+    assert!(matches!(class_of(&s), VerifyError::Statement(_)));
+
+    // One of ADD's two shards dropped: its count is not used up.
+    let mut s = steps.clone();
+    s.remove(index(&s, is_position(ADD)));
+    assert_eq!(
+        class_of(&s),
+        VerifyError::Statement("a family's count not used up in the statement walk")
+    );
+
+    // A shard past JBS's one.
+    let mut s = steps.clone();
+    let p = index(&s, is_position(JBS));
+    s.insert(p, s[p].clone());
+    assert_eq!(
+        class_of(&s),
+        VerifyError::Statement("a shard past its family's count")
+    );
+
+    // ADVICE_WINDOWS, which proves no shard here, skipped: the key table is
+    // not consumed.
+    let mut s = steps.clone();
+    s.remove(index(&s, is_family(ADV)));
+    assert_eq!(
+        class_of(&s),
+        VerifyError::Statement("the statement walk is not the statement's shards and families")
+    );
+
+    // The last family's shards dropped: the walk covers fewer than n.
+    let mut s = steps.clone();
+    while let Some(p) = s.iter().rposition(is_position(POSEIDON2)) {
+        s.remove(p);
+    }
+    s.retain(|x| !is_family(POSEIDON2)(x));
+    assert!(matches!(class_of(&s), VerifyError::Statement(_)));
+}
+
+/// The window a `ZERO_WINDOWS` record carries is the header's: another id
+/// moves the header chain, and `STATEMENT_END` refuses.
+#[test]
+fn a_zero_window_not_the_headers_is_refused() {
+    let vk = key();
+    let public = statement(&vk, &counts(&[(ZERO, 2)]), vec![3, 8], vec![], vec![]);
+    let mut steps = plan(&vk, &public, &input().admitted).unwrap();
+    assert!(run(&steps, &input()).is_ok());
+    let p = index(&steps, is_position(ZERO));
+    if let Step::Position { data, .. } = &mut steps[p] {
+        *data.last_mut().unwrap() = Fp::from_u64(8);
+    }
+    assert_eq!(
+        run(&steps, &input()).expect_err("refused").class,
+        VerifyError::Statement("the statement walk is not the statement's shards and families")
+    );
+}
+
+/// **An admitted identity is refused** (`docs/spec/recursion.md` §1.4): a
+/// base block's identity is never one of the node's admitted ones, in any
+/// slot.
+#[test]
+fn an_admitted_identity_is_refused() {
+    let (vk, public) = basic();
+    let other = ProgramIdentity([Fp::from_u64(9); 8]);
+    for slot in [0, 1, 15] {
+        let mut admitted = vec![other; slot + 1];
+        admitted[slot] = vk.identity;
+        let input = node(admitted);
+        let refusal = open(frame(), &input, &vk, &public).expect_err("refused");
+        assert_eq!(
+            refusal.class(),
+            &VerifyError::Statement("the identity is an admitted one"),
+            "slot {slot}"
+        );
+    }
+    assert_eq!(recomputed_identity(&vk), vk.identity);
+    // An identity that differs from the key's in lane 3 alone is admitted
+    // only under the hint 3: the hint 0 names a lane where they agree.
+    let mut near = vk.identity;
+    near.0[3] += Fp::ONE;
+    let input = node(vec![near]);
+    let mut steps = plan(&vk, &public, &input.admitted).unwrap();
+    assert!(run(&steps, &input).is_ok(), "an identity outside the list");
+    let admit = index(&steps, |s| matches!(s, Step::Admit { .. }));
+    if let Step::Admit { data, .. } = &mut steps[admit] {
+        assert_eq!(data[1 + 128], Fp::from_u64(3), "slot 0's hint");
+        data[1 + 128] = Fp::ZERO;
+    }
+    assert_eq!(
+        run(&steps, &input).expect_err("refused").class,
+        VerifyError::Statement("the identity is an admitted one")
+    );
+}
+
+/// **The ledger holds every call to its record**: `R` or a blob not the
+/// ledger's, a step run again, another variant of a walk program, an
+/// `IDENTITY` skipped — each refused.
+#[test]
+fn a_call_on_another_record_blob_or_variant_is_refused() {
+    let (_, _, steps) = walked();
+    let header = &steps[0];
+
+    // R tampered in the advice: not the record Σ seals.
+    let mut r = Runner::new(frame(), &input());
+    r.record.batch[0] = Fp::ONE;
+    assert_eq!(r.step(header).unwrap_err().class, LEDGER);
+
+    // The work blob tampered: not the one R seals.
+    let mut r = Runner::new(frame(), &input());
+    r.step(header).unwrap();
+    r.blob[lanes::N] = Fp::from_u64(1000);
+    assert_eq!(r.step(&steps[1]).unwrap_err().class, BLOB);
+
+    // HEADER again: ctx_0 is open.
+    let mut r = Runner::new(frame(), &input());
+    r.step(header).unwrap();
+    assert_eq!(r.step(header).unwrap_err().class, ORDER);
+
+    // A walk program's other variant: the global sponge resumed elsewhere.
+    let mut r = Runner::new(frame(), &input());
+    r.step(header).unwrap();
+    let at = recursion::programs::open::position(&r.blob, lanes::SP_G);
+    let wrong = [0, 0, (at % 8) + 1];
+    assert_eq!(r.step_at(&steps[1], Some(wrong)).unwrap_err().class, ORDER);
+
+    // An IDENTITY skipped: ADMIT's circuit chain is not the IDENTITY calls'.
+    let mut s = steps.clone();
+    s.remove(index(&s, |x| matches!(x, Step::Identity { .. })));
+    assert!(run(&s, &input()).is_err());
+
+    // A refused call's store is dropped: LEDGER_OUT keeps HEADER's Σ′.
+    let mut r = Runner::new(frame(), &input());
+    r.step(header).unwrap();
+    let out = |r: &Runner| -> Vec<u64> {
+        (0..8)
+            .map(|j| r.native.peek_lane(frame().ledger.output + 8 * j))
+            .collect()
+    };
+    let sigma = out(&r);
+    let mut bad = steps[1].clone();
+    if let Step::Window { ids } = &mut bad {
+        ids[0] = Fp::ZERO;
+    }
+    assert_eq!(
+        r.step(&bad).unwrap_err().class,
+        VerifyError::Statement("the window ids are strictly increasing")
+    );
+    assert_eq!(out(&r), sigma);
+}
