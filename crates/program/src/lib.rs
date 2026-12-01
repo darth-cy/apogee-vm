@@ -18,10 +18,17 @@
 //! the narrowest backing its live values fit beside a one-bit liveness column;
 //! `MINUS_ONE` appears only when a column is exported as a polynomial, the form
 //! a circuit reads.
+//!
+//! An RX family's table is its **program table** instead, one row an op of
+//! the image's RX programs, which [`rx`] builds from the image's records
+//! (`docs/spec/rx.md` §3.2).
 
 use std::fmt;
 
 pub mod lookup_tables;
+pub mod rx;
+
+pub use rx::binomial_table;
 
 use constants::delegation::Per;
 use constants::extra_mask::{
@@ -121,17 +128,15 @@ pub fn delegation_per(family: FamilyId) -> Per {
 /// How many values an entry of delegation `family` carries:
 /// `delegation::mpt::CARRY` for an op's or a hash op's,
 /// `delegation::mpt::CALL_CARRY` for an `MPT_ROOT` call's, none for any other
-/// call's, its arrays or a decode call's.
-///
-/// None yet for an `RX_RUN` entry: the executor refuses the call, so no RX
-/// entry is recorded, and its carries (`docs/spec/rx.md` §7) are laid out
-/// with the executor that records them.
+/// call's, its arrays or a decode call's, and for an `RX_RUN` entry its
+/// family's carry, [`rx::IoCarry`], [`rx::ArithCarry`], [`rx::ChalCarry`] or
+/// [`rx::RoundsCarry`] (`docs/spec/rx.md` §7).
 pub fn delegation_carry(family: FamilyId) -> usize {
     match delegation_per(family) {
         Per::Call if family == family::MPT => delegation::mpt::CALL_CARRY,
         Per::Call | Per::Arrays | Per::Decode => 0,
         Per::Op | Per::Hash => delegation::mpt::CARRY,
-        Per::RxIo | Per::RxOp | Per::RxPermutation => 0,
+        Per::RxIo | Per::RxOp | Per::RxPermutation => rx::carry_len(family),
     }
 }
 
@@ -298,7 +303,7 @@ fn amo_kind(op: AmoOp, double: bool) -> u32 {
     op as u32 + if double { atomics::DOUBLE } else { 0 }
 }
 
-/// One field of a decoded-table row.
+/// One field of a decoded-table row, or of an RX program table's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RowField {
     Pc,
@@ -309,10 +314,31 @@ pub enum RowField {
     Imm,
     Funct3,
     ExtraMask,
+    /// An RX op's rpc, its record's index in the image's programs: an RX
+    /// program table's key (`docs/spec/rx.md` §3.1, §3.2). The fields after
+    /// it are its record's, `rx::IoOp`'s, `rx::ArithOp`'s and `rx::ChalOp`'s;
+    /// `RX_CHAL`'s `kb` is [`RowField::Kb`] as `RX_IO`'s is.
+    Rpc,
+    MaskA,
+    MaskB,
+    Base,
+    Prev,
+    Ka,
+    Kb,
+    Mask,
+    Da,
+    Db,
+    Dc,
+    K0,
+    K1,
+    D,
+    W,
+    I,
 }
 
 /// The eight row fields in column order. Field `k` of this list is bit
-/// `k` of a family's field mask.
+/// `k` of a family's field mask. An RX program table's fields are none of
+/// these.
 pub const ROW_FIELDS: [RowField; 8] = [
     RowField::Pc,
     RowField::NextPc,
@@ -331,8 +357,10 @@ pub const ROW_FIELDS: [RowField; 8] = [
 /// the committed column order are both read off it. `funct3` is in no tuple:
 /// the extra mask is one-hot per mnemonic, which leaves it nothing to say.
 /// A family that claims no pc — every window family and every delegation
-/// family — has an empty table with no columns. So do RX's families until
-/// their program tables are built (`docs/spec/rx.md` §3.2).
+/// family — has an empty table with no columns, but RX's: `RX_IO`,
+/// `RX_ARITH` and `RX_CHAL` look an op up in their program tables, its rpc
+/// then its fields, 7, 7 and 6 columns that [`rx::program_table`] builds
+/// (`docs/spec/rx.md` §3.2). `RX_ROUNDS` has none.
 pub fn lookup_tuple(family: FamilyId) -> &'static [RowField] {
     use RowField::*;
     match family {
@@ -359,10 +387,10 @@ pub fn lookup_tuple(family: FamilyId) -> &'static [RowField] {
         | family::MPT
         | family::MPT_NODES
         | family::MPT_ROUNDS
-        | family::RX_IO
-        | family::RX_ARITH
-        | family::RX_CHAL
         | family::RX_ROUNDS => &[],
+        family::RX_IO => &[Rpc, MaskA, MaskB, Base, Prev, Ka, Kb],
+        family::RX_ARITH => &[Rpc, Mask, Da, Db, Dc, K0, K1],
+        family::RX_CHAL => &[Rpc, Mask, D, Kb, W, I],
         other => panic!("family {other} is not in constants::family"),
     }
 }
@@ -375,7 +403,14 @@ pub fn lookup_tuple(family: FamilyId) -> &'static [RowField] {
 /// that the `true`s count the tuple's arity — so no field is repeated and none
 /// is outside the set — and that the tuple is in [`ROW_FIELDS`] order, so the
 /// order columns are committed in is the order this mask reads.
+///
+/// An RX program table's fields are an op's, none of [`ROW_FIELDS`], so its
+/// mask is 0: its rows are ops, not pcs, and it has no decoded table, its
+/// columns being [`rx::program_table`]'s.
 pub fn field_mask(family: FamilyId) -> u8 {
+    if rx::has_program_table(family) {
+        return 0;
+    }
     let tuple = lookup_tuple(family);
     let mut mask = 0u8;
     let mut pushed = 0usize;
@@ -522,6 +557,14 @@ pub enum ProgramError {
     /// No circuit proves `family` at `height`, so no key commits its setup
     /// columns.
     NoCircuit { family: FamilyId, height: u32 },
+    /// An RX family's program table cannot keep a `−1` row: the image's
+    /// programs hold `ops` of its ops, at least its `height`
+    /// (`docs/spec/rx.md` §3.2).
+    RxTableTooShort {
+        family: FamilyId,
+        ops: u64,
+        height: u32,
+    },
 }
 
 impl fmt::Display for ProgramError {
@@ -572,6 +615,16 @@ impl fmt::Display for ProgramError {
                 "no circuit proves {} at height {height}",
                 family_name(family)
             ),
+            ProgramError::RxTableTooShort {
+                family,
+                ops,
+                height,
+            } => write!(
+                f,
+                "the {} program table of height {height} cannot hold {ops} ops: it keeps at \
+                 least one -1 row",
+                family_name(family)
+            ),
         }
     }
 }
@@ -608,7 +661,8 @@ pub struct FamilyTable {
     /// The family's [`lookup_tuple`], in its order: each column in the
     /// narrowest backing its live values fit, **zero** on rows that are not
     /// live. The padding sentinel is not stored; see
-    /// [`FamilyTable::column_poly`].
+    /// [`FamilyTable::column_poly`]. None for a family that claims no pc, an
+    /// RX family's program table being [`rx::program_table`]'s.
     pub columns: Vec<(RowField, PolyBacking)>,
 }
 
@@ -834,6 +888,9 @@ pub fn decode_program_detaching(
             continue;
         }
         let height = height_of(family, params);
+        if rx::has_program_table(family) {
+            rx::check_fits(image, family, height)?;
+        }
         if let Some((last, values)) = rows.last() {
             // Slots are swept in address order, so the last claim is the
             // highest row.
@@ -973,9 +1030,10 @@ pub fn image_init_column(image: &ProgramImage, height: u32) -> MultilinearPoly {
 }
 
 /// A family's setup columns in `S` order, as its fill lays them out: its
-/// decoded table's columns in lookup-tuple order or `INIT_TEARDOWN`'s
-/// [`image_init_column`], then the packed generic table for a family that
-/// reads it (`docs/spec/lookup.md` §9).
+/// decoded table's columns in lookup-tuple order, `INIT_TEARDOWN`'s
+/// [`image_init_column`], or an RX family's program table and `RX_CHAL`'s
+/// binomial table after it ([`rx::setup_columns`]), then the packed generic
+/// table for a family that reads it (`docs/spec/lookup.md` §9).
 pub fn setup_columns(
     image: &ProgramImage,
     tables: &DecodedTables,
@@ -984,6 +1042,8 @@ pub fn setup_columns(
     let vars = circuit.artifact.trace_vars;
     let mut out: Vec<MultilinearPoly> = if circuit.family == family::INIT_TEARDOWN {
         vec![image_init_column(image, 1 << vars)]
+    } else if rx::is_rx(circuit.family) {
+        rx::setup_columns(image, circuit.family, 1 << vars)
     } else {
         tables.family(circuit.family).map_or(Vec::new(), |t| {
             (0..t.columns.len()).map(|j| t.column_poly(j)).collect()

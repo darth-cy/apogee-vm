@@ -1307,6 +1307,153 @@ pub mod delegation {
         /// in its program table's order, each a canonical `Fp`, the unused
         /// ones 0.
         pub const RECORD: usize = 7;
+
+        /// `RX_IO`'s two masks, its program table's columns 1 and 2: the op's
+        /// five bits lowest in `mask_a`, then each lane slot's [`io::LANE_BITS`]
+        /// bits, slots 0–3 in `mask_a` from [`io::LANES_A`] and slots 4–7 in
+        /// `mask_b` from bit 0 (`docs/spec/rx.md` §2.3, §5.2). A lane slot's
+        /// bits are at its first plus the positions below [`io::LANE_BITS`].
+        ///
+        /// ```text
+        /// mask_a = rd + 2·fresh + 4·perm + 8·keep + 16·abs + Σ_{j<4} 2^{5+11j}·L_j
+        /// mask_b = Σ_{j<4} 2^{11j}·L_{4+j}
+        /// L_j    = acc_j + 2·st_j + 4·pin_j + 8·xr_j + 16·xc_j + 32·ka_j + 64·kb_j
+        ///          + 128·ar_j + 256·ac_j + 512·pout_j + 1024·sq_j
+        /// ```
+        pub mod io {
+            /// `rd`: the op reads the output state of the op `prev` before it.
+            pub const RD: u32 = 0;
+            /// `fresh`: the op reads the transcript's initial state.
+            pub const FRESH: u32 = 1;
+            /// `perm`: the op's output state is `P(Y)`, sent to `RX_ROUNDS`.
+            pub const PERM: u32 = 2;
+            /// `keep`: the op's output state is `Y`.
+            pub const KEEP: u32 = 3;
+            /// `abs`: the op's RAM lanes are at `base`, not `base + dp`.
+            pub const ABS: u32 = 4;
+            /// Where lane slot 0's bits begin in `mask_a`.
+            pub const LANES_A: u32 = 5;
+            /// The lane slots `mask_a` holds, 0 to 3; `mask_b` holds the rest.
+            pub const LANES_IN_A: usize = 4;
+            /// The lane slots, `V_0 … V_7`.
+            pub const LANES: usize = 8;
+            /// A lane slot's bits.
+            pub const LANE_BITS: u32 = 11;
+            /// `acc_j`: the slot's RAM lane is accessed, its two words read
+            /// and written back, a load where `st_j` is not set.
+            pub const ACC: u32 = 0;
+            /// `st_j`: the slot's value is stored into its RAM lane.
+            pub const ST: u32 = 1;
+            /// `pin_j`: the slot's value is read from port `s + 8 + j`.
+            pub const PIN: u32 = 2;
+            /// `xr_j`: the slot's value is `X_j`.
+            pub const XR: u32 = 3;
+            /// `xc_j`: the slot's value is `X_{8+j}`.
+            pub const XC: u32 = 4;
+            /// `ka_j`: the slot's value is the constant `ka`.
+            pub const KA: u32 = 5;
+            /// `kb_j`: the slot's value is the constant `kb`.
+            pub const KB: u32 = 6;
+            /// `ar_j`: `Y_j` is the slot's value.
+            pub const AR: u32 = 7;
+            /// `ac_j`: `Y_{8+j}` is the slot's value.
+            pub const AC: u32 = 8;
+            /// `pout_j`: the slot's value is written to port `s + 8 + j`.
+            pub const POUT: u32 = 9;
+            /// `sq_j`: `X_j` is written to port `s + 272 + j`.
+            pub const SQ: u32 = 10;
+        }
+
+        /// `RX_ARITH`'s mask, its program table's column 1: one bit, the op's
+        /// kind's (`docs/spec/rx.md` §2.2, §5.3). The circuit names `ASSERT_EQ`
+        /// `eq` and `ASSERT_ZERO` `zero`.
+        pub mod arith {
+            pub const CONST: u32 = 0;
+            pub const ADD: u32 = 1;
+            pub const SUB: u32 = 2;
+            pub const MUL: u32 = 3;
+            pub const MULADD: u32 = 4;
+            pub const INV: u32 = 5;
+            pub const ASSERT_EQ: u32 = 6;
+            pub const ASSERT_ZERO: u32 = 7;
+            pub const RANGE: u32 = 8;
+            pub const SPLIT: u32 = 9;
+            pub const READ: u32 = 10;
+            pub const IN1: u32 = 11;
+            pub const IN2: u32 = 12;
+            pub const OUT1: u32 = 13;
+            pub const OUT2: u32 = 14;
+            /// The kinds, so a mask is below `2^KINDS`.
+            pub const KINDS: u32 = 15;
+        }
+
+        /// `RX_CHAL`'s mask, its program table's column 1
+        /// (`docs/spec/rx.md` §2.4, §5.4):
+        ///
+        /// ```text
+        /// mask = table + 2·pick + 4·k128 + 8·k64 + 16·first + 32·fam64 + Σ_{q<7} 2^{6+q}·bin_q
+        /// ```
+        pub mod chal {
+            /// `TABLE`: the op defines an entry of the call's challenge store.
+            pub const TABLE: u32 = 0;
+            /// `PICK`: up to [`SLOTS`] positions of one challenge.
+            pub const PICK: u32 = 1;
+            /// The `CHECK` of a `FAMILY_128` challenge.
+            pub const K128: u32 = 2;
+            /// The `CHECK` of a `FAMILY_64` challenge.
+            pub const K64: u32 = 3;
+            /// A challenge's first `PICK`.
+            pub const FIRST: u32 = 4;
+            /// A `PICK` of a `FAMILY_64` challenge.
+            pub const FAM64: u32 = 5;
+            /// Slot `q`'s `bin_q`, the slot used, is at `BIN + q`.
+            pub const BIN: u32 = 6;
+            /// A `PICK`'s slots: slot `q` is position `kb + q + 1`.
+            pub const SLOTS: usize = 7;
+            /// The mask's bits, so a mask is below `2^BITS`.
+            pub const BITS: u32 = BIN + SLOTS as u32;
+        }
+
+        /// `RX_CHAL`'s binomial table, `RX_BINOMIAL`'s: rows
+        /// `(key, b0, b1, b2)`, its setup columns after its program table,
+        /// row 0 all zero and the entries ascending by key from row 1
+        /// (`docs/spec/rx.md` §2.4, §4.3). The challenge families are
+        /// `pcs-verify`'s `FAMILY_128` and `FAMILY_64`, by their positions.
+        ///
+        /// ```text
+        /// key = tag + 4k + 2^8·c + 2^30·j      e′ = b0 + 2^32·b1 + 2^64·b2, b0 and b1 below 2^32
+        /// tag 1, FAMILY_128   k ∈ [1, 31], c ∈ [0, 128), j = 0:        e = C(c, k)          e′ = e
+        /// tag 2, FAMILY_64    k ∈ [1, 41], c ∈ [0, 64), j ∈ [0, 10]:   e = C(41,10)·C(c, k)
+        ///                                                              + [j ≥ 1]·C(k − 1, j) e′ = 2^9·e
+        /// ```
+        pub mod binomial {
+            /// The table's columns.
+            pub const WIDTH: usize = 4;
+            /// A `FAMILY_128` entry's tag; a `FAMILY_64` one's is one more,
+            /// `1 + fam64`.
+            pub const TAG_128: u64 = 1;
+            /// A `FAMILY_64` entry's tag.
+            pub const TAG_64: u64 = 2;
+            /// The key's weight for the position's index `k`.
+            pub const KEY_K: u64 = 4;
+            /// The key's weight for the position `c`.
+            pub const KEY_C: u64 = 1 << 8;
+            /// The key's weight for the twos' count `j`.
+            pub const KEY_J: u64 = 1 << 30;
+            /// `FAMILY_128`'s positions, `s`, and its dimension.
+            pub const POSITIONS_128: u32 = 31;
+            pub const DIM_128: u32 = 128;
+            /// `FAMILY_64`'s positions, `s`, its dimension and its twos.
+            pub const POSITIONS_64: u32 = 41;
+            pub const DIM_64: u32 = 64;
+            pub const TWOS_64: u32 = 10;
+            /// `e′ = 2^SCALE_64·e` for a `FAMILY_64` entry, `e′ = e` for a
+            /// `FAMILY_128` one: `2^(s+δ−32)`, `δ` 0 and 1.
+            pub const SCALE_64: u32 = 9;
+            /// The rows: the zero row, then 3,968 `FAMILY_128` entries and
+            /// 28,864 `FAMILY_64` ones.
+            pub const ROWS: usize = 32_833;
+        }
     }
 
     /// [`ecall::FALCON512`]'s frame, by word, and its arrays: the lattice
