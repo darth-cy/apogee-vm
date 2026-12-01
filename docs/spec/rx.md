@@ -15,9 +15,11 @@ no app guest does, and nothing here assumes one. Of this page the numbers and th
 ecall, the family ids 29 to 32, the address spaces 11 and 12, the channels 5 and 6, `delegation::rx`
 (§3.1, §4.1, and the masks' bits of §5) and the four families' rows of `delegation::TYPES`;
 `loader::load_elf` reads the section (§3.1), and `program::rx` builds the program tables and the
-binomial table (§3.2, §4.3) and lays out the masks and the carries (§5, §7). Until the rest is, no
-circuit proves the families, so an image declaring `0x0518` has no identity (`NoCircuit`), and the
-executor refuses the call as `DelegationFrame`.
+binomial table (§3.2, §4.3) and lays out the masks and the carries (§5, §7). The executor runs a
+call, `Machine::rx_run` (§2, §4.1), and records its entries (§7), but for a challenge's `PICK` and
+`CHECK`, which it refuses as `DelegationFrame` until it draws §2.4's members. Until the circuits are
+built, no circuit proves the families, so an image declaring `0x0518` has no identity
+(`NoCircuit`).
 
 **Not here.** `SETUP_EVAL`, family 33, serves only the Groth16 wrap and waits for that pathway's
 decision. The sampler `RX_CHAL` proves, the paper's own unranking of a uniform index into the whole
@@ -251,10 +253,15 @@ word 3   ZERO    0
 ```
 
 **The caller owes** `COUNT` below `2^20`, `ZERO` 0, and ops `rpc_0 … rpc_0 + n − 1` the circuits
-can prove: each in a table; each read written; `INV` of a nonzero value; `RANGE`, `SPLIT` and
-`READ` within their bounds; every `ASSERT` true; every RAM lane an op loads canonical; no RAM word,
-the frame's included, accessed twice. `Machine::rx_run` refuses any other call as
-`EmuError::DelegationFrame` and a word no load could read as `OutOfBounds`, and none has a witness.
+can prove: each in a table; each read written by an earlier op of the call, and each port, sum and
+output state written read once (§6.2, §6.3); `INV` of a nonzero value; `RANGE`, `SPLIT` and
+`READ` within their bounds; every `ASSERT` true; every RAM lane an op accesses word-aligned, and
+canonical where it loads one; no RAM word, the frame's included, accessed twice.
+`Machine::rx_run` refuses any other call as `EmuError::DelegationFrame` and a word no load could
+read as `OutOfBounds`, and none has a witness. It reads a mask only as far as running its op
+needs: a mask outside its family's packing or kinds, or an `RX_IO` op naming two states, two
+outputs or two sources for one lane, it refuses as `DelegationFrame` too, and the rest of the
+forms (§3.3) are derivation's.
 The frame lies below `ADVICE_ORIGIN` ([precompiles.md](precompiles.md) §1); the lanes an op names
 may lie anywhere a load reaches, the advice included: a proof's lanes are absorbed where they lie.
 `n = 0` runs nothing. A call writes nothing into its frame: what it computes, it stores.

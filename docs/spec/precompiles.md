@@ -33,8 +33,8 @@ construction, as Falcon-512's HashToPoint is (§7.7). Restoring Keccak is a nega
 | `0x0518` | `RX_CHAL` | 31 | an op | 0 | 1 | `RANGE16`, `DECODER`, `RX_VALUE`, `RX_BINOMIAL` |
 | `0x0518` | `RX_ROUNDS` | 32 | a permutation | 0 | 16 | `RANGE16` |
 
-The last four are [rx.md](rx.md)'s, in `TYPES` and not yet built: no circuit proves them, and the
-executor refuses `RX_RUN`.
+The last four are [rx.md](rx.md)'s, in `TYPES`: the executor runs `RX_RUN` (rx.md §4.1), and no
+circuit proves the four yet.
 
 A call is one cycle of `ADD_SUB_LUI_AUIPC`: `a7` the number, `a0` the frame's word-aligned base,
 both preserved; the row writes no register and falls through. Each family of the number records
