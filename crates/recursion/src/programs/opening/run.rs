@@ -71,7 +71,7 @@ pub(crate) fn check(ok: bool, why: &'static str) -> Result<(), Refusal> {
 
 /// Fold `plan`'s messages `f` in its program's order, each count and
 /// length held to the schedule's as `verify`'s `fold` holds them.
-fn lay_fold(plan: &Plan, f: &Fold, w: &mut Lay) -> Result<(), Refusal> {
+pub(crate) fn lay_fold(plan: &Plan, f: &Fold, w: &mut Lay) -> Result<(), Refusal> {
     let l = plan.level();
     check(
         f.tensor.is_some() == (l.method == Method::Trace),

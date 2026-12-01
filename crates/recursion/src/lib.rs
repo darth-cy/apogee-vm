@@ -12,14 +12,17 @@
 //!   ledger's rules L3–L5 ([`EmitError`], §6.3).
 //!
 //! Here: the builder ([`builder`]), its native and RX back ends ([`native`],
-//! [`emit`]), and the programs written so far ([`programs`]: the phase
-//! programs' frame and `OPEN`, §4.2). The other programs (§5), the node and
-//! its run (§3, §4), the tables, the image and the plan (§2, §6.4, §6.5)
-//! build on them.
+//! [`emit`]), the programs over the builder ([`programs`]: the phase
+//! programs' frame, `OPEN`, `SHARD`, the opening's folds, its terminal and
+//! the merges), and the node they make ([`node`]: `START`, `FINISH`,
+//! `FLIP`, the batch's phase programs, `CLOSE`, and the node's native run,
+//! §3, §4). The tables, the image and the plan (§2, §6.4, §6.5) build on
+//! them.
 
 pub mod builder;
 pub mod emit;
 pub mod native;
+pub mod node;
 pub mod programs;
 
 pub use builder::{At, Builder, Class, Lane, Ledger, Saved};

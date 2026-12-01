@@ -242,9 +242,9 @@ pub fn plan(
 }
 
 /// The batch blob as `BATCH_BEGIN` leaves it for `[a, b)` of the block of
-/// `identity` under `glob`, its chain at `h_a`: the shards' stage, `s = a`,
-/// products 1, no claim, no string, no walk, and the batch transcript after
-/// O1 (`docs/spec/proof.md` §5.2).
+/// `identity` under `glob`, its chain at `h_a`, both its start and its
+/// cursor: the shards' stage, `s = a`, products 1, no claim, no string, no
+/// walk, and the batch transcript after O1 (`docs/spec/proof.md` §5.2).
 pub fn begin(
     identity: &LaneDigest,
     glob: &GlobalChallenges,
@@ -272,6 +272,7 @@ pub fn begin(
     for x in glob.memory.iter().chain([&glob.digest]) {
         out.extend([x.c0, x.c1]);
     }
+    out.extend_from_slice(h_a);
     out.extend_from_slice(h_a);
     out.extend([Fp::ONE, Fp::ZERO, Fp::ONE, Fp::ZERO]);
     out.extend_from_slice(&ZERO_DIGEST);

@@ -93,7 +93,12 @@ pub fn fields(term: &Term, packed: &[Fp]) -> Vec<Fp> {
 /// The terminal's data in its program's order — the images, then its
 /// messages — each count and length held to the terminal's as
 /// `verify::terminal` holds them, in its order.
-fn lay_terminal(term: &Term, images: &[Vec<Fp>], p: &Terminal, w: &mut Lay) -> Result<(), Refusal> {
+pub(crate) fn lay_terminal(
+    term: &Term,
+    images: &[Vec<Fp>],
+    p: &Terminal,
+    w: &mut Lay,
+) -> Result<(), Refusal> {
     let tm = &term.tm;
     let (d, blocks) = (tm.d_a, term.blocks());
     check(
@@ -149,7 +154,7 @@ fn lay_terminal(term: &Term, images: &[Vec<Fp>], p: &Terminal, w: &mut Lay) -> R
 
 /// A merge's data, its `n` rounds and `s*`, held as `setup::merge` holds
 /// them.
-fn lay_merge(n: usize, p: &Merge, w: &mut Lay) -> Result<(), Refusal> {
+pub(crate) fn lay_merge(n: usize, p: &Merge, w: &mut Lay) -> Result<(), Refusal> {
     check(p.rounds.len() == n, "the merge has the wrong rounds")?;
     degrees(&p.rounds, 2)?;
     w.rounds(&p.rounds);

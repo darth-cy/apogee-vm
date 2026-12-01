@@ -1,0 +1,490 @@
+//! `BATCH(sink)`, `docs/spec/recursion.md` §4.3: one opening batch `[a, b)`
+//! verified as phase programs of the `BATCH` phase, and its segment taken
+//! into a block context.
+//!
+//! The batch blob `B` (`programs::shard::Batch`) is sealed in `R.batch` from
+//! `BATCH_BEGIN` to `BATCH_END`. Its stage orders the programs, `B.s` counts
+//! within a stage, and `B.pending` seals the state a stage carries between
+//! calls, `P`, whose lanes ride beside `B` in the next call's data:
+//!
+//! ```text
+//! stage    programs              B.s          P
+//! SHARDS   SHARD, WORDS          a … b        a public window's walk (programs::shard)
+//! GROUPS   GROUP(g)*, ROOT_END   a + g        shape | the root fold's Pending | consumer χ
+//! FOLDS    FOLD(h)*, TERMINAL    h            class | Passed | the folds' claims so far
+//! MERGE    MERGE                 —            the opening's claim (ρ*, s*)
+//! END      BATCH_END             —            none
+//! ```
+//!
+//! `ROOT` moves `SHARDS` to `GROUPS`, `ROOT_END` to `FOLDS`, `TERMINAL` to
+//! `MERGE` and `MERGE` to `END`. `shape` (the batch shape's digest, of the
+//! programs `ROOT`, `GROUP` and `ROOT_END` are compiled for) and `class` (the
+//! root's class, of which the tail is a function, R10) are not lanes of the
+//! data: each program seals `P` with its own as constants, so a program of
+//! another shape or class than the one that sealed `P` cannot read it. The
+//! batch's own shape is held by the claim chain: `ROOT_END` holds the chain
+//! the `GROUP`s extended to the one the `SHARD`s did (§3.5).
+//!
+//! Every batch is grouped by shard (`Grouping::Shard`), a group a shard, so
+//! `GROUP(g)` takes the shard at `a + g`.
+
+use constants::recursion::{phase, seal};
+use field::Fp;
+use pcs_verify::params::{Grouping, Schedule};
+use pcs_verify::relation::Layout;
+use transcript::{Digest as LaneDigest, RATE, WIDTH};
+use verifier_core::node::closing;
+use verifier_core::{VerifyError, MAX_BATCH_SHARDS};
+
+use super::{Blob, Left, Node, RECORD_BYTES};
+use crate::builder::{Builder, Class, Lane, Ledger, LANE_BYTES};
+use crate::programs::frame::{
+    assert_is, enter, leave, seal_lanes, zeros, Context, Cursor, Digest, Record, BLOB, ORDER,
+};
+use crate::programs::opening::{self, Claim, Passed, Pending, Plan, Root};
+use crate::programs::shard::{self, Batch};
+use crate::programs::terminal::{self, Term};
+
+/// The batch blob's stages (`docs/spec/recursion.md` §4.3), its first lane.
+pub mod stage {
+    pub use crate::programs::shard::stage::SHARDS;
+    /// After `ROOT`: the groups, then `ROOT_END`.
+    pub const GROUPS: u64 = 2;
+    /// After `ROOT_END`: the tail's levels, then `TERMINAL`.
+    pub const FOLDS: u64 = 3;
+    /// After `TERMINAL`: the opening's claim, which `MERGE` takes.
+    pub const MERGE: u64 = 4;
+    /// After `MERGE`: `BATCH_END`.
+    pub const END: u64 = 5;
+}
+
+/// `BATCH_BEGIN`'s refusal of a range no partition makes, `BlockProof::shape`'s
+/// and `verify_opening_batch`'s (B3, `Statement`).
+pub const BATCH_LEN: Class =
+    VerifyError::Statement("an opening batch is empty or longer than MAX_BATCH_SHARDS");
+/// `ROOT_END`'s: the claims the groups opened are not the ones the shards
+/// left. A native verifier hands the claims over; no step of it refuses this.
+pub const CLAIMS: Class = VerifyError::Malformed("the groups' claims are not the shards'");
+
+/// Where `B` lies past `R`, and `P` and the data past `B`.
+const BATCH_AT: u32 = RECORD_BYTES;
+const P_AT: u32 = BATCH_AT + LANE_BYTES * Batch::<()>::LANES as u32;
+
+// -- the constants a stage's programs seal P with ----------------------------------
+
+/// The digest of a batch shape, which `ROOT`, `GROUP` and `ROOT_END` are
+/// compiled for: one link of a list over the grouping, the shard count and
+/// each shard's kind, `(num_vars, M, W, S)` (§3.5's `LIST`).
+pub fn shape_digest(root: &Root) -> LaneDigest {
+    let u = |x: u64| Fp::from_u64(x);
+    let mut lanes = vec![
+        u(match root.grouping {
+            Grouping::Shard => 0,
+            Grouping::Commitment => 1,
+        }),
+        u(root.kinds.len() as u64),
+    ];
+    for k in &root.kinds {
+        lanes.push(u(k.num_vars.into()));
+        lanes.extend(k.columns.iter().map(|&c| u(c as u64)));
+    }
+    opening::chain_native(&lanes)
+}
+
+/// The root's class `2^μ` of `schedule`, of which every later level and the
+/// terminal are functions (`docs/spec/pcs.md` §5, R10).
+pub fn root_class(schedule: &Schedule) -> usize {
+    Layout::new(&schedule.parts(0)).class()
+}
+
+fn consts<V>(xs: &[Fp]) -> Vec<Lane<V>> {
+    xs.iter().map(|&x| Lane::Const(x)).collect()
+}
+
+/// `P` in `GROUPS`: the shape, the root fold's state, the consumer chain.
+fn groups_p<V: Copy>(shape: &LaneDigest, p: &Pending<V>, chi: &Digest<V>) -> Vec<Lane<V>> {
+    let mut out = consts(shape);
+    out.extend(p.lanes());
+    out.extend(chi.iter().map(|&x| Lane::Base(x)));
+    out
+}
+
+/// `P` in `FOLDS`: the class, what the last fold passed on, the folds'
+/// setup claims in transcript order.
+fn folds_p<V: Copy>(class: usize, passed: &Passed<V>, claims: &[Claim<V>]) -> Vec<Lane<V>> {
+    let mut out = consts(&[Fp::from_u64(class as u64)]);
+    out.extend(passed.lanes());
+    for c in claims {
+        out.extend(c.lanes());
+    }
+    out
+}
+
+/// The lanes `P` lies in, past its constants: what the plan lays out.
+fn data_of<V: Copy>(p: Vec<Lane<V>>) -> Vec<Lane<V>> {
+    p.into_iter()
+        .filter(|l| !matches!(l, Lane::Const(_)))
+        .collect()
+}
+
+// -- entry and exit ------------------------------------------------------------------
+
+/// Enters the ledger in phase `BATCH` and reads `B` past `R`, held to
+/// `R.batch`, its stage `stage` where given.
+fn resume<B: Builder>(
+    b: &mut B,
+    ledger: &Ledger,
+    stage: Option<u64>,
+) -> (Record<B::V>, B::V, Batch<B::V>) {
+    let e = enter(b, ledger);
+    assert_is(b, e.record.phase, phase::BATCH, ORDER);
+    let batch = Batch::load(b, BATCH_AT);
+    let sealed = seal_lanes(b, seal::BATCH, &batch.lanes());
+    b.assert_all_eq(&sealed, &e.record.batch, BLOB);
+    if let Some(s) = stage {
+        assert_is(b, batch.stage, s, ORDER);
+    }
+    (e.record, e.anchor, batch)
+}
+
+/// Holds the lanes `p` to `B.pending`.
+fn held<B: Builder>(b: &mut B, p: &[Lane<B::V>], batch: &Batch<B::V>) {
+    let sealed = seal_lanes(b, seal::BATCH, p);
+    b.assert_all_eq(&sealed, &batch.pending, BLOB);
+}
+
+/// Seals `P′` into `B′.pending`, or clears it for `None`.
+fn pend<B: Builder>(
+    b: &mut B,
+    batch: &mut Batch<B::V>,
+    p: Option<Vec<Lane<B::V>>>,
+) -> (Blob, Vec<Lane<B::V>>) {
+    match p {
+        Some(p) => {
+            batch.pending = seal_lanes(b, seal::BATCH, &p);
+            (Blob::Pending, data_of(p))
+        }
+        None => {
+            batch.pending = zeros(b);
+            (Blob::Pending, Vec::new())
+        }
+    }
+}
+
+/// Seals `B′` into `R′.batch` and leaves the ledger.
+fn finish<B: Builder>(
+    b: &mut B,
+    ledger: &Ledger,
+    mut record: Record<B::V>,
+    anchor: B::V,
+    batch: &Batch<B::V>,
+    mut blobs: Vec<(Blob, Vec<Lane<B::V>>)>,
+) -> Left<B::V> {
+    let lanes = batch.lanes();
+    record.batch = seal_lanes(b, seal::BATCH, &lanes);
+    leave(b, ledger, &record, anchor);
+    blobs.push((Blob::Batch, lanes));
+    Left { record, blobs }
+}
+
+fn set<B: Builder>(b: &mut B, x: u64) -> B::V {
+    b.base(x)
+}
+
+// -- BATCH_BEGIN ---------------------------------------------------------------------
+
+/// `BATCH_BEGIN` (§4.3 item 1). Its data: `R`, then the block's `identity`,
+/// `glob` (six values, two lanes each), `a`, `b` and `h_a`.
+///
+/// In phase `IDLE` with no batch open: `a` and `b` below `2^32` and
+/// `0 < b − a ≤ MAX_BATCH_SHARDS`; O1 into a fresh batch transcript; the
+/// batch blob of the shards' stage at `s = a`, its chain at `h_a` both its
+/// start and its cursor, products 1, nothing else. Nothing it reads is
+/// trusted here: `BATCH_END` holds the segment to its sink.
+pub fn batch_begin<B: Builder>(b: &mut B, ledger: &Ledger) -> Left<B::V> {
+    let e = enter(b, ledger);
+    let mut r = e.record;
+    assert_is(b, r.phase, phase::IDLE, ORDER);
+    for &x in &r.batch {
+        b.assert_zero(x, ORDER);
+    }
+    let mut cur = Cursor(RECORD_BYTES);
+    let identity = b.load(cur.take(RATE), RATE);
+    let glob = b.load_ext(cur.take(12), 6);
+    let ends = b.load(cur.take(2), 2);
+    let h_a = b.load(cur.take(RATE), RATE);
+    let (a, end) = (ends[0], ends[1]);
+    b.range(a, 32, BATCH_LEN);
+    b.range(end, 32, BATCH_LEN);
+    let one = b.one();
+    let n = b.sub(end, a);
+    let n = b.sub(n, one);
+    const _: () = assert!(MAX_BATCH_SHARDS.is_power_of_two());
+    b.bound(n, MAX_BATCH_SHARDS.ilog2(), BATCH_LEN);
+
+    let mut sp = b.fresh();
+    opening::o1(b, &mut sp, glob[5], a, end);
+    let sponge = shard::park(b, sp);
+    let z = b.zero();
+    let digest = |xs: &[B::V]| -> Digest<B::V> { core::array::from_fn(|j| xs[j]) };
+    let batch = Batch {
+        stage: set(b, stage::SHARDS),
+        a,
+        b: end,
+        s: a,
+        identity: digest(&identity),
+        glob: core::array::from_fn(|j| glob[j]),
+        chain_a: digest(&h_a),
+        chain: digest(&h_a),
+        products: [one, one],
+        claims: [z; RATE],
+        strings: [[z; 1 + RATE]; 2],
+        pending: [z; RATE],
+        sponge,
+    };
+    r.phase = set(b, phase::BATCH);
+    finish(b, ledger, r, e.anchor, &batch, Vec::new())
+}
+
+// -- the opening ---------------------------------------------------------------------
+
+/// `ROOT` of the batch shape `root`, the batch transcript at `at`. Its data:
+/// `R`, `B`, then the root fold's messages (`opening::root`).
+///
+/// `opening::root_entry` holds `B` at the shards' end; then the root fold's
+/// messages; the transcript is parked in `B`, `B.s` set to `a`, and `P` is
+/// the root fold's state with an empty consumer chain.
+pub fn root<B: Builder>(b: &mut B, ledger: &Ledger, root: &Root, at: u8) -> Left<B::V> {
+    assert_eq!(
+        root.grouping,
+        Grouping::Shard,
+        "a node's batches are grouped by shard"
+    );
+    let (r, anchor, mut batch) = resume(b, ledger, None);
+    let mut sp = opening::root_entry(b, &batch, at);
+    let mut cur = Cursor(P_AT);
+    let p = opening::root(b, root, &mut sp, &mut cur);
+    batch.sponge = shard::park(b, sp);
+    batch.stage = set(b, stage::GROUPS);
+    batch.s = batch.a;
+    let chi = zeros(b);
+    let pending = pend(b, &mut batch, Some(groups_p(&shape_digest(root), &p, &chi)));
+    finish(b, ledger, r, anchor, &batch, vec![pending])
+}
+
+/// `GROUP(g)` of the batch shape `root`. Its data: `R`, `B`, `P` (the root
+/// fold's state, then the consumer chain), then the group's point, values
+/// and commitments' payloads (`opening::group`).
+///
+/// At `B.s = a + g`, the group's shard: its terms added to the root fold's
+/// sums, its claims' link extending the consumer chain (§3.5).
+pub fn group<B: Builder>(b: &mut B, ledger: &Ledger, root: &Root, g: usize) -> Left<B::V> {
+    let (r, anchor, mut batch) = resume(b, ledger, Some(stage::GROUPS));
+    let shape = shape_digest(root);
+    let mut cur = Cursor(P_AT);
+    let mut p = Pending::load(b, &root.plan, &mut cur);
+    let chi = b.load(cur.take(RATE), RATE);
+    let chi: Digest<B::V> = core::array::from_fn(|j| chi[j]);
+    held(b, &groups_p(&shape, &p, &chi), &batch);
+    let shard_of = root.plan.schedule.groups[g].shard as u64;
+    let k = b.base(shard_of);
+    let s = b.add(batch.a, k);
+    b.assert_eq(batch.s, s, ORDER);
+
+    let read = opening::group(b, root, g, &mut p, &mut cur);
+    let chi = opening::claim_link(b, &chi, batch.s, &read);
+    let one = b.one();
+    batch.s = b.add(batch.s, one);
+    let pending = pend(b, &mut batch, Some(groups_p(&shape, &p, &chi)));
+    finish(b, ledger, r, anchor, &batch, vec![pending])
+}
+
+/// `ROOT_END` of the batch shape `root`. Its data: `R`, `B`, `P`.
+///
+/// Every group ran (`B.s = b`); the root fold's last checks
+/// (`opening::root_end`); the consumer chain is the producer's, `B.claims`
+/// (§3.5). `P` becomes the class, the root's pass and its setup claim, and
+/// `B.s` the next level, 1.
+pub fn root_end<B: Builder>(b: &mut B, ledger: &Ledger, root: &Root) -> Left<B::V> {
+    let (r, anchor, mut batch) = resume(b, ledger, Some(stage::GROUPS));
+    let mut cur = Cursor(P_AT);
+    let p = Pending::load(b, &root.plan, &mut cur);
+    let chi = b.load(cur.take(RATE), RATE);
+    let chi: Digest<B::V> = core::array::from_fn(|j| chi[j]);
+    held(b, &groups_p(&shape_digest(root), &p, &chi), &batch);
+    b.assert_eq(batch.s, batch.b, ORDER);
+
+    let (passed, claim) = opening::root_end(b, root, &p);
+    b.assert_all_eq(&chi, &batch.claims, CLAIMS);
+    batch.stage = set(b, stage::FOLDS);
+    batch.s = set(b, 1);
+    let class = root_class(&root.plan.schedule);
+    let pending = pend(b, &mut batch, Some(folds_p(class, &passed, &[claim])));
+    finish(b, ledger, r, anchor, &batch, vec![pending])
+}
+
+/// `FOLD(h)`, level `h ≥ 1` of `schedule`'s tail, the batch transcript at
+/// `at`. Its data: `R`, `B`, `P` (the last fold's pass, then the `h` claims
+/// so far), then the level's input payloads and messages (`opening::fold`).
+pub fn fold<B: Builder>(
+    b: &mut B,
+    ledger: &Ledger,
+    schedule: &Schedule,
+    h: usize,
+    at: u8,
+) -> Left<B::V> {
+    assert!(h >= 1, "FOLD is a later level's");
+    let plan = Plan::new(schedule.clone(), h);
+    let vars = Plan::new(schedule.clone(), h - 1).mu();
+    let class = root_class(schedule);
+    let (r, anchor, mut batch) = resume(b, ledger, Some(stage::FOLDS));
+    let mut cur = Cursor(P_AT);
+    let prev = Passed::load(b, vars, &mut cur);
+    let mut claims: Vec<Claim<B::V>> = (0..h).map(|_| Claim::load(b, &mut cur)).collect();
+    held(b, &folds_p(class, &prev, &claims), &batch);
+    assert_is(b, batch.s, h as u64, ORDER);
+
+    let mut sp = shard::resume(b, &batch.sponge, at);
+    let (passed, claim) = opening::fold(b, &plan, &mut sp, &prev, &mut cur);
+    batch.sponge = shard::park(b, sp);
+    claims.push(claim);
+    batch.s = set(b, h as u64 + 1);
+    let pending = pend(b, &mut batch, Some(folds_p(class, &passed, &claims)));
+    finish(b, ledger, r, anchor, &batch, vec![pending])
+}
+
+/// `TERMINAL` of `schedule`'s terminal class, the batch transcript at `at`.
+/// Its data: `R`, `B`, `P` (the last fold's pass and every fold's claim),
+/// then the terminal's images and messages and the merge's
+/// (`terminal::terminal`, `terminal::merge`).
+///
+/// After every level (`B.s` the folds' count): the terminal, then the merge
+/// of the proof's claims, every fold's and the terminal's, to `(ρ*, s*)`,
+/// which `P` carries to `MERGE`. The batch transcript ends here.
+pub fn terminal<B: Builder>(b: &mut B, ledger: &Ledger, schedule: &Schedule, at: u8) -> Left<B::V> {
+    let term = Term::new(schedule);
+    let class = root_class(schedule);
+    let (r, anchor, mut batch) = resume(b, ledger, Some(stage::FOLDS));
+    let mut cur = Cursor(P_AT);
+    let last = Passed::load(b, term.vars(), &mut cur);
+    let mut claims: Vec<Claim<B::V>> = (0..term.folds).map(|_| Claim::load(b, &mut cur)).collect();
+    held(b, &folds_p(class, &last, &claims), &batch);
+    assert_is(b, batch.s, term.folds as u64, ORDER);
+
+    let mut sp = shard::resume(b, &batch.sponge, at);
+    let t = terminal::terminal(b, &term, &mut sp, &last, &mut cur);
+    claims.push(t);
+    let merged = terminal::merge(b, &mut sp, &claims, &mut cur);
+    drop(sp);
+    let z = b.zero();
+    batch.sponge = [z; 1 + WIDTH];
+    batch.stage = set(b, stage::MERGE);
+    let pending = pend(b, &mut batch, Some(merged.lanes()));
+    finish(b, ledger, r, anchor, &batch, vec![pending])
+}
+
+/// `MERGE(first)` (§4.5). Its data: `R`, `B`, `P` (the opening's claim
+/// `(ρ*, s*)`), the node blob, then — but for the node's first claim — the
+/// running claim and the merge's rounds and `s*` (`terminal::merge_pair`).
+///
+/// The node's first claim (`first`, the node blob holding none) becomes its
+/// running claim with no merge; any later one is merged into it, a false
+/// close refused as `terminal::MERGE`, "the merge does not close". The batch
+/// moves to its end.
+pub fn merge<B: Builder>(b: &mut B, ledger: &Ledger, first: bool) -> Left<B::V> {
+    let (mut r, anchor, mut batch) = resume(b, ledger, Some(stage::MERGE));
+    let mut cur = Cursor(P_AT);
+    let next = Claim::load(b, &mut cur);
+    held(b, &next.lanes(), &batch);
+    let mut node = Node::load(b, cur.offset(), &r.node);
+    cur.take(Node::<()>::LANES);
+    let merged = if first {
+        for &x in &node.claim {
+            b.assert_zero(x, ORDER);
+        }
+        next
+    } else {
+        let running = Claim::load(b, &mut cur);
+        let sealed = seal_lanes(b, seal::CLAIM, &running.lanes());
+        b.assert_all_eq(&sealed, &node.claim, BLOB);
+        terminal::merge_pair(b, &running, &next, &mut cur)
+    };
+    node.claim = seal_lanes(b, seal::CLAIM, &merged.lanes());
+    r.node = node.seal(b);
+    batch.stage = set(b, stage::END);
+    let pending = pend(b, &mut batch, None);
+    let lanes = node.lanes().iter().map(|&x| Lane::Base(x)).collect();
+    finish(
+        b,
+        ledger,
+        r,
+        anchor,
+        &batch,
+        vec![pending, (Blob::Node, lanes)],
+    )
+}
+
+// -- BATCH_END -----------------------------------------------------------------------
+
+/// `BATCH_END(k)`, the sink `ctx_k` (§4.3 item 4, `docs/spec/proof.md`
+/// §10.3's per-segment checks). Its data: `R`, `B`, `ctx_k`'s 82 lanes.
+///
+/// The batch at its end; its segment — the block's `identity` and `glob`,
+/// `[a, b)`, `h_a` to `h_b`, the products, the strings — taken into the open
+/// context: the identity and `glob` the context's (C2); `a` and `h_a` its
+/// cursor, which moves to `(b, h_b)` (C3); each string the segment carries
+/// not seen before and the context's digest (C4); the products multiplied
+/// in (C5). The batch closes and the phase returns to `IDLE`.
+pub fn batch_end<B: Builder>(b: &mut B, ledger: &Ledger, k: usize) -> Left<B::V> {
+    assert!(k < 2, "a node has two block contexts");
+    let (mut r, anchor, batch) = resume(b, ledger, Some(stage::END));
+    let mut ctx = Context::load(b, P_AT);
+    let sealed = seal_lanes(b, seal::CONTEXT, &ctx.lanes());
+    b.assert_all_eq(&sealed, &r.ctx[k], BLOB);
+
+    // C2.
+    b.assert_all_eq(&batch.identity, &ctx.identity, closing::IDENTITY);
+    b.assert_all_eq(&batch.glob, &ctx.glob, closing::GLOB);
+    // C3.
+    b.assert_eq(batch.a, ctx.next, closing::RANGE);
+    b.assert_all_eq(&batch.chain_a, &ctx.chain, closing::CHAIN);
+    ctx.next = batch.b;
+    ctx.chain = batch.chain;
+    // C4, each string: carried at most once, as its digest.
+    let wants = [ctx.d_in, ctx.d_out];
+    let classes = [
+        [closing::INPUT_ONCE, closing::INPUT],
+        [closing::OUTPUT_ONCE, closing::OUTPUT],
+    ];
+    for (j, [once, wrong]) in classes.into_iter().enumerate() {
+        let carried = batch.strings[j];
+        let flag = carried[0];
+        let both = b.mul(flag, ctx.seen[j]);
+        b.assert_zero(both, once);
+        for (l, &want) in wants[j].iter().enumerate() {
+            let d = b.sub(carried[1 + l], want);
+            let y = b.mul(flag, d);
+            b.assert_zero(y, wrong);
+        }
+        ctx.seen[j] = b.add(ctx.seen[j], flag);
+    }
+    // C5's products.
+    ctx.products = [
+        b.mul(ctx.products[0], batch.products[0]),
+        b.mul(ctx.products[1], batch.products[1]),
+    ];
+
+    let lanes = ctx.lanes();
+    r.ctx[k] = seal_lanes(b, seal::CONTEXT, &lanes);
+    r.batch = zeros(b);
+    r.phase = set(b, phase::IDLE);
+    leave(b, ledger, &r, anchor);
+    Left {
+        record: r,
+        blobs: vec![
+            (Blob::Ctx(k), lanes),
+            (Blob::Batch, Vec::new()),
+            (Blob::Pending, Vec::new()),
+        ],
+    }
+}

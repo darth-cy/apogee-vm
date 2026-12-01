@@ -109,6 +109,9 @@ pub struct Batch<V> {
     pub identity: Digest<V>,
     /// The five memory challenges, then the global state digest.
     pub glob: [V; 6],
+    /// The record chain at `a`, `h_a`: the segment's start, which
+    /// `BATCH_END` holds to its sink.
+    pub chain_a: Digest<V>,
     /// The record chain at `s`: `h_s`.
     pub chain: Digest<V>,
     /// `P_read`, `P_write` over the batch's shards so far.
@@ -124,13 +127,15 @@ pub struct Batch<V> {
 }
 
 impl<V: Copy> Batch<V> {
-    pub const LANES: usize = 4 + RATE + 12 + RATE + 4 + RATE + 2 * (1 + RATE) + RATE + 1 + WIDTH;
+    pub const LANES: usize =
+        4 + RATE + 12 + 2 * RATE + 4 + RATE + 2 * (1 + RATE) + RATE + 1 + WIDTH;
 
     /// Its lanes as a seal absorbs them.
     pub fn lanes(&self) -> Vec<Lane<V>> {
         let mut out = base(&[self.stage, self.a, self.b, self.s]);
         out.extend(base(&self.identity));
         out.extend(ext(&self.glob));
+        out.extend(base(&self.chain_a));
         out.extend(base(&self.chain));
         out.extend(ext(&self.products));
         out.extend(base(&self.claims));
@@ -148,14 +153,14 @@ impl<V: Copy> Batch<V> {
         let mut cur = Cursor(at);
         let head = b.load(cur.take(4 + RATE), 4 + RATE);
         let glob = b.load_ext(cur.take(12), 6);
-        let chain = b.load(cur.take(RATE), RATE);
+        let chains = b.load(cur.take(2 * RATE), 2 * RATE);
         let products = b.load_ext(cur.take(4), 2);
         let n = RATE + 2 * (1 + RATE) + RATE + 1 + WIDTH;
         let tail = b.load(cur.take(n), n);
-        Batch::assemble(&head, &glob, &chain, &products, &tail)
+        Batch::assemble(&head, &glob, &chains, &products, &tail)
     }
 
-    fn assemble(head: &[V], glob: &[V], chain: &[V], products: &[V], tail: &[V]) -> Batch<V> {
+    fn assemble(head: &[V], glob: &[V], chains: &[V], products: &[V], tail: &[V]) -> Batch<V> {
         let d = |xs: &[V]| -> Digest<V> { core::array::from_fn(|j| xs[j]) };
         let s = |xs: &[V]| -> [V; 1 + RATE] { core::array::from_fn(|j| xs[j]) };
         let strings = RATE;
@@ -168,7 +173,8 @@ impl<V: Copy> Batch<V> {
             s: head[3],
             identity: d(&head[4..]),
             glob: core::array::from_fn(|j| glob[j]),
-            chain: d(chain),
+            chain_a: d(chains),
+            chain: d(&chains[RATE..]),
             products: [products[0], products[1]],
             claims: d(tail),
             strings: [s(&tail[strings..]), s(&tail[strings + 1 + RATE..])],
@@ -192,12 +198,12 @@ impl Batch<Fp2> {
             |xs: &[Fp]| -> Vec<Fp2> { xs.chunks(2).map(|c| Fp2 { c0: c[0], c1: c[1] }).collect() };
         let (head, rest) = lanes.split_at(4 + RATE);
         let (glob, rest) = rest.split_at(12);
-        let (chain, rest) = rest.split_at(RATE);
+        let (chains, rest) = rest.split_at(2 * RATE);
         let (products, tail) = rest.split_at(4);
         Batch::assemble(
             &base(head),
             &ext(glob),
-            &base(chain),
+            &base(chains),
             &ext(products),
             &base(tail),
         )

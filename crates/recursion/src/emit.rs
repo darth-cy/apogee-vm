@@ -143,19 +143,33 @@ impl Default for Limits {
     }
 }
 
-/// What a program may do: its stores and its limits.
+/// What a program may do: its stores, its limits, and what its op 0 loads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Spec {
     pub stores: Stores,
     pub limits: Limits,
+    /// L2 (`docs/spec/recursion.md` §3.2, §3.3 case 4): op 0 loads the eight
+    /// lanes at this absolute address, and nothing else — `LEDGER_IN` for a
+    /// phase program and `FINISH`, `LEDGER_OUT` for `FLIP`, the public input
+    /// window for `START`. `None` checks nothing.
+    pub op0: Option<u32>,
 }
 
 impl Spec {
-    /// `stores` within one call's limits.
+    /// `stores` within one call's limits, op 0 unchecked.
     pub fn new(stores: Stores) -> Spec {
         Spec {
             stores,
             limits: Limits::CALL,
+            op0: None,
+        }
+    }
+
+    /// This spec, its op 0 the load of the eight lanes at `at` (L2).
+    pub fn loading(self, at: u32) -> Spec {
+        Spec {
+            op0: Some(at),
+            ..self
         }
     }
 }
@@ -231,6 +245,8 @@ pub enum EmitError {
     /// L5: lane slot `slot` of a store op holds a lane not computed from op
     /// 0.
     Unanchored { op: usize, slot: usize },
+    /// L2: op 0 is not the load of the eight lanes at `at` alone.
+    Op0 { at: u32 },
     /// A builder call no program makes, at the op the program had reached.
     Misuse { op: usize, what: &'static str },
 }
@@ -260,6 +276,7 @@ impl fmt::Display for EmitError {
                     "op {op} stores at slot {slot} a lane not computed from op 0 (L5)"
                 )
             }
+            Op0 { at } => write!(f, "op 0 does not load the eight lanes at {at:#x} (L2)"),
             Misuse { op, what } => write!(f, "at op {op}: {what}"),
         }
     }
@@ -1362,8 +1379,9 @@ impl Builder for Emit {
 /// Holds one program's records to what the compiler refuses
 /// (`docs/spec/recursion.md` §6.3): its [`Limits`]; `docs/spec/rx.md` §3.3
 /// (`program::rx_check`); no RAM word touched twice; each challenge's
-/// `PICK`s over one power block; and L3–L5 over `spec`'s [`Stores`]. Its
-/// counts, or the first refusal in that order.
+/// `PICK`s over one power block; L3–L5 over `spec`'s [`Stores`]; and L2, op
+/// 0 the load `spec.op0` names. Its counts, or the first refusal in that
+/// order.
 ///
 /// The records must be ones `loader::is_rx_record` admits.
 pub fn check(records: &[RxRecord], spec: &Spec) -> Result<Counts, EmitError> {
@@ -1374,7 +1392,30 @@ pub fn check(records: &[RxRecord], spec: &Spec) -> Result<Counts, EmitError> {
     touches(&ops)?;
     picks(&ops)?;
     stores(&ops, &spec.stores)?;
+    op0(&ops, spec.op0)?;
     Ok(counts)
+}
+
+/// L2: op 0, where the spec names an address, is an absolute `RX_IO` op whose
+/// eight lane slots each load the lane at `at + 8j` and store nothing: the
+/// one load every later stored lane reaches (L5), so that a call starting
+/// past it stores nothing (`docs/spec/recursion.md` §3.3).
+fn op0(ops: &[RxOp], at: Option<u32>) -> Result<(), EmitError> {
+    let Some(at) = at else {
+        return Ok(());
+    };
+    let loads = match ops.first() {
+        Some(RxOp::Io(io)) => {
+            let mask = io_mask(io);
+            let load = |l: &IoLane| l.acc && !l.st && !l.pin && !l.xr && !l.xc && !l.ka && !l.kb;
+            mask.abs && io.base == u64::from(at) && mask.lanes.iter().all(load)
+        }
+        _ => false,
+    };
+    match loads {
+        true => Ok(()),
+        false => Err(EmitError::Op0 { at }),
+    }
 }
 
 /// An image declaring `RX_RUN` that holds `records` as its one program, as

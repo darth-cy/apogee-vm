@@ -128,7 +128,7 @@ type Tamper<T> = (&'static str, fn(&mut T));
 // ---------------------------------------------------------------------------
 
 /// `docs/spec/proof.md` §10.5: the input is 1,032 bytes whatever its count
-/// and layer, `layer`, `count`, then the identities and zero ones, and
+/// and layer, `layer`, the identities and zero ones, then `count`, and
 /// decodes to itself.
 #[test]
 fn a_node_input_round_trips_in_1032_bytes() {
@@ -146,10 +146,10 @@ fn a_node_input_round_trips_in_1032_bytes() {
 
     let bytes = input(3).to_bytes();
     assert_eq!(bytes[..4], 3u32.to_le_bytes());
-    assert_eq!(bytes[4..8], 3u32.to_le_bytes());
-    assert_eq!(bytes[8..72], identity(1).to_bytes());
-    assert_eq!(bytes[136..200], identity(3).to_bytes());
-    assert!(bytes[200..].iter().all(|b| *b == 0));
+    assert_eq!(bytes[4..68], identity(1).to_bytes());
+    assert_eq!(bytes[132..196], identity(3).to_bytes());
+    assert!(bytes[196..1028].iter().all(|b| *b == 0));
+    assert_eq!(bytes[1028..], 3u32.to_le_bytes());
 }
 
 /// A list longer than the fixed form has no form: a caller error.
@@ -172,14 +172,14 @@ fn a_journal_round_trips_in_572_bytes() {
     let j = journal();
     let bytes = j.to_bytes();
     let lanes = |d: &Digest| d.iter().flat_map(|l| l.to_bytes()).collect::<Vec<u8>>();
-    assert_eq!(bytes[..64], lanes(&j.fam));
-    assert_eq!(bytes[64..68], 3u32.to_le_bytes());
+    assert_eq!(bytes[..4], 3u32.to_le_bytes());
+    assert_eq!(bytes[4..68], lanes(&j.fam));
     assert_eq!(bytes[68..84], x(10).to_bytes());
     assert_eq!(bytes[404..420], x(31).to_bytes());
     assert_eq!(bytes[420..436], x(40).to_bytes());
     assert_eq!(bytes[436..440], 2u32.to_le_bytes());
-    assert_eq!(bytes[440..504], lanes(&digest(5)));
-    assert_eq!(bytes[504..508], 1u32.to_le_bytes());
+    assert_eq!(bytes[440..444], 1u32.to_le_bytes());
+    assert_eq!(bytes[444..508], lanes(&digest(5)));
     assert_eq!(bytes[508..], lanes(&digest(6)));
 }
 
@@ -227,7 +227,7 @@ fn node_lists_round_trip() {
 fn a_node_input_refuses_a_count_outside_1_to_16() {
     for count in [0u32, 17, u32::MAX] {
         let mut bytes = input(3).to_bytes();
-        bytes[4..8].copy_from_slice(&count.to_le_bytes());
+        bytes[1028..].copy_from_slice(&count.to_le_bytes());
         assert_eq!(
             NodeInput::from_bytes(&bytes),
             Err("a node's count is not from 1 to 16"),
@@ -244,7 +244,7 @@ fn a_node_input_refuses_a_count_outside_1_to_16() {
 fn a_node_input_refuses_a_nonzero_identity_past_its_count() {
     // The first lane of slot 3, the first past the count, and the last lane
     // of the last slot.
-    for at in [8 + 3 * 64, NODE_INPUT_BYTES - 8] {
+    for at in [4 + 3 * 64, NODE_INPUT_BYTES - 12] {
         let mut bytes = input(3).to_bytes();
         bytes[at] = 1;
         assert_eq!(
@@ -269,7 +269,7 @@ fn the_input_and_the_journal_refuse_a_layer_outside_1_to_255() {
         assert_eq!(NodeInput::from_bytes(&bytes), Err(LAYER), "layer {layer}");
 
         let mut bytes = journal().to_bytes();
-        bytes[64..68].copy_from_slice(&layer.to_le_bytes());
+        bytes[..4].copy_from_slice(&layer.to_le_bytes());
         assert_eq!(NodeJournal::from_bytes(&bytes), Err(LAYER), "layer {layer}");
     }
 }
@@ -316,7 +316,7 @@ fn every_form_refuses_a_lane_at_or_above_p() {
     for lane in [P, u64::MAX.to_le_bytes()] {
         // The input: the first identity's first lane, and a lane past the
         // count, which is read before it is held to zero.
-        for at in [8, 8 + 5 * 64] {
+        for at in [4, 4 + 5 * 64] {
             let mut bytes = input(3).to_bytes();
             bytes[at..at + 8].copy_from_slice(&lane);
             assert_eq!(
@@ -327,7 +327,7 @@ fn every_form_refuses_a_lane_at_or_above_p() {
         }
         // The journal: `fam`'s first lane, the last coordinate of `ρ`, and
         // `segs`' last lane.
-        for at in [0, 412, NODE_JOURNAL_BYTES - 8] {
+        for at in [4, 412, NODE_JOURNAL_BYTES - 8] {
             let mut bytes = journal().to_bytes();
             bytes[at..at + 8].copy_from_slice(&lane);
             assert_eq!(

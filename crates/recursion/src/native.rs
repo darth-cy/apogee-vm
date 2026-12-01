@@ -14,7 +14,7 @@
 //!
 //! [`Native::call`] runs one call: it names the program, points `dp`, and
 //! keeps the call's stores only if every assertion held. The node's run,
-//! `native::run`, is §4's steps over such calls (D6).
+//! [`run`], is §4's steps over such calls (`crate::node::run`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -28,6 +28,8 @@ use transcript::{poseidon2_permute, Tag, PROTOCOL_ID, RATE, WIDTH};
 use verifier_core::VerifyError;
 
 use crate::builder::{reachable, At, Builder, Class, Lane, Saved, LANE_BYTES};
+
+pub use crate::node::run::{run, run_in, Call, Item, Refusal, Run};
 
 /// A lane is at or above `p`: no load reads it (rx.md §4.1).
 const NONCANONICAL: VerifyError = VerifyError::Malformed("a lane at or above p");

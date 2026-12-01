@@ -603,9 +603,9 @@ fn walk(rng: &mut Rng, string: u64, bytes: &[u8], v_shift: Fp2) -> Runner {
         digest: fp2(rng),
     };
     let mut batch = begin(&ZERO_DIGEST, &glob, [0, 1], &ZERO_DIGEST);
-    // `B.pending`: after the head, `glob`, the chain, the products, the
-    // claims and the two strings.
-    let at = 12 + 12 + 8 + 4 + 8 + 18;
+    // `B.pending`: after the head, `glob`, the two chains, the products,
+    // the claims and the two strings.
+    let at = 12 + 12 + 16 + 4 + 8 + 18;
     batch[at..at + 8].copy_from_slice(&verifier_core::seal(
         constants::recursion::seal::BATCH,
         &pending,

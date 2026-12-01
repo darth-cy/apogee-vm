@@ -813,6 +813,7 @@ fn too_many_ops_are_refused() {
     let limits = |limits: Limits| Spec {
         stores: Stores::None,
         limits,
+        op0: None,
     };
     emit::program(
         "fits",

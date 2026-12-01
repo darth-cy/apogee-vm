@@ -1,0 +1,421 @@
+//! The node, `docs/spec/recursion.md` §3 and §4: the programs that make the
+//! pieces of `programs` one verifier — the slots the image fixes, the
+//! ledger's phases and the steps that open, take and close a block — and
+//! the node's run without the VM ([`run`], §6.2).
+//!
+//! ```text
+//! START              slot 0: the public input's checks, fam, the frames, Σ_0
+//! FLIP               after every phase call: LEDGER_OUT into LEDGER_IN
+//! OPEN(k, BASE)      programs::open, phase OPEN_k
+//! BATCH_BEGIN        a batch's range, block and h_a from the advice; O1     (batch)
+//! SHARD, WORDS       programs::shard, while s < b
+//! ROOT, GROUP(g)*, ROOT_END, FOLD(h)*, TERMINAL, MERGE                       (batch)
+//! BATCH_END(k)       the segment held to ctx_k and taken into it            (batch)
+//! CLOSE(k)           a BASE context closed: C3–C5, the block claim
+//! FINISH             slot K − 1: the journal
+//! ```
+//!
+//! Every phase program enters and leaves the ledger as `programs::frame`
+//! says; its call's data at `dp` is `R`, then the blobs it reads in the
+//! order its doc lists, then its own lanes. The batch blob's later stages
+//! and the opening's state between calls are [`batch`]'s.
+//!
+//! One block in one leaf: segments into the node's list, children, `ctx1`
+//! and the takeover are E5's.
+
+pub mod batch;
+pub mod run;
+
+use constants::guest_memory::{PUBLIC_INPUT_ORIGIN, PUBLIC_OUTPUT_ORIGIN, RAM_ORIGIN};
+use constants::recursion::{phase, seal, FAM_MAX, NODE_INPUT_BYTES, NODE_JOURNAL_BYTES};
+use constants::transcript_tags as tags;
+use field::Fp;
+use transcript::RATE;
+use verifier_core::node::closing;
+use verifier_core::VerifyError;
+
+use crate::builder::{At, Builder, Class, Lane, Ledger, LANE_BYTES};
+use crate::emit::{Spec, Stores, Target};
+use crate::programs::frame::{
+    self, assert_is, blob, enter, leave, seal_lanes, zeros, Context, Cursor, Digest, Record, BASE,
+    BLOB, ORDER,
+};
+
+// -- classes ------------------------------------------------------------------
+
+/// `START`'s refusals of its public input: `NodeInput::from_bytes`'s
+/// (`docs/spec/proof.md` §10.5). A node whose input is not one has no proof.
+pub const INPUT_LENGTH: Class = VerifyError::Statement("a node's public input is not 1,032 bytes");
+pub const LAYER: Class = VerifyError::Statement("a node's layer is not from 1 to 255");
+pub const COUNT: Class = VerifyError::Statement("a node's count is not from 1 to 16");
+pub const PAST_COUNT: Class = VerifyError::Statement("an identity past a node's count is not zero");
+/// `FINISH` of a node that took nothing: no journal claims anything.
+pub const NOTHING: Class = VerifyError::Statement("the node verified nothing");
+
+// -- where the image puts things ----------------------------------------------
+
+/// Where a node's image puts what its programs address
+/// (`docs/spec/recursion.md` §2.2): `K` frames of 16 bytes from `frames`,
+/// and the ledger's two slots. The image (D8) fixes them for a class; the
+/// native run takes [`Layout::native`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Layout {
+    pub frames: u32,
+    pub slots: u32,
+    pub ledger: Ledger,
+}
+
+/// The native run's slots: frames nothing reads natively, which `START`
+/// copies all the same.
+pub const NATIVE_SLOTS: u32 = 64;
+
+impl Layout {
+    /// `slots` frames from `frames`, then `LEDGER_IN` and `LEDGER_OUT`, eight
+    /// lanes each.
+    pub fn after(frames: u32, slots: u32) -> Layout {
+        assert!(slots >= 2, "slots 0 and K − 1 are the image's");
+        let input = frames + 16 * slots;
+        Layout {
+            frames,
+            slots,
+            ledger: frame::ledger(input, input + LANE_BYTES * RATE as u32),
+        }
+    }
+
+    /// The native run's layout: [`NATIVE_SLOTS`] frames at `RAM_ORIGIN`.
+    pub fn native() -> Layout {
+        Layout::after(RAM_ORIGIN, NATIVE_SLOTS)
+    }
+
+    /// The prover's slots' frames, `1 … K − 2`, as lanes: two a slot.
+    pub fn prover_lanes(&self) -> usize {
+        2 * (self.slots as usize - 2)
+    }
+}
+
+/// What a program may store and what its op 0 loads (`docs/spec/recursion.md`
+/// §3.2, L2–L5), for the RX back end to hold it to.
+pub mod specs {
+    use super::*;
+
+    /// A phase program: `Σ` at op 0, `Σ′` at `LEDGER_OUT` its one store.
+    pub fn phase(ledger: &Ledger) -> Spec {
+        Spec::new(Stores::Phase(Target::anchored(ledger.output, RATE as u32))).loading(ledger.input)
+    }
+
+    /// `FLIP`: `LEDGER_OUT` at op 0, stored at `LEDGER_IN`.
+    pub fn flip(ledger: &Ledger) -> Spec {
+        Spec::new(Stores::Phase(Target::anchored(ledger.input, RATE as u32))).loading(ledger.output)
+    }
+
+    /// `START`: the public input at op 0; the prover's frames, exempt from
+    /// L5, and `Σ_0`.
+    pub fn start(layout: &Layout) -> Spec {
+        let frames = Target {
+            at: layout.frames + 16,
+            lanes: layout.prover_lanes() as u32,
+            anchored: false,
+        };
+        Spec::new(Stores::Last(vec![
+            frames,
+            Target::anchored(layout.ledger.input, RATE as u32),
+        ]))
+        .loading(PUBLIC_INPUT_ORIGIN)
+    }
+
+    /// `FINISH`: `Σ` at op 0; the journal and its length word.
+    pub fn finish(ledger: &Ledger) -> Spec {
+        Spec::new(Stores::Last(vec![Target::anchored(
+            PUBLIC_OUTPUT_ORIGIN,
+            JOURNAL_LANES as u32,
+        )]))
+        .loading(ledger.input)
+    }
+}
+
+// -- the windows ----------------------------------------------------------------
+
+/// The public input window's lanes `START` reads: `(length, layer)`, the
+/// 16 identities' 128 lanes, `(count, 0)` (`docs/spec/recursion.md` §1.1).
+pub const INPUT_LANES: usize = 2 + RATE * FAM_MAX;
+/// The public output window's lanes `FINISH` writes: `(length, layer)`,
+/// `fam`, the claim's 46, `(nblocks, nsegs)`, `blocks`, `segs` (§1.2).
+pub const JOURNAL_LANES: usize = 1 + RATE + CLAIM_LANES + 1 + 2 * RATE;
+/// A setup claim's lanes: `ρ`'s 22 values and `s`, two lanes each.
+pub const CLAIM_LANES: usize = 2 * (pcs_verify::SETUP_VARS + 1);
+
+// The length word, then the forms, each a whole number of lanes.
+const _: () = assert!(4 + NODE_INPUT_BYTES + 4 == LANE_BYTES as usize * INPUT_LANES);
+const _: () = assert!(4 + NODE_JOURNAL_BYTES == LANE_BYTES as usize * JOURNAL_LANES);
+
+/// Where a call's data lies past `R`.
+pub(crate) const RECORD_BYTES: u32 = LANE_BYTES * Record::<()>::LANES as u32;
+
+// -- the node blob ----------------------------------------------------------------
+
+/// The node blob `N`, 36 lanes (`docs/spec/recursion.md` §3.4), sealed in
+/// `R.node`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Node<V> {
+    pub layer: V,
+    pub fam: Digest<V>,
+    /// Each `CLOSE` and each `BATCH` sunk into `segs` (§4.4).
+    pub items: V,
+    /// `seal(CLAIM, ρ, s)` of the running setup claim, 0 before the first.
+    pub claim: Digest<V>,
+    pub nblocks: V,
+    pub blocks: Digest<V>,
+    pub nsegs: V,
+    pub segs: Digest<V>,
+}
+
+impl<V: Copy> Node<V> {
+    pub const LANES: usize = frame::NODE_LANES;
+
+    /// Its lanes in §3.4's order.
+    pub fn lanes(&self) -> Vec<V> {
+        let mut out = Vec::with_capacity(Self::LANES);
+        out.push(self.layer);
+        out.extend_from_slice(&self.fam);
+        out.push(self.items);
+        out.extend_from_slice(&self.claim);
+        out.push(self.nblocks);
+        out.extend_from_slice(&self.blocks);
+        out.push(self.nsegs);
+        out.extend_from_slice(&self.segs);
+        out
+    }
+
+    /// The blob of these 36 lanes.
+    pub fn from_lanes(x: &[V]) -> Node<V> {
+        assert_eq!(x.len(), Self::LANES, "a node blob is 36 lanes");
+        let d = |at: usize| -> Digest<V> { core::array::from_fn(|j| x[at + j]) };
+        Node {
+            layer: x[0],
+            fam: d(1),
+            items: x[1 + RATE],
+            claim: d(2 + RATE),
+            nblocks: x[2 + 2 * RATE],
+            blocks: d(3 + 2 * RATE),
+            nsegs: x[3 + 3 * RATE],
+            segs: d(4 + 3 * RATE),
+        }
+    }
+
+    /// The blob at `dp + at`, held to `sealed`, `R.node`.
+    pub fn load<B: Builder<V = V>>(b: &mut B, at: u32, sealed: &Digest<V>) -> Node<V> {
+        Node::from_lanes(&blob(b, at, Self::LANES, seal::NODE, sealed))
+    }
+
+    /// `seal(NODE, N)`.
+    pub fn seal<B: Builder<V = V>>(&self, b: &mut B) -> Digest<V> {
+        b.seal(tags::NODE_SEAL, seal::NODE, &self.lanes())
+    }
+}
+
+/// A blob a program rewrote: the node blob, a context, the batch blob, or
+/// the state the batch blob seals in `B.pending`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Blob {
+    Node,
+    Ctx(usize),
+    Batch,
+    Pending,
+}
+
+/// What a phase program leaves: `R′`, whose seal it stored, and each blob it
+/// rewrote, as its seal absorbed it, an empty one cleared. The plan lays them
+/// out for the next call; the native run reads them here.
+#[derive(Clone, Debug)]
+pub struct Left<V> {
+    pub record: Record<V>,
+    pub blobs: Vec<(Blob, Vec<Lane<V>>)>,
+}
+
+fn base_lanes<V: Copy>(xs: &[V]) -> Vec<Lane<V>> {
+    xs.iter().map(|&x| Lane::Base(x)).collect()
+}
+
+// -- START, FLIP, FINISH -------------------------------------------------------------
+
+/// `START`, slot 0 (`docs/spec/recursion.md` §4.6), its data pointer
+/// `ADVICE_ORIGIN + 4`, the frame list.
+///
+/// Op 0 loads the public input window (§1.1): `(length, layer)`, the 16
+/// identity slots, `(count, 0)`. It holds the length to 1,032, `layer` to
+/// `[1, 255]`, `count` to `[1, 16]` (its lane below `2^5`, so the word past
+/// the input is 0) and every slot past `count` to zero — slot `j`'s
+/// indicator `[j ≥ count]` read from a block of 32 at `j + 16 − count`; takes
+/// `fam`; and stores the prover's frames, then `Σ_0` over `R_0`, the `IDLE`
+/// phase and the node blob `(layer, fam, 0, …)`.
+pub fn start<B: Builder>(b: &mut B, layout: &Layout) {
+    let window = b.load(At::Abs(PUBLIC_INPUT_ORIGIN), INPUT_LANES);
+    // (length, layer): the layer below 2^8, which makes it the split's high
+    // part, and not 0; the length the form's.
+    let layer = b.split(window[0], 32, LAYER);
+    b.bound(layer, 8, LAYER);
+    b.inv(layer, LAYER);
+    let len = b.low(window[0], layer, 32);
+    assert_is(b, len, NODE_INPUT_BYTES as u64, INPUT_LENGTH);
+    // (count, 0): from 1 to 16.
+    let count = window[INPUT_LANES - 1];
+    b.bound(count, 5, COUNT);
+    b.inv(count, COUNT);
+    let most = b.base(FAM_MAX as u64);
+    let room = b.sub(most, count);
+    b.bound(room, 5, COUNT);
+    // Every slot past `count` a zero identity.
+    let ids = &window[1..1 + RATE * FAM_MAX];
+    let past: Vec<B::V> = (0..2 * FAM_MAX)
+        .map(|k| b.base((k >= FAM_MAX) as u64))
+        .collect();
+    let past = b.block(&past);
+    for j in 0..FAM_MAX {
+        let at = b.base((j + FAM_MAX) as u64);
+        let k = b.sub(at, count);
+        let beyond = b.read(&past, k, PAST_COUNT);
+        for &x in &ids[RATE * j..RATE * (j + 1)] {
+            let y = b.mul(beyond, x);
+            b.assert_zero(y, PAST_COUNT);
+        }
+    }
+    // fam, the admitted digest (§1.1).
+    let mut sp = b.fresh();
+    let mut message = vec![count];
+    message.extend_from_slice(ids);
+    b.append_scalars(&mut sp, tags::ADMITTED, &message);
+    let fam = b.digest(sp);
+    // R_0.
+    let z = b.zero();
+    let node = Node {
+        layer,
+        fam,
+        items: z,
+        claim: [z; RATE],
+        nblocks: z,
+        blocks: [z; RATE],
+        nsegs: z,
+        segs: [z; RATE],
+    };
+    let record = Record {
+        phase: b.base(phase::IDLE),
+        node: node.seal(b),
+        ctx: [[z; RATE]; 2],
+        batch: [z; RATE],
+    };
+    let sigma = b.seal(layout.ledger.tag, layout.ledger.kind, &record.lanes());
+    // The stores, last: the frames, then Σ_0.
+    let frames = b.load(At::Dp(0), layout.prover_lanes());
+    b.store(layout.frames + 16, &frames);
+    b.store(layout.ledger.input, &sigma);
+}
+
+/// `FLIP` (`docs/spec/recursion.md` §4.6): the eight lanes at `LEDGER_OUT`,
+/// loaded at op 0, stored at `LEDGER_IN`.
+pub fn flip<B: Builder>(b: &mut B, ledger: &Ledger) {
+    let sigma = b.load(At::Abs(ledger.output), RATE);
+    b.store(ledger.input, &sigma);
+}
+
+/// `FINISH`, slot `K − 1` (`docs/spec/recursion.md` §4.6). Its data: `R`,
+/// the node blob, the running claim's 46 lanes.
+///
+/// The ledger check; the phase `IDLE`, no context or batch open; `items`
+/// nonzero; the running claim held to `N.claim`. Then the journal (§1.2)
+/// behind its length word, every lane through the anchor: `(572, layer)`,
+/// `fam`, the claim, `(nblocks, nsegs)`, `blocks`, `segs`.
+pub fn finish<B: Builder>(b: &mut B, ledger: &Ledger) {
+    let e = enter(b, ledger);
+    let r = e.record;
+    assert_is(b, r.phase, phase::IDLE, ORDER);
+    for &x in r.ctx[0].iter().chain(&r.ctx[1]).chain(&r.batch) {
+        b.assert_zero(x, ORDER);
+    }
+    let mut cur = Cursor(RECORD_BYTES);
+    let node = Node::load(b, cur.offset(), &r.node);
+    cur.take(Node::<()>::LANES);
+    b.inv(node.items, NOTHING);
+    // The claim's lanes, sealed as `seal_lanes` seals its values.
+    let claim = b.load(cur.take(CLAIM_LANES), CLAIM_LANES);
+    let sealed = b.seal(tags::NODE_SEAL, seal::CLAIM, &claim);
+    b.assert_all_eq(&sealed, &node.claim, BLOB);
+
+    let k32 = b.base(1 << 32);
+    let len = b.base(NODE_JOURNAL_BYTES as u64);
+    let mut lanes = vec![b.muladd(node.layer, k32, len)];
+    lanes.extend_from_slice(&node.fam);
+    lanes.extend_from_slice(&claim);
+    lanes.push(b.muladd(node.nsegs, k32, node.nblocks));
+    lanes.extend_from_slice(&node.blocks);
+    lanes.extend_from_slice(&node.segs);
+    debug_assert_eq!(lanes.len(), JOURNAL_LANES);
+    let stored: Vec<B::V> = lanes.iter().map(|&x| b.add(x, e.anchor)).collect();
+    b.store(PUBLIC_OUTPUT_ORIGIN, &stored);
+}
+
+// -- CLOSE ---------------------------------------------------------------------------
+
+/// `CLOSE(k)` of a `BASE` context (`docs/spec/recursion.md` §4.4,
+/// `docs/spec/proof.md` §10.3). Its data: `R`, `ctx_k`'s 82 lanes, the node
+/// blob.
+///
+/// In phase `IDLE`, the context `ctx_k` seals, of kind `BASE`: the cursor at
+/// `(n, h_star)` (C3), both strings seen (C4), and `reconciles(P_read,
+/// P_write, factors)` (C5), with closing's classes; then `(identity, io)`
+/// extends `blocks`, `nblocks` and `items` count it, and `ctx_k` closes.
+pub fn close<B: Builder>(b: &mut B, ledger: &Ledger, k: usize) -> Left<B::V> {
+    assert!(k < 2, "a node has two block contexts");
+    let e = enter(b, ledger);
+    let mut r = e.record;
+    assert_is(b, r.phase, phase::IDLE, ORDER);
+    let mut cur = Cursor(RECORD_BYTES);
+    let ctx = Context::load(b, cur.offset());
+    cur.take(Context::<()>::LANES);
+    let sealed = seal_lanes(b, seal::CONTEXT, &ctx.lanes());
+    b.assert_all_eq(&sealed, &r.ctx[k], BLOB);
+    assert_is(b, ctx.kind, BASE, ORDER);
+
+    // C3: every position taken, the chain at h_star.
+    b.assert_eq(ctx.next, ctx.n, closing::RANGE);
+    b.assert_all_eq(&ctx.chain, &ctx.h_star, closing::CHAIN);
+    // C4: each string carried once (`BATCH_END` held each to its digest).
+    assert_is(b, ctx.seen[0], 1, closing::INPUT_ONCE);
+    assert_is(b, ctx.seen[1], 1, closing::OUTPUT_ONCE);
+    // C5: `R_b·P_read = W_b·P_write`, not 0.
+    let read = b.mul(ctx.factors[1], ctx.products[0]);
+    let write = b.mul(ctx.factors[0], ctx.products[1]);
+    b.assert_eq(read, write, closing::UNRECONCILED);
+    b.inv(read, closing::UNRECONCILED);
+
+    // The block claim, appended.
+    let mut node = Node::load(b, cur.offset(), &r.node);
+    let mut sp = b.fresh();
+    let mut message = node.blocks.to_vec();
+    message.extend_from_slice(&ctx.identity);
+    message.extend_from_slice(&ctx.io);
+    b.append_scalars(&mut sp, tags::BLOCK_CLAIM, &message);
+    node.blocks = b.digest(sp);
+    let one = b.one();
+    node.nblocks = b.add(node.nblocks, one);
+    node.items = b.add(node.items, one);
+    r.node = node.seal(b);
+    r.ctx[k] = zeros(b);
+    leave(b, ledger, &r, e.anchor);
+    Left {
+        record: r,
+        blobs: vec![
+            (Blob::Node, base_lanes(&node.lanes())),
+            (Blob::Ctx(k), Vec::new()),
+        ],
+    }
+}
+
+/// The running claim's lanes as `FINISH` and `MERGE` read them: `ρ` then
+/// `s`, `c0` then `c1` of each.
+pub fn claim_lanes(c: &pcs_verify::SetupClaim) -> Vec<Fp> {
+    c.rho
+        .iter()
+        .chain([&c.s])
+        .flat_map(|x| [x.c0, x.c1])
+        .collect()
+}

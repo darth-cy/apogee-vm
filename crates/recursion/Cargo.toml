@@ -5,8 +5,8 @@ edition.workspace = true
 publish.workspace = true
 
 # The verifier compiler, `std` (`docs/spec/recursion.md` §6): the builder every
-# node program is written over, its native back end and its RX back end. The
-# programs, the node, the tables, the image and the plan are to come.
+# node program is written over, its native back end and its RX back end, the
+# programs and the node. The tables, the image and the plan are to come.
 [dependencies]
 # `guest_memory::ADVICE_ORIGIN`, where the native back end's tape lies.
 constants.workspace = true
@@ -22,6 +22,9 @@ program.workspace = true
 # The challenge families and their sampler, `sample::Shell`, which the native
 # back end draws a folding challenge with, and `ring::powers`.
 pcs-verify.workspace = true
+# `setup::merge`, which the node's native run proves a `MERGE` with: the plan
+# lays out its rounds (`docs/spec/recursion.md` §4.5, §6.5).
+pcs.workspace = true
 transcript.workspace = true
 # `VerifyError`, the class a false assertion refuses with.
 verifier-core.workspace = true
@@ -41,6 +44,7 @@ loader.workspace = true
 program.workspace = true
 prover.workspace = true
 trace.workspace = true
-# The prover half of Akita, through `crates/pcs/tests/common`, whose
-# synthetic batches `tests/opening.rs` opens.
-pcs.workspace = true
+# `checker::TamperHarness`, whose twins `tests/node.rs` runs the node on
+# beside `verify_block` (check 1 of `docs/spec/recursion.md` §6.6).
+checker.workspace = true
+verifier.workspace = true

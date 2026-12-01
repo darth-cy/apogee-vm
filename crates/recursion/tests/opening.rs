@@ -812,6 +812,7 @@ fn root_enters_a_batch_at_its_end_with_no_walk_pending() {
         s: Fp2::from(Fp::from_u64(9)),
         identity: [Fp2::ZERO; RATE],
         glob: [Fp2::ZERO; 6],
+        chain_a: [Fp2::ZERO; RATE],
         chain: [Fp2::ZERO; RATE],
         products: [Fp2::ONE; 2],
         claims: [Fp2::ZERO; RATE],

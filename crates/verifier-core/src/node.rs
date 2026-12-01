@@ -699,10 +699,13 @@ fn read_string(r: &mut Reader) -> Read<Option<Digest>> {
 }
 
 impl NodeInput {
-    /// The wire form: `layer`, `count`, then [`FAM_MAX`] identities, zero
-    /// past `count`, [`NODE_INPUT_BYTES`] whatever the count. More than
-    /// `FAM_MAX` identities is a caller error and panics: no fixed form holds
-    /// them.
+    /// The wire form: `layer`, then [`FAM_MAX`] identities, zero past
+    /// `count`, then `count`, [`NODE_INPUT_BYTES`] whatever the count. Behind
+    /// the window's length word every identity's lanes lie on lane
+    /// boundaries, `(length, layer)` and `(count, 0)` the lanes around them
+    /// (`docs/spec/recursion.md` §1.1), so that `START` loads each as one
+    /// canonical lane. More than `FAM_MAX` identities is a caller error and
+    /// panics: no fixed form holds them.
     pub fn to_bytes(&self) -> Vec<u8> {
         assert!(
             self.admitted.len() <= FAM_MAX,
@@ -710,13 +713,13 @@ impl NodeInput {
         );
         let mut w = Writer::new();
         w.u32(self.layer);
-        w.count(self.admitted.len());
         for slot in 0..FAM_MAX {
             write_digest(
                 &mut w,
                 &self.admitted.get(slot).map_or(ZERO_DIGEST, |id| id.0),
             );
         }
+        w.count(self.admitted.len());
         w.bytes
     }
 
@@ -730,13 +733,13 @@ impl NodeInput {
         if !is_node_layer(layer) {
             return Err("a node's layer is not from 1 to 255");
         }
-        let count = r.u32()? as usize;
-        if !(1..=FAM_MAX).contains(&count) {
-            return Err("a node's count is not from 1 to 16");
-        }
         let mut admitted = Vec::with_capacity(FAM_MAX);
         for _ in 0..FAM_MAX {
             admitted.push(ProgramIdentity(read_digest(&mut r)?));
+        }
+        let count = r.u32()? as usize;
+        if !(1..=FAM_MAX).contains(&count) {
+            return Err("a node's count is not from 1 to 16");
         }
         r.finish()?;
         if admitted[count..].iter().any(|id| id.0 != ZERO_DIGEST) {
@@ -753,19 +756,23 @@ impl NodeInput {
 }
 
 impl NodeJournal {
-    /// The wire form: `fam`, `layer`, the setup claim's `rho` and `s`,
-    /// `nblocks`, `blocks`, `nsegs`, `segs`, [`NODE_JOURNAL_BYTES`].
+    /// The wire form: `layer`, `fam`, the setup claim's `rho` and `s`,
+    /// `nblocks`, `nsegs`, `blocks`, `segs`, [`NODE_JOURNAL_BYTES`]. Behind the
+    /// window's length word every lane of `fam`, the claim and the chains
+    /// lies on a lane boundary, `(length, layer)` and `(nblocks, nsegs)` the
+    /// lanes between them (`docs/spec/recursion.md` §1.2), so that `FINISH`
+    /// stores each as one canonical lane.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = Writer::new();
-        write_digest(&mut w, &self.fam);
         w.u32(self.layer);
+        write_digest(&mut w, &self.fam);
         for v in &self.setup.rho {
             w.fp2(*v);
         }
         w.fp2(self.setup.s);
         w.u32(self.nblocks);
-        write_digest(&mut w, &self.blocks);
         w.u32(self.nsegs);
+        write_digest(&mut w, &self.blocks);
         write_digest(&mut w, &self.segs);
         w.bytes
     }
@@ -774,19 +781,19 @@ impl NodeJournal {
     /// `[1, 255]` (`docs/spec/proof.md` §10.5).
     pub fn from_bytes(bytes: &[u8]) -> Result<NodeJournal, &'static str> {
         let mut r = Reader::new(bytes);
-        let fam = read_digest(&mut r)?;
         let layer = r.u32()?;
         if !is_node_layer(layer) {
             return Err("a node's layer is not from 1 to 255");
         }
+        let fam = read_digest(&mut r)?;
         let mut rho = [Fp2::ZERO; SETUP_VARS];
         for v in rho.iter_mut() {
             *v = r.fp2()?;
         }
         let s = r.fp2()?;
         let nblocks = r.u32()?;
-        let blocks = read_digest(&mut r)?;
         let nsegs = r.u32()?;
+        let blocks = read_digest(&mut r)?;
         let segs = read_digest(&mut r)?;
         r.finish()?;
         Ok(NodeJournal {
