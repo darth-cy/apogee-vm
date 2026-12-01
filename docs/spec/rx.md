@@ -11,9 +11,11 @@ setup, not memory**: a row's op is a row of its family's program table, which th
 (§3), so no circuit checks an op word and derivation checks the program once.
 
 A node program's image declares `RX_RUN` and carries the programs; no app guest does, and nothing
-here assumes one. None of this page is built. Its numbers, the ecall, the family ids 29 to 32, the
-address spaces 11 and 12 and the channels 5 and 6, are the next free ones in `crates/constants` and
-are taken there when the circuits are.
+here assumes one. Of this page only the numbers are built: `crates/constants` holds the ecall, the
+family ids 29 to 32, the address spaces 11 and 12, the channels 5 and 6, `delegation::rx` (§3.1,
+§4.1) and the four families' rows of `delegation::TYPES`. Until the rest is, no circuit proves the
+families, so an image declaring `0x0518` has no identity (`NoCircuit`), and the executor refuses the
+call as `DelegationFrame`.
 
 **Not here.** `SETUP_EVAL`, family 33, serves only the Groth16 wrap and waits for that pathway's
 decision. The sampler `RX_CHAL` proves, the paper's own unranking of a uniform index into the whole
@@ -37,7 +39,8 @@ ops name at that timestamp; the other three read no RAM. A program's ops are `RX
 and `RX_CHAL` rows, one row an op, in program order (§6.1); `RX_ROUNDS` expands a permuting op's
 Poseidon2 permutation into sixteen rows, as `MPT_ROUNDS` a hash op's. The four are in a `VmConfig`
 exactly when the image declares `0x0518` ([program.md](program.md) §7), each at a height of the
-menu at or above `2^16`, the floor of `RANGE16`, and at or above its program table (§3.2).
+menu at or above `2^16`, the floor of `RANGE16`, and at or above its program table (§3.2), and
+`RX_CHAL` at or below `2^20` (§4.3).
 
 ## 2. The machine
 
@@ -302,8 +305,11 @@ lookup gives a position's share of both levels of §2.4. `e′` is `e` at `2^(s+
 2 and 3 whole, and a challenge's sum of each, below `2^41`, never needs splitting.
 
 `RX_VALUE`'s and `RX_BINOMIAL`'s tuples are wider than one column, as `DECODER`'s are, so each
-adds [lookup.md](lookup.md) §12's `β` collision term. `RX_CHAL`'s 7 and 7 lookups a row make it
-`2^−78.4` a shard at `2^22`, the one family above that page's `2^−79`, and `2^−82.4` at `2^20`.
+adds [lookup.md](lookup.md) §12's `β` collision term. `RX_CHAL`'s 7 and 7 lookups a row would make
+it `2^−78.4` a shard at `2^22`, above that page's `2^−79`, so **`RX_CHAL` is capped at `2^20`**
+(`family::RX_CHAL_MAX_HEIGHT`), where it is `2^−82.4`: `family_circuit` builds it at no greater
+height, so a key naming `RX_CHAL` above it fails to load ([proof.md](proof.md) §7). The cap costs
+nothing, a node's `RX_CHAL` rows, six or seven a challenge, being far fewer.
 
 ## 5. The circuits
 

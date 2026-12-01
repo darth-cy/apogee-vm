@@ -182,12 +182,13 @@ is no bijection onto the inner columns or not defined once each, a slot outside
 the top the list above never reads, a cached entry no gate names, an enforcing gate whose
 expansion is zero. Reads are decided on normalized expansions: `x − x` and `0·x` read nothing.
 
-**The lookup rules.** A lookup's channel is in `constants::lookup_channel`; its tuple is one
-expression on a range channel, else 1 to `lookup_channel::MAX_TUPLE` (7), as wide as its channel's
-other lookups'; its selector is an in-range committed column some enforcing gate of list 0 holds
-to booleanity (`x − x²` up to normal form); and each expression is `Linear` over in-range committed
-columns and listed virtual tables, with literal coefficients, unit and constant-free above
-position 0 ([lookup.md](lookup.md) says what each protects).
+**The lookup rules.** A lookup's channel is in `constants::lookup_channel` and not retired
+(`lookup_channel::RETIRED`, 4); its tuple is one expression on a range channel, else 1 to
+`lookup_channel::MAX_TUPLE` (7), as wide as its channel's other lookups'; its selector is an
+in-range committed column some enforcing gate of list 0 holds to booleanity (`x − x²` up to normal
+form); and each expression is `Linear` over in-range committed columns and listed virtual tables,
+with literal coefficients, unit and constant-free above position 0 ([lookup.md](lookup.md) says
+what each protects).
 
 ### 4.3 The padding contract
 

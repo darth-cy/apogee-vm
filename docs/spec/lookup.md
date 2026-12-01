@@ -263,7 +263,7 @@ under the same selector.
   the GKR pass. The error is at most
   fractions/`|Fp2|` for `g`, plus looked-up tuples × table rows × (width − 1)/`|Fp2|` for a `β`
   collision, which only the decoder, generic and RX channels have: below `2^−79` a shard at every
-  menu height, but `2^−78.4` for `RX_CHAL` at `2^22` ([rx.md](rx.md) §4.3).
+  menu height ([rx.md](rx.md) §4.3).
 - **A lookup answers from its own sub-table**: one width per channel (§11), disjoint key ranges and
   the `+ 1` (§9), and its family's bound on the key (§4).
 - **A switched-off row costs nothing**: its neutral tuple is a table row the multiplicity counts
