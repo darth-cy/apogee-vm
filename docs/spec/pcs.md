@@ -245,14 +245,17 @@ at most `2·22/|E|`. Without the claim's check `σ_S` is free, and the fused che
 
 The verifier never visits a chunk of the witness or a coefficient of the setup.
 
-- **`m_local(r₂)`** is a sum of run families (§4): a family's runs share one fixed vector, each with
-  a scalar of the axes outside it — a block's challenge `c_λ(α)`, a group's point, a row's
-  `τ₁`-weight, a plane's `b⋆^u`. A run of length `2^j` at a multiple of `2^j` has
-  `eq(r₂, start + w) = eq(r₂_{<j}, w)·eq(r₂_{≥j}, start/2^j)`, so the family's sum is the vector's
-  sum against `eq(r₂_{<j}, ·)` — a product of per-bit factors, or for a padded digit axis a sum over
-  `[0, δ)`, `popcount(δ)` aligned windows (App. A, Remark A.5) — times the scalars' sum against
-  `eq(r₂_{≥j}, ·)` over the family's runs (App. B.1–B.3). A group's offset enters as a value. The
-  binariness term `κ̃(r₂)` is a range sum of per-bit products, as at stage A.
+- **`m_local(r₂)`** (`local::local`) is a sum of run families (§4, `local::Run`): a family's runs
+  share one fixed vector, each with a scalar of the axes outside it — a block's challenge `c_λ(α)`,
+  a group's point, a row's `τ₁`-weight, a plane's `b⋆^u`. A run of length `2^j` at a multiple of
+  `2^j` has `eq(r₂, start + w) = eq(r₂_{<j}, w)·eq(r₂_{≥j}, start/2^j)`, so the family's sum is the
+  vector's sum against `eq(r₂_{<j}, ·)` — a product of per-bit factors, or for a padded digit axis a
+  sum over `[0, δ)`, `popcount(δ)` aligned windows (App. A, Remark A.5) — times the scalars' sum
+  against `eq(r₂_{≥j}, ·)` over the family's runs (App. B.1–B.3). A group's offset enters as a
+  value. The outer and opening rows' images, recomposed from their chains' first binary digits in
+  `c1`, are aligned only at a chunk — a chain's `n_B` or `n_D` rows lie inside its bit axis — so
+  their runs are chunks, `64·rank` a chain. The binariness term `κ̃(r₂)` is a range sum of per-bit
+  products, as at stage A.
 - **`ω̃(ρ)`** is the paper's paired affine contraction (App. A.4, B.4): each view's flat index
   `(i·m_I + j)·d_I + ℓ` and its column's witness entry, read together. The views keep their
   commitments' geometry (§3) — at the root a column index has the commitment's radix, `δ` digits a
