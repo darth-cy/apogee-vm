@@ -914,7 +914,7 @@ fn finish<B: Builder>(
 
 /// The sponge carried in `lanes` (its position, then 16 lanes), resumed at
 /// `at`, which the blob must hold.
-fn resume<B: Builder>(b: &mut B, lanes: &[B::V; 1 + WIDTH], at: u8) -> B::Sponge {
+pub fn resume<B: Builder>(b: &mut B, lanes: &[B::V; 1 + WIDTH], at: u8) -> B::Sponge {
     assert_is(b, lanes[0], at.into(), ORDER);
     b.restore(&Saved {
         lanes: core::array::from_fn(|j| lanes[1 + j]),
@@ -924,7 +924,7 @@ fn resume<B: Builder>(b: &mut B, lanes: &[B::V; 1 + WIDTH], at: u8) -> B::Sponge
 }
 
 /// `sp` carried as a blob's lanes: its position, then its 16 lanes.
-fn park<B: Builder>(b: &mut B, sp: B::Sponge) -> [B::V; 1 + WIDTH] {
+pub fn park<B: Builder>(b: &mut B, sp: B::Sponge) -> [B::V; 1 + WIDTH] {
     let saved = b.save(sp);
     assert_eq!(
         saved.squeezed, RATE as u8,

@@ -8,8 +8,11 @@
 //! - [`open`]: `OPEN`, a statement opened into a block context (§4.2), and
 //!   its native run;
 //! - [`shard`]: `SHARD` and `WORDS`, a batch's shards verified, their GKR
-//!   passes driven by the circuits' artifacts (§4.3), and their native run.
+//!   passes driven by the circuits' artifacts (§4.3), and their native run;
+//! - [`opening`]: an opening batch's folds, `ROOT`, `GROUP`, `ROOT_END` and
+//!   `FOLD` (§4.3 item 3), and their native run.
 
 pub mod frame;
 pub mod open;
+pub mod opening;
 pub mod shard;
