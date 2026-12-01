@@ -55,10 +55,10 @@ const GUESTS: [(&str, u32); 13] = [
     // `2^17`, a row being `pc/2`.
     ("precompiles", 18),
     // The recursion coprocessor's guests (`docs/spec/rx.md`), its four
-    // families at `2^16`. `rx-chain`'s 5,000 links fill `RX_ROUNDS`' 4,096
-    // permutations mid-call, a shard that may end inside a call; `rx-ops`'
-    // one call fills a shard of each, its `RX_ARITH` and `RX_CHAL` entries
-    // whole (§7).
+    // families at `2^16`. `rx-chain`'s 8,200 links fill `RX_ROUNDS`' 4,096
+    // permutations twice inside its long call, which hands both shards over
+    // in one step; `rx-ops`' one call fills a shard of each family, its
+    // `RX_ARITH` and `RX_CHAL` entries whole (§7).
     ("rx-chain", 16),
     ("rx-ops", 16),
 ];

@@ -141,15 +141,19 @@ pub fn input_of(name: &str) -> Vec<u8> {
     }
 }
 
-/// `guests/rx-chain`'s links a call, its program's `LINKS`.
-pub const RX_CHAIN_LINKS: u32 = 100;
+/// `guests/rx-chain`'s links a call: a short call's, its `SHORT`, and a long
+/// call's, its `LONG`.
+pub const RX_CHAIN_SHORT: u32 = 100;
+pub const RX_CHAIN_LONG: u32 = 4_200;
 
-/// `guests/rx-chain`'s calls here: 5,000 links, 80,000 `RX_ROUNDS` rows, so
-/// two shards at `2^16`, the first ending inside call 41.
-pub const RX_CHAIN_CALLS: u32 = 50;
+/// `guests/rx-chain`'s calls here, short and long: 4,000 links then 4,200,
+/// 8,200 `RX_ROUNDS` permutations, three shards at `2^16` of 4,096 each.
+/// The long call holds the ends of the first two, so its one step hands over
+/// two shards of one family.
+pub const RX_CHAIN_CALLS: [u32; 2] = [40, 1];
 
-/// `guests/rx-chain`'s public input: [`RX_CHAIN_CALLS`] calls, and a seed of
-/// eight lanes below `p`, `p − 1` and `2^63` among them.
+/// `guests/rx-chain`'s public input: [`RX_CHAIN_CALLS`], and a seed of eight
+/// lanes below `p`, `p − 1` and `2^63` among them.
 pub fn rx_chain_input() -> Vec<u8> {
     let seed: [u64; 8] = [
         0,
@@ -161,7 +165,10 @@ pub fn rx_chain_input() -> Vec<u8> {
         1 << 63,
         42,
     ];
-    let mut input = RX_CHAIN_CALLS.to_le_bytes().to_vec();
+    let mut input: Vec<u8> = RX_CHAIN_CALLS
+        .iter()
+        .flat_map(|c| c.to_le_bytes())
+        .collect();
     input.extend(seed.iter().flat_map(|l| l.to_le_bytes()));
     input
 }

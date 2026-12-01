@@ -84,11 +84,13 @@ fn proves_verifies_and_the_cli_accepts(name: &str, want: [(u32, u32); 4]) -> Blo
     block
 }
 
-/// `rx-chain`, 5,000 links in 50 calls: one `RX_IO` shard, two of
-/// `RX_ROUNDS`, none of `RX_ARITH` or `RX_CHAL`, which its calls leave
-/// empty.
+/// `rx-chain`, 40 calls of 100 links and one of 4,200: one `RX_IO` shard,
+/// three of `RX_ROUNDS`, the first two handed over by the long call's one
+/// step together, which the prover's pipeline admits for an RX family alone
+/// (`docs/spec/streaming.md` §4); none of `RX_ARITH` or `RX_CHAL`, which its
+/// calls leave empty.
 #[test]
-#[ignore = "proves rx-chain's statement: execution families at 2^20, two RX_ROUNDS shards"]
+#[ignore = "proves rx-chain's statement: execution families at 2^20, three RX_ROUNDS shards"]
 fn rx_chain_proves_verifies_and_the_cli_accepts_the_block() {
     proves_verifies_and_the_cli_accepts(
         "rx-chain",
@@ -96,7 +98,7 @@ fn rx_chain_proves_verifies_and_the_cli_accepts_the_block() {
             (family::RX_IO, 1),
             (family::RX_ARITH, 0),
             (family::RX_CHAL, 0),
-            (family::RX_ROUNDS, 2),
+            (family::RX_ROUNDS, 3),
         ],
     );
 }

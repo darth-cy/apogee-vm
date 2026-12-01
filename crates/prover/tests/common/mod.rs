@@ -633,9 +633,10 @@ pub fn rx_setup(name: &str) -> ProverSetup {
 
 /// The RX guests' runs, their inputs those `crates/emulator/tests/common`
 /// gives them, whose suite holds each journal to its native values:
-/// `rx-chain`'s 50 calls of 100 links from a seed of eight lanes, two
-/// `RX_ROUNDS` shards at `2^16`; `rx-ops`' thirteen lanes, one shard of each
-/// RX family.
+/// `rx-chain`'s 40 calls of 100 links and one of 4,200 from a seed of eight
+/// lanes, three `RX_ROUNDS` shards at `2^16`, the long call's one step
+/// handing two of them over; `rx-ops`' thirteen lanes, one shard of each RX
+/// family.
 pub fn rx_io(name: &str) -> GuestIo {
     let p = field::A64_C5;
     let lanes: Vec<u64> = match name {
@@ -658,7 +659,7 @@ pub fn rx_io(name: &str) -> GuestIo {
         other => panic!("{other} is not an RX guest"),
     };
     let calls: &[u8] = match name {
-        "rx-chain" => &50u32.to_le_bytes(),
+        "rx-chain" => &[40, 0, 0, 0, 1, 0, 0, 0],
         _ => &[],
     };
     GuestIo {

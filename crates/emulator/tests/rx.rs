@@ -4,11 +4,13 @@
 //! - `guests/rx-chain`'s journal is the chain the native permutation makes,
 //!   and its calls record one `RX_IO` entry an op, its frame's beside, and
 //!   one `RX_ROUNDS` entry a link, nothing of `RX_ARITH` or `RX_CHAL`;
+//!   streamed, its long call, one step of the executor, hands over two
+//!   `RX_ROUNDS` shards together (`docs/spec/streaming.md` §4);
 //! - `guests/rx-ops`' journal is every value its ops define over `Fp2` and
 //!   both challenges' `c(α)` as `pcs_verify`'s sampler draws them, and its
 //!   one call's entries are its ops', family by family;
-//! - each image carries its program in `.apogee.rx`, which derivation
-//!   admits, and in no segment, as the SDK wrote it.
+//! - each image carries its programs in `.apogee.rx`, which derivation
+//!   admits, and in no segment, as the SDK wrote them.
 //!
 //! `crates/emulator/tests/streaming.rs` streams both guests against
 //! `trace_run`; `crates/verifier/tests/rx.rs` proves them.
@@ -17,10 +19,10 @@ mod common;
 
 use common::{
     for_word_forms, image, io, rx_chain_input, rx_ops_input, uniform, RX_CHAIN_CALLS,
-    RX_CHAIN_LINKS,
+    RX_CHAIN_LONG, RX_CHAIN_SHORT,
 };
 use constants::{ecall, family};
-use emulator::{trace_run, Execution};
+use emulator::{trace_run, Execution, StreamingRun};
 use field::{Fp, Fp2};
 use loader::ProgramImage;
 use pcs_verify::params::{FAMILY_128, FAMILY_64};
@@ -38,16 +40,21 @@ const OPS_IO: usize = 5;
 const OPS_CHAL: usize = 128 + 2 + 6 + 7;
 const OPS_ARITH: usize = OPS - OPS_IO - OPS_CHAL;
 
-/// Every family at `2^16`, `ADD_SUB_LUI_AUIPC` at `2^18` for the word forms
-/// compiled code holds: a trace needs no circuit.
+/// `name` traced on `input`, at [`decoded`]'s heights; it exits 0.
 fn run(name: &str, input: &[u8]) -> (FamilyTraces, Execution) {
     let image = image(name);
-    let (tables, config) = decode_program(&image, &for_word_forms(&image, uniform(1 << 16)))
-        .unwrap_or_else(|e| panic!("{name} decodes: {e}"));
+    let (tables, config) = decoded(&image, name);
     let (traces, _, _, execution) = trace_run(&image, &io(input), &tables, &config)
         .unwrap_or_else(|e| panic!("{name} traces: {e:?}"));
     assert_eq!(execution.exit_code, 0, "{name} exits 0");
     (traces, execution)
+}
+
+/// `image` derived with every family at `2^16`, `ADD_SUB_LUI_AUIPC` at `2^18`
+/// for the word forms compiled code holds: a trace needs no circuit.
+fn decoded(image: &ProgramImage, name: &str) -> (program::DecodedTables, program::VmConfig) {
+    decode_program(image, &for_word_forms(image, uniform(1 << 16)))
+        .unwrap_or_else(|e| panic!("{name} decodes: {e}"))
 }
 
 /// Lane `i` of `bytes`, `u64` LE.
@@ -67,39 +74,49 @@ fn entries(traces: &FamilyTraces, family: u32) -> usize {
 // rx-chain
 // ---------------------------------------------------------------------------
 
-/// The chain natively: from the seed, each call's `LINKS` permutations of
+/// The links of each call `rx-chain` makes on `input`: its short calls',
+/// then its long ones'.
+fn chain_calls(input: &[u8]) -> Vec<u32> {
+    let word = |at: usize| u32::from_le_bytes(input[at..at + 4].try_into().expect("4 bytes"));
+    let (calls, long) = (word(0) as usize, word(4) as usize);
+    [vec![RX_CHAIN_SHORT; calls], vec![RX_CHAIN_LONG; long]].concat()
+}
+
+/// The chain natively: from the seed, each call's links' permutations of
 /// the transcript's initial state with its rate the chain's last 8 lanes
 /// (`guests/rx-chain`), and the journal's links and last lanes.
 fn chain_journal(input: &[u8]) -> Vec<u8> {
-    let calls = u32::from_le_bytes(input[..4].try_into().expect("4 bytes"));
-    let mut d: [Fp; 8] = std::array::from_fn(|j| Fp::from_u64(lane(&input[4..], j)));
-    for _ in 0..calls {
+    let mut d: [Fp; 8] = std::array::from_fn(|j| Fp::from_u64(lane(&input[8..], j)));
+    let calls = chain_calls(input);
+    for &links in &calls {
         let mut state = transcript::initial_state();
         state[..8].copy_from_slice(&d);
-        for _ in 0..RX_CHAIN_LINKS {
+        for _ in 0..links {
             transcript::poseidon2_permute(&mut state);
         }
         d.copy_from_slice(&state[..8]);
     }
-    let mut journal = (calls * RX_CHAIN_LINKS).to_le_bytes().to_vec();
+    let mut journal = calls.iter().sum::<u32>().to_le_bytes().to_vec();
     journal.extend(d.iter().flat_map(|x| x.to_u64().to_le_bytes()));
     journal
 }
 
 /// `rx-chain` journals the native chain. Each call is its frame's `RX_IO`
-/// entry, one an op, `LINKS + 1`, and one `RX_ROUNDS` entry a link, each an
-/// `RX_IO` op's permutation, read whole by the next op (`narrow` 0); no
-/// `RX_ARITH` or `RX_CHAL` entry. Every entry's cycle is its call's, the
-/// calls' cycles increasing.
+/// entry, one an op, its links and the storing op, and one `RX_ROUNDS`
+/// entry a link, each an `RX_IO` op's permutation, read whole by the next op
+/// (`narrow` 0), numbered by its op from 0; no `RX_ARITH` or `RX_CHAL`
+/// entry. Every entry's cycle is its call's, the calls' cycles increasing.
 #[test]
 fn rx_chain_journals_the_native_chain_one_op_and_one_permutation_a_link() {
     let input = rx_chain_input();
     let (traces, execution) = run("rx-chain", &input);
     assert_eq!(execution.io.output, chain_journal(&input), "the chain");
 
-    let (calls, links) = (RX_CHAIN_CALLS as usize, RX_CHAIN_LINKS as usize);
-    assert_eq!(entries(&traces, family::RX_IO), calls * (links + 2));
-    assert_eq!(entries(&traces, family::RX_ROUNDS), calls * links);
+    let calls = chain_calls(&input);
+    assert_eq!(calls.len(), RX_CHAIN_CALLS.iter().sum::<u32>() as usize);
+    let links: usize = calls.iter().map(|&l| l as usize).sum();
+    assert_eq!(entries(&traces, family::RX_IO), links + 2 * calls.len());
+    assert_eq!(entries(&traces, family::RX_ROUNDS), links);
     assert_eq!(entries(&traces, family::RX_ARITH), 0);
     assert_eq!(entries(&traces, family::RX_CHAL), 0);
 
@@ -107,30 +124,66 @@ fn rx_chain_journals_the_native_chain_one_op_and_one_permutation_a_link() {
     // `RoundsCarry`: `i narrow u_0 … u_15`.
     assert!(rounds.carry[1].iter().all(|&n| n == 0), "narrow is 0");
     let io = traces.delegation(family::RX_IO).expect("a buffer");
-    for c in 0..calls {
-        let cycle = io.cycle[c * (links + 2)];
+    let (mut at_io, mut at_rounds, mut before) = (0, 0, 0);
+    for (c, &n) in calls.iter().enumerate() {
+        let n = n as usize;
+        let cycle = io.cycle[at_io];
+        assert!(cycle > before, "call {c}: the calls in order");
         assert!(
-            io.cycle[c * (links + 2)..(c + 1) * (links + 2)]
-                .iter()
-                .all(|&e| e == cycle),
+            io.cycle[at_io..at_io + n + 2].iter().all(|&e| e == cycle),
             "call {c}'s RX_IO entries are at its cycle"
         );
         assert!(
-            rounds.cycle[c * links..(c + 1) * links]
+            rounds.cycle[at_rounds..at_rounds + n]
                 .iter()
                 .all(|&e| e == cycle),
             "call {c}'s permutations are at its cycle"
         );
-        // Each permutation's op: links 0 … LINKS − 1.
-        let ops: Vec<u64> = rounds.carry[0][c * links..(c + 1) * links].to_vec();
-        assert_eq!(ops, (0..links as u64).collect::<Vec<_>>(), "call {c}");
-        if c > 0 {
-            assert!(
-                cycle > io.cycle[(c - 1) * (links + 2)],
-                "the calls in order"
-            );
-        }
+        let ops = &rounds.carry[0][at_rounds..at_rounds + n];
+        assert!(
+            ops.iter().copied().eq(0..n as u64),
+            "call {c}: a permutation a link, ops 0 to {}",
+            n - 1
+        );
+        (at_io, at_rounds, before) = (at_io + n + 2, at_rounds + n, cycle);
     }
+}
+
+/// Streamed at `2^16`, `rx-chain`'s 8,200 permutations are three
+/// `RX_ROUNDS` shards, the first two ending inside its long call, so that
+/// call's one step hands both over at once, the one place an executor step
+/// fills two shards of one family (`docs/spec/streaming.md` §4); every
+/// other step hands over one of it at most.
+#[test]
+fn rx_chains_long_call_hands_over_two_rx_rounds_shards_in_one_step() {
+    let image = image("rx-chain");
+    let (tables, config) = decoded(&image, "rx-chain");
+    let guest_io = io(&rx_chain_input());
+    let mut run = StreamingRun::new(&image, &guest_io, &tables, &config).expect("rx-chain starts");
+    let mut steps = Vec::new();
+    loop {
+        let ready = run.next_shards().expect("rx-chain streams");
+        if ready.is_empty() {
+            break;
+        }
+        steps.push(
+            ready
+                .iter()
+                .filter(|c| c.family == family::RX_ROUNDS)
+                .map(|c| c.index)
+                .collect::<Vec<u32>>(),
+        );
+    }
+    let (tail, done) = run.finish().expect("rx-chain finishes");
+    assert_eq!(done.execution.exit_code, 0);
+    let rounds: Vec<&Vec<u32>> = steps.iter().filter(|s| !s.is_empty()).collect();
+    assert_eq!(rounds, [&vec![0, 1]], "one step, two shards");
+    let last: Vec<u32> = tail
+        .iter()
+        .filter(|c| c.family == family::RX_ROUNDS)
+        .map(|c| c.index)
+        .collect();
+    assert_eq!(last, [2], "the third at exit");
 }
 
 // ---------------------------------------------------------------------------
@@ -242,8 +295,9 @@ fn rx_ops_journals_every_value_and_both_challenges_as_the_native_verifier_draws_
 // The images
 // ---------------------------------------------------------------------------
 
-/// `image`'s one program as its section holds it: `u32 m`, `u32 n`, then
-/// the records, little-endian (`docs/spec/rx.md` §3.1).
+/// `image`'s programs as its section holds them: `u32 m`, then each
+/// program's `u32 n` and its records, little-endian (`docs/spec/rx.md`
+/// §3.1).
 fn section_of(image: &ProgramImage) -> Vec<u8> {
     let mut out = (image.rx.len() as u32).to_le_bytes().to_vec();
     for program in &image.rx {
@@ -253,17 +307,20 @@ fn section_of(image: &ProgramImage) -> Vec<u8> {
     out
 }
 
-/// Each guest declares `RX_RUN` alone and carries one program, of 101 and
-/// 450 ops, which derivation admits. Its section is in the ELF once, the
-/// bytes the loader read, and in no segment: no op word is in RAM.
+/// Each guest declares `RX_RUN` alone and carries its programs, `rx-chain`
+/// two of 101 and 4,201 ops and `rx-ops` one of 450, which derivation
+/// admits. Its section is in the ELF once, the bytes the loader read, and in
+/// no segment: no op word is in RAM.
 #[test]
 fn each_image_carries_its_program_in_its_section_and_in_no_segment() {
-    for (name, ops) in [("rx-chain", RX_CHAIN_LINKS as usize + 1), ("rx-ops", OPS)] {
+    let short = RX_CHAIN_SHORT as usize + 1;
+    let long = RX_CHAIN_LONG as usize + 1;
+    for (name, programs) in [("rx-chain", vec![short, long]), ("rx-ops", vec![OPS])] {
         let elf = common::elf(name);
         let image = image(name);
         assert_eq!(image.delegations, [ecall::RX_RUN], "{name}");
-        assert_eq!(image.rx.len(), 1, "{name}: one program");
-        assert_eq!(image.rx[0].len(), ops, "{name}");
+        let lengths: Vec<usize> = image.rx.iter().map(Vec::len).collect();
+        assert_eq!(lengths, programs, "{name}: its programs' ops");
         rx_check(&image).unwrap_or_else(|e| panic!("{name}: {e}"));
 
         let section = section_of(&image);
@@ -272,11 +329,10 @@ fn each_image_carries_its_program_in_its_section_and_in_no_segment() {
             .filter(|w| *w == section.as_slice())
             .count();
         assert_eq!(found, 1, "{name}: the section, once");
-        // Its first record in no segment's bytes.
-        let record = &section[8..8 + 56];
+        // Its first record in no segment's bytes: `m`, `n`, then it.
         for segment in &image.segments {
             assert!(
-                !segment.bytes.windows(56).any(|w| w == record),
+                !segment.bytes.windows(56).any(|w| w == &section[8..64]),
                 "{name}: an op word in the segment at {:#x}",
                 segment.vaddr
             );
