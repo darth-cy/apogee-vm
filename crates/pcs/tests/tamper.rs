@@ -1,22 +1,25 @@
 //! What an opening batch's verifier refuses (`docs/spec/pcs.md` §7), under
 //! either grouping: every message of a batch's proof altered — each opening
-//! payload, the nonce, a field of every fold kind and of the terminal; every
-//! input of every shard — a coordinate of its point, a value, a lane of each
-//! commitment's payloads and of each outer slice of a commitment of several,
-//! the family's `S` in one shard's entry only; another batch — two shards
-//! swapped, a column count off by one, a shard dropped, the other grouping;
-//! claims that cancel unless every claim of the batch has its own weight; and
-//! a malformed proof. Each is refused, and never by a panic.
+//! payload, the nonce, a field of every fold kind and of the terminal, each
+//! scan's `σ`, rounds and `s` and the merge's rounds and `s*` among them, each
+//! refused by its own check; every input of every shard — a coordinate of its
+//! point, a value, a lane of each commitment's payloads and of each outer
+//! slice of a commitment of several, the family's `S` in one shard's entry
+//! only; another batch — two shards swapped, a column count off by one, a
+//! shard dropped, the other grouping; claims that cancel unless every claim of
+//! the batch has its own weight; and a malformed proof, a scan or a merge of
+//! the wrong rounds among them. Each is refused, and never by a panic.
 
 mod common;
 
+use std::collections::BTreeSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::OnceLock;
 
 use common::{batch, check, columns, open, shards, Batch, BOTH, FIVE};
 use field::{Fp, Fp2};
 use pcs::params::Method;
-use pcs::proof::{Fold, Profile, Response, Stage, Tensor, Terminal};
+use pcs::proof::{Fold, Merge, Profile, Response, Scan, Stage, Tensor, Terminal};
 use pcs::verify::recode;
 use pcs::{commit, Commitment, Grouping, Proof, Schedule, Shape, Shard, Source};
 use poly::MultilinearPoly;
@@ -148,6 +151,14 @@ fn not_refused<T: Sync>(
 /// compression and at one without, and at the final fold, their own; and
 /// every field of the terminal. A payload count or length off the schedule's
 /// is refused as such, before it is read.
+///
+/// And stage B's messages, each by the check that holds it
+/// (`docs/spec/pcs.md` §4.1, §7.2, §7.3): at each of those fold kinds its
+/// `σ_S` by the fused check, `v·(m_local + σ_S) + κ·v·(v + 1)`, which reads
+/// it before the scan; its scan's first round at 0 and at 2, its last round
+/// and its `s` by the scan's close; the terminal scan's last round by its
+/// close; and the merge's first round at 0 and at 2, its last round and `s*`
+/// by the merge's close.
 #[test]
 fn every_message_of_a_batch_proof_is_bound() {
     let o = three();
@@ -291,6 +302,44 @@ fn every_message_of_a_batch_proof_is_bound() {
         alter("the terminal's s_T", None, &|p| {
             p.terminal.setup.s += Fp2::ONE
         });
+        let fused = Some("the fused sumcheck does not close");
+        let scanned = Some("the setup sumcheck does not close");
+        let merged = Some("the merge does not close");
+        let kinds: BTreeSet<usize> = [0, 1, trace, raw, last].into_iter().collect();
+        for &h in &kinds {
+            alter(&format!("fold {h}'s σ_S"), fused, &|p| {
+                p.folds[h].setup.sigma += Fp2::ONE
+            });
+            alter(
+                &format!("fold {h}'s first setup round at 0"),
+                scanned,
+                &|p| p.folds[h].setup.rounds[0][0] += Fp2::ONE,
+            );
+            alter(
+                &format!("fold {h}'s first setup round at 2"),
+                scanned,
+                &|p| p.folds[h].setup.rounds[0][1] += Fp2::ONE,
+            );
+            alter(&format!("fold {h}'s last setup round"), scanned, &|p| {
+                p.folds[h].setup.rounds.last_mut().unwrap()[1] += Fp2::ONE
+            });
+            alter(&format!("fold {h}'s s"), scanned, &|p| {
+                p.folds[h].setup.s += Fp2::ONE
+            });
+        }
+        alter("the terminal's last setup round", scanned, &|p| {
+            p.terminal.setup.rounds.last_mut().unwrap()[1] += Fp2::ONE
+        });
+        alter("the merge's first round at 0", merged, &|p| {
+            p.terminal.merge.rounds[0][0] += Fp2::ONE
+        });
+        alter("the merge's first round at 2", merged, &|p| {
+            p.terminal.merge.rounds[0][1] += Fp2::ONE
+        });
+        alter("the merge's last round", merged, &|p| {
+            p.terminal.merge.rounds.last_mut().unwrap()[1] += Fp2::ONE
+        });
+        alter("s*", merged, &|p| p.terminal.merge.s += Fp2::ONE);
         let wrong = not_refused(&variants, |p| check(&o.batch, &honest, g, p));
         assert!(wrong.is_empty(), "not refused: {wrong:#?}");
     }
@@ -466,7 +515,11 @@ fn claims_of_one_group_that_cancel_are_refused() {
 /// norm past every bound; and at the terminal its tensor, partials, nonce,
 /// quotients and scan likewise, a Rice-coded response empty, cut, of one bit
 /// repeated, or overlong, and a response in lanes a lane short or long, a
-/// lane past its fields or at `p − 1`, or a megabyte of lanes.
+/// lane past its fields or at `p − 1`, or a megabyte of lanes. And the
+/// lengths stage B adds (`docs/spec/pcs.md` §4.1, §7.3), each by its own
+/// count or degree: at every fold its scan of a round fewer or more or of
+/// none, or with a round short, long or empty; the terminal's scan with a
+/// round long or its last empty; and the merge likewise.
 #[test]
 fn a_malformed_batch_proof_is_refused_never_a_panic() {
     let o = three();
@@ -671,6 +724,67 @@ fn a_malformed_batch_proof_is_refused_never_a_panic() {
     terminal("a setup round short", &|t| {
         t.setup.rounds[0].pop();
     });
+    let (rounds, degree) = (
+        "the setup sumcheck has the wrong rounds",
+        "a sumcheck round has the wrong degree",
+    );
+    type ScanEdit = (&'static str, pcs::Error, fn(&mut Scan));
+    let scans: [ScanEdit; 6] = [
+        ("a setup round fewer", rounds, |s| {
+            s.rounds.pop();
+        }),
+        ("a setup round more", rounds, |s| {
+            s.rounds.push(vec![Fp2::ZERO; 2])
+        }),
+        ("no setup round", rounds, |s| s.rounds.clear()),
+        ("a setup round short", degree, |s| {
+            s.rounds[0].pop();
+        }),
+        ("a setup round long", degree, |s| {
+            s.rounds[0].push(Fp2::ZERO)
+        }),
+        ("the last setup round empty", degree, |s| {
+            s.rounds.last_mut().unwrap().clear()
+        }),
+    ];
+    for h in 0..proof.folds.len() {
+        for (name, why, edit) in scans {
+            let mut p = proof.clone();
+            edit(&mut p.folds[h].setup);
+            variants.push((format!("fold {h}: {name}"), p, Some(why)));
+        }
+    }
+    // The terminal's scan's count and a short round are above.
+    for &(name, why, edit) in &scans[4..] {
+        let mut p = proof.clone();
+        edit(&mut p.terminal.setup);
+        variants.push((format!("terminal: {name}"), p, Some(why)));
+    }
+    let wrong_rounds = "the merge has the wrong rounds";
+    type MergeEdit = (&'static str, pcs::Error, fn(&mut Merge));
+    let merges: [MergeEdit; 6] = [
+        ("a merge round fewer", wrong_rounds, |m| {
+            m.rounds.pop();
+        }),
+        ("a merge round more", wrong_rounds, |m| {
+            m.rounds.push(vec![Fp2::ZERO; 2])
+        }),
+        ("no merge round", wrong_rounds, |m| m.rounds.clear()),
+        ("a merge round short", degree, |m| {
+            m.rounds[0].pop();
+        }),
+        ("a merge round long", degree, |m| {
+            m.rounds[0].push(Fp2::ZERO)
+        }),
+        ("the last merge round empty", degree, |m| {
+            m.rounds.last_mut().unwrap().clear()
+        }),
+    ];
+    for (name, why, edit) in merges {
+        let mut p = proof.clone();
+        edit(&mut p.terminal.merge);
+        variants.push((format!("terminal: {name}"), p, Some(why)));
+    }
     let g = Grouping::Shard;
     assert_eq!(check(&o.batch, &honest, g, proof), Ok(()));
     let wrong = not_refused(&variants, |p| check(&o.batch, &honest, g, p));
