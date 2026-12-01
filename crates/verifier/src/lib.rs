@@ -1,27 +1,29 @@
 //! Shard and block verification: `verifier_core`'s checks, each opening
 //! batch's opening and its setup claim among them. `docs/spec/proof.md` §6
-//! specifies it.
+//! specifies it. And the final proof's verification, [`verify_final`]: the
+//! top of a tree of recursion nodes, its claims and its setup claim
+//! (`docs/spec/proof.md` §10.4).
 //!
 //! This crate is the core's thin `std` wrapper and holds nothing else of the
 //! protocol. The `verifier` binary is the CLI.
 //!
 //! [`proof_archive`] is the one other thing here, and it is the CLI's: the
 //! four files a proved block leaves on disk, which are exactly what
-//! `verifier block <vk> <identity> <public> <block>` reads back. It sits in
-//! this crate rather than in the host SDK because the **reader** is here —
-//! one definition of the format, beside the thing that consumes it —
-//! and `host::proof_archive` is a re-export of it.
+//! `verifier block <vk> <identity> <public> <block>` reads back, and the four
+//! a final proof does. It sits in this crate rather than in the host SDK
+//! because the **reader** is here — one definition of the format, beside the
+//! thing that consumes it — and `host::proof_archive` is a re-export of it.
 
 pub mod proof_archive;
 
 use verifier_core::{
-    check_setup_claim, check_ts_windows, derive_global_phase, verify_global_memory,
+    blocks_chain, check_setup_claim, check_ts_windows, derive_global_phase, verify_global_memory,
     verify_opening_batch, verify_shard_local,
 };
 
 pub use verifier_core::{
-    BlockProof, BlockReconciliation, Opening, OpeningBatch, PublicInputs, SetupClaim, ShardProof,
-    ShardRecord, VerifyError, VerifyingKey,
+    BlockClaim, BlockProof, BlockReconciliation, NodeInput, NodeJournal, Opening, OpeningBatch,
+    ProgramIdentity, PublicInputs, SetupClaim, ShardProof, ShardRecord, VerifyError, VerifyingKey,
 };
 
 /// Verify one shard's proof against its statement, with `opening`, the
@@ -147,6 +149,93 @@ pub fn verify_block(
         check_setup_claim(vk, claim)?;
     }
     Ok(setup_claims)
+}
+
+/// Verify a **final proof** (`docs/spec/proof.md` §10.4): the block of the
+/// top node of a recursion tree, `block` under `vk` with statement `public`,
+/// and `claims`, the block claims its journal lists. `admitted` is the
+/// verifier's list of admitted identities, from a channel the prover does not
+/// control, as a block's identity is (`docs/spec/proof.md` §1). The final
+/// verifier accepts the whole final proof or nothing: no part of it, and no
+/// proof below its top, is an answer.
+///
+/// It refuses, in order, with the first that fails:
+///
+/// - **F1**, `Statement`: `vk.identity` is one of `admitted`;
+/// - **F2**, `Statement`: `public.input` decodes as a [`NodeInput`] whose
+///   list is `admitted`, the same identities in the same order, and
+///   `public.output` as a [`NodeJournal`] of that input's `fam` and `layer`;
+/// - **F3**, as [`verify_block`]: the block at the journal's layer, whose B7
+///   holds the top proof's own setup claims;
+/// - **F4**, `Statement`: the journal lists no open segment;
+/// - **F5**, `Opening`: the journal's setup claim, the one every opening
+///   below the top merged into (`docs/spec/recursion.md` §4.5), holds over
+///   the key's setup prefix ([`verifier_core::check_setup_claim`]). Without it
+///   no proof below the top is sound;
+/// - **F6**, `Statement`: `claims` are the journal's `nblocks` and its
+///   `blocks` chain.
+///
+/// Accepted, the answer is `claims`: each `(identity, io)` the program of
+/// `identity` run on the public input and output whose `io_digest` is `io`,
+/// exited 0. `vk` is a key [`load_verifying_key`] loaded; nothing the other
+/// arguments carry makes this panic.
+pub fn verify_final(
+    admitted: &[ProgramIdentity],
+    vk: &VerifyingKey,
+    block: &BlockProof,
+    public: &PublicInputs,
+    claims: &[BlockClaim],
+) -> Result<Vec<BlockClaim>, VerifyError> {
+    let statement = VerifyError::Statement;
+    // F1. The top proof is of an admitted program.
+    if !admitted.contains(&vk.identity) {
+        return Err(statement("the key's identity is not an admitted one"));
+    }
+    // F2. Its public input admits exactly the verifier's list, and its
+    //     journal is the journal of that input.
+    let input = NodeInput::from_bytes(&public.input).map_err(statement)?;
+    if input.admitted != admitted {
+        return Err(statement(
+            "the node's admitted identities are not the verifier's",
+        ));
+    }
+    let journal = NodeJournal::from_bytes(&public.output).map_err(statement)?;
+    if journal.fam != input.fam() {
+        return Err(statement("the journal's fam is not its public input's"));
+    }
+    if journal.layer != input.layer {
+        return Err(statement("the journal's layer is not its public input's"));
+    }
+    // F3. The top proof, at the layer it names.
+    verify_block(vk, block, public, journal.layer)?;
+    // F4–F6. What the journal says.
+    final_journal(vk, &journal, claims)?;
+    Ok(claims.to_vec())
+}
+
+/// [`verify_final`]'s F4 to F6, on a journal F3's block has proved: no open
+/// segment, the setup claim held over the key's setup, and `claims` its
+/// count and chain.
+fn final_journal(
+    vk: &VerifyingKey,
+    journal: &NodeJournal,
+    claims: &[BlockClaim],
+) -> Result<(), VerifyError> {
+    let statement = VerifyError::Statement;
+    // F4. Every segment below the top has closed.
+    if journal.nsegs != 0 {
+        return Err(statement("the journal lists an open segment"));
+    }
+    // F5. The merged setup claim, the one check of every opening below.
+    check_setup_claim(vk, &journal.setup)?;
+    // F6. The claims are the journal's, in order.
+    if claims.len() as u64 != u64::from(journal.nblocks) {
+        return Err(statement("the claims are not as many as the journal's"));
+    }
+    if blocks_chain(claims) != journal.blocks {
+        return Err(statement("the claims are not the journal's chain"));
+    }
+    Ok(())
 }
 
 /// Load a verifying key: `VerifyingKey::from_bytes`, whose load rules are

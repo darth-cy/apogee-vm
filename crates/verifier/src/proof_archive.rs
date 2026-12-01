@@ -50,11 +50,31 @@
 //! `CircuitArtifact`. It is written unconditionally. A key cache nobody
 //! validates is worse than a few MB, and a proof whose key is missing is not a
 //! proof anyone can check.
+//!
+//! # A final proof is four files too
+//!
+//! The top of a tree of recursion nodes (`docs/spec/proof.md` §10.4), which
+//! [`write_final`] writes and [`read_final`] reads back:
+//!
+//! ```text
+//!   <stem>.vk         the top node's VerifyingKey::to_bytes
+//!   <stem>.public     its block's own statement, PublicInputs::to_bytes: input a
+//!                     NodeInput, output a NodeJournal
+//!   <stem>.block      its BlockProof::to_bytes
+//!   <stem>.claims     the journal's block claims, a list of (identity, io)
+//! ```
+//!
+//! It has no `.identity`: whoever accepts a final proof holds the admitted
+//! list, from a channel the prover does not control, and
+//! [`crate::verify_final`] holds the top key's identity to it.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use verifier_core::{BlockProof, PublicInputs, VerifyingKey};
+use verifier_core::wire::{Reader, Writer};
+use verifier_core::{
+    read_claims, write_claims, BlockClaim, BlockProof, PublicInputs, VerifyingKey,
+};
 
 /// Where a proved block's four files landed.
 ///
@@ -147,6 +167,79 @@ pub fn read_proof(
     let block = BlockProof::from_bytes(&read(&paths.block)?)
         .map_err(|e| format!("{}: {e}", paths.block.display()))?;
     Ok((vk, identity, public, block))
+}
+
+/// Where a final proof's four files landed (`docs/spec/proof.md` §10.4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinalPaths {
+    pub vk: PathBuf,
+    pub public: PathBuf,
+    pub block: PathBuf,
+    pub claims: PathBuf,
+}
+
+impl FinalPaths {
+    /// The four paths [`write_final`] would use, without writing anything.
+    pub fn new(dir: &Path, stem: &str) -> FinalPaths {
+        FinalPaths {
+            vk: dir.join(format!("{stem}.vk")),
+            public: dir.join(format!("{stem}.public")),
+            block: dir.join(format!("{stem}.block")),
+            claims: dir.join(format!("{stem}.claims")),
+        }
+    }
+}
+
+/// Write a final proof's four files under `dir`, creating it if it is not
+/// there: the top node's key, its block's own statement — never a second
+/// copy, as in [`write_proof`] — its block, and `claims`, the block claims
+/// its journal lists, as one list (`docs/spec/proof.md` §10.4).
+pub fn write_final(
+    dir: &Path,
+    stem: &str,
+    vk: &VerifyingKey,
+    block: &BlockProof,
+    claims: &[BlockClaim],
+) -> Result<FinalPaths, String> {
+    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let paths = FinalPaths::new(dir, stem);
+    let write = |path: &Path, bytes: &[u8]| -> Result<(), String> {
+        fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    write(&paths.vk, &vk.to_bytes())?;
+    write(&paths.public, &block.statement().to_bytes())?;
+    write(&paths.block, &block.to_bytes())?;
+    let mut w = Writer::new();
+    write_claims(&mut w, claims);
+    write(&paths.claims, &w.bytes)?;
+    Ok(paths)
+}
+
+/// Read a final proof's four files back: the inverse of [`write_final`].
+/// Each goes through its own decoder, the key through its load, so a
+/// truncated or corrupted file is named rather than half-decoded; the claims'
+/// file is one list and nothing after it. Nothing is checked against anything
+/// else here: that is [`crate::verify_final`]'s.
+pub fn read_final(
+    dir: &Path,
+    stem: &str,
+) -> Result<(VerifyingKey, PublicInputs, BlockProof, Vec<BlockClaim>), String> {
+    let paths = FinalPaths::new(dir, stem);
+    let read = |path: &Path| -> Result<Vec<u8>, String> {
+        fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    let vk = crate::load_verifying_key(&read(&paths.vk)?)
+        .map_err(|e| format!("{}: {e}", paths.vk.display()))?;
+    let public = PublicInputs::from_bytes(&read(&paths.public)?)
+        .map_err(|e| format!("{}: {e}", paths.public.display()))?;
+    let block = BlockProof::from_bytes(&read(&paths.block)?)
+        .map_err(|e| format!("{}: {e}", paths.block.display()))?;
+    let bytes = read(&paths.claims)?;
+    let mut r = Reader::new(&bytes);
+    let claims = read_claims(&mut r)
+        .and_then(|claims| r.finish().map(|()| claims))
+        .map_err(|e| format!("{}: {e}", paths.claims.display()))?;
+    Ok((vk, public, block, claims))
 }
 
 /// 128 hex digits, with whatever whitespace an editor left around them.
