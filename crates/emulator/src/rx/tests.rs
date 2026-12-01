@@ -2,7 +2,9 @@
 //! kind's value, the duplex against the transcript, a state saved and
 //! restored across calls, every refusal of §4.1, the entries a traced call
 //! records, which the archive checks against the log, and a challenge's
-//! member against `pcs-verify`'s known answers and its native sampler.
+//! member against `pcs-verify`'s known answers and its native sampler. Every
+//! program an honest call here runs keeps §3.3: derivation
+//! (`program::rx_check`) admits it.
 
 use super::*;
 use crate::{trace_run, Execution, GuestIo};
@@ -218,6 +220,7 @@ fn every_arith_kind_defines_its_value_and_the_ports_carry_lanes() {
     ];
     let n = program.len() as u32;
     let image = image(vec![program]);
+    assert_eq!(program::rx_check(&image), Ok(()), "derivation admits it");
     let io_ = no_io();
     let mut machine = Machine::new(&image, &io_);
     let rx = call(&mut machine, 0, n).expect("a call it runs");
@@ -347,6 +350,7 @@ fn io_ops_absorb_squeeze_and_permute_as_the_transcript_does() {
         port_op(ArithKind::In2, 2, 0, KS + SQUEEZE),
     ];
     let image = image(vec![program]);
+    assert_eq!(program::rx_check(&image), Ok(()), "derivation admits it");
     let io_ = no_io();
     let mut machine = Machine::new(&image, &io_);
     let ram = [xs[0], xs[1], xs[2], tag2];
@@ -504,6 +508,7 @@ fn a_state_saved_by_xr_and_xc_is_restored_by_ar_and_ac() {
         ),
     ];
     let image = image(vec![saving, restoring]);
+    assert_eq!(program::rx_check(&image), Ok(()), "derivation admits it");
     let io_ = no_io();
     let mut machine = Machine::new(&image, &io_);
 
@@ -946,6 +951,7 @@ fn each_op_its_caller_owes_otherwise_is_refused() {
     let runs = |program: Vec<RxRecord>, data: [u32; 2]| {
         let n = program.len() as u32;
         let image = image(vec![program]);
+        assert_eq!(program::rx_check(&image), Ok(()), "derivation admits it");
         let io_ = no_io();
         let mut machine = Machine::new(&image, &io_);
         machine.set_word(DATA, data[0]);
@@ -1019,6 +1025,7 @@ fn a_table_entry_is_the_lanes_its_ports_carry() {
         table(),
     ];
     let image = image(vec![program]);
+    assert_eq!(program::rx_check(&image), Ok(()), "derivation admits it");
     let io_ = no_io();
     let mut machine = Machine::new(&image, &io_);
     let rx = call(&mut machine, 0, 3).expect("a call it runs");
