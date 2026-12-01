@@ -242,13 +242,18 @@ asserts the two equal has read exactly the producer's entries, in its order. The
 | list | producer | consumer | equal at |
 | --- | --- | --- | --- |
 | a batch's claims, one link a shard | `SHARD` (§4.3) | `GROUP` (§4.3) | `BATCH_END` |
-| a block's key table, one entry a family | `IDENTITY` (§4.2) | `FAMILY` (§4.2) | `STATEMENT_END` |
-| a block's statement header: counts, windows | `HEADER` | `IDENTITY`, `POSITION` | `STATEMENT_END` |
+| a block's key table, one entry a family but `INIT_TEARDOWN` and `ZERO_WINDOWS` | `IDENTITY` (§4.2) | `FAMILY` (§4.2) | `STATEMENT_END` |
+| a block's statement header: each family's `(f, h, count)`, then the windows | `HEADER`, `WINDOW` | `IDENTITY`, `POSITION` | `STATEMENT_END` |
+| a block's circuit digests, one a family | `IDENTITY` | `ADMIT` | `ADMIT` |
 | a child's claims, segments | the child's journal chains | `TAKE` (§4.4) | `TAKE` |
 
 A message whose length the statement varies — a string, a count of families, of shards, of
 windows — is absorbed by a walk of calls, each a fixed program, its sponge state carried in a
-blob (§3.4): [rx.md](rx.md) §2.3's lane-at-a-time mode.
+blob (§3.4): [rx.md](rx.md) §2.3's lane-at-a-time mode. A program's ops fix where its duplex
+permutes, so a carried sponge is resumed at a fixed position: the blob holds the sponge's 16 lanes
+and its `absorbed` count, and a walk program takes that count as a parameter and asserts it. Every
+commitment and circuit digest message is `2 mod 8` lanes, so a walk's positions cycle, and the
+plan picks each call's variant.
 
 ### 3.6 What it costs
 
@@ -287,30 +292,44 @@ child      Fp[8]                  NODE: the child journal's digest, read at CLOS
 `OPEN(k, kind)` opens `ctx_k` from a statement and its key in the advice, as `derive_global_phase`
 does ([proof.md](proof.md) §6, steps 0–3, G1–G9) and with the identity recomputed:
 
-1. `HEADER`: `exit_status = 0` (step 0); the config, which the class's table supports
-   (`config.circuit` for every family); one count per family; the windows (step 2,
-   `check_memory_windows`); `input` and `output` at most 16,380 bytes, absorbed into `io` and into
-   their digests `d_in`, `d_out` ([proof.md](proof.md) §10.2); the counts' total `n`, below `2^32`.
-   For `NODE`, the child's public input parsed (§1.1): its `layer` below `ℓ`, its `fam` the node's.
-2. `IDENTITY(f, h)`, one call a family in config order: absorbs the family's setup commitment into
-   the identity sponge (message 4) and takes its digest `d_S` ([proof.md](proof.md) §10.1), extending
-   the key table chain with `(f, h, d_S, count_f)`; then the circuit digests, constants of the program
-   (message 5), and `identity = digest()` ([program.md](program.md) §8). `ADMIT` reads the
-   admitted list, holds it to `fam`, and asserts `identity` outside it (`BASE`) or at an index the
-   advice gives (`NODE`).
-3. `GLOBAL`: G1 `[3, layer]`, G2–G6 (step 1; B1 and B2's statement part).
-4. `FAMILY(f)` and `POSITION(f, h)`, the statement walk in statement order
-   ([proof.md](proof.md) §1.2): a `FAMILY` call reads the next key table entry, which must follow
-   the last in statement order with the last family's count used up; a `POSITION` call takes one
-   statement shard of the current family, its index the next, absorbs its memory commitment (G6a,
-   step 3: of its family's `M` shape) and extends `h_star` with its record ([proof.md](proof.md)
-   §10.1): `d_M` of the commitment, `d_S` of the entry, the roots of `memory_roots`, the window of
-   `shard_window`. `STATEMENT_END`: the walk covered `n` positions and every family, the chains
-   equal.
-5. G7–G9: the challenges and the digest are `glob`; step 10b's range and `v_10 = 0` checks, and
-   `factors`.
+1. `HEADER`, a program for each count `m` of config families: `exit_status = 0` (step 0); the
+   config, its families ascending; one count per family; the window families found at an index
+   the advice gives, at their heights (`window_height`), their counts and the advice windows' fit (step 2,
+   `check_memory_windows`); `input` and `output` at most 16,380 bytes; the counts' total `n`,
+   below `2^32`. It absorbs identity messages 1–3 and G1–G3 with G4's frame, and starts the header
+   chain with each family's `(f, h, count)`. For `NODE`, the child's public input parsed (§1.1):
+   its `layer` below `ℓ`, its `fam` the node's.
+2. `WINDOW`, the window walk: absorbs the window ids into G4, each strictly above the last and in
+   `[1, 2^29/h − 1]`, exactly `count(ZERO_WINDOWS)` of them, extending the header chain.
+3. `IDENTITY(f, h)`, one call a family in config order: consumes the family's header entry;
+   absorbs its setup commitment into the identity sponge (message 4) and takes its digest `d_S`
+   ([proof.md](proof.md) §10.1); keeps `d_S` in `ctx_k` for `INIT_TEARDOWN` and `ZERO_WINDOWS` and
+   extends the key table chain with `(f, h, d_S, count_f)` for every other family, the two lists
+   statement order reads; and extends the circuit chain with the family's circuit digest, a
+   constant of the program. `ADMIT`, again one a count `m`, absorbs the circuit digests from the
+   advice, held to that chain (message 5), takes `identity = digest()` ([program.md](program.md) §8), reads the
+   admitted list, holds it to `fam`, and asserts `identity` outside it (`BASE`, each slot by a lane
+   the advice names, an `INV`) or at an index the advice gives (`NODE`).
+4. `STRING`, the strings' walk: `input` and `output` absorbed into `io` and into their digests
+   `d_in`, `d_out` ([proof.md](proof.md) §10.2), 7-byte lanes from the advice that closing's C4
+   holds to the shards' strings.
+5. `GLOBAL`: G5 and G6, the global sponge `HEADER` began and `WINDOW` continued (step 1; B1 and B2's
+   statement part).
+6. `FAMILY(f)` and `POSITION(f, h)`, the statement walk in statement order
+   ([proof.md](proof.md) §1.2): a `FAMILY` call reads the next key table entry, or the kept one of
+   `INIT_TEARDOWN` or `ZERO_WINDOWS`, which must follow the last in statement order with the last
+   family's count used up; a `POSITION` call takes one statement shard of the current family, its
+   index the next, absorbs its memory commitment (G6a, step 3: of its family's `M` shape) and
+   extends `h_star` with its record ([proof.md](proof.md) §10.1): `d_M` of the commitment, `d_S` of
+   the entry, the roots of `memory_roots`, the window of `shard_window`, a `ZERO_WINDOWS` one
+   consumed from the header chain. `STATEMENT_END`: the walk covered `n` positions and every
+   family, the chains equal; then G7–G9, whose challenges and digest are `glob`; step 10b's range
+   and `v_10 = 0` checks, and `factors`.
 
-The context opens with the cursor at `(0, h_0)` and products 1.
+While `OPEN(k)` runs, `ctx_k` seals the context's **opening form**
+(`recursion::programs::open::Work`): a stage, which orders the walks, the counters, the chains,
+the sponges carried between calls and the fields already known; `STATEMENT_END` replaces it with
+§4.1's context. The context opens with the cursor at `(0, h_0)` and products 1.
 
 ### 4.3 `BATCH`: an opening batch
 
@@ -385,7 +404,7 @@ claim, from the `BATCH` of its block, is merged there.
 | phase | `R.phase` | entered by | the next phase programs |
 | --- | --- | --- | --- |
 | `IDLE` | 0 | `START`, `STATEMENT_END`, `BATCH_END`, `CLOSE` of a `BASE`, the last `TAKE_SEGMENTS` | `HEADER`, `BATCH_BEGIN`, `CLOSE`, `FINISH` |
-| `OPEN_k` | `1 + k` | `HEADER` | `IDENTITY`, `ADMIT`, `GLOBAL`, `FAMILY`, `POSITION`, `STATEMENT_END`, in §4.2's order, by counters in `ctx_k` |
+| `OPEN_k` | `1 + k` | `HEADER` | `WINDOW`, `IDENTITY`, `ADMIT`, `STRING`, `GLOBAL`, `FAMILY`, `POSITION`, `STATEMENT_END`, in §4.2's order, by a stage and counters in `ctx_k` |
 | `BATCH` | 3 | `BATCH_BEGIN` | `SHARD` while `s < b`; `ROOT` at `s = b`; then `GROUP`, `ROOT_END`, `FOLD`, `TERMINAL`, `MERGE`, `BATCH_END` by counters in the batch blob |
 | `TAKE` | 4 | `CLOSE` of a `NODE` | `TAKE`, `MERGE`, `TAKE_CLAIMS`, `TAKE_SEGMENTS` |
 
@@ -400,11 +419,14 @@ are `constants::recursion::seal`.
 | program | parameters | calls | native counterpart |
 | --- | --- | --- | --- |
 | `START`, `FINISH`, `FLIP` | — | 1, 1, one a phase call | — |
-| `HEADER` | `k`, `kind` | 1 a block, plus string pieces | steps 0, 2; `io_digest` |
-| `IDENTITY` | `(f, h)` | 1 a config family | `identity_digest`, messages 4–5 |
-| `ADMIT`, `GLOBAL` | `kind` | 1, 1 | §1.4; G1–G6 |
-| `FAMILY`, `POSITION` | `f`; `(f, h)` | 1 a family; 1 a shard | step 3, G6a; [proof.md](proof.md) §10.1 |
-| `STATEMENT_END` | — | 1 | G7–G9; 10b's ranges; `factors` |
+| `HEADER` | `k`, `kind`, the family count | 1 a block | steps 0, 2; identity messages 1–3; G1–G3 |
+| `WINDOW` | ids a call, position | 1 a piece of the window list | step 2's window rules; G4 |
+| `IDENTITY` | `(f, h)`, position | 1 a config family | `identity_digest`, message 4 |
+| `ADMIT` | `kind`, the family count | 1 | message 5; §1.4 |
+| `STRING` | string, lanes a call, positions, last | 1 a piece of a string | `io_digest`, `string_digest` |
+| `GLOBAL` | position | 1 | G5, G6 |
+| `FAMILY`, `POSITION` | `f`; `(f, h)`, position | 1 a family; 1 a shard | step 3, G6a; [proof.md](proof.md) §10.1 |
+| `STATEMENT_END` | position | 1 | G7–G9; 10b's ranges; `factors` |
 | `BATCH_BEGIN`, `BATCH_END` | sink | 1, 1 a batch | O1; [proof.md](proof.md) §10.2 |
 | `SHARD` | `(f, h)` | 1 a shard | steps 4–10a, 10c; S1–S5; O2 |
 | `ROOT`, `ROOT_END` | the root's shape class | 1, 1 a batch | [pcs.md](pcs.md) §7.2's root fold |
