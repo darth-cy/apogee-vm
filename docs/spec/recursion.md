@@ -235,7 +235,7 @@ step, what those assertions establish, and §1.3 is their conjunction.
 | `phase` | 1 | §4.7 |
 | `node` | 8 | `seal(NODE, N)`: `layer`, `fam`, `items`, `claim` (`seal(CLAIM, ρ, s)` of the running setup claim, 0 before the first), `nblocks`, `blocks`, `nsegs`, `segs`: 36 lanes |
 | `ctx0`, `ctx1` | 8 + 8 | `seal(CONTEXT, C)` of an open block context (§4.1), 0 when none |
-| `batch` | 8 | `seal(BATCH, B)` of the batch in progress (§4.3), 0 when none |
+| `batch` | 8 | `seal(BATCH, B)` of the batch in progress (§4.3), or, while `OPEN` runs, `seal(CONTEXT, S)` of its walk blob (§4.2); 0 when neither |
 
 | kind | sealed |
 | --- | --- |
@@ -271,7 +271,8 @@ blob (§3.4): [rx.md](rx.md) §2.3's lane-at-a-time mode. A program's ops fix wh
 permutes, so a carried sponge is resumed at a fixed position: the blob holds the sponge's 16 lanes
 and its `absorbed` count, and a walk program takes that count as a parameter and asserts it. Every
 commitment and circuit digest message is `2 mod 8` lanes, so a walk's positions cycle, and the
-plan picks each call's variant.
+plan picks each call's variant. A digest needs no position: it permutes the state as it lies
+([transcript.md](transcript.md) §2), so a program that only takes one reads the count nowhere.
 
 ### 3.6 What it costs
 
@@ -336,24 +337,40 @@ does ([proof.md](proof.md) §6, steps 0–3, G1–G9) and with the identity reco
    window's (§4.3), each word below `2^32`; its first word the header's layer, from 1 to `ℓ − 1`;
    and the `ADMITTED` digest of its count and identities, an identity's lane a pair of words, the
    node blob's `fam`. So the child admits the node's list at a lower layer (§1.4). Its output, the
-   child's journal, is a string like any, which `TAKE` reads again (§4.4).
-5. `GLOBAL`: G5 and G6, the global sponge `HEADER` began and `WINDOW` continued (step 1; B1 and B2's
-   statement part).
-6. `FAMILY(f)` and `POSITION(f, h)`, the statement walk in statement order
-   ([proof.md](proof.md) §1.2): a `FAMILY` call reads the next key table entry, or the kept one of
-   `INIT_TEARDOWN` or `ZERO_WINDOWS`, which must follow the last in statement order with the last
-   family's count used up; a `POSITION` call takes one statement shard of the current family, its
-   index the next, absorbs its memory commitment (G6a, step 3: of its family's `M` shape) and
-   extends `h_star` with its record ([proof.md](proof.md) §10.1): `d_M` of the commitment, `d_S` of
-   the entry, the roots of `memory_roots`, the window of `shard_window`, a `ZERO_WINDOWS` one
-   consumed from the header chain. `STATEMENT_END`: the walk covered `n` positions and every
-   family, the chains equal; then G7–G9, whose challenges and digest are `glob`; step 10b's range
-   and `v_10 = 0` checks, and `factors`.
+   child's journal, is a string like any, which `TAKE` reads again (§4.4). The output's last piece
+   leaves `io`'s and `d_out`'s sponges where they end.
+5. `GLOBAL`: `io` and `d_out`, those two sponges' digests; G5 and G6, the global sponge `HEADER`
+   began and `WINDOW` continued (step 1; B1 and B2's statement part).
+6. `FAMILY(f)`, then `COMMITMENT` and `POSITION(f, h)` for each of its shards, the statement walk
+   in statement order ([proof.md](proof.md) §1.2): a `FAMILY` call reads the next key table entry,
+   or the kept one of `INIT_TEARDOWN` or `ZERO_WINDOWS`, which must follow the last in statement
+   order with the last family's count used up; a `COMMITMENT` call absorbs the next statement
+   shard's memory commitment (G6a, step 3) and takes its digest `d_M`; the `POSITION` call after it
+   holds that commitment to its family's `M` shape, takes one statement shard of the current
+   family, its index the next, and extends `h_star` with its record ([proof.md](proof.md) §10.1):
+   `d_M`, `d_S` of the entry, the roots of `memory_roots`, the window of `shard_window`, a
+   `ZERO_WINDOWS` one consumed from the header chain.
+7. `BOUNDARY`: G7, the boundary, then G8 and G9, whose challenges and digest are `glob`.
+   `STATEMENT_END`: the walk covered `n` positions and every family, the chains equal; step 10b's
+   range and `v_10 = 0` checks on the boundary `BOUNDARY` absorbed, and `factors`.
 
-While `OPEN(k)` runs, `ctx_k` seals the context's **opening form**
-(`recursion::programs::open::Work`): a stage, which orders the walks, the counters, the chains,
-the sponges carried between calls and the fields already known; `STATEMENT_END` replaces it with
-§4.1's context. The context opens with the cursor at `(0, h_0)` and products 1.
+**The opening form.** While `OPEN(k)` runs, `R.batch` seals its **walk blob** `S`
+(`recursion::programs::open::walk`, 68 lanes): a stage, which orders the walks; the seal of the
+**work blob** `W` (`open::lanes`, 120 lanes: the counters, the chains and the fields already
+known), whose lanes ride beside `S`; a hand-off, 8 lanes; and the three sponges carried between
+calls, `A` (the identity's, then the input's and `io`'s), `C` (`d_out`'s) and `G` (the global
+one), each its position then its 16 lanes. `ctx_k` stays closed until `STATEMENT_END(k)` seals
+§4.1's context into it, the cursor at `(0, h_0)` and the products 1, and clears `R.batch`. So the
+walk names no context: each of its programs asserts the phase `OPEN_0` or `OPEN_1`, and only
+`HEADER(k)`, which enters `OPEN_k`, and `STATEMENT_END(k)`, which holds it, are a context's.
+
+A program that absorbs where the statement moves a sponge reads and writes `S` alone (§6.4): the
+input's bulk pieces, the output's pieces, `COMMITMENT` and `BOUNDARY`. Every other is a **body**:
+it reads `W` as well and reseals it into `S`. Each hand-off between the two is sealed in `S`:
+`COMMITMENT` leaves `d_M` in the hand-off, its stage naming the commitment's lanes, which
+`POSITION(f, h)` holds to its family's `M` shape; `BOUNDARY` leaves the seal of the boundary and
+`glob`, whose lanes ride beside `S` into `STATEMENT_END`; the output's last piece leaves `A` and
+`C` where they end, and `GLOBAL` digests them.
 
 ### 4.3 `BATCH`: an opening batch
 
@@ -511,12 +528,12 @@ claim, from the `BATCH` of its block, is merged there.
 | phase | `R.phase` | entered by | the next phase programs |
 | --- | --- | --- | --- |
 | `IDLE` | 0 | `START`, `STATEMENT_END`, `BATCH_END`, `CLOSE` of a `BASE`, the last `TAKE_SEGMENTS` | `HEADER`, `BATCH_BEGIN`, `CLOSE`, `FINISH` |
-| `OPEN_k` | `1 + k` | `HEADER` | `WINDOW`, `IDENTITY`, `ADMIT`, `STRING`, `GLOBAL`, `FAMILY`, `POSITION`, `STATEMENT_END`, in §4.2's order, by a stage and counters in `ctx_k` |
+| `OPEN_k` | `1 + k` | `HEADER` | `WINDOW`, `IDENTITY`, `ADMIT`, `STRING`, `GLOBAL`, `FAMILY`, `COMMITMENT`, `POSITION`, `BOUNDARY`, `STATEMENT_END`, in §4.2's order, by a stage in the walk blob `R.batch` seals and counters in the work blob |
 | `BATCH` | 3 | `BATCH_BEGIN` | `SHARD` while `s < b`, each followed by `SHARD_END` and a public window's then by its `WORDS`; `ROOT` at `s = b`; then `PROFILE`, `GROUP`, one a position of the batch's shape, `ROOT_END`, `FOLD`, `TERMINAL`, `RESPONSE` and `RESPONSE_END`, `MERGE`, `BATCH_END` by stages and counters in the batch blob |
 | `TAKE` | 4 | `CLOSE` of a `NODE` | `TAKE`, `MERGE`, `TAKE_CLAIMS`, `TAKE_SEGMENTS` |
 
-`STATEMENT_END` returns to `IDLE` with `ctx_k` open. `HEADER(k)` needs `ctx_k` closed, `BATCH_BEGIN`
-no batch open, `CLOSE(k)` `ctx_k` open, `FINISH` nothing open. Each program asserts its phase and
+`STATEMENT_END` returns to `IDLE` with `ctx_k` open. `HEADER(k)` needs `ctx_k` closed and
+`R.batch` 0, `BATCH_BEGIN` no batch open, `CLOSE(k)` `ctx_k` open, `FINISH` nothing open. Each program asserts its phase and
 its blob's counters, so between `START` and `FINISH` the whole programs run only in the orders this
 table and §4.2–§4.5 allow. The numbers are `constants::recursion::phase`, as the seal kinds of §3.4
 are `constants::recursion::seal`.
@@ -529,11 +546,11 @@ are `constants::recursion::seal`.
 | `HEADER` | `k`, `kind`, the family count | 1 a block | steps 0, 2; identity messages 1–3; G1–G3 |
 | `WINDOW` | ids a call, position | 1 a piece of the window list | step 2's window rules; G4 |
 | `IDENTITY` | `(f, h)`, position | 1 a config family | `identity_digest`, message 4 |
-| `ADMIT` | `kind`, the family count | 1 | message 5; §1.4 |
+| `ADMIT` | `kind`, the family count, position | 1 | message 5; §1.4 |
 | `STRING` | string, lanes a call, positions, last; `(input, NODE)` | 1 a piece of a string; 1 | `io_digest`, `string_digest`; §1.1 |
-| `GLOBAL` | position | 1 | G5, G6 |
-| `FAMILY`, `POSITION` | `f`; `(f, h)`, position | 1 a family; 1 a shard | step 3, G6a; [proof.md](proof.md) §10.1 |
-| `STATEMENT_END` | position | 1 | G7–G9; 10b's ranges; `factors` |
+| `GLOBAL` | position | 1 | `io`, `d_out`; G5, G6 |
+| `FAMILY`, `COMMITMENT`, `POSITION` | `f`; lanes, position; `(f, h)` | 1 a family; 1, 1 a shard | step 3, G6a; [proof.md](proof.md) §10.1 |
+| `BOUNDARY`, `STATEMENT_END` | position; `k` | 1, 1 | G7–G9; 10b's ranges; `factors` |
 | `BATCH_BEGIN`, `BATCH_END` | —; sink | 1, 1 a batch | O1; [proof.md](proof.md) §10.2 |
 | `SHARD`, `SHARD_END` | `(f, h)`; position | 1, 1 a shard | steps 4–10a; S1–S5; O2 |
 | `WORDS` | string, lanes a call, last | 1 a piece of a public window | 10c; `string_digest` |
@@ -546,15 +563,17 @@ are `constants::recursion::seal`.
 | `TAKE`, `TAKE_CLAIMS`, `TAKE_SEGMENTS` | —; entries a call, last; entries a call, sink, last | 1; walks | §4.4 |
 
 A parameter `(f, h)` ranges over the families and heights of the shapes on the class's menu, and
-`𝔰` over those shapes (§5.1, [orchestration.md](orchestration.md) §1.2). Every program's ops fit
+`𝔰` over those shapes (§5.1, [orchestration.md](orchestration.md) §1.2). Of `OPEN`'s programs only
+`HEADER` and `STATEMENT_END` take the context `k` (§4.2). Every program's ops fit
 one call: fewer than `2^20`, its `RX_ARITH` and `RX_CHAL` ops within the class's heights
 ([rx.md](rx.md) §7); a step too large for one is split into calls by its blob's counters.
 
 **A reference leaf** (one base block of 43 shards in one batch under the reference shape, every
 position marked, [orchestration.md](orchestration.md) §1.2's `N20`): `START`; `OPEN(0, BASE)`,
-about 15 `IDENTITY`, 15 `FAMILY` and 43 `POSITION` calls; `BATCH(ctx0)`, 43 `SHARD` and 43
-`SHARD_END`, `ROOT`, `PROFILE`, 43 `GROUP`, about 6 tail and terminal calls, the response's walk of
-about 45 and a `MERGE`; `CLOSE(0)`; `FINISH`: about 265 phase calls and as many `FLIP`s.
+21 `IDENTITY`, 21 `FAMILY`, 43 `COMMITMENT` and 43 `POSITION` calls and a `BOUNDARY`;
+`BATCH(ctx0)`, 43 `SHARD` and 43 `SHARD_END`, `ROOT`, `PROFILE`, 43 `GROUP`, about 6 tail and
+terminal calls, the response's walk of about 45 and a `MERGE`; `CLOSE(0)`; `FINISH`: about 320
+phase calls and as many `FLIP`s.
 
 ### 5.1 Batch shapes
 
@@ -678,9 +697,9 @@ Each RX family's part lies below the family's height ([rx.md](rx.md) §3.2). As 
 built, [orchestration.md](orchestration.md) §1.3 estimates the reference deployment's tables:
 `RX_CHAL`'s 131,500 ops at `N20` and 51,300 at `N22`, within `2^18` and `2^20`, and `RX_IO`'s
 within its column; `RX_ARITH`'s about 3.4 and 1.5 million, above both classes' `2^20`, were each
-program to hold its own parts. The node's `RX_ARITH` table stays near `2^20` by sharing three
+program to hold its own parts. The node's `RX_ARITH` table stays near `2^20` by sharing four
 program parts, each emitted once and run as calls of its own, its state carried between them in the
-batch blob (§4.3):
+batch blob (§4.3) or the walk blob (§4.2):
 
 1. `SHARD`'s GKR pass, with all `SHARD` does but O2's absorb, is one program a `(f, h)`,
    `SHARD(f, h)`, shared by its four positions; O2's absorb, at the batch sponge's position `at`, is
@@ -709,6 +728,17 @@ batch blob (§4.3):
    below the longest group's `n_B·W_g`, so that group `g`'s row `i`, run `k`, is `F(i·W_g + k)`,
    `W_g` its view's runs a row. `PROFILE` seals `F` into the state of the stage `GROUPS`, its lanes
    beside it; each `GROUP` reads them and holds them to the seal.
+4. `OPEN`'s walks (§4.2). A walk program whose sponge the statement moves — the global sponge,
+   after the window list, and `io`'s, after the input — is a program at each of eight positions.
+   Its absorb is a program of the walk blob alone, at each position, and the rest of it, which reads
+   and writes the work blob, a body shared by the positions: the output's pieces absorb into `A` and
+   `C` and leave both to `GLOBAL`, which digests them where they lie; `COMMITMENT(ℓ, g)` absorbs a
+   memory commitment of `ℓ` lanes at `g` and leaves its `d_M` to `POSITION(f, h)`, one a `(f, h)`;
+   `BOUNDARY(g)` absorbs the boundary, draws `glob` and leaves both, sealed, to `STATEMENT_END`. Only
+   `GLOBAL(g)`, a body, is at each position whole. The walk names no context, so a profile's, which
+   a class opens into `ctx0` and `ctx1`, is in its table once; and each blob a walk program reads is
+   absorbed into its seal where it lies, a lane an op where loading it and sealing the values took
+   two.
 
 Item 1 saves about 1.2 million of `N20`'s `RX_ARITH` ops, items 2 and 3 about 0.6 million each:
 shared, `N20`'s is about 1.0 million, 95% of `2^20`, and `N22`'s about 0.5 million (estimates,
@@ -723,19 +753,23 @@ limits (§5), so a program beyond them is a compiler error, and named by its par
 (`recursion::table::names`), the names the native run gives its calls. Its walk positions are those
 the messages' two-lane frames give ([transcript.md](transcript.md) §3): the identity sponge holds
 `2m + 9` lanes after `HEADER(m)`, and each `IDENTITY` adds its setup commitment's `2 + lanes`; the
-global sponge `3m + 11`, then the window ids, `GLOBAL`'s 20 and each `POSITION`'s `2 + lanes`; the
-input's sponge 2, its bulk pieces keeping it there, and `io`'s `4 +` the input's last piece's lanes
-when the input ends, `2 + 148 + 2` after a child's. So `HEADER`, `WINDOW`, `IDENTITY` and `ADMIT`
-are at the one position their config fixes, and a node class's `OPEN(0, NODE)`, whose counts and
-strings the class fixes, at its one; a base block's `GLOBAL`, `POSITION`, `STATEMENT_END` and output
-`STRING` are at all eight, its window count and its input's length moving them. A node class's
-config opens into `ctx0`, a profile's into `ctx0` and `ctx1`: a class closes from segments the
-blocks of its own profiles, and `OPEN(1, BASE)`, `BATCH_END(1)`, `CLOSE(1)` and `TAKE_SEGMENTS` into
+global sponge `3m + 11`, then the window ids, `GLOBAL`'s 20 and each `COMMITMENT`'s `2 + lanes`;
+the input's sponge 2, its bulk pieces keeping it there, and `io`'s `4 +` the input's last piece's
+lanes when the input ends, `2 + 148 + 2` after a child's. So `HEADER`, `WINDOW`, `IDENTITY` and
+`ADMIT` are at the one position their config fixes, and a node class's `OPEN(0, NODE)`, whose
+counts and strings the class fixes, at its one; a base block's `GLOBAL`, `COMMITMENT`, `BOUNDARY`
+and output pieces are at all eight, its window count and its input's length moving them, and an
+empty last piece of the output at none. A node class's config opens into `ctx0`, a profile's into
+`ctx0` and `ctx1`, with one walk (§4.2): a class closes from segments the blocks of its own
+profiles, and `HEADER(1)`, `STATEMENT_END(1)`, `BATCH_END(1)`, `CLOSE(1)` and `TAKE_SEGMENTS` into
 `ctx1` are in the tables of classes with a profile. `FOLD` and `TERMINAL` are at position 4 alone,
 where `ROOT` and each fold leave the batch sponge; the response's walk is at the pieces its tail
-takes. The base walks are most of the programs: for one profile and one context, 112 output
-`STRING`s, 14 input ones, eight `GLOBAL`s and `STATEMENT_END`s and eight `POSITION`s a shape's
-`(f, h)`, about 360 with its `IDENTITY`s and `FAMILY`s. The table's rows against the heights are
+takes. For one profile the base walk is 14 input pieces, at position 2; 105 output pieces, six
+bulk sizes and seven last ones at each position and the empty one; eight `GLOBAL`s and
+`BOUNDARY`s; eight `COMMITMENT`s for each length its `(f, h)`'s memory commitments have, seven in
+the reference profile; and an `IDENTITY`, a `FAMILY` and a `POSITION` a family: about 270
+programs in all, where one program at each position and in each context made about 720. The
+table's rows against the heights are
 measured at the first run (`crates/recursion/tests/table.rs`); until then the estimates above
 stand, and a table at or above a height is a class whose image does not derive (`RxTableTooShort`).
 
