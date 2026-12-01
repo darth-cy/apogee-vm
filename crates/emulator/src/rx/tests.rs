@@ -1,13 +1,17 @@
 //! `RX_RUN` by what `docs/spec/rx.md` §2, §4.1 and §7 say of a call: each op
 //! kind's value, the duplex against the transcript, a state saved and
-//! restored across calls, every refusal of §4.1, and the entries a traced
-//! call records, which the archive checks against the log.
+//! restored across calls, every refusal of §4.1, the entries a traced call
+//! records, which the archive checks against the log, and a challenge's
+//! member against `pcs-verify`'s known answers and its native sampler.
 
 use super::*;
 use crate::{trace_run, Execution, GuestIo};
 use constants::{ecall, guest_memory};
 use field::A64_C5;
 use loader::{ProgramImage, Segment, Slot};
+use pcs_verify::params::{FAMILY_128, FAMILY_64};
+use pcs_verify::ring::powers;
+use pcs_verify::sample::{binomial, Family, Member, Shell, Stream, CHALLENGE_DOMAIN, U192};
 use program::rx::IoLane;
 use trace::{CycleProfile, FamilyTraces, MemoryEventLog, PhaseTiming, TraceArchive};
 use transcript::Transcript;
@@ -1098,13 +1102,21 @@ fn traced_program() -> Vec<RxRecord> {
 /// The words at [`DATA`] the traced run's op 0 loads.
 const TRACED_DATA: [u32; 4] = [0x10, 0x20, 0x30, 0x40];
 
-/// A guest whose one `RX_RUN` call runs [`traced_program`], traced.
-fn traced() -> (
+/// A traced guest: its image, its I/O, and what the tracer returns.
+type Traced = (
     ProgramImage,
     GuestIo,
     (FamilyTraces, MemoryEventLog, CycleProfile, Execution),
-) {
-    let program = traced_program();
+);
+
+/// A guest whose one `RX_RUN` call runs [`traced_program`], traced.
+fn traced() -> Traced {
+    trace_program(traced_program(), &TRACED_DATA)
+}
+
+/// A guest whose one `RX_RUN` call runs `program` over [`DATA`], which holds
+/// `data`, traced.
+fn trace_program(program: Vec<RxRecord>, data: &[u32]) -> Traced {
     // `lui a0, FRAMES`, `li a7, RX_RUN`, the call, then `exit(0)`.
     let (a0, a7) = (10, 17);
     let addi = |rd: u32, rs1: u32, imm: u32| imm << 20 | rs1 << 15 | rd << 7 | 0x13;
@@ -1122,13 +1134,16 @@ fn traced() -> (
         bytes: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
     };
     let frame = [0, program.len() as u32, DATA, 0];
+    let mut segments = vec![
+        segment(guest_memory::RAM_ORIGIN, &code),
+        segment(FRAMES, &frame),
+    ];
+    if !data.is_empty() {
+        segments.push(segment(DATA, data));
+    }
     let image = ProgramImage {
         entry: guest_memory::RAM_ORIGIN,
-        segments: vec![
-            segment(guest_memory::RAM_ORIGIN, &code),
-            segment(FRAMES, &frame),
-            segment(DATA, &TRACED_DATA),
-        ],
+        segments,
         slot_base: guest_memory::RAM_ORIGIN,
         slots: code
             .iter()
@@ -1324,6 +1339,715 @@ fn an_rx_io_word_moved_is_refused_by_the_archive() {
         profile,
         execution.io,
         io.advice,
+        PhaseTiming { wall_nanos: 0 },
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The challenges
+// ---------------------------------------------------------------------------
+
+/// `pcs-verify`'s known answers for the whole-shell sampler, computed with
+/// Python's integers by a script that shares no code with this workspace.
+const SHELL_VECTORS: &str = include_str!("../../../pcs-verify/tests/vectors/shell.txt");
+
+/// `FAMILY_64`, or `FAMILY_128`.
+fn family_of(fam64: bool) -> Family {
+    match fam64 {
+        true => FAMILY_64,
+        false => FAMILY_128,
+    }
+}
+
+/// An `RX_CHAL` op of `mask`'s bits and these fields.
+fn chal_op(mask: ChalMask, d: u64, kb: u64, w: u64, i: u64) -> RxRecord {
+    RxOp::Chal(ChalOp {
+        mask: mask.pack(),
+        d,
+        kb,
+        w,
+        i,
+    })
+    .record()
+}
+
+/// A `CHECK`'s mask, `FAMILY_64`'s or `FAMILY_128`'s.
+fn check_mask(fam64: bool) -> ChalMask {
+    ChalMask {
+        k128: !fam64,
+        k64: fam64,
+        ..ChalMask::default()
+    }
+}
+
+/// A challenge's `PICK`s by rx.md §3.3's rule 3: the `r`-th at `kb = 7r`,
+/// `w = 2^kb`, `min(7, P − kb)` slots used, the first marked `first`; each
+/// `d` 0, for its program to set.
+fn picks(fam64: bool) -> Vec<(ChalOp, ChalMask)> {
+    let positions = family_of(fam64).s() as u64;
+    (0..positions)
+        .step_by(SLOTS)
+        .map(|kb| {
+            let mut bin = [false; SLOTS];
+            bin[..(positions - kb).min(SLOTS as u64) as usize].fill(true);
+            let mask = ChalMask {
+                pick: true,
+                first: kb == 0,
+                fam64,
+                bin,
+                ..ChalMask::default()
+            };
+            let op = ChalOp {
+                mask: mask.pack(),
+                d: 0,
+                kb,
+                w: 1 << kb,
+                i: 0,
+            };
+            (op, mask)
+        })
+        .collect()
+}
+
+/// An RX program under construction, its ops by index.
+#[derive(Default)]
+struct Program(Vec<RxRecord>);
+
+impl Program {
+    /// The next op's index.
+    fn next(&self) -> u64 {
+        self.0.len() as u64
+    }
+
+    /// Append `op`, returning its index.
+    fn push(&mut self, op: RxRecord) -> u64 {
+        self.0.push(op);
+        self.next() - 1
+    }
+
+    /// `values` as a block of consecutive `TABLE` entries, each a `CONST` an
+    /// `OUT2` sends to its `TABLE`'s ports; returns the first `TABLE`'s op.
+    fn entries(&mut self, values: &[Fp2]) -> u64 {
+        let n = values.len() as u64;
+        for v in values {
+            self.push(konst(v.c0.to_u64(), v.c1.to_u64()));
+        }
+        let first = self.next() + n;
+        for k in 0..n {
+            let at = self.next();
+            self.push(port_op(
+                ArithKind::Out2,
+                at,
+                back(n),
+                lane_port(first + k, 0),
+            ));
+        }
+        for _ in 0..n {
+            self.push(table());
+        }
+        first
+    }
+
+    /// A challenge of `fam64`'s family: its `PICK`s over the power block
+    /// whose first `TABLE` is op `block`, its `CHECK` at `coordinate` reading
+    /// the root and nonce `TABLE`s from op `fold`, then an `IN2` taking `c(α)`
+    /// from the `CHECK`'s ports. Returns the first `PICK`'s op, the `CHECK`'s
+    /// and the `IN2`'s.
+    fn challenge(
+        &mut self,
+        fam64: bool,
+        block: u64,
+        fold: u64,
+        coordinate: u64,
+    ) -> (u64, u64, u64) {
+        let first = self.next();
+        for (op, mask) in picks(fam64) {
+            let at = self.next();
+            self.push(chal_op(mask, back(at - block), op.kb, op.w, 0));
+        }
+        let check = self.next();
+        self.push(chal_op(
+            check_mask(fam64),
+            back(check - fold),
+            0,
+            0,
+            coordinate,
+        ));
+        let take = self.push(port_op(ArithKind::In2, check + 1, 0, lane_port(check, 0)));
+        (first, check, take)
+    }
+}
+
+/// What `pcs_verify` draws natively for coordinate `coordinate` of a fold at
+/// `root` and `nonce`: lanes 0–3 of block 0 of the coordinate's stream, the
+/// quotient `⌊N/|C_0|⌋` and the member.
+fn native(fam64: bool, root: Fp2, nonce: u64, coordinate: u64) -> ([Fp; 4], u64, Member) {
+    let key = [
+        root.c0,
+        root.c1,
+        Fp::from_u64(nonce),
+        Fp::from_u64(coordinate),
+    ];
+    let block = Stream::block(key, CHALLENGE_DOMAIN, 0);
+    let shell = Shell::new(family_of(fam64));
+    let (k, index) = shell
+        .split(U192::from_lanes([block[0], block[1], block[2]]))
+        .expect("a coordinate refuses its nonce one time in 2^62.9");
+    let k = k.to_u64().expect("k is below K, below 2^64");
+    (
+        [block[0], block[1], block[2], block[3]],
+        k,
+        shell.unrank(index),
+    )
+}
+
+/// The sums a challenge's `PICK`s leave after its first `upto` positions,
+/// from its member alone (rx.md §4.3, §5.4): `acc` over the powers `pows`;
+/// each piece of the positions' binomial entries summed, the entries by
+/// `pcs_verify`'s binomials; the positions' signs at their weights; the last
+/// position a whole `PICK` took, 0 after one leaving slot 6 unused; the
+/// twos; and the start before any position.
+fn sums_after(member: &Member, fam64: bool, pows: &[Fp2], upto: usize) -> ChalSums {
+    if upto == 0 {
+        return ChalSums::START;
+    }
+    let sparse = member.sparse();
+    let word = u128::from(u32::MAX);
+    let mut acc = Fp2::ZERO;
+    let (mut s, mut j) = ([0u64; 3], 0u64);
+    for k in 1..=upto {
+        let (c, coef) = (sparse.pos[k - 1] as usize, sparse.coef[k - 1]);
+        let m = Fp::from_u64(u64::from(coef.unsigned_abs()));
+        acc += pows[c] * if coef < 0 { -m } else { m };
+        let two = member.twos.contains(&(k as u32 - 1));
+        j += u64::from(two);
+        let e = match fam64 {
+            false => binomial(c, k).expect("C(c, k)"),
+            true => {
+                let places = binomial(41, 10).expect("C(41, 10)");
+                let twos = match two {
+                    true => binomial(k - 1, j as usize).expect("C(k − 1, j)"),
+                    false => 0,
+                };
+                (places * binomial(c, k).expect("C(c, k)") + twos) << 9
+            }
+        };
+        for (s, b) in s.iter_mut().zip([e & word, (e >> 32) & word, e >> 64]) {
+            *s += b as u64;
+        }
+    }
+    let last = match upto % SLOTS {
+        0 => member.support[upto - 1] as u64,
+        _ => 0,
+    };
+    ChalSums {
+        acc: pair(acc),
+        s,
+        sb: member.signs & ((1 << upto) - 1),
+        last,
+        j,
+    }
+}
+
+/// A decimal below `2^192`.
+fn decimal(s: &str) -> U192 {
+    s.bytes().fold(U192::ZERO, |n, d| {
+        assert!(d.is_ascii_digit(), "a decimal: {s}");
+        n.mul_add(10, u64::from(d - b'0')).expect("below 2^192")
+    })
+}
+
+/// A comma-separated list, `-` for none.
+fn list(s: &str) -> Vec<u32> {
+    match s {
+        "-" => Vec::new(),
+        _ => s.split(',').map(|x| x.parse().expect("a number")).collect(),
+    }
+}
+
+/// A call over no ops, through which a challenge's rows draw from lanes a
+/// test gives.
+fn idle<'m, 'a>(machine: &'m Machine<'a>) -> Call<'m, 'a> {
+    Call {
+        machine,
+        pc: 0,
+        rpc_0: 0,
+        dp: DATA,
+        ops: &[],
+        stored: Vec::new(),
+        pending: HashMap::new(),
+        touched: HashSet::new(),
+        current: None,
+        entries: RxEntries::default(),
+    }
+}
+
+/// `pcs-verify`'s shell vectors through a challenge's rows as `rx_run` runs
+/// them (rx.md §2.4, §5.4): each line's lanes drawn as a first `PICK` and a
+/// `CHECK` draw theirs, a refused line refusing the call; an accepted line's
+/// quotient and member the line's; its `PICK`s, rule 3's, taking its
+/// positions, signs and twos from the start, each once and in order, their
+/// unused slots empty; the sums they leave holding its `CHECK`; and the
+/// `CHECK`'s identity at the line's numbers: `Σ_r 2^{32r}·s_r =
+/// 2^(s+δ−32)·rank`, `sb` the signs, `j` the twos, and
+/// `N = k·|C_0| + 2^s·rank + sb`.
+#[test]
+fn the_shell_vectors_draw_through_the_challenge_rows() {
+    let image = image(Vec::new());
+    let io_ = no_io();
+    let machine = Machine::new(&image, &io_);
+    let call = idle(&machine);
+    let (mut families, mut draws, mut refusals) = (0, 0, 0);
+    let lines = SHELL_VECTORS
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty());
+    for line in lines {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        let fam64 = match w[1] {
+            "FAMILY_128" => false,
+            "FAMILY_64" => true,
+            name => panic!("no family {name}"),
+        };
+        let (f, shell) = (family_of(fam64), chal::shell(fam64));
+        if w[0] == "family" {
+            assert_eq!(
+                (shell.size(), shell.k()),
+                (decimal(w[6]), decimal(w[7])),
+                "{line}"
+            );
+            families += 1;
+            continue;
+        }
+        assert_eq!(w[0], "draw", "{line}");
+        let lanes = [w[2], w[3], w[4]]
+            .map(|x| Fp::from_canonical(x.parse().expect("a number")).expect("a canonical lane"));
+        if w[5] == "refuse" {
+            assert_eq!(
+                call.drawn(fam64, lanes),
+                Err(EmuError::DelegationFrame {
+                    pc: 0,
+                    detail: chal::NONCE
+                }),
+                "{line}"
+            );
+            refusals += 1;
+            continue;
+        }
+        let (k, member) = call
+            .drawn(fam64, lanes)
+            .unwrap_or_else(|e| panic!("{line}: {e:?}"));
+        let (rank, signs) = (decimal(w[6]), w[7].parse::<u64>().expect("a number"));
+        assert_eq!(U192::from(k), decimal(w[5]), "k: {line}");
+        let want = Member {
+            support: list(w[8]),
+            twos: list(w[9]),
+            signs,
+        };
+        assert_eq!(member, want, "{line}");
+
+        let (mut ai, mut taken) = (chal::Sums::START, Vec::new());
+        for (op, mask) in picks(fam64) {
+            let (slots, ao) = chal::take(&member, fam64, &op, &mask, &ai)
+                .unwrap_or_else(|e| panic!("{line}: {e}"));
+            let used = mask.used();
+            assert!(
+                slots[used..].iter().all(|s| *s == ChalSlot::default()),
+                "{line}: unused slots"
+            );
+            assert_eq!(ao.last, Fp::from_u64(slots[SLOTS - 1].c), "{line}");
+            taken.extend_from_slice(&slots[..used]);
+            ai = ao;
+        }
+        let positions: Vec<ChalSlot> = (0..f.s())
+            .map(|at| ChalSlot {
+                c: want.support[at] as u64,
+                sg: (signs >> at) & 1 == 1,
+                t: want.twos.contains(&(at as u32)),
+            })
+            .collect();
+        assert_eq!(taken, positions, "{line}: each position once, in order");
+        assert!(
+            chal::holds(&member, fam64, &ai),
+            "{line}: the CHECK holds the sums"
+        );
+
+        let delta = u32::from(!fam64);
+        let pieces = (0..3).fold(U192::ZERO, |acc, r| {
+            let piece = U192::from(ai.s[r].to_u64()).checked_shl(32 * r as u32);
+            piece.and_then(|x| acc.checked_add(x)).expect("below 2^192")
+        });
+        assert_eq!(
+            Some(pieces),
+            rank.checked_shl(f.s() as u32 + delta - 32),
+            "{line}: Σ 2^(32r)·s_r = 2^(s+δ−32)·rank"
+        );
+        assert_eq!(
+            (ai.sb, ai.j),
+            (Fp::from_u64(signs), Fp::from_u64(f.twos as u64)),
+            "{line}"
+        );
+        let index = rank
+            .checked_shl(f.s() as u32)
+            .and_then(|x| x.checked_add(U192::from(signs)));
+        let n = index.and_then(|x| shell.size().mul_add(k, 0)?.checked_add(x));
+        assert_eq!(
+            n,
+            Some(U192::from_lanes(lanes)),
+            "{line}: N = k·|C_0| + 2^s·rank + sb"
+        );
+        draws += 1;
+    }
+    assert_eq!((families, draws, refusals), (2, 61, 5));
+}
+
+/// A coordinate whose `N` reaches `K·|C_0|` refuses its nonce, and `rx_run`
+/// refuses the call where a native verifier refuses the nonce (rx.md §2.4,
+/// §4.1): from `K·|C_0| − 1`, the last index of quotient `K − 1`, the shell's
+/// last member is drawn; `K·|C_0|`, `K·|C_0| + 1` and `p³ − 1` refuse. No
+/// root and nonce whose stream reaches the bound can be searched for, one in
+/// `2^62.9`, so the lanes a first `PICK` and a `CHECK` draw from are given.
+#[test]
+fn a_refused_nonce_refuses_the_call() {
+    let image = image(Vec::new());
+    let io_ = no_io();
+    let machine = Machine::new(&image, &io_);
+    let call = idle(&machine);
+    let one = U192::from(1u64);
+    let lanes = |n: U192| n.to_lanes().expect("below p³");
+    let refused: Result<(u64, Member), EmuError> = Err(EmuError::DelegationFrame {
+        pc: 0,
+        detail: chal::NONCE,
+    });
+    for fam64 in [false, true] {
+        let shell = Shell::new(family_of(fam64));
+        let k = shell.k().to_u64().expect("K is below 2^64");
+        let bound = shell.size().mul_add(k, 0).expect("K·|C_0| ≤ p³");
+        let last = bound.checked_sub(one).expect("K·|C_0| > 0");
+        let top = shell.size().checked_sub(one).expect("|C_0| > 0");
+        assert_eq!(
+            call.drawn(fam64, lanes(last)),
+            Ok((k - 1, shell.unrank(top))),
+            "{fam64}"
+        );
+        let past = [
+            bound,
+            bound.checked_add(one).expect("below p³"),
+            U192::p_cubed().checked_sub(one).expect("p³ > 0"),
+        ];
+        for n in past {
+            assert_eq!(call.drawn(fam64, lanes(n)), refused, "{fam64}: {n:?}");
+        }
+    }
+}
+
+/// A call's challenges draw the members `pcs_verify` draws natively for the
+/// same root, nonce and coordinate (rx.md §2.4, §9), of both families at
+/// several coordinates of one fold. Each `PICK`'s sums in are the member's
+/// after the positions before it, chained from the start; its slots the
+/// member's next positions, signs and twos, unused ones empty; its reads
+/// `α^c` from its family's power block, `α^0` where unused. Each `CHECK`
+/// reads the root, the nonce and the root again; its lanes are block 0 of
+/// the coordinate's stream and its quotient `⌊N/|C_0|⌋`; its permutation is
+/// narrow with `u = M_E·y`, `y = [root.c0, root.c1, nonce, i, 0, 2, 0, …]`;
+/// and the `c(α)` it sends the `IN2` is the member evaluated at `α`.
+#[test]
+fn a_challenge_draws_the_native_member_and_sends_c_alpha() {
+    let (alpha, beta) = (
+        fp2(0x1234_5678_9abc_def0, 0x0fed_cba9_8765_4321),
+        fp2(7, 11),
+    );
+    let (root, nonce) = (fp2(3, 5), 7);
+    let pows = [powers(alpha, 128), powers(beta, 64)];
+    let mut program = Program::default();
+    let blocks = [program.entries(&pows[0]), program.entries(&pows[1])];
+    let fold = program.entries(&[root, fp2(nonce, 0)]);
+    let cases = [(false, 0), (true, 0), (false, 1), (true, 5)];
+    let ops: Vec<(u64, u64, u64)> = cases
+        .iter()
+        .map(|&(fam64, i)| program.challenge(fam64, blocks[usize::from(fam64)], fold, i))
+        .collect();
+    let n = program.next() as u32;
+    let image = image(vec![program.0]);
+    let io_ = no_io();
+    let mut machine = Machine::new(&image, &io_);
+    let rx = call(&mut machine, 0, n).expect("a call it runs");
+
+    let entry = |at: u64| {
+        rx.chal
+            .iter()
+            .find(|c| c.i == at)
+            .expect("an entry an RX_CHAL op")
+    };
+    let value = |at: u64| {
+        rx.arith
+            .iter()
+            .find(|c| c.i == at)
+            .expect("an entry an RX_ARITH op")
+            .o
+    };
+    assert_eq!(rx.rounds.len(), cases.len(), "one permutation a CHECK");
+    let challenges = cases.iter().zip(&ops).zip(&rx.rounds);
+    for ((&(fam64, coordinate), &(first, check, take)), rounds) in challenges {
+        let (f, pows) = (family_of(fam64), &pows[usize::from(fam64)]);
+        let (lanes, k, member) = native(fam64, root, nonce, coordinate);
+        let sparse = member.sparse();
+        assert_eq!(
+            Some(sparse.clone()),
+            Shell::new(f).coordinate(root, nonce as u32, coordinate as usize),
+            "{f:?}: the native verifier's coordinate"
+        );
+
+        for (r, (op, mask)) in picks(fam64).into_iter().enumerate() {
+            let at = first + r as u64;
+            let carry = entry(at);
+            assert_eq!((carry.rpc, carry.dp), (at, DATA as u64));
+            let kb = op.kb as usize;
+            assert_eq!(
+                carry.sums,
+                sums_after(&member, fam64, pows, kb),
+                "{f:?}: PICK {r}'s sums in"
+            );
+            for q in 0..SLOTS {
+                let (slot, read) = match mask.bin[q] {
+                    true => {
+                        let p = kb + q;
+                        let c = member.support[p];
+                        let slot = ChalSlot {
+                            c: c as u64,
+                            sg: (member.signs >> p) & 1 == 1,
+                            t: member.twos.contains(&(p as u32)),
+                        };
+                        (slot, pows[c as usize])
+                    }
+                    false => (ChalSlot::default(), Fp2::ONE),
+                };
+                assert_eq!(
+                    (carry.slots[q], carry.reads[q]),
+                    (slot, pair(read)),
+                    "{f:?}: PICK {r}, slot {q}"
+                );
+            }
+            assert_eq!((carry.lanes, carry.k), ([0; 4], 0), "{f:?}: PICK {r}");
+        }
+
+        let carry = entry(check);
+        let c_alpha = sparse.eval(pows);
+        let ai = sums_after(&member, fam64, pows, f.s());
+        assert_eq!(ai.acc, pair(c_alpha), "{f:?}: the sum is c(α)");
+        assert_eq!(carry.sums, ai, "{f:?}: the CHECK's sums in");
+        assert_eq!((carry.lanes, carry.k), (lanes.map(Fp::to_u64), k), "{f:?}");
+        let mut reads = [pair(root); SLOTS];
+        reads[1] = [nonce, 0];
+        let mut slots = [ChalSlot::default(); SLOTS];
+        slots[1].c = 1;
+        assert_eq!((carry.reads, carry.slots), (reads, slots), "{f:?}");
+        let mut y = [Fp::ZERO; WIDTH];
+        [y[0], y[1], y[2], y[3]] = [
+            root.c0,
+            root.c1,
+            Fp::from_u64(nonce),
+            Fp::from_u64(coordinate),
+        ];
+        y[5] = Fp::from_u64(2);
+        assert_eq!(
+            permuted(y)[..4],
+            lanes,
+            "{f:?}: the CHECK permutes block 0 of the stream"
+        );
+        assert_eq!(
+            *rounds,
+            RoundsCarry {
+                i: check,
+                narrow: true,
+                u: external(y).map(Fp::to_u64),
+            },
+            "{f:?}"
+        );
+        assert_eq!(value(take), pair(c_alpha), "{f:?}: the IN2 takes c(α)");
+    }
+}
+
+/// Each challenge its rows cannot hold is refused by name (rx.md §4.1,
+/// §5.4): a first `PICK` no `CHECK` ends, a `PICK` no first one began, a
+/// `PICK` of the other family, a position past the member's, positions taken
+/// again, a `CHECK` missing the last `PICK`'s sums, a `CHECK` whose root is
+/// no `TABLE`'s, which the first `PICK` meets before any position, and a
+/// `c(α)` no op reads. The challenge they change runs.
+#[test]
+fn each_challenge_its_rows_cannot_hold_is_refused() {
+    type Edit = fn(&mut Vec<(ChalOp, ChalMask)>);
+    // A FAMILY_128 challenge over a power block and a fold: its PICKs as
+    // `edit` leaves them, then, unless `shift` is `None`, its CHECK, reading
+    // its root `shift` further back, and, where `read`, the IN2 taking c(α).
+    let build = |edit: Edit, shift: Option<u64>, read: bool| {
+        let mut program = Program::default();
+        let block = program.entries(&powers(fp2(9, 4), 128));
+        let fold = program.entries(&[fp2(3, 5), fp2(7, 0)]);
+        let mut ops = picks(false);
+        edit(&mut ops);
+        for (op, mask) in ops {
+            let at = program.next();
+            program.push(chal_op(mask, back(at - block), op.kb, op.w, 0));
+        }
+        if let Some(shift) = shift {
+            let check = program.next();
+            let d = back(check - fold) + shift;
+            program.push(chal_op(check_mask(false), d, 0, 0, 0));
+            if read {
+                program.push(port_op(ArithKind::In2, check + 1, 0, lane_port(check, 0)));
+            }
+        }
+        program.0
+    };
+    let cases: [(&'static str, Vec<RxRecord>); 8] = [
+        (
+            "rx_run's challenge ends in no CHECK",
+            build(|_| {}, None, false),
+        ),
+        (
+            "rx_run's PICK continues no challenge",
+            build(|p| p[0].1.first = false, Some(0), true),
+        ),
+        (
+            "rx_run's PICK is not of its challenge's family",
+            build(|p| p[1].1.fam64 = true, Some(0), true),
+        ),
+        (
+            // The last PICK, at kb = 28, takes seven positions of 31.
+            "rx_run's PICK names a position past its challenge's",
+            build(|p| p[4].1.bin = [true; SLOTS], Some(0), true),
+        ),
+        (
+            // The second PICK takes positions 1 to 7 again.
+            "rx_run's PICK's positions do not increase",
+            build(
+                |p| {
+                    p[1].0.kb = 0;
+                    p[1].0.w = 1;
+                },
+                Some(0),
+                true,
+            ),
+        ),
+        (
+            "rx_run's CHECK's sums are not its member's",
+            build(
+                |p| {
+                    p.pop();
+                },
+                Some(0),
+                true,
+            ),
+        ),
+        (
+            // The root an op earlier, the fold's second OUT2.
+            "rx_run reads an entry no TABLE op of the call defined",
+            build(|_| {}, Some(KS), true),
+        ),
+        (
+            "rx_run writes a tuple no op of the call reads",
+            build(|_| {}, Some(0), false),
+        ),
+    ];
+    for (detail, program) in cases {
+        let n = program.len() as u32;
+        let image = image(vec![program]);
+        let io_ = no_io();
+        let mut machine = Machine::new(&image, &io_);
+        assert_eq!(
+            call(&mut machine, 0, n),
+            Err(EmuError::DelegationFrame { pc: 0, detail }),
+            "{detail}"
+        );
+    }
+    let program = build(|_| {}, Some(0), true);
+    let n = program.len() as u32;
+    let image = image(vec![program]);
+    let io_ = no_io();
+    let mut machine = Machine::new(&image, &io_);
+    assert_eq!(
+        call(&mut machine, 0, n).map(|rx| rx.rounds.len()),
+        Ok(1),
+        "the challenge they change runs"
+    );
+}
+
+/// A traced call with a challenge records §7's entries (rx.md §7): `RX_CHAL`
+/// one an op, its `TABLE`s', `PICK`s' and `CHECK`'s carries in op order as
+/// the call returns them, with no words and base 0; `RX_ROUNDS` the `CHECK`'s
+/// permutation, `narrow`, sixteen rows; all at the call's cycle. The log
+/// balances and the archive takes the parts.
+#[test]
+fn a_traced_challenge_records_its_entries() {
+    let mut program = Program::default();
+    let block = program.entries(&powers(fp2(7, 11), 64));
+    let fold = program.entries(&[fp2(3, 5), fp2(7, 0)]);
+    let (_, check, _) = program.challenge(true, block, fold, 3);
+    let program = program.0;
+    let n = program.len() as u32;
+    let count = |f: u32| program.iter().filter(|r| r[0] == f as u64).count();
+    let direct = {
+        let image = image(vec![program.clone()]);
+        let io_ = no_io();
+        let mut machine = Machine::new(&image, &io_);
+        call(&mut machine, 0, n).expect("a call it runs")
+    };
+    let (image, io, (traces, log, profile, execution)) = trace_program(program.clone(), &[]);
+    assert_eq!(execution.exit_code, 0);
+    let buffer = |f| traces.delegation(f).expect("RX_RUN's four buffers");
+    let carry = |buf: &trace::DelegationTrace, e: usize| -> Vec<u64> {
+        buf.carry.iter().map(|c| c[e]).collect()
+    };
+    let (chal, rounds) = (buffer(family::RX_CHAL), buffer(family::RX_ROUNDS));
+    assert_eq!((chal.len(), rounds.len()), (count(family::RX_CHAL), 1));
+    assert_eq!(direct.chal.len(), chal.len());
+    for (e, want) in direct.chal.iter().enumerate() {
+        assert_eq!(ChalCarry::from_carry(&carry(chal, e)), *want, "entry {e}");
+    }
+    let last = ChalCarry::from_carry(&carry(chal, chal.len() - 1));
+    assert_eq!((last.i, last.k), (check, direct.chal[chal.len() - 1].k));
+    let permutation = RoundsCarry::from_carry(&carry(rounds, 0));
+    assert_eq!((permutation.i, permutation.narrow), (check, true));
+    assert_eq!(direct.rounds, [permutation]);
+    for buf in [chal, rounds] {
+        assert!(buf.words.is_empty() && buf.base.iter().all(|b| *b == 0));
+        assert!(buf.cycle.iter().all(|c| *c == 3), "the call's cycle");
+    }
+    let counted = |f| {
+        profile
+            .counts
+            .iter()
+            .find(|(g, _)| *g == f)
+            .map(|(_, n)| *n)
+    };
+    assert_eq!(
+        [
+            family::RX_IO,
+            family::RX_ARITH,
+            family::RX_CHAL,
+            family::RX_ROUNDS
+        ]
+        .map(counted),
+        [
+            Some(1),
+            Some(count(family::RX_ARITH) as u64),
+            Some(chal.len() as u64),
+            Some(16)
+        ]
+    );
+
+    let initial = trace::InitialMemory {
+        image: &image,
+        public_input: &io.input,
+        advice: &io.advice,
+    };
+    log.self_check(&initial).expect("one memory");
+    TraceArchive::from_execution(
+        traces,
+        log,
+        profile,
+        execution.io,
+        io.advice.clone(),
         PhaseTiming { wall_nanos: 0 },
     );
 }
