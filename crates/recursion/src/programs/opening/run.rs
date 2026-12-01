@@ -27,26 +27,26 @@ use crate::programs::frame::{native_lanes, Cursor};
 use crate::programs::open::run::Refusal;
 
 /// A refusal of the plan's, `pcs_verify::verify`'s message.
-fn refused(why: &'static str) -> Refusal {
+pub(crate) fn refused(why: &'static str) -> Refusal {
     Refusal::Plan(VerifyError::Opening(why))
 }
 
 /// A call's lanes as the plan lays them.
 #[derive(Default)]
-struct Lay(Vec<Fp>);
+pub(crate) struct Lay(pub(crate) Vec<Fp>);
 
 impl Lay {
-    fn lanes(&mut self, xs: &[Fp]) {
+    pub(crate) fn lanes(&mut self, xs: &[Fp]) {
         self.0.extend_from_slice(xs);
     }
 
-    fn exts(&mut self, xs: &[Fp2]) {
+    pub(crate) fn exts(&mut self, xs: &[Fp2]) {
         for x in xs {
             self.0.extend([x.c0, x.c1]);
         }
     }
 
-    fn rounds(&mut self, rounds: &[Round]) {
+    pub(crate) fn rounds(&mut self, rounds: &[Round]) {
         for r in rounds {
             self.exts(r);
         }
@@ -54,7 +54,7 @@ impl Lay {
 }
 
 /// Every round of degree `deg`, as `verify::absorb_rounds` holds them.
-fn degrees(rounds: &[Round], deg: usize) -> Result<(), Refusal> {
+pub(crate) fn degrees(rounds: &[Round], deg: usize) -> Result<(), Refusal> {
     match rounds.iter().all(|r| r.len() == deg) {
         true => Ok(()),
         false => Err(refused("a sumcheck round has the wrong degree")),
@@ -62,7 +62,7 @@ fn degrees(rounds: &[Round], deg: usize) -> Result<(), Refusal> {
 }
 
 /// `check` of `pcs_verify::verify`: `why` unless `ok`.
-fn check(ok: bool, why: &'static str) -> Result<(), Refusal> {
+pub(crate) fn check(ok: bool, why: &'static str) -> Result<(), Refusal> {
     match ok {
         true => Ok(()),
         false => Err(refused(why)),
@@ -245,7 +245,7 @@ pub struct Folded {
 }
 
 /// One call over the lanes `lanes`, `body` reading them from `dp`.
-fn call<T>(
+pub(crate) fn call<T>(
     native: &mut Native,
     name: String,
     lanes: &[Fp],
@@ -262,12 +262,12 @@ fn call<T>(
 }
 
 /// A carried sponge's lanes.
-fn sponge_lanes(s: &Saved<Fp2>) -> Vec<Fp> {
+pub(crate) fn sponge_lanes(s: &Saved<Fp2>) -> Vec<Fp> {
     s.lanes.iter().map(|x| x.c0).collect()
 }
 
 /// A claim of values as `pcs_verify` holds one.
-fn setup_claim(c: &Claim<Fp2>) -> SetupClaim {
+pub(crate) fn setup_claim(c: &Claim<Fp2>) -> SetupClaim {
     SetupClaim {
         rho: core::array::from_fn(|j| c.rho[j]),
         s: c.s,

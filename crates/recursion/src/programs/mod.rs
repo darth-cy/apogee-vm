@@ -10,9 +10,13 @@
 //! - [`shard`]: `SHARD` and `WORDS`, a batch's shards verified, their GKR
 //!   passes driven by the circuits' artifacts (§4.3), and their native run;
 //! - [`opening`]: an opening batch's folds, `ROOT`, `GROUP`, `ROOT_END` and
-//!   `FOLD` (§4.3 item 3), and their native run.
+//!   `FOLD` (§4.3 item 3), and their native run;
+//! - [`terminal`]: its terminal and the merge of its claims, `TERMINAL`
+//!   (§4.3 item 3), the node's `MERGE` of a claim into its running one
+//!   (§4.5), and their native run.
 
 pub mod frame;
 pub mod open;
 pub mod opening;
 pub mod shard;
+pub mod terminal;
