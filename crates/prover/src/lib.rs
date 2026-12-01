@@ -425,8 +425,9 @@ pub struct GlobalCommitState {
 /// The shard counts of an execution: one per config family, in its order —
 /// exactly one for `INIT_TEARDOWN`, one per touched window above 0 for
 /// `ZERO_WINDOWS`, one each for the two public value families, one per advice
-/// window the host supplied, and the plan's `ceil(rows / height)` for every
-/// other.
+/// window the host supplied, and the plan's for every other:
+/// `ceil(rows / height)`, or for `RX_ARITH` and `RX_CHAL` the flushes of their
+/// whole calls (`docs/spec/rx.md` §7).
 pub(crate) fn shard_counts(
     config: &VmConfig,
     profile: &trace::CycleProfile,

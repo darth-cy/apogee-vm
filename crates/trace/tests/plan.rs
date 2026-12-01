@@ -24,6 +24,7 @@ fn profile(occupancy: u64) -> CycleProfile {
             (family::INIT_TEARDOWN, 0),
             (family::ZERO_WINDOWS, 0),
         ],
+        whole_calls: Vec::new(),
     }
 }
 

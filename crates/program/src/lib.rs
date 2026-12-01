@@ -125,6 +125,15 @@ pub fn delegation_per(family: FamilyId) -> Per {
         .unwrap_or_else(|| panic!("family {family} is not a delegation family"))
 }
 
+/// Whether a shard of `family` holds its calls whole: `RX_ARITH`'s and
+/// `RX_CHAL`'s ([`Per::RxOp`]), whose rows read their call's store, one
+/// channel a shard. Their shards are cut by calls, never inside one, and
+/// their plan replays the executor's flushes (`docs/spec/rx.md` §7). False
+/// for every other family.
+pub fn whole_calls(family: FamilyId) -> bool {
+    delegation_type(family).is_some_and(|(.., per)| *per == Per::RxOp)
+}
+
 /// How many values an entry of delegation `family` carries:
 /// `delegation::mpt::CARRY` for an op's or a hash op's,
 /// `delegation::mpt::CALL_CARRY` for an `MPT_ROOT` call's, none for any other

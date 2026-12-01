@@ -545,7 +545,12 @@ fn decode_post_execution(
             write_value,
         });
     }
-    let profile = CycleProfile { counts: counts.0 };
+    // The profile's whole calls are the buffers' own, so the file does not
+    // carry them (`FamilyTraces::whole_calls`).
+    let profile = CycleProfile {
+        counts: counts.0,
+        whole_calls: traces.whole_calls(),
+    };
     check_parts(&traces, &log_events, &profile)?;
     Ok((
         traces,
@@ -567,7 +572,8 @@ fn decode_post_execution(
 /// - every buffer's columns have one length, its height is on the menu, no
 ///   `present` bit names a role past the sixth, a role a row does not have
 ///   is `Query::ABSENT`, and the families ascend;
-/// - the profile counts the buffers, row for row;
+/// - a whole-call family's calls ascend by cycle and each fits a shard;
+/// - the profile counts the buffers, row for row, and keeps their calls;
 /// - the rows' cycles are exactly `1..=total`, each once;
 /// - every event names an address its space has, lies on the 38-bit clock
 ///   and reads strictly before it writes;
@@ -666,6 +672,24 @@ fn check_parts(
             && t.carry.iter().all(|c| c.len() == n);
         if !columns_agree {
             return Err(format!("family {}'s columns differ in length", t.family));
+        }
+        // A whole-call family's shards are cut by its calls, the runs of one
+        // cycle, so its calls ascend and each fits a shard
+        // (`docs/spec/rx.md` §7).
+        if program::whole_calls(t.family) {
+            if t.cycle.windows(2).any(|w| w[0] > w[1]) {
+                return Err(format!(
+                    "family {}'s entries are not in call order",
+                    t.family
+                ));
+            }
+            let per = (t.height / program::delegation_rows(t.family)) as u64;
+            if let Some(call) = t.calls().find(|call| *call > per) {
+                return Err(format!(
+                    "family {} holds a call of {call} entries, above the {per} a shard holds",
+                    t.family
+                ));
+            }
         }
         if program::reads_ram(t.family) {
             invocations.extend((0..n).map(|r| (t.cycle[r], t, r)));
@@ -788,7 +812,8 @@ fn check_parts(
     Ok(())
 }
 
-/// The profile counts exactly the buffers' families, in order, row for row.
+/// The profile counts exactly the buffers' families, in order, row for row,
+/// and keeps exactly their whole-call families' calls.
 fn consistent(traces: &FamilyTraces, profile: &CycleProfile) -> Result<(), String> {
     let counts = traces.row_counts();
     let agree = counts.len() == profile.counts.len()
@@ -796,14 +821,16 @@ fn consistent(traces: &FamilyTraces, profile: &CycleProfile) -> Result<(), Strin
             .iter()
             .zip(&profile.counts)
             .all(|((f, n), (pf, pn))| f == pf && n == pn);
-    if agree {
-        Ok(())
-    } else {
-        Err(format!(
+    if !agree {
+        return Err(format!(
             "the cycle profile {:?} does not count the family buffers",
             profile.counts
-        ))
+        ));
     }
+    if traces.whole_calls() != profile.whole_calls {
+        return Err("the cycle profile's whole calls are not the buffers' calls".into());
+    }
+    Ok(())
 }
 
 fn encode<T: Serialize + ?Sized>(value: &T) -> Vec<u8> {
@@ -870,6 +897,7 @@ mod tests {
             log,
             CycleProfile {
                 counts: vec![(0, 1)],
+                whole_calls: Vec::new(),
             },
             IoStreams {
                 input: vec![1, 2],

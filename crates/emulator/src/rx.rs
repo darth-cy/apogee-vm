@@ -177,7 +177,9 @@ impl Machine<'_> {
     ///
     /// The caller owes what `docs/spec/rx.md` §4.1 lists. Any other call is
     /// refused as `EmuError::DelegationFrame`, a lane no load could read as
-    /// `OutOfBounds`, each before RAM changes.
+    /// `OutOfBounds`, each before RAM changes. Under a tracer, a call whose
+    /// `RX_ARITH` or `RX_CHAL` entries no shard holds is refused too, as
+    /// `EmuError::DelegationCallTooLong` ([`Recorder::rx_whole`], §7).
     pub(crate) fn rx_run(&self, pc: u32, base: u32, frame: &[u32]) -> Result<RxEntries, EmuError> {
         let refuse = |detail| EmuError::DelegationFrame { pc, detail };
         let (rpc_0, n, dp) = (frame[PROG], frame[COUNT], frame[DATA]);
@@ -213,6 +215,12 @@ impl Machine<'_> {
         }
         if !call.pending.is_empty() {
             return Err(refuse("rx_run writes a tuple no op of the call reads"));
+        }
+        // A tracer holds a call's entries of `RX_ARITH` and `RX_CHAL` in one
+        // shard of each, so it refuses a call above a height here, before
+        // the call's cycle is recorded (§7).
+        if let Some(recorder) = &self.recorder {
+            recorder.rx_whole(pc, &call.entries)?;
         }
         Ok(call.entries)
     }
@@ -622,13 +630,44 @@ impl Call<'_, '_> {
 // ---------------------------------------------------------------------------
 
 impl Recorder<'_> {
+    /// Refuse a call whose entries of `RX_ARITH` or `RX_CHAL` a shard of the
+    /// family cannot hold, its rows above the family's height
+    /// (`docs/spec/rx.md` §7): [`Recorder::push_rx`] pushes a call's entries
+    /// of either whole, so no trace holds this one.
+    /// `EmuError::DelegationCallTooLong` names the family, the rows and the
+    /// height; [`Machine::rx_run`] asks before the call's cycle is recorded.
+    pub(crate) fn rx_whole(&self, pc: u32, entries: &RxEntries) -> Result<(), EmuError> {
+        let counts = [
+            (family::RX_ARITH, entries.arith.len()),
+            (family::RX_CHAL, entries.chal.len()),
+        ];
+        for (family, n) in counts {
+            let height = self
+                .traces
+                .delegation(family)
+                .expect("a declared number declares all its families")
+                .height;
+            let rows = n as u64 * program::delegation_rows(family) as u64;
+            if rows > height as u64 {
+                return Err(EmuError::DelegationCallTooLong {
+                    pc,
+                    family,
+                    rows,
+                    height,
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Push `call`'s entries of delegation buffer `at`'s family, one of
     /// `RX_RUN`'s four, at `cycle` (`docs/spec/rx.md` §7): for `RX_IO` the
     /// frame's, its words `frame` and the rest absent, then each IO op's, its
     /// words `io`; for the others their carries alone, base 0.
     ///
-    /// Each entry is pushed as any delegation's, so a streaming run may cut a
-    /// shard inside a call.
+    /// An `RX_IO` or `RX_ROUNDS` entry is pushed as any delegation's, so a
+    /// streaming run may cut a shard of either inside a call. A call's
+    /// `RX_ARITH` or `RX_CHAL` entries go in whole ([`Recorder::push_call`]).
     pub(crate) fn push_rx(
         &mut self,
         at: usize,
@@ -648,14 +687,14 @@ impl Recorder<'_> {
                 }
             }
             family::RX_ARITH => {
-                for carry in &rx.arith {
-                    self.push_entry(at, cycle, 0, &[], &carry.to_carry());
-                }
+                let carries: Vec<[u64; ArithCarry::LEN]> =
+                    rx.arith.iter().map(ArithCarry::to_carry).collect();
+                self.push_call(at, cycle, &carries);
             }
             family::RX_CHAL => {
-                for carry in &rx.chal {
-                    self.push_entry(at, cycle, 0, &[], &carry.to_carry());
-                }
+                let carries: Vec<[u64; ChalCarry::LEN]> =
+                    rx.chal.iter().map(ChalCarry::to_carry).collect();
+                self.push_call(at, cycle, &carries);
             }
             family::RX_ROUNDS => {
                 for carry in &rx.rounds {
@@ -671,6 +710,37 @@ impl Recorder<'_> {
     fn push_entry(&mut self, at: usize, cycle: u64, base: u32, words: &[Query], carry: &[u64]) {
         self.traces.delegations[at].push(cycle, base, words, carry);
         self.calls[at] += 1;
+        self.flush_calls(at);
+    }
+
+    /// Push one call's entries onto whole-call buffer `at`, `RX_ARITH`'s or
+    /// `RX_CHAL`'s, each its carry alone, base 0 (`docs/spec/rx.md` §7): a
+    /// streaming run first hands the buffer over short where they would not
+    /// fit in what is left of its shard, then they go in together, so no
+    /// shard cuts the call, and a full buffer is handed over after. The call
+    /// is kept for the profile, whose plan replays these flushes; a call with
+    /// no entries of the family moves nothing and is not kept.
+    ///
+    /// [`Recorder::rx_whole`] refused a call above a shard before its cycle.
+    fn push_call<const N: usize>(&mut self, at: usize, cycle: u64, carries: &[[u64; N]]) {
+        if carries.is_empty() {
+            return;
+        }
+        let buffer = &self.traces.delegations[at];
+        let per = (buffer.height / program::delegation_rows(buffer.family)) as usize;
+        assert!(
+            carries.len() <= per,
+            "push_rx: a call of {} entries, above the {per} a shard holds, which rx_run refuses",
+            carries.len()
+        );
+        if self.streaming() && buffer.len() + carries.len() > per {
+            self.hand_over(at);
+        }
+        for carry in carries {
+            self.traces.delegations[at].push(cycle, 0, &[], carry);
+        }
+        self.calls[at] += carries.len() as u64;
+        self.whole[at].push(carries.len() as u64);
         self.flush_calls(at);
     }
 }

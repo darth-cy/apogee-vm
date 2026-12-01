@@ -162,10 +162,23 @@ impl<'a> FrameSlice<'a> {
     /// Shard `index`'s entries of `trace` at `height` rows: `height` divided
     /// by the family's rows an entry (`program::delegation_rows`), a power of
     /// two that a height always holds whole.
+    ///
+    /// A whole-call family's (`program::whole_calls`) are instead the calls
+    /// the executor's flushes put in that shard, [`crate::whole_call_shards`]
+    /// over the buffer's own calls, an entry's cycle naming its call
+    /// (`docs/spec/rx.md` §7). A shard past the last is empty, as one past
+    /// the buffer's end is.
     pub fn shard(trace: &'a DelegationTrace, index: u32, height: usize) -> FrameSlice<'a> {
         let per = height / program::delegation_rows(trace.family) as usize;
-        let start = (index as usize * per).min(trace.len());
-        let len = (start + per).min(trace.len()) - start;
+        let (start, len) = if program::whole_calls(trace.family) {
+            let shards = crate::whole_call_shards(trace.calls(), per as u64);
+            let start: u64 = shards.iter().take(index as usize).sum();
+            let len = shards.get(index as usize).copied().unwrap_or(0);
+            (start as usize, len as usize)
+        } else {
+            let start = (index as usize * per).min(trace.len());
+            (start, (start + per).min(trace.len()) - start)
+        };
         FrameSlice { trace, start, len }
     }
 
@@ -363,6 +376,16 @@ impl DelegationTrace {
         self.len() as u64 * program::delegation_rows(self.family) as u64
     }
 
+    /// How many entries each call holds, in order: the runs of one cycle,
+    /// a call's entries riding its ecall's cycle together and two calls'
+    /// cycles differing. A whole-call family's shards are cut by these
+    /// (`docs/spec/rx.md` §7).
+    pub fn calls(&self) -> impl Iterator<Item = u64> + '_ {
+        self.cycle
+            .chunk_by(|a, b| a == b)
+            .map(|run| run.len() as u64)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.cycle.is_empty()
     }
@@ -426,6 +449,20 @@ impl FamilyTraces {
             .iter()
             .map(|t| (t.family, t.len() as u64))
             .chain(self.delegations.iter().map(|t| (t.family, t.rows())))
+            .collect();
+        out.sort_by_key(|(f, _)| *f);
+        out
+    }
+
+    /// Each whole-call family's calls (`program::whole_calls`), ascending by
+    /// family id: the shape `CycleProfile::whole_calls` has, each call's
+    /// entries in order ([`DelegationTrace::calls`]).
+    pub fn whole_calls(&self) -> Vec<(FamilyId, Vec<u64>)> {
+        let mut out: Vec<(FamilyId, Vec<u64>)> = self
+            .delegations
+            .iter()
+            .filter(|t| program::whole_calls(t.family))
+            .map(|t| (t.family, t.calls().collect()))
             .collect();
         out.sort_by_key(|(f, _)| *f);
         out

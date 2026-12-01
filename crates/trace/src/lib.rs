@@ -39,10 +39,17 @@ use program::{FamilyId, VmConfig};
 /// execution's cycle count — [`CycleProfile::total`]. A delegation family's
 /// count is its rows, its entries times `program::delegation_rows`, which ride
 /// cycles already counted and so are outside that sum. The count is what
-/// [`plan_shards`] divides by the family's height.
+/// [`plan_shards`] divides by the family's height, but a whole-call family's,
+/// whose shards are its calls' flushes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CycleProfile {
     pub counts: Vec<(FamilyId, u64)>,
+    /// Each call's entries of every whole-call family of the `VmConfig`
+    /// (`program::whole_calls`: `RX_ARITH`, `RX_CHAL`), in its order, each
+    /// call's in call order, a call with none of the family's left out: what
+    /// [`plan_shards`] replays the executor's flushes over
+    /// (`docs/spec/rx.md` §7). Empty for a config with no such family.
+    pub whole_calls: Vec<(FamilyId, Vec<u64>)>,
 }
 
 impl CycleProfile {
@@ -64,11 +71,17 @@ pub struct ShardPlan {
 }
 
 /// Shard counts from a cycle profile: `ceil(occupancy / height)` per family,
-/// so a family the execution never reached plans zero shards.
+/// so a family the execution never reached plans zero shards — but a
+/// whole-call family, `RX_ARITH` or `RX_CHAL`, whose count is the shards
+/// [`whole_call_shards`] cuts its calls into: the executor's flushes,
+/// replayed over the profile's [`CycleProfile::whole_calls`]
+/// (`docs/spec/rx.md` §7).
 ///
 /// A pure function of its two arguments. `profile` must count exactly the
-/// families of `config`, in its order — a profile from another config is a
-/// caller error and panics.
+/// families of `config`, in its order, and keep the calls of exactly its
+/// whole-call families, summing to their counts — a profile from another
+/// config is a caller error and panics, as is a call above a shard, which
+/// the executor refuses.
 ///
 /// A window family runs no cycles, so it plans 0 shards here. Its rows are
 /// addresses rather than cycles, and its count is the prover's: exactly 1
@@ -87,18 +100,79 @@ pub fn plan_shards(profile: &CycleProfile, config: &VmConfig) -> ShardPlan {
         profile.counts,
         config.families
     );
+    let whole = config.families.iter().map(|(f, _)| *f);
+    assert!(
+        profile
+            .whole_calls
+            .iter()
+            .map(|(f, _)| *f)
+            .eq(whole.filter(|f| program::whole_calls(*f))),
+        "plan_shards: the profile keeps the calls of {:?}, not the config's whole-call families",
+        profile
+            .whole_calls
+            .iter()
+            .map(|(f, _)| f)
+            .collect::<Vec<_>>()
+    );
     let shards = profile
         .counts
         .iter()
         .zip(&config.families)
         .map(|((family, count), (_, height))| {
-            let n = count.div_ceil(*height as u64);
+            let calls = profile.whole_calls.iter().find(|(f, _)| f == family);
+            let n = match calls {
+                Some((_, calls)) => {
+                    let rows = program::delegation_rows(*family) as u64;
+                    assert_eq!(
+                        calls.iter().sum::<u64>() * rows,
+                        *count,
+                        "plan_shards: family {family}'s calls are not its count"
+                    );
+                    whole_call_shards(calls.iter().copied(), *height as u64 / rows).len() as u64
+                }
+                None => count.div_ceil(*height as u64),
+            };
             let n = u32::try_from(n)
                 .unwrap_or_else(|_| panic!("plan_shards: family {family} needs {n} shards"));
             (*family, n)
         })
         .collect();
     ShardPlan { shards }
+}
+
+/// The shards of a whole-call family (`program::whole_calls`), each one's
+/// entry count in order, over `calls`, each call's entries in call order, at
+/// `per` entries a shard (`docs/spec/rx.md` §7).
+///
+/// The executor's flush, replayed: a call's entries go in together, the
+/// buffer handed over first where they would not fit in what is left of its
+/// shard, and again once it is full; what is left at the end is the last
+/// shard. So no shard cuts a call and none is empty, and a call with no
+/// entries moves nothing. [`plan_shards`] counts these, and
+/// [`FrameSlice::shard`] cuts an archived buffer by them. Panics on a call
+/// above `per`, which the executor refuses.
+pub fn whole_call_shards(calls: impl IntoIterator<Item = u64>, per: u64) -> Vec<u64> {
+    let mut shards = Vec::new();
+    let mut held = 0;
+    for call in calls {
+        assert!(
+            call <= per,
+            "whole_call_shards: a call of {call} entries, above the {per} a shard holds"
+        );
+        if held + call > per {
+            shards.push(held);
+            held = 0;
+        }
+        held += call;
+        if held == per {
+            shards.push(held);
+            held = 0;
+        }
+    }
+    if held > 0 {
+        shards.push(held);
+    }
+    shards
 }
 
 /// The `ZERO_WINDOWS` family's shard list: the distinct RAM window ids

@@ -575,9 +575,11 @@ fn record(
     }
 
     // The cut the streaming executor made is the plan's, family by family. It
-    // cannot differ -- both are `ceil(rows / height)` over the same rows -- and
-    // an assertion is what says so out loud rather than leaving the reader to
-    // check `flush_family` against `plan_shards`.
+    // cannot differ -- both are `ceil(rows / height)` over the same rows, or
+    // for a whole-call family the flushes, which the plan replays over the
+    // profile's calls (`docs/spec/rx.md` §7) -- and an assertion is what says
+    // so out loud rather than leaving the reader to check `flush_family` and
+    // `push_rx` against `plan_shards`.
     let plan = plan_shards(&done.profile, config);
     for (family, count) in &plan.shards {
         let n = filled.iter().filter(|(f, _)| f == family).count();
@@ -1316,10 +1318,17 @@ impl<'a, E> Source<'a, E> {
     /// exit fills at most one per family. So a
     /// second shard of a family arriving while the first waits would mean
     /// production had run ahead of demand, which is the one thing it may not do.
+    ///
+    /// But an `RX_RUN` call's families: one call is one step, and it fills as
+    /// many `RX_IO` and `RX_ROUNDS` shards as its entries take, and two of
+    /// `RX_ARITH` or `RX_CHAL` where a buffer handed over short is followed by
+    /// a call of exactly a shard's entries (`docs/spec/streaming.md` §4).
     fn admit(&mut self, filled: Vec<ShardChunk>) {
         for chunk in filled {
+            let rx =
+                program::delegation_families(constants::ecall::RX_RUN).any(|f| f == chunk.family);
             assert!(
-                self.waiting.iter().all(|(_, w)| w.family != chunk.family),
+                rx || self.waiting.iter().all(|(_, w)| w.family != chunk.family),
                 "streaming: pass {}: the executor filled a second {} shard before a worker \
                  claimed the first -- production must follow demand (docs/spec/streaming.md §5)",
                 self.pass,

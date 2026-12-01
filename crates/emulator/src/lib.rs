@@ -136,6 +136,18 @@ pub enum EmuError {
     /// A delegation frame its family cannot answer: a word its circuit has no
     /// selector for, such as a round number out of range.
     DelegationFrame { pc: u32, detail: &'static str },
+    /// An `RX_RUN` call with more rows of `RX_ARITH` or `RX_CHAL` than the
+    /// family's `VmConfig` height: a shard holds such a family's calls whole,
+    /// so no trace holds this one (`docs/spec/rx.md` §7). Only the tracing
+    /// path raises it, before the call's cycle is recorded. A derived config
+    /// never meets it: an op runs once a call, and a program table holds
+    /// fewer ops than its height.
+    DelegationCallTooLong {
+        pc: u32,
+        family: FamilyId,
+        rows: u64,
+        height: u32,
+    },
 }
 
 impl fmt::Display for EmuError {
@@ -184,6 +196,17 @@ impl fmt::Display for EmuError {
             EmuError::DelegationFrame { pc, detail } => write!(
                 f,
                 "the delegation frame at pc {pc:#010x} is not a call its family answers: {detail}"
+            ),
+            EmuError::DelegationCallTooLong {
+                pc,
+                family,
+                rows,
+                height,
+            } => write!(
+                f,
+                "the delegation call at pc {pc:#010x} has {rows} {} rows, above the family's \
+                 height {height}, and a shard holds a call's entries whole",
+                program::family_name(family)
             ),
         }
     }
@@ -281,9 +304,10 @@ pub fn trace_run(
 /// One completed shard's rows, handed back as soon as the family's buffer fills.
 ///
 /// `index` is the shard index `docs/spec/streaming.md` §4 gives it — rows
-/// `[index·h, min((index+1)·h, len))` of the family's buffer — so a streaming
-/// run's shards are the same shards `trace::plan_shards` counts and the same
-/// cut every family fill makes.
+/// `[index·h, min((index+1)·h, len))` of the family's buffer, or for a
+/// whole-call family the calls its flushes put in shard `index`
+/// (`docs/spec/rx.md` §7) — so a streaming run's shards are the same shards
+/// `trace::plan_shards` counts and the same cut every family fill makes.
 ///
 /// A cycle-owning family's shards and a delegation family's are chunks: a
 /// window family's rows are addresses, and what fills them is the final
@@ -1806,6 +1830,12 @@ struct Recorder<'a> {
     family_rows: Vec<u64>,
     /// Entries pushed per `traces.delegations[i]`, likewise.
     calls: Vec<u64>,
+    /// Shards handed over per `traces.delegations[i]`: the next one's index.
+    shards: Vec<u32>,
+    /// Each call's entries per `traces.delegations[i]` of a whole-call family
+    /// (`program::whole_calls`), a call with none left out: the profile's,
+    /// which the plan replays the flushes over (`docs/spec/rx.md` §7).
+    whole: Vec<Vec<u64>>,
     /// Shards a streaming run has filled and the caller has not taken.
     /// [`Keep::Whole`] never fills it: it holds every row to the end.
     ready: Vec<ShardChunk>,
@@ -1866,6 +1896,8 @@ impl<'a> Recorder<'a> {
             memory,
             family_rows: vec![0; traces.families.len()],
             calls: vec![0; traces.delegations.len()],
+            shards: vec![0; traces.delegations.len()],
+            whole: vec![Vec::new(); traces.delegations.len()],
             traces,
             ready: Vec::new(),
         }
@@ -2045,7 +2077,7 @@ impl<'a> Recorder<'a> {
     /// Hand `traces.delegations[at]` away if it holds a shard's entries: its
     /// height over the family's rows an entry. As [`Recorder::flush_family`].
     fn flush_calls(&mut self, at: usize) {
-        if !matches!(self.memory, Keep::Streaming(_)) {
+        if !self.streaming() {
             return;
         }
         let buffer = &self.traces.delegations[at];
@@ -2053,17 +2085,31 @@ impl<'a> Recorder<'a> {
         if buffer.len() < per {
             return;
         }
+        self.hand_over(at);
+    }
+
+    /// Hand `traces.delegations[at]` away as its family's next shard and start
+    /// an empty one. The index counts the family's shards handed over before:
+    /// `entries/per − 1` for a family flushed only when full, but not for a
+    /// whole-call family's, whose buffer is handed over short where a call
+    /// would not fit (`docs/spec/rx.md` §7).
+    fn hand_over(&mut self, at: usize) {
+        let buffer = &mut self.traces.delegations[at];
         let (family, height, words) = (buffer.family, buffer.height, buffer.words.len());
-        let full = std::mem::replace(
-            &mut self.traces.delegations[at],
-            DelegationTrace::new(family, height, words),
-        );
+        let full = std::mem::replace(buffer, DelegationTrace::new(family, height, words));
         self.ready.push(ShardChunk {
             family,
-            index: (self.calls[at] / per as u64 - 1) as u32,
+            index: self.shards[at],
             rows: FamilyTrace::new(family, height),
             calls: Some(full),
         });
+        self.shards[at] += 1;
+    }
+
+    /// Whether this recorder hands shards over as they fill: a streaming
+    /// run's. [`Keep::Whole`] holds every row to the end.
+    fn streaming(&self) -> bool {
+        matches!(self.memory, Keep::Streaming(_))
     }
 
     /// Every partial buffer as a final shard, in family order: what an
@@ -2088,21 +2134,22 @@ impl<'a> Recorder<'a> {
                 continue;
             }
             let (family, height, words) = (buffer.family, buffer.height, buffer.words.len());
-            let per = (height / program::delegation_rows(family)) as u64;
             let full = std::mem::replace(buffer, DelegationTrace::new(family, height, words));
             out.push(ShardChunk {
                 family,
-                index: (self.calls[at] / per) as u32,
+                index: self.shards[at],
                 rows: FamilyTrace::new(family, height),
                 calls: Some(full),
             });
+            self.shards[at] += 1;
         }
         out
     }
 
     /// The execution's cycle profile: every buffer's total row count, flushed
     /// shards included, ascending by family id — the shape
-    /// `FamilyTraces::row_counts` has.
+    /// `FamilyTraces::row_counts` has — and each whole-call family's calls,
+    /// likewise `FamilyTraces::whole_calls`'.
     fn profile(&self) -> CycleProfile {
         let mut counts: Vec<(FamilyId, u64)> = self
             .traces
@@ -2119,7 +2166,19 @@ impl<'a> Recorder<'a> {
             )
             .collect();
         counts.sort_by_key(|(f, _)| *f);
-        CycleProfile { counts }
+        let mut whole_calls: Vec<(FamilyId, Vec<u64>)> = self
+            .traces
+            .delegations
+            .iter()
+            .zip(&self.whole)
+            .filter(|(t, _)| program::whole_calls(t.family))
+            .map(|(t, calls)| (t.family, calls.clone()))
+            .collect();
+        whole_calls.sort_by_key(|(f, _)| *f);
+        CycleProfile {
+            counts,
+            whole_calls,
+        }
     }
 
     /// The one family whose table claims `pc`, by family id.
