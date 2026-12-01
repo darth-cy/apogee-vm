@@ -64,6 +64,7 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use constants::delegation::rx::{io, COUNT, DATA, FRAME, IO_WORDS, PROG, ZERO};
+pub use constants::delegation::rx::{LANE, SQUEEZE};
 use constants::delegation::{self, Per};
 use constants::{address_space, ecall, family, guest_memory, memory as mem};
 use field::Fp;
@@ -77,13 +78,11 @@ use crate::poseidon2::{external_entry, PAIRS};
 use crate::rx::{self, Control, K, OUTPUT, STRIDE};
 use crate::{CircuitArtifact, Coeff, PolyAddress};
 
-/// Lane slot `j`'s port: `stamp + LANE + j` (`docs/spec/rx.md` §4.2).
-pub const LANE: u64 = 8;
 /// Boundary 1, the permutation's input `u = M_E·Y`: pair `m` at
-/// `stamp + BOUNDARY + m`.
+/// `stamp + BOUNDARY + m`. Lane slot `j`'s port is at `stamp + LANE + j` and
+/// squeezed lane `j`'s at `stamp + SQUEEZE + j`, after the output state
+/// (`docs/spec/rx.md` §4.2).
 pub const BOUNDARY: u64 = STRIDE;
-/// Squeezed lane `j`'s port: `stamp + SQUEEZE + j`, after the output state.
-pub const SQUEEZE: u64 = OUTPUT + STRIDE;
 /// The frame row's `mask_a` (`frame_masks`): lane slots 0 and 1 loaded, the
 /// frame's `PROG` and `COUNT`, `DATA` and `ZERO`, and nothing else. Its
 /// `mask_b` is 0.
@@ -101,7 +100,7 @@ const GAP_TOP: u32 = mem::TS_BITS - 32;
 
 const _: () = {
     assert!(FRAME_MASK_A == (1 << 5) + (1 << 16));
-    assert!(SQUEEZE == 272 && SQUEEZE + io::LANES as u64 <= K);
+    assert!(SQUEEZE == OUTPUT + STRIDE && SQUEEZE + io::LANES as u64 <= K);
     assert!(LANE + io::LANES as u64 <= BOUNDARY && BOUNDARY + PAIRS as u64 <= 2 * STRIDE);
     // An entry's words are its lanes', two a lane; the frame is lanes 0 and
     // 1, PROG and COUNT, DATA and ZERO.

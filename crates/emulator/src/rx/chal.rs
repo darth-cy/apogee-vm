@@ -28,7 +28,7 @@
 
 use std::sync::OnceLock;
 
-use constants::delegation::rx::{binomial as bn, chal::SLOTS, K};
+use constants::delegation::rx::{binomial as bn, chal::SLOTS, K, LANE, OUTPUT, SUMS};
 use field::{Fp, Fp2};
 use pcs_verify::params::{FAMILY_128, FAMILY_64};
 use pcs_verify::sample::{Member, Shell, CHALLENGE_DOMAIN, U192};
@@ -38,12 +38,8 @@ use program::rx::{
 };
 use transcript::WIDTH;
 
-use super::{half, pair, stamp, Call, LANE, OUTPUT};
+use super::{half, pair, stamp, Call};
 use crate::EmuError;
-
-/// Where op `i`'s challenge sums in are: tuple `r` at `K·i + SUMS + r`,
-/// `r < 4` (`docs/spec/rx.md` §4.2).
-const SUMS: u64 = 1;
 
 /// Why a call is refused whose challenge's coordinate refuses its nonce
 /// (`docs/spec/rx.md` §2.4, §4.1).

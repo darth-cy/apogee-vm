@@ -24,7 +24,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use constants::delegation::rx::{binomial as bn, chal as ck, io as iok};
+use constants::delegation::rx::{binomial as bn, chal as ck, io as iok, LANE, SQUEEZE};
 use field::Fp;
 use loader::{ProgramImage, RxRecord};
 
@@ -33,10 +33,6 @@ use crate::ProgramError;
 
 /// Op `t`'s stamp is `K·t`, its slots below `K` above it.
 const K: u64 = constants::delegation::rx::K as u64;
-/// Lane slot `j` of op `t` is the port at `K·t + LANE + j`, and squeezed
-/// lane `j` the port at `K·t + SQUEEZE + j` (`docs/spec/rx.md` §4.2).
-const LANE: u64 = 8;
-const SQUEEZE: u64 = 272;
 /// An `RX_IO` op's lane slots, and its squeezed lanes.
 const IO_PORTS: u64 = iok::LANES as u64;
 /// A `TABLE`'s or `CHECK`'s lane slots, the two lanes of its value.

@@ -73,7 +73,7 @@
 use alloc::format;
 use alloc::vec::Vec;
 
-use constants::delegation::rx::{binomial as bn, chal as bit};
+use constants::delegation::rx::{binomial as bn, chal as bit, LANE, SUMS};
 use constants::delegation::{self, Per};
 use constants::{address_space, family};
 use field::Fp;
@@ -85,7 +85,7 @@ use crate::gadgets;
 use crate::lookup::ChannelSpec;
 use crate::poseidon2::{external_entry, PAIRS};
 use crate::rx::{self, Control, K, OUTPUT};
-use crate::rx_io::{BOUNDARY, LANE};
+use crate::rx_io::BOUNDARY;
 use crate::{CircuitArtifact, Coeff, PolyAddress};
 
 /// `FAMILY_128`'s `K = ⌊p³/|C_0|⌋` (`docs/spec/rx.md` §2.4): an accepted
@@ -120,8 +120,6 @@ pub const QUOTIENT: usize = BOUND + LANES;
 pub const CARRIES: usize = QUOTIENT + 4;
 /// The identity's radix-`2^32` digits, `ν_0 … ν_5`.
 pub const DIGITS: usize = 6;
-/// Where a challenge's sums are, `stamp + SUMS + n` for pair `n < 4`.
-pub const SUMS: u64 = 1;
 /// The sums, in the order the page writes them and `program::rx::ChalSums`
 /// holds them; `ai_<name>` and `ao_<name>`.
 pub const SUM_NAMES: [&str; 8] = ["acc0", "acc1", "s0", "s1", "s2", "sb", "last", "j"];

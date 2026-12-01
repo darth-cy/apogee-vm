@@ -45,15 +45,15 @@ pub const K: u64 = delegation::rx::K as u64;
 /// `K·i + STRIDE·b`, its lane pair `m` at `+ m`.
 pub const STRIDE: u64 = 16;
 /// The first slot of an op's output state, boundary 16: `K·i + 256 + m`.
-pub const OUTPUT: u64 = 16 * STRIDE;
+pub const OUTPUT: u64 = delegation::rx::OUTPUT;
 /// Bits of an op's index: a call runs fewer than `2^20` ops.
 pub const OP_BITS: u32 = delegation::rx::MAX_OPS.trailing_zeros();
 
 const _: () = {
     assert!(K.is_power_of_two() && delegation::rx::MAX_OPS == 1 << OP_BITS);
-    // Every slot an op names is below K: its output state at 256 and the
-    // squeezed lanes at 272 + j (§4.2).
-    assert!(OUTPUT + STRIDE + 8 <= K);
+    // Every slot an op names is below K: its output state at 256, boundary
+    // 16, and the squeezed lanes at 272 + j (§4.2).
+    assert!(OUTPUT == 16 * STRIDE && OUTPUT + STRIDE + 8 <= K);
     // The registry's rows an entry: one an arithmetic op, sixteen a
     // permutation, `POSEIDON2_ROUNDS`' rows.
     let t = &delegation::TYPES;

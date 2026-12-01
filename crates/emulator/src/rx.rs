@@ -32,7 +32,8 @@ mod tests;
 use std::collections::{HashMap, HashSet};
 
 use constants::delegation::rx::{
-    chal::SLOTS, io::LANES, COUNT, DATA, FRAME, IO_WORDS, K, MAX_OPS, PROG, ZERO,
+    chal::SLOTS, io::LANES, COUNT, DATA, FRAME, IO_WORDS, K, LANE, MAX_OPS, OUTPUT, PROG, SQUEEZE,
+    ZERO,
 };
 use constants::family;
 use field::{Fp, Fp2};
@@ -46,13 +47,6 @@ use transcript::WIDTH;
 
 use super::{EmuError, Invocation, Machine, Recorder};
 
-/// Where op `i`'s lane slot `j` is: port `K·i + LANE + j`, `j < 8`
-/// (`docs/spec/rx.md` §4.2).
-const LANE: u64 = 8;
-/// Where op `i`'s output state is: pair `m` at `K·i + OUTPUT + m`.
-const OUTPUT: u64 = 256;
-/// Where op `i`'s squeezed lane `j` is: port `K·i + SQUEEZE + j`.
-const SQUEEZE: u64 = 272;
 /// A state's pairs, two lanes each.
 const PAIRS: usize = WIDTH / 2;
 

@@ -1360,6 +1360,19 @@ pub mod delegation {
         /// The timestamps an op owns in the `RX` and `RX_CONTROL` spaces: op
         /// `i` the stamp `K·i` and its slots above it, every one below `K`.
         pub const K: u32 = 512;
+        /// Op `i`'s challenge sums in, in `RX`: pair `r` at `K·i + SUMS + r`,
+        /// `r < 4` (`docs/spec/rx.md` §4.2).
+        pub const SUMS: u64 = 1;
+        /// Op `i`'s lane slot `j`, a port: `K·i + LANE + j`, `j < 8`.
+        pub const LANE: u64 = 8;
+        /// Op `i`'s output state, its permutation's boundary 16: pair `m` at
+        /// `K·i + OUTPUT + m`.
+        pub const OUTPUT: u64 = 256;
+        /// Op `i`'s squeezed lane `j`, a port: `K·i + SQUEEZE + j`, past the
+        /// output state's eight pairs.
+        pub const SQUEEZE: u64 = 272;
+        const _: () =
+            assert!(SUMS + 4 <= LANE && OUTPUT + 16 == SQUEEZE && SQUEEZE + 8 <= K as u64);
         /// An `RX_IO` entry's words: an IO op's eight lanes, two words each,
         /// or the call's frame in the first [`FRAME`].
         pub const IO_WORDS: usize = 16;
