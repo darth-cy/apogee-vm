@@ -165,6 +165,44 @@ fn a3_a_block_cut_by_the_budget_verifies() {
     verifier::verify_block(&setup.vk, &block, block.statement()).expect("it verifies");
 }
 
+/// **The default path takes the machine's cut** (`docs/spec/streaming.md`
+/// §2): `prove_block_streaming`'s block is `prove_block_streaming_batched`'s
+/// under `ProverSetup::machine_cut` of its statement, byte for byte, and its
+/// report names that cut; the archived path under the same cut makes the
+/// same block, so on one machine the two paths agree. The cut itself is the
+/// machine's, and only its being one cut is asserted.
+#[test]
+#[ignore = "proves the addsub statement three times"]
+fn a4_the_default_path_takes_the_machines_cut() {
+    let setup = setup();
+    let io = empty_io();
+    let (block, report) =
+        prove_block_streaming(&setup, &io, common::IN_FLIGHT).expect("the block proves");
+    let cut = setup
+        .machine_cut(block.shard_counts(), common::IN_FLIGHT)
+        .expect("this machine's cut");
+    assert_eq!(report.cut, cut, "the report names the machine's cut");
+    assert_eq!(
+        ranges(&block),
+        opening_batches(&setup.statement_shapes(block.shard_counts()), cut)
+    );
+    let (given, _) = prove_block_streaming_batched(&setup, &io, common::IN_FLIGHT, cut)
+        .expect("the block proves under the cut given");
+    assert!(
+        given.to_bytes() == block.to_bytes(),
+        "the machine's cut given is the default path's block"
+    );
+    let mut archive = common::archive(&setup.program);
+    let plan = trace::plan_shards(archive.cycle_profile(), &setup.program.config);
+    let archived =
+        prover::prove_block(&setup, &mut archive, &plan, cut).expect("the archived block proves");
+    assert!(
+        archived.to_bytes() == block.to_bytes(),
+        "under one machine's cut the archived block is the streamed one"
+    );
+    verifier::verify_block(&setup.vk, &block, block.statement()).expect("it verifies");
+}
+
 /// `guests/precompiles`' statement: five of the six precompiles it declares,
 /// its input holding no Falcon-512 verification case and its advice a trie
 /// program of one step, so the `Invocations` arm — each of their ten families

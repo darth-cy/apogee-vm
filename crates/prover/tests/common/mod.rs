@@ -313,7 +313,9 @@ pub fn public_io_io(advice: &[u8]) -> GuestIo {
 /// **Prove one execution as a block, the way this repository proves.**
 ///
 /// `prover::prove_block_streaming` at [`IN_FLIGHT`], its shards opened in the
-/// default cut's batches. The archived path, `prover::prove_block`, serves
+/// batches of this machine's cut, which another machine may cut otherwise
+/// (`docs/spec/streaming.md` §2): a test that asserts the batches takes
+/// [`streamed_cut`]. The archived path, `prover::prove_block`, serves
 /// `checker`'s column-fill suites and `checker::TamperHarness` through its
 /// per-shard component, and `tests/block.rs` alone proves a whole block
 /// through it, to hold the two paths' bytes equal (`docs/spec/streaming.md`
@@ -321,23 +323,24 @@ pub fn public_io_io(advice: &[u8]) -> GuestIo {
 pub fn streamed(setup: &ProverSetup, io: &GuestIo) -> BlockProof {
     let (block, report) =
         prover::prove_block_streaming(setup, io, IN_FLIGHT).expect("the block proves");
-    in_bounds(&block, &report);
+    in_bounds(setup, &block, &report);
     block
 }
 
-/// [`streamed`], its shards opened in the batches `cut` makes: a test's way to
-/// a block of several batches from a small statement (`docs/spec/proof.md`
-/// §5.1).
+/// [`streamed`], its shards opened in the batches `cut` makes, on any
+/// machine: a test's way to a block of several batches from a small
+/// statement (`docs/spec/proof.md` §5.1).
 pub fn streamed_cut(setup: &ProverSetup, io: &GuestIo, cut: BatchCut) -> BlockProof {
     let (block, report) =
         prover::prove_block_streaming_batched(setup, io, IN_FLIGHT, cut).expect("the block proves");
-    in_bounds(&block, &report);
+    assert_eq!(report.cut, cut, "the report's cut is the one given");
+    in_bounds(setup, &block, &report);
     block
 }
 
-/// The report's bounds: the shards in flight, and one batch counted per
-/// opening.
-fn in_bounds(block: &BlockProof, report: &StreamingReport) {
+/// The report's bounds: the shards in flight, one batch counted per opening,
+/// and the cut the batches are of.
+fn in_bounds(setup: &ProverSetup, block: &BlockProof, report: &StreamingReport) {
     assert!(
         report.peak_in_flight <= IN_FLIGHT,
         "{} shards in flight above the bound {IN_FLIGHT}",
@@ -347,6 +350,15 @@ fn in_bounds(block: &BlockProof, report: &StreamingReport) {
         report.batches,
         block.openings.len(),
         "one batch per opening"
+    );
+    let ranges: Vec<[u32; 2]> = block.openings.iter().map(|o| [o.start, o.end]).collect();
+    assert_eq!(
+        ranges,
+        prover::opening_batches(
+            &setup.statement_shapes(&block.statement.shard_counts),
+            report.cut
+        ),
+        "the batches are the report's cut's"
     );
 }
 

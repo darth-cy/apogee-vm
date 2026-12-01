@@ -8,6 +8,7 @@
 //! statement_inputs        an archive's shard counts, windows and boundary
 //! global_commit_phase     run the global transcript over the statement
 //! prove_shard             one shard: lookup challenges, GKR, the shard digest
+//! machine_cut             the cut this machine's memory and cores allow a statement
 //! opening_batches         the statement's shards cut into opening batches, in order
 //! open_batch              one opening batch: every claim of its shards, in one proof
 //! public_inputs           the statement, its roots read from the shards' proofs
@@ -132,6 +133,8 @@ pub enum ProverError {
     Trace(String),
     /// A trace archive whose phases do not decode.
     Archive(String),
+    /// [`BATCH_CUT_VAR`] names no cut (`docs/spec/streaming.md` §2).
+    Cut(String),
 }
 
 impl std::fmt::Display for ProverError {
@@ -151,6 +154,7 @@ impl std::fmt::Display for ProverError {
             ProverError::Key(e) => write!(f, "the verifying key: {e}"),
             ProverError::Trace(e) => write!(f, "the trace: {e}"),
             ProverError::Archive(e) => write!(f, "the trace archive: {e}"),
+            ProverError::Cut(e) => write!(f, "the batch cut {BATCH_CUT_VAR}: {e}"),
         }
     }
 }
@@ -1028,46 +1032,318 @@ impl HeldShard {
     }
 }
 
-/// The entries of a batch's root successor the default [`BatchCut`] admits:
-/// `2^30`, the prover's budget (`docs/spec/streaming.md` §2).
+/// The entries of a batch's root successor [`BatchCut::DEFAULT`] admits,
+/// `2^30`: the budget of a machine whose memory cannot be read, and of the
+/// tests that want one cut everywhere (`docs/spec/streaming.md` §2).
 ///
 /// The root successor — the witness a batch's root fold commits, level 1's
 /// input — and the tables the opening builds over it are the opening's
-/// working memory, at about 16 bytes an entry. A batch of
-/// [`MAX_BATCH_SHARDS`] shards plans at every menu shape, but 64 `POSEIDON2`
-/// shards at `2^22` reach 6.5e9 entries, about 100 GB, which no worker holds;
-/// the reference block's 43 shards reach 4.4e8 and stay one batch. The
-/// verifier never sees the budget: it checks the bound of 64 alone
-/// (`docs/spec/proof.md` §5.1).
+/// working memory, at about 16 bytes an entry: `2^30` entries are about
+/// 17 GB. A batch of [`MAX_BATCH_SHARDS`] shards plans at every menu shape,
+/// and 256 `POSEIDON2` shards at `2^22` reach 2.6·10^10 entries, about
+/// 420 GB, which a machine's own cut admits only where it holds them
+/// ([`BatchCut::for_machine`]); the reference block's 43 shards reach 4.4e8
+/// and stay one batch. The verifier never sees the budget: it checks the
+/// ceiling alone (`docs/spec/proof.md` §5.1).
 pub const DEFAULT_BATCH_BUDGET: usize = 1 << 30;
+
+/// The environment variable that overrides the cut a proof derives from its
+/// machine (`docs/spec/streaming.md` §2): `per=<shards>` and
+/// `budget=<entries>`, separated by a comma, either alone, each replacing
+/// what it names ([`BatchCut::overridden`]).
+pub const BATCH_CUT_VAR: &str = "APOGEE_BATCH_CUT";
+
+/// [`BatchCut::for_machine`]'s shards a core: a batch that closes only at
+/// exit is opened after the last shard, on every core, at about 9 CPU-s a
+/// `2^20` execution shard (0.36 CPU-µs a root-successor entry, stage A), so
+/// a `per` that follows the cores holds that tail to about one wall clock on
+/// any machine.
+const CUT_SHARDS_PER_CORE: u32 = 4;
+
+/// The least `per` [`BatchCut::for_machine`] gives: 64, the ceiling until
+/// 2026-11-30, so no machine cuts finer than every machine did.
+const CUT_PER_FLOOR: u32 = 64;
+
+/// The least budget [`BatchCut::for_machine`] gives, `2^26` entries, about
+/// 1 GB of an opening's tables: a few shards a batch, on a machine whose
+/// in-flight window leaves nothing.
+const CUT_BUDGET_FLOOR: usize = 1 << 26;
+
+/// The bytes a root-successor entry costs a batch while it is held and
+/// opened: 16 for the running opening's tables, and 16 for the held shards'
+/// columns and openers, about 7.5 bytes an entry of a batch's successor
+/// (1.99 GB held for 2.84·10^8 entries, 3.36 GB for 4.40·10^8), for the
+/// batch being opened and the one filling behind it.
+const CUT_BYTES_PER_ENTRY: u64 = 32;
+
+const _: () = assert!(CUT_PER_FLOOR <= MAX_BATCH_SHARDS);
 
 /// How the prover cuts a statement's shards into opening batches
 /// ([`opening_batches`]). Prover policy, not protocol: the verifier reads the
 /// cut from the block and holds it only to a partition of batches of at most
 /// [`MAX_BATCH_SHARDS`] shards (`docs/spec/proof.md` §5.1), so any cut makes
-/// a block it accepts.
+/// a block it accepts. A proof takes its machine's
+/// ([`ProverSetup::machine_cut`]), so the partition depends on the machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BatchCut {
-    /// The most shards a batch holds, 1 to [`MAX_BATCH_SHARDS`]. The default
-    /// is the protocol's bound; a smaller one cuts a small statement into
-    /// several batches, which is what the tests ask it for.
+    /// The most shards a batch holds, 1 to [`MAX_BATCH_SHARDS`]. A smaller one
+    /// than the machine's cuts a small statement into several batches, which
+    /// is what the tests ask it for.
     pub per: u32,
-    /// The most entries a batch's root successor may hold,
-    /// [`DEFAULT_BATCH_BUDGET`] by default.
+    /// The most entries a batch's root successor may hold.
     pub budget: usize,
 }
 
 impl BatchCut {
-    /// The cut every proving path takes unless a test asks for another.
+    /// The cut of a machine whose memory cannot be read, and of the tests that
+    /// want one cut everywhere: the ceiling and [`DEFAULT_BATCH_BUDGET`].
     pub const DEFAULT: BatchCut = BatchCut {
         per: MAX_BATCH_SHARDS,
         budget: DEFAULT_BATCH_BUDGET,
     };
+
+    /// The cut of a machine of `memory` bytes and `cores` cores, proving a
+    /// statement whose in-flight window takes `window` bytes
+    /// ([`ProverSetup::window_bytes`]): `docs/spec/streaming.md` §2's formula,
+    /// a pure function of the three.
+    ///
+    /// ```text
+    /// per    = clamp(4·cores, 64, MAX_BATCH_SHARDS)
+    /// budget = max(2^26, ⌊(memory − ⌊memory/8⌋ − window) / 32⌋)   entries
+    /// ```
+    ///
+    /// An eighth of the memory is left to the system, the executor's tables
+    /// and the allocator, the subtraction stopping at 0. What the window
+    /// leaves is shared by one running opening's tables and the held shards'
+    /// columns, 32 bytes an entry of a batch's root successor between them.
+    /// `per` follows the cores, four shards a core, so that a batch opened at
+    /// exit takes about one wall clock on any machine, and never falls below
+    /// 64.
+    pub fn for_machine(memory: u64, cores: usize, window: u64) -> BatchCut {
+        let free = memory.saturating_sub(memory / 8).saturating_sub(window);
+        let budget = usize::try_from(free / CUT_BYTES_PER_ENTRY)
+            .unwrap_or(usize::MAX)
+            .max(CUT_BUDGET_FLOOR);
+        let per = u32::try_from(cores)
+            .unwrap_or(u32::MAX)
+            .saturating_mul(CUT_SHARDS_PER_CORE)
+            .clamp(CUT_PER_FLOOR, MAX_BATCH_SHARDS);
+        BatchCut { per, budget }
+    }
+
+    /// This cut with what `spec` names replaced: `per=<shards>`, 1 to
+    /// [`MAX_BATCH_SHARDS`], and `budget=<entries>`, separated by a comma,
+    /// either alone, digits optionally grouped by `_`. [`BATCH_CUT_VAR`]'s
+    /// form; anything else is refused, naming what does not parse.
+    pub fn overridden(self, spec: &str) -> Result<BatchCut, String> {
+        let mut cut = self;
+        if spec.trim().is_empty() {
+            return Err("it names neither per= nor budget=".into());
+        }
+        for part in spec.split(',') {
+            let (key, value) = part
+                .split_once('=')
+                .ok_or_else(|| format!("{:?} is not key=value", part.trim()))?;
+            let digits: String = value.trim().chars().filter(|&c| c != '_').collect();
+            match key.trim() {
+                "per" => {
+                    cut.per = digits
+                        .parse()
+                        .ok()
+                        .filter(|per| (1..=MAX_BATCH_SHARDS).contains(per))
+                        .ok_or_else(|| {
+                            format!("per={} is not 1 to {MAX_BATCH_SHARDS}", value.trim())
+                        })?;
+                }
+                "budget" => {
+                    cut.budget = digits.parse().map_err(|_| {
+                        format!("budget={} is not a count of entries", value.trim())
+                    })?;
+                }
+                other => return Err(format!("{other:?} is neither per nor budget")),
+            }
+        }
+        Ok(cut)
+    }
 }
 
 impl Default for BatchCut {
     fn default() -> BatchCut {
         BatchCut::DEFAULT
+    }
+}
+
+/// [`BATCH_CUT_VAR`], read and checked: `None` where it is unset. One that
+/// does not parse is [`ProverError::Cut`], which the streaming prover returns
+/// before any work.
+pub(crate) fn cut_override() -> Result<Option<String>, ProverError> {
+    match std::env::var(BATCH_CUT_VAR) {
+        Ok(spec) => {
+            BatchCut::DEFAULT
+                .overridden(&spec)
+                .map_err(ProverError::Cut)?;
+            Ok(Some(spec))
+        }
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(ProverError::Cut("it is not unicode".into())),
+    }
+}
+
+/// A cut as a proof derived it, with what it was derived from, for the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DerivedCut {
+    pub(crate) cut: BatchCut,
+    /// The machine's memory, `None` where it does not read and the cut is
+    /// [`BatchCut::DEFAULT`]'s.
+    pub(crate) memory: Option<u64>,
+    pub(crate) cores: usize,
+    pub(crate) window: u64,
+    /// Whether [`BATCH_CUT_VAR`] replaced any of it.
+    pub(crate) overridden: bool,
+}
+
+/// The machine's physical memory in bytes, read with no dependency
+/// (`docs/spec/streaming.md` §2): on Linux `/proc/meminfo`'s `MemTotal`,
+/// lowered to the process's cgroup limit where one is set; on macOS
+/// `sysctl -n hw.memsize`. `None` on any other system, or where it does not
+/// read.
+pub fn machine_memory() -> Option<u64> {
+    if cfg!(target_os = "linux") {
+        let total = meminfo_total(&std::fs::read_to_string("/proc/meminfo").ok()?)?;
+        Some(cgroup_limit().map_or(total, |limit| limit.min(total)))
+    } else if cfg!(target_os = "macos") {
+        let out = std::process::Command::new("/usr/sbin/sysctl")
+            .args(["-n", "hw.memsize"])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        std::str::from_utf8(&out.stdout).ok()?.trim().parse().ok()
+    } else {
+        None
+    }
+}
+
+/// The cores this process may use, `std::thread::available_parallelism`,
+/// which on Linux reads the affinity mask and the cgroup's CPU quota; 1
+/// where it does not say.
+pub fn machine_cores() -> usize {
+    std::thread::available_parallelism().map_or(1, usize::from)
+}
+
+/// `MemTotal` in bytes, from `/proc/meminfo`'s text: its line
+/// `MemTotal:  <n> kB`.
+fn meminfo_total(meminfo: &str) -> Option<u64> {
+    let rest = meminfo.lines().find_map(|l| l.strip_prefix("MemTotal:"))?;
+    let mut words = rest.split_whitespace();
+    let kib: u64 = words.next()?.parse().ok()?;
+    if words.next() != Some("kB") {
+        return None;
+    }
+    kib.checked_mul(1024)
+}
+
+/// The process's cgroup v2 path, from `/proc/self/cgroup`'s text: its
+/// `0::<path>` line's.
+fn cgroup_v2_path(cgroup: &str) -> Option<&str> {
+    cgroup.lines().find_map(|l| l.strip_prefix("0::"))
+}
+
+/// The least memory limit set on the process's cgroup: every `memory.max`
+/// from its cgroup v2 directory up to the hierarchy's root — `max`, no
+/// limit, does not parse — and cgroup v1's `memory.limit_in_bytes`, whose no
+/// limit is a value above any memory.
+fn cgroup_limit() -> Option<u64> {
+    let read = |path: &std::path::Path| -> Option<u64> {
+        std::fs::read_to_string(path).ok()?.trim().parse().ok()
+    };
+    let root = std::path::Path::new("/sys/fs/cgroup");
+    let mut limits: Vec<u64> = Vec::new();
+    let own = std::fs::read_to_string("/proc/self/cgroup").ok();
+    if let Some(path) = own.as_deref().and_then(cgroup_v2_path) {
+        let mut dir = root.join(path.trim_start_matches('/'));
+        while dir.starts_with(root) {
+            limits.extend(read(&dir.join("memory.max")));
+            if !dir.pop() {
+                break;
+            }
+        }
+    }
+    limits.extend(read(&root.join("memory/memory.limit_in_bytes")));
+    limits.into_iter().min()
+}
+
+/// The sum of the `max_in_flight` largest of `shards`: what the workers hold
+/// at once, at most, when each holds one shard.
+fn heaviest(mut shards: Vec<u64>, max_in_flight: usize) -> u64 {
+    shards.sort_unstable_by(|a, b| b.cmp(a));
+    shards.into_iter().take(max_in_flight).sum()
+}
+
+impl ProverSetup {
+    /// The most a worker holds while it proves one shard of `family`, in
+    /// bytes (`docs/spec/streaming.md` §1): the committed columns at 8 bytes
+    /// an entry, every inner layer as `Fp2`, the copy of the widest one
+    /// `gkr::prove` reduces, and an `eq` table over the rows.
+    pub fn shard_bytes(&self, family: FamilyId) -> u64 {
+        let a = &self.registration(family).circuit.artifact;
+        let cells = |k: usize| u64::from(a.layer_width(k)) << a.layer_vars(k);
+        let inner: u64 = (1..=a.depth()).map(cells).sum();
+        let widest = (1..=a.depth()).map(cells).max().unwrap_or(0);
+        8 * cells(0) + 16 * (inner + widest + (1u64 << a.trace_vars))
+    }
+
+    /// The in-flight window of a statement of shard counts `counts` at
+    /// `max_in_flight`: its `max_in_flight` costliest shards'
+    /// [`ProverSetup::shard_bytes`], the most the workers can hold at once.
+    pub fn window_bytes(&self, counts: &[u32], max_in_flight: usize) -> u64 {
+        let shards = statement_shards(&self.vk.config, counts)
+            .iter()
+            .map(|&(family, _)| self.shard_bytes(family))
+            .collect();
+        heaviest(shards, max_in_flight)
+    }
+
+    /// The cut a proof of the statement of shard counts `counts` takes on
+    /// this machine at `max_in_flight` (`docs/spec/streaming.md` §2):
+    /// [`BatchCut::for_machine`] over [`machine_memory`], [`machine_cores`]
+    /// and [`ProverSetup::window_bytes`], or [`BatchCut::DEFAULT`] where the
+    /// memory does not read, and [`BATCH_CUT_VAR`] over either. What the
+    /// streaming prover takes after pass 1, and what an archived proof takes
+    /// to be its block on this machine.
+    pub fn machine_cut(
+        &self,
+        counts: &[u32],
+        max_in_flight: usize,
+    ) -> Result<BatchCut, ProverError> {
+        self.derive_cut(counts, max_in_flight).map(|d| d.cut)
+    }
+
+    /// [`ProverSetup::machine_cut`], with what it was derived from.
+    pub(crate) fn derive_cut(
+        &self,
+        counts: &[u32],
+        max_in_flight: usize,
+    ) -> Result<DerivedCut, ProverError> {
+        let memory = machine_memory();
+        let cores = machine_cores();
+        let window = self.window_bytes(counts, max_in_flight);
+        let machine = memory.map_or(BatchCut::DEFAULT, |memory| {
+            BatchCut::for_machine(memory, cores, window)
+        });
+        let spec = cut_override()?;
+        let cut = match &spec {
+            Some(spec) => machine.overridden(spec).map_err(ProverError::Cut)?,
+            None => machine,
+        };
+        Ok(DerivedCut {
+            cut,
+            memory,
+            cores,
+            window,
+            overridden: spec.is_some(),
+        })
     }
 }
 
@@ -1392,22 +1668,9 @@ mod tests {
         }
     }
 
-    /// The default budget cuts a batch of `MAX_BATCH_SHARDS` shards the
-    /// planner plans but no worker holds, and keeps the reference block's 43
-    /// shards (the measured Amazon run of 2026-11-22, `crates/verifier-core`'s
-    /// `tests/plan.rs`) one batch.
-    #[test]
-    fn the_default_budget_cuts_what_no_worker_holds() {
-        let wide = vec![shape(family::POSEIDON2, 20); MAX_BATCH_SHARDS as usize];
-        assert!(root_successor(&wide).expect("64 shards plan") > DEFAULT_BATCH_BUDGET);
-        let batches = opening_batches(&wide, BatchCut::DEFAULT);
-        assert_partition(&batches, wide.len(), MAX_BATCH_SHARDS);
-        assert!(batches.len() > 1, "{batches:?}");
-        for [a, b] in batches {
-            let len = root_successor(&wide[a as usize..b as usize]).unwrap();
-            assert!(len <= DEFAULT_BATCH_BUDGET, "[{a}, {b}): {len}");
-        }
-
+    /// The reference block's 43 shards, in statement order: the measured
+    /// Amazon run of 2026-11-22 (`crates/verifier-core`'s `tests/plan.rs`).
+    fn reference() -> Vec<Shape> {
         use family as x;
         let reference: Vec<Shape> = [
             (x::ADD_SUB_LUI_AUIPC, 22, 1),
@@ -1436,7 +1699,174 @@ mod tests {
         .flat_map(|(f, vars, count)| vec![shape(f, vars); count])
         .collect();
         assert_eq!(reference.len(), 43);
-        assert_eq!(opening_batches(&reference, BatchCut::DEFAULT), [[0, 43]]);
+        reference
+    }
+
+    /// The default budget, `2^30` entries, about 17 GB of an opening's
+    /// tables, cuts a batch of `MAX_BATCH_SHARDS` shards the planner plans,
+    /// and keeps the reference block's 43 shards one batch.
+    #[test]
+    fn the_default_budget_cuts_what_its_tables_do_not_hold() {
+        let wide = vec![shape(family::POSEIDON2, 20); MAX_BATCH_SHARDS as usize];
+        assert!(root_successor(&wide).expect("a ceiling batch plans") > DEFAULT_BATCH_BUDGET);
+        let batches = opening_batches(&wide, BatchCut::DEFAULT);
+        assert_partition(&batches, wide.len(), MAX_BATCH_SHARDS);
+        assert!(batches.len() > 1, "{batches:?}");
+        for [a, b] in batches {
+            let len = root_successor(&wide[a as usize..b as usize]).unwrap();
+            assert!(len <= DEFAULT_BATCH_BUDGET, "[{a}, {b}): {len}");
+        }
+        assert_eq!(opening_batches(&reference(), BatchCut::DEFAULT), [[0, 43]]);
+    }
+
+    const GIB: u64 = 1 << 30;
+
+    /// **The machine's cut is a pure function of its three inputs**, the
+    /// memory, the cores and the in-flight window (`docs/spec/streaming.md`
+    /// §2): the formula's values at three machines and at its floors, the
+    /// same cut for the same inputs, and never a finer cut for more memory or
+    /// cores, nor a coarser one for a wider window.
+    #[test]
+    fn the_machine_cut_is_a_function_of_memory_cores_and_window() {
+        // The machine stage A measured on: 48 GiB and 18 cores, 26 GiB in
+        // flight. 16 GiB are left, 2^29 entries at 32 bytes.
+        assert_eq!(
+            BatchCut::for_machine(48 * GIB, 18, 26 * GIB),
+            BatchCut {
+                per: 72,
+                budget: 1 << 29
+            }
+        );
+        // A production server: 1 TiB, 64 cores, 128 GiB in flight.
+        assert_eq!(
+            BatchCut::for_machine(1024 * GIB, 64, 128 * GIB),
+            BatchCut {
+                per: MAX_BATCH_SHARDS,
+                budget: (768 * GIB / 32) as usize
+            }
+        );
+        // A window past the memory, and two cores: both floors.
+        assert_eq!(
+            BatchCut::for_machine(8 * GIB, 2, 16 * GIB),
+            BatchCut {
+                per: CUT_PER_FLOOR,
+                budget: CUT_BUDGET_FLOOR
+            }
+        );
+        assert_eq!(BatchCut::for_machine(0, 0, 0).per, CUT_PER_FLOOR);
+        assert_eq!(
+            BatchCut::for_machine(u64::MAX, usize::MAX, 0).per,
+            MAX_BATCH_SHARDS
+        );
+
+        let memories = [0, GIB, 16 * GIB, 48 * GIB, 256 * GIB, 4096 * GIB];
+        let cores = [1, 8, 16, 18, 32, 64, 128];
+        let windows = [0, GIB, 26 * GIB, 200 * GIB];
+        for &m in &memories {
+            for &c in &cores {
+                for &w in &windows {
+                    let cut = BatchCut::for_machine(m, c, w);
+                    assert_eq!(cut, BatchCut::for_machine(m, c, w), "{m} {c} {w}");
+                    assert!(
+                        (CUT_PER_FLOOR..=MAX_BATCH_SHARDS).contains(&cut.per)
+                            && cut.budget >= CUT_BUDGET_FLOOR,
+                        "{m} {c} {w}: {cut:?}"
+                    );
+                    let more = BatchCut::for_machine(m.saturating_mul(2), 2 * c, w);
+                    assert!(
+                        more.per >= cut.per && more.budget >= cut.budget,
+                        "{m} {c} {w}: {more:?} below {cut:?}"
+                    );
+                    let wider = BatchCut::for_machine(m, c, w.saturating_mul(2).max(1));
+                    assert!(
+                        wider.per == cut.per && wider.budget <= cut.budget,
+                        "{m} {c} {w}: {wider:?} above {cut:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// On the machine stage A measured on, the reference block's 43 shards
+    /// are one batch under the machine's cut, as under the default.
+    #[test]
+    fn the_reference_block_is_one_batch_on_the_measuring_machine() {
+        let cut = BatchCut::for_machine(48 * GIB, 18, 26 * GIB);
+        assert_eq!(opening_batches(&reference(), cut), [[0, 43]]);
+    }
+
+    /// `APOGEE_BATCH_CUT`'s form replaces what it names and nothing else, and
+    /// anything else is refused rather than read as something.
+    #[test]
+    fn the_override_replaces_what_it_names() {
+        let machine = BatchCut {
+            per: 100,
+            budget: 5 << 30,
+        };
+        assert_eq!(
+            machine.overridden("per=128,budget=1_073_741_824"),
+            Ok(BatchCut {
+                per: 128,
+                budget: 1 << 30
+            })
+        );
+        assert_eq!(
+            machine.overridden("per=8"),
+            Ok(BatchCut { per: 8, ..machine })
+        );
+        assert_eq!(
+            machine.overridden(" budget = 4096 "),
+            Ok(BatchCut {
+                budget: 4096,
+                ..machine
+            })
+        );
+        assert_eq!(
+            machine
+                .overridden(&format!("per={MAX_BATCH_SHARDS}"))
+                .map(|c| c.per),
+            Ok(MAX_BATCH_SHARDS)
+        );
+        for bad in [
+            "",
+            " ",
+            "per",
+            "per=0",
+            "per=-1",
+            "per=x",
+            "budget=",
+            "budget=1e9",
+            "shards=4",
+            "per=4;budget=5",
+            "per=8,",
+        ] {
+            assert!(machine.overridden(bad).is_err(), "{bad:?}");
+        }
+        let past = format!("per={}", MAX_BATCH_SHARDS + 1);
+        assert!(machine.overridden(&past).is_err(), "{past}");
+    }
+
+    /// The probe's readings, from the files' own forms, and the window's
+    /// choice of shards; and on Linux and macOS, the machine's memory reads.
+    #[test]
+    fn the_machine_probe_reads_its_sources() {
+        let meminfo = "MemTotal:       16314748 kB\nMemFree:         1004060 kB\n";
+        assert_eq!(meminfo_total(meminfo), Some(16_314_748 * 1024));
+        assert_eq!(meminfo_total("MemFree: 5 kB\n"), None);
+        assert_eq!(meminfo_total("MemTotal: 5 MB\n"), None);
+        assert_eq!(meminfo_total("MemTotal: many kB\n"), None);
+        assert_eq!(
+            cgroup_v2_path("12:memory:/docker/abc\n0::/system.slice/prover.service\n"),
+            Some("/system.slice/prover.service")
+        );
+        assert_eq!(cgroup_v2_path("4:cpu:/\n"), None);
+        assert_eq!(heaviest(vec![3, 9, 1, 7], 2), 16);
+        assert_eq!(heaviest(vec![3, 9], 8), 12);
+        assert_eq!(heaviest(Vec::new(), 8), 0);
+        if cfg!(any(target_os = "linux", target_os = "macos")) {
+            assert!(machine_memory().is_some_and(|m| m > 0));
+        }
+        assert!(machine_cores() >= 1);
     }
 
     /// A batch is 1 to `MAX_BATCH_SHARDS` shards long.

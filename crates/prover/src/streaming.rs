@@ -99,6 +99,10 @@ pub struct StreamingReport {
     /// proved shard held for its opening batch, which is `held_bytes`.
     pub peak_in_flight: usize,
     pub max_in_flight: usize,
+    /// The cut the statement's shards were opened under: the caller's, or the
+    /// machine's, derived once pass 1 had fixed the statement
+    /// (`docs/spec/streaming.md` §2).
+    pub cut: BatchCut,
     /// How many opening batches the statement's shards were cut into.
     pub batches: usize,
     /// The bytes pass 2 held for the openings at their peak, the moment they
@@ -156,9 +160,17 @@ pub const DEFAULT_MAX_IN_FLIGHT: usize = 8;
 /// alone, the opening batches are cut from the statement, and
 /// `tests/streaming.rs` proves the bytes equal at `max_in_flight` 1 and 8.
 ///
+/// **The cut is the machine's.** Once pass 1 has fixed the statement, the
+/// shards are cut into opening batches by [`ProverSetup::machine_cut`]: from
+/// this machine's memory and cores and the statement's in-flight window,
+/// [`crate::BATCH_CUT_VAR`] over it (`docs/spec/streaming.md` §2). The
+/// variable is read before pass 1, and one that does not parse is
+/// [`ProverError::Cut`] before any work. Two machines may cut one statement
+/// differently: other openings, blocks the verifier accepts all the same.
+///
 /// **The openings come last.** Each proved shard's committed columns and
 /// openers are held until the execution is over and every shard proved; then
-/// the shards are opened in the opening batches of [`BatchCut::DEFAULT`]
+/// the shards are opened in the cut's opening batches
 /// ([`crate::opening_batches`]), one batch at a time, in order, each batch's
 /// columns dropped with its opening (`docs/spec/streaming.md` §2).
 ///
@@ -171,36 +183,88 @@ pub fn prove_block_streaming(
     io: &GuestIo,
     max_in_flight: usize,
 ) -> Result<(BlockProof, StreamingReport), ProverError> {
-    prove_block_streaming_batched(setup, io, max_in_flight, BatchCut::DEFAULT)
+    crate::cut_override()?;
+    stream(setup, io, max_in_flight, None)
 }
 
 /// [`prove_block_streaming`], its shards opened in the batches `cut` makes
-/// rather than the default's: the same shard proofs and the same statement,
+/// rather than the machine's: the same shard proofs and the same statement,
 /// other openings, a block the verifier accepts all the same
-/// (`docs/spec/proof.md` §5.1). A test's way to a block of several batches
-/// from a small statement, or to the batches a smaller budget cuts.
+/// (`docs/spec/proof.md` §5.1). The API's override, which
+/// [`crate::BATCH_CUT_VAR`] does not reach: a test's way to a block of
+/// several batches from a small statement, or to the batches a smaller
+/// budget cuts, and a caller's way to one cut on every machine.
 pub fn prove_block_streaming_batched(
     setup: &ProverSetup,
     io: &GuestIo,
     max_in_flight: usize,
     cut: BatchCut,
 ) -> Result<(BlockProof, StreamingReport), ProverError> {
+    stream(setup, io, max_in_flight, Some(cut))
+}
+
+/// Both passes, under `given` or, for `None`, the machine's cut, derived once
+/// pass 1 has fixed the statement.
+fn stream(
+    setup: &ProverSetup,
+    io: &GuestIo,
+    max_in_flight: usize,
+    given: Option<BatchCut>,
+) -> Result<(BlockProof, StreamingReport), ProverError> {
     assert!(max_in_flight >= 1, "max_in_flight must be at least 1");
     debug_only!(debug::banner("prove_block_streaming"));
     dlog!(
         Phase,
-        "apogee stream   begin max_in_flight={} families={} per={} budget={}",
+        "apogee stream   begin max_in_flight={} families={}",
         max_in_flight,
-        setup.families.len(),
-        cut.per,
-        cut.budget
+        setup.families.len()
     );
     let mut report = StreamingReport {
         max_in_flight,
         ..StreamingReport::default()
     };
     let (global, done) = pass1(setup, io, max_in_flight, &mut report)?;
-    let (proofs, openings) = pass2(setup, io, &global, &done, max_in_flight, cut, &mut report)?;
+    let counts = &global.statement.shard_counts;
+    let derived = given
+        .is_none()
+        .then(|| setup.derive_cut(counts, max_in_flight))
+        .transpose()?;
+    let cut = given
+        .or(derived.map(|d| d.cut))
+        .expect("a cut is given or derived");
+    report.cut = cut;
+    let batches = opening_batches(&setup.statement_shapes(counts), cut);
+    dlog!(
+        Phase,
+        "apogee stream   cut per={} budget={} batches={} by={}",
+        cut.per,
+        cut.budget,
+        batches.len(),
+        match derived {
+            None => "given".to_string(),
+            Some(d) => format!(
+                "{}{} memory={} cores={} window={}",
+                if d.memory.is_some() {
+                    "machine"
+                } else {
+                    "default"
+                },
+                if d.overridden { "+env" } else { "" },
+                d.memory.map_or("unread".to_string(), |m| m.to_string()),
+                d.cores,
+                d.window
+            ),
+        }
+    );
+    let (proofs, openings) = pass2(
+        setup,
+        io,
+        &global,
+        &done,
+        max_in_flight,
+        batches,
+        &mut report,
+    )?;
     let statement = public_inputs(&global, &proofs);
     let block = BlockProof {
         config: setup.program.config.clone(),
@@ -408,16 +472,16 @@ fn chunk_source<'a>(
 ///
 /// Each proved shard is held — its committed columns and openers
 /// ([`HeldShard`]) — until every shard is proved; then the statement's shards
-/// are opened in `cut`'s batches ([`opening_batches`]), one batch at a time,
-/// in order, each batch's shards dropped with its opening. The proofs and the
-/// batches come back in statement order.
+/// are opened in `batches`, the cut's ([`opening_batches`]), one batch at a
+/// time, in order, each batch's shards dropped with its opening. The proofs
+/// and the batches come back in statement order.
 fn pass2(
     setup: &ProverSetup,
     io: &GuestIo,
     global: &GlobalCommitState,
     pass1: &StreamedExecution,
     max_in_flight: usize,
-    cut: BatchCut,
+    batches: Vec<[u32; 2]>,
     report: &mut StreamingReport,
 ) -> Result<(Vec<ShardProof>, Vec<OpeningBatch>), ProverError> {
     let started = Instant::now();
@@ -525,9 +589,8 @@ fn pass2(
     // its opening, which runs over rayon.
     let opened = Instant::now();
     report.held_bytes = held.iter().map(|h| h.bytes(setup) as u64).sum();
-    let shapes = setup.statement_shapes(&global.statement.shard_counts);
     let mut held = held.into_iter();
-    let openings: Vec<OpeningBatch> = opening_batches(&shapes, cut)
+    let openings: Vec<OpeningBatch> = batches
         .into_iter()
         .map(|[start, end]| {
             let batch: Vec<HeldShard> = held.by_ref().take((end - start) as usize).collect();
