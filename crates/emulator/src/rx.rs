@@ -22,7 +22,8 @@
 //! holds every op to its forms (§3.3), and where a form would leave a value
 //! free, this runs the op with that value 0, as a fill would.
 //!
-//! `PICK` and `CHECK` are [`chal`]'s.
+//! `PICK` and `CHECK` are [`chal`]'s, which draws a challenge's member with
+//! the native verifier's sampler (§2.4).
 
 mod chal;
 #[cfg(test)]
@@ -204,6 +205,7 @@ impl Machine<'_> {
             stored: vec![Stored::Nothing; n as usize],
             pending: HashMap::new(),
             touched: (0..FRAME as u32).map(|w| base + 4 * w).collect(),
+            current: None,
             entries: RxEntries::default(),
         };
         for i in 0..n {
@@ -233,6 +235,9 @@ struct Call<'m, 'a> {
     pending: HashMap<u64, [Fp; 2]>,
     /// Every RAM word the call has accessed, its frame's first.
     touched: HashSet<u32>,
+    /// The challenge whose `PICK`s are running: drawn at its first `PICK`,
+    /// dropped at its `CHECK` ([`chal`]).
+    current: Option<chal::Challenge>,
     entries: RxEntries,
 }
 

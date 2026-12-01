@@ -354,6 +354,7 @@ dependencies = [
  "field",
  "isa",
  "loader",
+ "pcs-verify",
  "program",
  "serde_json",
  "test-support",

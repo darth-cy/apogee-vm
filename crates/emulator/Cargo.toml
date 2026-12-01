@@ -11,6 +11,9 @@ field.workspace = true
 transcript.workspace = true
 isa.workspace = true
 loader.workspace = true
+# `RX_RUN`'s challenges draw their members with the native verifier's
+# whole-shell sampler, `pcs_verify::sample::Shell` (`docs/spec/rx.md` §2.4).
+pcs-verify.workspace = true
 program.workspace = true
 trace.workspace = true
 
