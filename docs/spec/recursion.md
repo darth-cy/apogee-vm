@@ -700,7 +700,11 @@ batch blob (§4.3):
 
 Item 1 saves about 1.2 million of `N20`'s `RX_ARITH` ops, items 2 and 3 about 0.6 million each:
 shared, `N20`'s is about 1.0 million, 95% of `2^20`, and `N22`'s about 0.5 million (estimates,
-±25%).
+±25%). As built, by the programs' ops: `SHARD_END` about 530 a position; `PROFILE` about 10,500
+a shape, each `GROUP` about 100 for reading it where it held about 9,000; `TERMINAL` none a
+response coefficient where it held about 8, and the walk about 22,500 a `k`, `RESPONSE` 3,200,
+4,800 and 8,200 at 64, 128 and 256 lanes and `RESPONSE_END` 1,000 to 3,000: `N20`'s about 0.95
+million, `N22`'s about 0.4 million.
 
 ### 6.5 The plan
 

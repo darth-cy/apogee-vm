@@ -772,6 +772,13 @@ fn a_proved_block_runs_as_verify_block() {
     assert_eq!(count("MERGE(first)"), 1);
     assert_eq!(count("MERGE"), batches);
     assert_eq!(count("CLOSE(0)"), 1);
+    // The shared parts (§6.4): a SHARD_END a SHARD, a PROFILE and a walk's
+    // end a batch.
+    let shards = block.shards.len();
+    assert_eq!(count("SHARD("), shards);
+    assert_eq!(count("SHARD_END("), shards);
+    assert_eq!(count("PROFILE"), batches);
+    assert_eq!(count("RESPONSE_END("), batches);
 }
 
 /// **Check 1 on tampered blocks**: a GKR round, a fold's nonce, the
