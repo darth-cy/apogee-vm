@@ -2,7 +2,9 @@
 //! gadget digits, the embedding of `E = F_{q^2}` in it, and Hachi's trace
 //! packing. `docs/spec/pcs.md` §1.
 //!
-//! A ring element is its `d` coefficients, lowest first. `q ≡ 5 (mod 8)`, so
+//! The verifier evaluates ring elements at points of `E` and never multiplies
+//! two (R5): every ring product is the prover's, in `crates/pcs`. A ring
+//! element is its `d` coefficients, lowest first. `q ≡ 5 (mod 8)`, so
 //! `X^d + 1` splits into two irreducible factors and every nonzero element of
 //! infinity norm below `√q/√2 ≈ 2^31.5` is a unit (paper §3.1).
 
@@ -32,27 +34,6 @@ pub fn centered(x: Fp) -> i64 {
     }
 }
 
-/// `a·b` in `R_d`, schoolbook.
-pub fn mul(a: &[Fp], b: &[Fp]) -> Vec<Fp> {
-    let d = a.len();
-    debug_assert_eq!(b.len(), d);
-    let mut out = vec![Fp::ZERO; d];
-    for (i, &x) in a.iter().enumerate() {
-        if x == Fp::ZERO {
-            continue;
-        }
-        for (j, &y) in b.iter().enumerate() {
-            let k = i + j;
-            if k < d {
-                out[k] += x * y;
-            } else {
-                out[k - d] -= x * y;
-            }
-        }
-    }
-    out
-}
-
 /// A sparse ring element: the folding challenges of `crate::sample`. Its
 /// coefficients sit at `pos` in `R_{d_c}`, of magnitude 1 or 2.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,24 +43,6 @@ pub struct Sparse {
 }
 
 impl Sparse {
-    /// `acc += ι(c)·x` in `R_d`, where `ι` places coefficient `k` of `c` at
-    /// `k·stride` (paper (38)): the identity for `stride = 1`.
-    pub fn mul_acc(&self, stride: usize, x: &[Fp], acc: &mut [Fp]) {
-        let d = x.len();
-        for (&p, &c) in self.pos.iter().zip(&self.coef) {
-            let shift = p as usize * stride;
-            let c = fp(c as i64);
-            for (j, &y) in x.iter().enumerate() {
-                let k = j + shift;
-                if k < d {
-                    acc[k] += c * y;
-                } else {
-                    acc[k - d] -= c * y;
-                }
-            }
-        }
-    }
-
     /// `c(β)` for `β ∈ E`, given `β^k` for every position `k`.
     pub fn eval(&self, pows: &[Fp2]) -> Fp2 {
         let mut acc = Fp2::ZERO;
@@ -170,30 +133,9 @@ pub fn recompose(ds: &[i32], log: u32) -> Fp {
 // E = F_q[x]/(x^2 − 2) inside R_d, and the trace packing (paper §3.1)
 // ---------------------------------------------------------------------------
 
-/// `λ·a` in `R_d` for `λ ∈ E`, embedded as `λ.c0 + λ.c1·e_1` with
-/// `e_1 = X^(d/4) − X^(3d/4)`, the ring-subfield basis element whose square
-/// is 2. Requires `d ≥ 4`.
-pub fn embed_mul(lambda: Fp2, a: &[Fp]) -> Vec<Fp> {
-    let d = a.len();
-    let m = d / 4;
-    let mut out: Vec<Fp> = a.iter().map(|&x| lambda.c0 * x).collect();
-    if lambda.c1 != Fp::ZERO {
-        for (shift, sign) in [(m, Fp::ONE), (3 * m, -Fp::ONE)] {
-            let c = lambda.c1 * sign;
-            for (j, &x) in a.iter().enumerate() {
-                let k = j + shift;
-                if k < d {
-                    out[k] += c * x;
-                } else {
-                    out[k - d] -= c * x;
-                }
-            }
-        }
-    }
-    out
-}
-
-/// `λ(β)` for `λ ∈ E` embedded in `R_d`, given `β^(d/4)` and `β^(3d/4)`.
+/// `λ(β)` for `λ ∈ E` embedded in `R_d` as `λ.c0 + λ.c1·e_1`, with
+/// `e_1 = X^(d/4) − X^(3d/4)` the ring-subfield basis element whose square is
+/// 2, given `β^(d/4)` and `β^(3d/4)`.
 pub fn embed_eval(lambda: Fp2, quarter: Fp2, three_quarters: Fp2) -> Fp2 {
     lambda.c1 * (quarter - three_quarters) + lambda.c0
 }

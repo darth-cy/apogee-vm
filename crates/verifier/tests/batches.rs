@@ -188,8 +188,8 @@ fn a_block_of_several_batches_verifies_and_binds_every_batch_field() {
     // A lane of an opening changed in memory, and a byte of it on the wire.
     for i in 0..n {
         let mut b = block.clone();
-        b.openings[i].opening.terminal.digest[0] += Fp::ONE;
-        assert!(is_opening(verify(&b)), "batch {i}'s terminal digest");
+        b.openings[i].opening.terminal.quotients[0][0] += Fp::ONE;
+        assert!(is_opening(verify(&b)), "batch {i}'s terminal quotient");
         let mut b = block.clone();
         b.openings[i].opening.folds[0].value += Fp2::ONE;
         assert!(is_opening(verify(&b)), "batch {i}'s first fold's value");
@@ -210,7 +210,7 @@ fn a_block_of_several_batches_verifies_and_binds_every_batch_field() {
     // the last shard: `Opening`, for B6 checks the batches in order.
     let mut b = block.clone();
     b.shards[1].gkr.layers[0].final_evals[0] += Fp2::ONE;
-    b.openings[batch_of(&block, 1)].opening.terminal.digest[0] += Fp::ONE;
+    b.openings[batch_of(&block, 1)].opening.terminal.quotients[0][0] += Fp::ONE;
     assert!(
         matches!(verify(&b), Err(VerifyError::Constraint { .. })),
         "{:?}",
@@ -219,7 +219,7 @@ fn a_block_of_several_batches_verifies_and_binds_every_batch_field() {
     let last = block.shards.len() - 1;
     assert_ne!(batch_of(&block, 0), batch_of(&block, last as u32));
     let mut b = block.clone();
-    b.openings[0].opening.terminal.digest[0] += Fp::ONE;
+    b.openings[0].opening.terminal.quotients[0][0] += Fp::ONE;
     b.shards[last].gkr.layers[0].final_evals[0] += Fp2::ONE;
     assert!(is_opening(verify(&b)), "{:?}", verify(&b));
 }

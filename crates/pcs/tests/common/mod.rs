@@ -294,7 +294,7 @@ pub fn check(
     grouping: Grouping,
     proof: &Proof,
 ) -> Result<(), pcs::Error> {
-    let claim = verify_grouped(&mut Transcript::new(), &b.setup.0, shards, grouping, proof)?;
+    let claim = verify_grouped(&mut Transcript::new(), shards, grouping, proof)?;
     check_claim(&b.setup.0, &claim)
 }
 

@@ -8,6 +8,7 @@ use common::{case, prove, schedule, Case};
 use constants::transcript_tags::{PCS_CHALLENGE, PCS_MESSAGE};
 use field::{Fp, Fp2};
 use pcs::params::OPEN_SLICE;
+use pcs::proof::Response;
 use pcs::relation::Layout;
 use pcs::{check_claim, setup_eval, verify, Commitment, SetupClaim, Shard, SETUP_VARS};
 use transcript::{Transcript, TranscriptEvent};
@@ -42,7 +43,7 @@ fn verify_claim(
         point: &c.point,
         values,
     };
-    verify(t, &c.setup, &[shard], proof)
+    verify(t, &[shard], proof)
 }
 
 #[test]
@@ -83,8 +84,8 @@ fn a_full_schedule_verifies() {
 }
 
 /// Every message the verifier reads is bound: changing any one field of an
-/// honest proof — a payload, a round, a claim, a partial, the response, a
-/// fold's `σ_S`, a setup round or `s` — is refused.
+/// honest proof — a payload, a round, a claim, an inner image or a partial,
+/// the response, a quotient, a scan's `σ`, round or `s` — is refused.
 #[test]
 fn every_proof_field_is_bound() {
     let c = case(3, 12, &[4, 2]);
@@ -92,15 +93,16 @@ fn every_proof_field_is_bound() {
     let commitments: Vec<Commitment> = c.openers.iter().map(|o| o.commitment.clone()).collect();
     let refused = |p: &pcs::Proof| check(&c, &commitments, &c.values, p).is_err();
     type Edit = fn(&mut pcs::Proof);
-    let cases: [(&str, Edit); 21] = [
+    let cases: [(&str, Edit); 26] = [
         ("opening payload", |p| p.folds[0].opening[0][0] += Fp::ONE),
         ("nonce", |p| p.folds[0].nonce ^= 1),
         ("successor image", |p| p.folds[0].successor[0][0] += Fp::ONE),
-        ("successor digest", |p| {
-            p.folds.last_mut().unwrap().digest.as_mut().unwrap()[0] += Fp::ONE
-        }),
         ("terminal inner image", |p| {
             p.folds.last_mut().unwrap().successor[0][0] += Fp::ONE
+        }),
+        ("terminal's last inner image", |p| {
+            let images = &mut p.folds.last_mut().unwrap().successor;
+            *images.last_mut().unwrap().last_mut().unwrap() += Fp::ONE
         }),
         ("range round", |p| {
             p.folds[0].range[0].rounds[0][0] += Fp2::ONE
@@ -127,9 +129,25 @@ fn every_proof_field_is_bound() {
             p.terminal.tensor.rounds[0][0] += Fp2::ONE
         }),
         ("terminal partial", |p| p.terminal.partials[0][0] += Fp::ONE),
-        ("terminal digest", |p| p.terminal.digest[0] += Fp::ONE),
+        ("terminal's last partial", |p| {
+            *p.terminal.partials.last_mut().unwrap().last_mut().unwrap() += Fp::ONE
+        }),
         ("terminal nonce", |p| p.terminal.nonce ^= 1),
-        ("terminal response", |p| p.terminal.response[0] ^= 4),
+        ("terminal response", |p| match &mut p.terminal.response {
+            Response::Rice(code) => code[0] ^= 4,
+            Response::Lanes(lanes) => lanes[0] += Fp::ONE,
+        }),
+        ("terminal quotient", |p| {
+            p.terminal.quotients[0][0] += Fp::ONE
+        }),
+        ("terminal's last quotient", |p| {
+            *p.terminal.quotients.last_mut().unwrap().last_mut().unwrap() += Fp::ONE
+        }),
+        ("terminal σ_T", |p| p.terminal.setup.sigma += Fp2::ONE),
+        ("terminal setup round", |p| {
+            p.terminal.setup.rounds[0][0] += Fp2::ONE
+        }),
+        ("terminal s_T", |p| p.terminal.setup.s += Fp2::ONE),
     ];
     for (name, edit) in cases {
         let mut p = proof.clone();

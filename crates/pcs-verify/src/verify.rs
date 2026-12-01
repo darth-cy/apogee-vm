@@ -11,11 +11,11 @@ use transcript::Transcript;
 
 use crate::contract::kappa;
 use crate::params::{
-    Grouping, Level, Method, Schedule, Shape, Terminal, D_C, D_F2, FAMILY_64, GROUPING,
+    lanes, Grouping, Level, Method, Schedule, Shape, Terminal, D_C, D_F2, GROUPING,
 };
-use crate::proof::{Commitment, Fold, Proof, Round, Tensor};
-use crate::relation::{view, Claim, Layout, Opening, PackGroup, Pat, Patterns, Public, CHUNK};
-use crate::ring::{embed_mul, fp, mul, trace_weights, Sparse};
+use crate::proof::{Commitment, Fold, Profile, Proof, Response, Round, Tensor};
+use crate::relation::{Claim, Layout, Opening, PackGroup, Pat, Patterns, Public, CHUNK};
+use crate::ring::{embed_eval, eval, fp, powers, trace_weights};
 use crate::sample::fold_challenges;
 use crate::setup::{merge, scan, sigma, weight_at, SetupClaim};
 
@@ -389,8 +389,8 @@ pub fn batch_weights(t: &mut Transcript, n: usize) -> Vec<Fp2> {
 }
 
 /// The successor's payload lengths: per slice of level `next`, or the
-/// terminal's inner images, over `input_len`, fold `h`'s successor's class
-/// ([`Layout::class`]).
+/// terminal's inner images, one a block (R6), over `input_len`, fold `h`'s
+/// successor's class ([`Layout::class`]).
 pub fn successor_shape(s: &Schedule, h: usize, input_len: usize) -> (usize, usize) {
     match s.next(h) {
         Some(n) => {
@@ -400,8 +400,7 @@ pub fn successor_shape(s: &Schedule, h: usize, input_len: usize) -> (usize, usiz
         }
         None => {
             let tm = &s.terminal;
-            let blocks = input_len.div_ceil(tm.d_a * tm.m);
-            (blocks - 1, tm.n_a * tm.d_a)
+            (input_len.div_ceil(tm.d_a * tm.m), tm.n_a * tm.d_a)
         }
     }
 }
@@ -516,15 +515,8 @@ fn fold(
         f.successor.iter().all(|p| p.len() == each),
         "a successor payload has the wrong length",
     )?;
-    check(
-        f.digest.is_some() == (h + 1 == s.folds()),
-        "the successor's digest does not match the level",
-    )?;
     for p in &f.successor {
         t.append_scalars(PCS_MESSAGE, p);
-    }
-    if let Some(d) = &f.digest {
-        t.append_scalars(PCS_MESSAGE, d);
     }
     // 4. Ring reduction, range, norm, relation (paper Fig. 6), over the
     // witness's `2^μ` entries.
@@ -681,21 +673,33 @@ impl Contraction {
 // The terminal (paper §8.2)
 // ---------------------------------------------------------------------------
 
-/// The last-block digest: a Poseidon2-A64-C5 sponge over the coefficients
-/// (paper (131), `H_dig`), under tag 30, which is retired: the evaluated
-/// terminal (`docs/spec/pcs.md` §7.2) sends no digest, and this goes with it.
-#[allow(deprecated)]
-pub fn digest(coeffs: &[Fp]) -> [Fp; 8] {
-    let mut t = Transcript::new();
-    t.append_scalars(constants::transcript_tags::PCS_DIGEST, coeffs);
-    t.digest()
-}
-
 /// The Rice parameter of the terminal's response: `⌊log2 σ⌋` for the
 /// per-coefficient scale `σ² = S_max / N_z`.
 pub fn rice_k(tm: &Terminal) -> u32 {
     let per = (tm.s_max / (tm.m * tm.d_a) as u128).max(1);
     (127 - per.leading_zeros()) / 2
+}
+
+/// Signed Rice coding with parameter `k`: zigzag, then the quotient in unary
+/// and `k` low bits, least significant first, the last byte's padding zero —
+/// the one code [`rice_decode`] accepts.
+pub fn rice_encode(z: &[i64], k: u32) -> Vec<u8> {
+    let mut bits: Vec<bool> = Vec::new();
+    for &v in z {
+        let zz = ((v << 1) ^ (v >> 63)) as u64;
+        bits.extend(core::iter::repeat_n(true, (zz >> k) as usize));
+        bits.push(false);
+        for i in 0..k {
+            bits.push((zz >> i) & 1 == 1);
+        }
+    }
+    let mut out = vec![0u8; bits.len().div_ceil(8)];
+    for (i, b) in bits.into_iter().enumerate() {
+        if b {
+            out[i / 8] |= 1 << (i % 8);
+        }
+    }
+    out
 }
 
 /// Decode `n` signed Rice-coded coefficients with parameter `k`: zigzag, `k`
@@ -740,66 +744,168 @@ pub fn rice_decode(bytes: &[u8], n: usize, k: u32, max_unary: usize) -> Result<V
     Ok(out)
 }
 
-/// The inverse of `c` in `R_d`, by Gaussian elimination on its negacyclic
-/// matrix. `None` if `c` is not a unit.
-pub fn inverse(c: &[Fp]) -> Option<Vec<Fp>> {
-    let d = c.len();
-    // Column j of the matrix is X^j·c; solve M·x = e₀.
-    let mut m: Vec<Vec<Fp>> = (0..d)
-        .map(|i| {
-            let mut row: Vec<Fp> = (0..d)
-                .map(|j| if i >= j { c[i - j] } else { -c[d + i - j] })
-                .collect();
-            row.push(if i == 0 { Fp::ONE } else { Fp::ZERO });
-            row
+/// The response's lanes (`docs/spec/pcs.md` §7.2, R7): each coefficient as
+/// the field `z + Z ∈ [0, 2Z]`, `Z = ⌊√S_max⌋`, and `k` fields a lane,
+/// `Σ_{i<k} f_i·2^{w·i}` for `(w, k)` = [`lanes`]`(S_max)`, coefficients in
+/// order and the last lane's tail zero. Every coefficient lies in `[−Z, Z]`,
+/// as each of a response within its bound does. A planned terminal's `S_max`
+/// has a rank row, which keeps `w` far below 63: a lane holds a field.
+pub fn pack_lanes(z: &[i64], s_max: u128) -> Vec<Fp> {
+    let top = isqrt(s_max) as i64;
+    let (w, k) = lanes(s_max);
+    z.chunks(k)
+        .map(|fields| {
+            let lane = fields.iter().enumerate().fold(0u64, |acc, (i, &x)| {
+                debug_assert!(x.unsigned_abs() <= top as u64, "a coefficient in [−Z, Z]");
+                acc | ((x + top) as u64) << (w as usize * i)
+            });
+            Fp::from_u64(lane)
         })
-        .collect();
-    for col in 0..d {
-        let piv = (col..d).find(|&r| m[r][col] != Fp::ZERO)?;
-        m.swap(col, piv);
-        let inv = m[col][col].inverse()?;
-        for x in m[col].iter_mut() {
-            *x *= inv;
-        }
-        let pivot = m[col].clone();
-        for (r, row) in m.iter_mut().enumerate() {
-            if r != col && row[col] != Fp::ZERO {
-                let f = row[col];
-                for (x, &p) in row.iter_mut().zip(&pivot) {
-                    *x -= f * p;
-                }
+        .collect()
+}
+
+/// [`pack_lanes`]' inverse, for `n` coefficients: refuses a lane count other
+/// than `⌈n/k⌉`, a lane with a bit at or above `k·w`, a field above `2Z` and
+/// a nonzero field past the last coefficient, so that every lane is below
+/// `2^63 < p` and the lanes accepted are the one encoding of the `z` returned.
+pub fn unpack_lanes(packed: &[Fp], n: usize, s_max: u128) -> Result<Vec<i64>, Error> {
+    let top = isqrt(s_max) as u64;
+    let (w, k) = lanes(s_max);
+    let w = w as usize;
+    check(
+        packed.len() == n.div_ceil(k),
+        "the response has the wrong lanes",
+    )?;
+    let mut z = Vec::with_capacity(n);
+    for lane in packed {
+        let v = lane.to_u64();
+        check(
+            v >> (w * k) == 0,
+            "a response lane has a bit past its fields",
+        )?;
+        for i in 0..k {
+            let f = (v >> (w * i)) & ((1u64 << w) - 1);
+            if z.len() < n {
+                check(f <= 2 * top, "a response field is above 2Z")?;
+                z.push(f as i64 - top as i64);
+            } else {
+                check(f == 0, "the last response lane's tail is not zero")?;
             }
         }
     }
-    Some(m.into_iter().map(|row| row[d]).collect())
+    Ok(z)
 }
 
-/// `Σ_λ c_λ·x_λ` over `R_64` elements.
-fn fold_sum(chal: &[Sparse], xs: &[&[Fp]]) -> Vec<Fp> {
-    let mut acc = vec![Fp::ZERO; xs.first().map_or(0, |x| x.len())];
-    for (c, x) in chal.iter().zip(xs) {
-        c.mul_acc(1, x, &mut acc);
+/// The terminal's response from either encoding (R7): `z`, held to
+/// `‖z‖² ≤ S_max` on the integers (paper Lemma 10.34, terminal), and the
+/// lanes the transcript absorbs — read, or packed from the Rice-decoded `z`,
+/// which the bound keeps in `[−Z, Z]`. Rice is decoded under its unary cap.
+pub fn response(tm: &Terminal, r: &Response) -> Result<(Vec<i64>, Vec<Fp>), Error> {
+    let n = tm.m * tm.d_a;
+    let z = match r {
+        Response::Rice(bytes) => {
+            let k = rice_k(tm);
+            let max_unary = ((2 * isqrt(n as u128 * tm.s_max)) >> k) as usize + n;
+            rice_decode(bytes, n, k, max_unary)?
+        }
+        Response::Lanes(packed) => unpack_lanes(packed, n, tm.s_max)?,
+    };
+    let norm = z.iter().fold(0u128, |a, &x| {
+        a.saturating_add((x as i128 * x as i128) as u128)
+    });
+    check(norm <= tm.s_max, "the terminal response exceeds its bound")?;
+    let packed = match r {
+        Response::Rice(_) => pack_lanes(&z, tm.s_max),
+        Response::Lanes(packed) => packed.clone(),
+    };
+    Ok((z, packed))
+}
+
+/// `z`, within its bound, in `profile`'s encoding (R7).
+pub fn encode(tm: &Terminal, z: &[i64], profile: Profile) -> Response {
+    match profile {
+        Profile::Native => Response::Rice(rice_encode(z, rice_k(tm))),
+        Profile::Node => Response::Lanes(pack_lanes(z, tm.s_max)),
     }
-    acc
 }
 
-#[allow(clippy::too_many_arguments)]
-fn terminal(
+/// A response in `profile`'s encoding: the same `z`, so the same proof under
+/// the same transcript (R7). Refuses what [`response`] refuses.
+pub fn recode(tm: &Terminal, r: &Response, profile: Profile) -> Result<Response, Error> {
+    Ok(encode(tm, &response(tm, r)?.0, profile))
+}
+
+/// The terminal scan's weight (`docs/spec/pcs.md` §7.2): `ω_T((k·m + j)·d +
+/// ℓ) = w_k·α_T^ℓ·z̃_j(α_T)` on the `A_term` view of shape `(n_A, m, d)`,
+/// given the row weights `w` and `za[j] = z̃_j(α_T)`, so that
+/// `Σ_p S[p]·ω_T(p) = Σ_k w_k·Σ_j Ã_{k,j}(α_T)·z̃_j(α_T)`, (159)'s `A_term`
+/// part. The table the prover's scan runs over, and the reference
+/// [`terminal_weight_at`] is held to.
+pub fn terminal_weight(tm: &Terminal, alpha: Fp2, w: &[Fp2], za: &[Fp2]) -> Vec<Fp2> {
+    let pows = powers(alpha, tm.d_a);
+    let mut omega = Vec::with_capacity(tm.n_a * tm.m * tm.d_a);
+    for &wk in w {
+        for &zj in za {
+            let c = wk * zj;
+            omega.extend(pows.iter().map(|&a| c * a));
+        }
+    }
+    omega
+}
+
+/// `ω̃_T(ρ)`, [`terminal_weight`]'s extension at `ρ` (`docs/spec/pcs.md`
+/// §4.2): the product of its three axes' sums — `ℓ` the low `log₂ d` bits,
+/// `j` the next `log₂ m`, `k` the rest, at zero past the view —
+/// `Π_b (1 − ρ_b + ρ_b·α_T^{2^b})` over `ℓ`, `Σ_j z̃_j(α_T)·eq(ρ, j)` over the
+/// `m` columns and `Σ_k w_k·eq(ρ, k)` over the rows. About `m + n_A·log₂|ρ|`
+/// products, and no setup coefficient.
+pub fn terminal_weight_at(tm: &Terminal, alpha: Fp2, w: &[Fp2], za: &[Fp2], rho: &[Fp2]) -> Fp2 {
+    let lo = tm.d_a.trailing_zeros() as usize;
+    let mid = lo + tm.m.trailing_zeros() as usize;
+    let (mut coef, mut a) = (Fp2::ONE, alpha);
+    for &r in &rho[..lo] {
+        coef *= Fp2::ONE - r + r * a;
+        a = a * a;
+    }
+    let cols = eq_table(&rho[lo..mid])
+        .iter()
+        .zip(za)
+        .fold(Fp2::ZERO, |acc, (&e, &z)| acc + e * z);
+    let rows = w
+        .iter()
+        .enumerate()
+        .fold(Fp2::ZERO, |acc, (k, &wk)| acc + wk * eq_at(&rho[mid..], k));
+    coef * cols * rows
+}
+
+/// Verify the terminal (`docs/spec/pcs.md` §7.2; paper §8.2) of the claim
+/// `w̃(point) = value` on the final fold's successor, `len` entries whose
+/// blocks' inner images `images` the final fold sent and the transcript has
+/// absorbed (R6): (159) and (160) as identities at `α_T`, drawn after every
+/// input of every row (R5), then (161); the response read from either
+/// encoding and absorbed as its lanes (R7). Reads no setup and forms no ring
+/// product: (159)'s `A_term` part is the prover's `σ_T`, proved by its scan.
+/// Returns the scan's setup claim, unchecked.
+pub fn terminal(
     t: &mut Transcript,
-    setup: &[Fp],
     tm: &Terminal,
     point: &[Fp2],
     value: Fp2,
     len: usize,
     images: &[Vec<Fp>],
-    image_digest: &[Fp; 8],
     p: &crate::proof::Terminal,
-) -> Result<(), Error> {
+) -> Result<SetupClaim, Error> {
     let d = tm.d_a;
     let blocks = len.div_ceil(d * tm.m);
-    let (rho, theta, fin) = tensor(t, &p.tensor, point, value)?;
     check(
-        p.partials.len() + 1 == blocks,
+        images.len() == blocks && images.iter().all(|i| i.len() == tm.n_a * d),
+        "the terminal's inner images have the wrong shape",
+    )?;
+    // 1. The tensor reduction, to `θ·f̄(ρ)` at `ρ = (ρ_pack, ρ_pos, ρ_blk)`.
+    let (rho, theta, fin) = tensor(t, &p.tensor, point, value)?;
+    // 2. Every block's partial (R6), before the nonce.
+    check(
+        p.partials.len() == blocks,
         "the terminal has the wrong partials",
     )?;
     check(
@@ -809,92 +915,93 @@ fn terminal(
     for e in &p.partials {
         t.append_scalars(PCS_MESSAGE, e);
     }
-    t.append_scalars(PCS_MESSAGE, &p.digest);
+    // 3. The nonce, then a challenge a block.
     check(p.nonce < crate::params::NONCES, "the nonce is out of range")?;
     t.append_scalar(PCS_MESSAGE, Fp::from_u64(p.nonce as u64));
     let root = t.challenge(PCS_CHALLENGE);
-    let chal = fold_challenges(root, p.nonce, FAMILY_64, blocks)
+    let chal = fold_challenges(root, p.nonce, tm.family, blocks)
         .ok_or("a challenge coordinate refuses the nonce")?;
-    // The response, and its Euclidean bound (paper Lemma 10.34, terminal).
-    let n = tm.m * d;
-    let k = rice_k(tm);
-    let max_unary = ((2 * isqrt(n as u128 * tm.s_max)) >> k) as usize + n;
-    let z = rice_decode(&p.response, n, k, max_unary)?;
-    let norm: u128 = z.iter().map(|&x| (x as i128 * x as i128) as u128).sum();
-    check(norm <= tm.s_max, "the terminal response exceeds its bound")?;
-    let zf: Vec<Fp> = z.iter().map(|&x| fp(x)).collect();
-    t.append_scalars(PCS_MESSAGE, &zf);
-    let zs: Vec<&[Fp]> = zf.chunks(d).collect();
-    let last = &chal[blocks - 1];
-    let mut dense = vec![Fp::ZERO; d];
-    for (&p, &c) in last.pos.iter().zip(&last.coef) {
-        dense[p as usize] = fp(c as i64);
-    }
-    let inv = inverse(&dense).ok_or("the last challenge is not a unit")?;
-    // (128) and (131): the last inner image, per A row.
-    let mut last_image = Vec::with_capacity(tm.n_a * d);
-    for a in 0..tm.n_a {
-        let mut az = vec![Fp::ZERO; d];
-        for (x, zx) in zs.iter().enumerate() {
-            for (o, v) in az.iter_mut().zip(mul(view(setup, tm.m, d, a, x), zx)) {
-                *o += v;
-            }
-        }
-        let rows: Vec<&[Fp]> = images.iter().map(|i| &i[a * d..(a + 1) * d]).collect();
-        let known = fold_sum(&chal[..blocks - 1], &rows);
-        let rest: Vec<Fp> = az.iter().zip(&known).map(|(&x, &y)| x - y).collect();
-        let solved = mul(&inv, &rest);
-        check(
-            mul(&dense, &solved) == rest,
-            "the last inner image does not solve",
-        )?;
-        last_image.extend(solved);
-    }
+    // 4. The response within its bound, absorbed as its lanes (R7).
+    let (z, packed) = response(tm, &p.response)?;
+    t.append_scalars(PCS_MESSAGE, &packed);
+    // 5. The quotients, `r_k` for each row of (159) then `r_e`, each of
+    // `d − 1` coefficients: every one is absorbed before `α_T`.
     check(
-        digest(&last_image) == *image_digest,
-        "the last inner image does not match its digest",
+        p.quotients.len() == tm.n_a + 1,
+        "the terminal has the wrong quotients",
     )?;
-    // (129) and (131): the last partial.
+    check(
+        p.quotients.iter().all(|r| r.len() == d - 1),
+        "a terminal quotient has the wrong length",
+    )?;
+    for r in &p.quotients {
+        t.append_scalars(PCS_MESSAGE, r);
+    }
+    // 6. `α_T`, fresh after the last quotient coefficient and not the final
+    // fold's `α`, then the row weights `w_k = eq(τ_T, k)` (R5).
+    let alpha = t.challenge(PCS_CHALLENGE);
+    let tau = challenges(t, log2_ceil(tm.n_a));
+    let w: Vec<Fp2> = (0..tm.n_a).map(|k| eq_at(&tau, k)).collect();
+    // 7. `σ_T`, absorbed before (159) reads it and before its scan's first
+    // challenge.
+    let sigma_t = sigma(t, &p.setup);
+    // The rows' inputs at `α_T`, each lift's value: `c̃_i(α_T)` from its
+    // positions, and `z̃_j(α_T)` once for (160) and (159)'s weight.
+    let pows = powers(alpha, d + 1);
+    let wrap = pows[d] + Fp2::ONE;
+    let c: Vec<Fp2> = chal.iter().map(|c| c.eval(&pows)).collect();
+    let zf: Vec<Fp> = z.iter().map(|&x| fp(x)).collect();
+    let za: Vec<Fp2> = zf.chunks(d).map(|zj| eval(zj, &pows)).collect();
+    // (159) at `α_T`: `σ_T = Σ_k w_k·(Σ_i c̃_i·t̃_{i,k} + (α_T^d + 1)·r_k)`.
+    let rows = w
+        .iter()
+        .zip(&p.quotients)
+        .enumerate()
+        .fold(Fp2::ZERO, |acc, (k, (&wk, r))| {
+            let images_k = images.iter().zip(&c).fold(Fp2::ZERO, |a, (image, &ci)| {
+                a + ci * eval(&image[k * d..(k + 1) * d], &pows)
+            });
+            acc + wk * (images_k + wrap * eval(r, &pows))
+        });
+    check(
+        sigma_t == rows,
+        "the terminal's inner images do not hold at α_T",
+    )?;
+    // (160) at `α_T`: `Σ_i c̃_i·ẽ_i = Σ_x ψ̃(a_x)·z̃_x + (α_T^d + 1)·r_e`, each
+    // `a_x = eq(ρ_pos, x) ∈ E` the ring element `ψ(a_x)`, never the scalar.
     let lp = (d / 2).trailing_zeros() as usize;
     let log_m = tm.m.trailing_zeros() as usize;
     let eq_pos = eq_table(&rho[lp..lp + log_m]);
-    let mut az = vec![Fp::ZERO; d];
-    for (x, zx) in zs.iter().enumerate() {
-        for (o, v) in az.iter_mut().zip(embed_mul(eq_pos[x], zx)) {
-            *o += v;
-        }
-    }
-    let parts: Vec<&[Fp]> = p.partials.iter().map(|e| e.as_slice()).collect();
-    let known = fold_sum(&chal[..blocks - 1], &parts);
-    let rest: Vec<Fp> = az.iter().zip(&known).map(|(&x, &y)| x - y).collect();
-    let last_partial = mul(&inv, &rest);
-    check(
-        mul(&dense, &last_partial) == rest,
-        "the last partial does not solve",
-    )?;
-    check(
-        digest(&last_partial) == p.digest,
-        "the last partial does not match its digest",
-    )?;
-    // (130): θ·Σ_λ eq(ρ_blk, λ)·T(e_λ) = the tensor reduction's value.
-    let weights = trace_weights(&eq_table(&rho[..lp]));
-    let eq_blk = eq_table(&rho[lp + log_m..]);
-    let mut sum = Fp2::ZERO;
-    for (lam, e) in p
+    let partials = p
         .partials
         .iter()
-        .map(|e| e.as_slice())
-        .chain([last_partial.as_slice()])
-        .enumerate()
-    {
-        let te = e
-            .iter()
-            .zip(&weights)
-            .fold(Fp2::ZERO, |a, (&c, &w)| a + w * c);
-        sum += eq_blk[lam] * te;
-    }
+        .zip(&c)
+        .fold(Fp2::ZERO, |a, (e, &ci)| a + ci * eval(e, &pows));
+    let (quarter, three) = (pows[d / 4], pows[3 * d / 4]);
+    let embedded = eq_pos.iter().zip(&za).fold(Fp2::ZERO, |a, (&ax, &zx)| {
+        a + embed_eval(ax, quarter, three) * zx
+    });
+    check(
+        partials == embedded + wrap * eval(&p.quotients[tm.n_a], &pows),
+        "the terminal's partials do not hold at α_T",
+    )?;
+    // (161): `θ·Σ_i eq(ρ_blk, i)·T(e_i)` is the tensor reduction's value.
+    let weights = trace_weights(&eq_table(&rho[..lp]));
+    let eq_blk = eq_table(&rho[lp + log_m..]);
+    let sum = p
+        .partials
+        .iter()
+        .zip(&eq_blk)
+        .fold(Fp2::ZERO, |acc, (e, &b)| {
+            acc + b * e
+                .iter()
+                .zip(&weights)
+                .fold(Fp2::ZERO, |a, (&x, &wt)| a + wt * x)
+        });
     check(theta * sum == fin, "the terminal evaluation does not match")?;
-    Ok(())
+    // 8. The scan: `σ_T = Σ_p S[p]·ω_T(p)` to the setup claim
+    // `S̃(ρ_T) = s_T`, `ω̃_T(ρ_T)` from its three axes.
+    scan(t, &p.setup, |r| terminal_weight_at(tm, alpha, &w, &za, r))
 }
 
 /// `⌊√n⌋`.
@@ -933,22 +1040,17 @@ pub struct Shard<'a> {
 /// absorbed everything that fixes the batch: every shard's commitments,
 /// point and claims.
 ///
-/// The claim `(ρ*, s*)`, the merge of every scan's (`docs/spec/pcs.md`
-/// §7.3), is returned unchecked: the opening is accepted only once
+/// It takes no setup: every setup read is a scan's, reduced to a claim. The
+/// claim `(ρ*, s*)`, the merge of every scan's (`docs/spec/pcs.md` §7.3), is
+/// returned unchecked: the opening is accepted only once
 /// [`check_claim`](crate::setup::check_claim) holds it to the prefix.
-pub fn verify(
-    t: &mut Transcript,
-    setup: &[Fp],
-    shards: &[Shard],
-    proof: &Proof,
-) -> Result<SetupClaim, Error> {
-    verify_grouped(t, setup, shards, GROUPING, proof)
+pub fn verify(t: &mut Transcript, shards: &[Shard], proof: &Proof) -> Result<SetupClaim, Error> {
+    verify_grouped(t, shards, GROUPING, proof)
 }
 
 /// [`verify`] under `grouping` (`docs/spec/pcs.md` §7.1).
 pub fn verify_grouped(
     t: &mut Transcript,
-    setup: &[Fp],
     shards: &[Shard],
     grouping: Grouping,
     proof: &Proof,
@@ -1007,10 +1109,6 @@ pub fn verify_grouped(
         proof.folds.len() == s.folds(),
         "the proof has the wrong folds",
     )?;
-    check(
-        setup.len() >= setup_need(&s),
-        "the setup is too short for the batch",
-    )?;
     // The root's claims, one entry a group: its shard's point, and its column
     // groups' values and payloads.
     let mut inc: Vec<Incoming> = s
@@ -1031,8 +1129,9 @@ pub fn verify_grouped(
             }
         })
         .collect();
-    // Every fold's setup claim, in transcript order (`docs/spec/pcs.md` §7.3).
-    let mut claims = Vec::with_capacity(proof.folds.len());
+    // Every scan's setup claim, in transcript order: each fold's, then the
+    // terminal's (`docs/spec/pcs.md` §7.3).
+    let mut claims = Vec::with_capacity(proof.folds.len() + 1);
     let mut len = 0;
     for (h, f) in proof.folds.iter().enumerate() {
         let (r2, v, claim) = fold(t, &s, h, &inc, f)?;
@@ -1048,28 +1147,24 @@ pub fn verify_grouped(
         .folds
         .last()
         .ok_or("an opening has at least one fold")?;
-    let digest = last
-        .digest
-        .as_ref()
-        .ok_or("the final fold sends a digest")?;
-    terminal(
+    claims.push(terminal(
         t,
-        setup,
         &s.terminal,
         &inc[0].point,
         inc[0].values[0],
         len,
         &last.successor,
-        digest,
         &proof.terminal,
-    )?;
-    // The merge (§7.3): every claim, in transcript order, into the one the
-    // caller's acceptance checks.
+    )?);
+    // The merge (§7.3): every claim, in transcript order — each fold's, then
+    // the terminal's — into the one the caller's acceptance checks.
     merge(t, &claims, &proof.terminal.merge)
 }
 
 /// The setup prefix every view of a schedule reads: its root groups', with
-/// the batch's opening matrix, every later level's, and the terminal's.
+/// the batch's opening matrix, every later level's, and the terminal's — what
+/// the prover's scans run over and a claim's check reads; the verifier reads
+/// none of it.
 pub fn setup_need(s: &Schedule) -> usize {
     let tm = &s.terminal;
     s.groups

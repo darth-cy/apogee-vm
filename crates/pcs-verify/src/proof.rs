@@ -41,11 +41,9 @@ pub struct Fold {
     /// or the raw image `D·ê_σ`.
     pub opening: Vec<Vec<Fp>>,
     pub nonce: u32,
-    /// The successor's payloads, one per slice; at the final fold, the
-    /// terminal's inner images but the last (paper §8.2).
+    /// The successor's payloads, one per slice; at the final fold, every
+    /// terminal block's inner image `t_i = A_term·s_i` (paper §8.2, R6).
     pub successor: Vec<Vec<Fp>>,
-    /// At the final fold, the digest of the last inner image.
-    pub digest: Option<[Fp; 8]>,
     /// The squared response norm, on the Euclidean route (paper (83)).
     pub norm: Option<Fp>,
     pub range: Vec<Stage>,
@@ -98,16 +96,45 @@ impl Default for Merge {
     }
 }
 
-/// The terminal (paper §8.2): every partial but the last in the clear, the
-/// last's digest, and the Rice-coded response; then the merge of the proof's
-/// setup claims.
+/// The terminal's response `z` (`docs/spec/pcs.md` §7.2, R7) in one of its
+/// two encodings. Either is the same proof: the transcript absorbs `z`'s
+/// lanes whichever the wire carries, so one converts to the other
+/// (`crate::verify::recode`) and both verify alike.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Response {
+    /// v2.0.0's Rice code, the native profile's: each coefficient zigzagged,
+    /// `⌊log₂ σ⌋` low bits and the rest in unary, `σ² = S_max/N_z`.
+    Rice(Vec<u8>),
+    /// The lanes themselves, the node profile's: a node absorbs what it reads.
+    Lanes(Vec<Fp>),
+}
+
+/// Which of the response's encodings a proof carries (R7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Profile {
+    /// Rice-coded, the shorter: for a verifier that runs natively.
+    Native,
+    /// In lanes: for a recursion node.
+    Node,
+}
+
+/// The evaluated terminal (paper §8.2; `docs/spec/pcs.md` §7.2, R5–R7), whose
+/// inner images the final fold sent: every partial, the nonce, the response,
+/// the quotients of (159) and (160), and the scan of (159)'s `A_term` part;
+/// then the merge of the proof's setup claims.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Terminal {
     pub tensor: Tensor,
+    /// Every block's partial `e_i` (R6).
     pub partials: Vec<Vec<Fp>>,
-    pub digest: [Fp; 8],
     pub nonce: u32,
-    pub response: Vec<u8>,
+    pub response: Response,
+    /// `r_k` for each row `k < n_A` of (159), then `r_e` for (160): each the
+    /// `d − 1` coefficients of the row's exact quotient by `X^d + 1`.
+    pub quotients: Vec<Vec<Fp>>,
+    /// `σ_T`, (159)'s `A_term` part at `α_T` under the row weights, and its
+    /// scan.
+    pub setup: Scan,
     pub merge: Merge,
 }
 
@@ -130,9 +157,10 @@ impl Default for Proof {
                     rounds: Vec::new(),
                 },
                 partials: Vec::new(),
-                digest: [Fp::ZERO; 8],
                 nonce: 0,
-                response: Vec::new(),
+                response: Response::Rice(Vec::new()),
+                quotients: Vec::new(),
+                setup: Scan::default(),
                 merge: Merge::default(),
             },
         }

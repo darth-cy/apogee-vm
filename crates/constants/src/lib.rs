@@ -172,14 +172,6 @@ pub mod transcript_tags {
     /// Challenge. Every challenge of an opening, by position.
     pub const PCS_CHALLENGE: u64 = 29;
 
-    /// Retired with the terminal's digests (Akita-R's R6, `docs/spec/pcs.md`
-    /// §7.2), never to be reassigned: no message of the protocol carries it,
-    /// and [`NAMES`] reads `"RETIRED"` at 30 as at 13. Its one use left is
-    /// the terminal's last-block digest (`pcs_verify::verify::digest`), which
-    /// the evaluated terminal replaces; the constant goes with it.
-    #[deprecated(note = "tag 30 is retired: docs/spec/pcs.md §7.2")]
-    pub const PCS_DIGEST: u64 = 30;
-
     /// Bytes. One family's circuit as a key carries it
     /// (`verifier_core::circuit_bytes`): the one message of its circuit
     /// digest's own sponge (`verifier_core::circuit_digest`), whose digest the

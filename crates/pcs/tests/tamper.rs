@@ -16,7 +16,8 @@ use std::sync::OnceLock;
 use common::{batch, check, columns, open, shards, Batch, BOTH, FIVE};
 use field::{Fp, Fp2};
 use pcs::params::Method;
-use pcs::proof::{Fold, Stage, Tensor, Terminal};
+use pcs::proof::{Fold, Profile, Response, Stage, Tensor, Terminal};
+use pcs::verify::recode;
 use pcs::{commit, Commitment, Grouping, Proof, Schedule, Shape, Shard, Source};
 use poly::MultilinearPoly;
 use rayon::prelude::*;
@@ -45,6 +46,28 @@ impl Opened {
     fn schedule(&self, grouping: Grouping) -> Schedule {
         let shapes: Vec<Shape> = self.batch.shards.iter().map(|s| s.shape.clone()).collect();
         Schedule::new(&shapes, grouping).expect("a table plans the batch")
+    }
+}
+
+/// The terminal's Rice code: the native profile, which the prover sends.
+fn rice(t: &mut Terminal) -> &mut Vec<u8> {
+    match &mut t.response {
+        Response::Rice(code) => code,
+        Response::Lanes(_) => panic!("the prover sends the native profile"),
+    }
+}
+
+/// The terminal's response recoded to the node profile under `s`'s terminal
+/// (R7): the same proof, its lanes on the wire.
+fn node(s: &Schedule, t: &mut Terminal) {
+    t.response = recode(&s.terminal, &t.response, Profile::Node).expect("an honest response");
+}
+
+/// The terminal's lanes, once [`node`] has recoded it.
+fn lanes(t: &mut Terminal) -> &mut Vec<Fp> {
+    match &mut t.response {
+        Response::Lanes(lanes) => lanes,
+        Response::Rice(_) => panic!("recoded to the node profile"),
     }
 }
 
@@ -225,8 +248,9 @@ fn every_message_of_a_batch_proof_is_bound() {
         alter("the terminal's inner image", None, &|p| {
             p.folds[last].successor[0][0] += Fp::ONE
         });
-        alter("the last inner image's digest", None, &|p| {
-            p.folds[last].digest.as_mut().unwrap()[0] += Fp::ONE
+        alter("the terminal's last inner image's last lane", None, &|p| {
+            let last_image = p.folds[last].successor.last_mut().unwrap();
+            *last_image.last_mut().unwrap() += Fp::ONE
         });
         alter("the terminal's column partial", None, &|p| {
             p.terminal.tensor.partials[1] += Fp2::ONE
@@ -237,12 +261,31 @@ fn every_message_of_a_batch_proof_is_bound() {
         alter("the terminal's partial", None, &|p| {
             p.terminal.partials[0][0] += Fp::ONE
         });
-        alter("the terminal's digest", None, &|p| {
-            p.terminal.digest[0] += Fp::ONE
+        alter("the terminal's last partial", None, &|p| {
+            *p.terminal.partials.last_mut().unwrap().last_mut().unwrap() += Fp::ONE
         });
         alter("the terminal's nonce", None, &|p| p.terminal.nonce ^= 1);
         alter("the terminal's response", None, &|p| {
-            p.terminal.response[0] ^= 4
+            rice(&mut p.terminal)[0] ^= 4
+        });
+        alter("the terminal's response in lanes, a lane", None, &|p| {
+            node(&s, &mut p.terminal);
+            lanes(&mut p.terminal)[0] += Fp::ONE
+        });
+        alter("a quotient of (159)", None, &|p| {
+            p.terminal.quotients[0][0] += Fp::ONE
+        });
+        alter("the last coefficient of (160)'s quotient", None, &|p| {
+            *p.terminal.quotients.last_mut().unwrap().last_mut().unwrap() += Fp::ONE
+        });
+        alter("the terminal's σ_T", None, &|p| {
+            p.terminal.setup.sigma += Fp2::ONE
+        });
+        alter("the terminal's setup round", None, &|p| {
+            p.terminal.setup.rounds[0][0] += Fp2::ONE
+        });
+        alter("the terminal's s_T", None, &|p| {
+            p.terminal.setup.s += Fp2::ONE
         });
         let wrong = not_refused(&variants, |p| check(&o.batch, &honest, g, p));
         assert!(wrong.is_empty(), "not refused: {wrong:#?}");
@@ -416,8 +459,10 @@ fn claims_of_one_group_that_cancel_are_refused() {
 /// successor's, the range stages, their rounds and claims, the fused rounds,
 /// the tensor rounds — shortened, lengthened or emptied, an optional message
 /// sent where none is due or missing where one is, a nonce out of range, a
-/// norm past every bound; and at the terminal its tensor, partials and nonce
-/// likewise and a response empty, cut, of one bit repeated, or overlong.
+/// norm past every bound; and at the terminal its tensor, partials, nonce,
+/// quotients and scan likewise, a Rice-coded response empty, cut, of one bit
+/// repeated, or overlong, and a response in lanes a lane short or long, a
+/// lane past its fields or at `p − 1`, or a megabyte of lanes.
 #[test]
 fn a_malformed_batch_proof_is_refused_never_a_panic() {
     let o = three();
@@ -485,12 +530,6 @@ fn a_malformed_batch_proof_is_refused_never_a_panic() {
             f.successor[0].pop();
         });
         fold("a successor payload empty", &|f| f.successor[0].clear());
-        fold("the digest flipped", &|f| {
-            f.digest = match f.digest {
-                Some(_) => None,
-                None => Some([Fp::ZERO; 8]),
-            }
-        });
         fold("the norm flipped", &|f| {
             f.norm = match f.norm {
                 Some(_) => None,
@@ -571,15 +610,63 @@ fn a_malformed_batch_proof_is_refused_never_a_panic() {
     });
     terminal("a partial empty", &|t| t.partials[0].clear());
     terminal("the nonce u32::MAX", &|t| t.nonce = u32::MAX);
-    terminal("no response", &|t| t.response.clear());
+    terminal("no response", &|t| rice(t).clear());
     terminal("half the response", &|t| {
-        t.response.truncate(t.response.len() / 2)
+        let code = rice(t);
+        code.truncate(code.len() / 2)
     });
-    terminal("a response of ones", &|t| t.response.fill(0xff));
-    terminal("a response of zeros", &|t| t.response.fill(0));
-    terminal("a megabyte of ones", &|t| t.response = vec![0xff; 1 << 20]);
-    terminal("a zero byte past the response", &|t| t.response.push(0));
-    terminal("a one bit past the response", &|t| t.response.push(0x80));
+    terminal("a response of ones", &|t| rice(t).fill(0xff));
+    terminal("a response of zeros", &|t| rice(t).fill(0));
+    terminal("a megabyte of ones", &|t| {
+        t.response = Response::Rice(vec![0xff; 1 << 20])
+    });
+    terminal("a zero byte past the response", &|t| rice(t).push(0));
+    terminal("a one bit past the response", &|t| rice(t).push(0x80));
+    let s = o.schedule(Grouping::Shard);
+    terminal("no lane", &|t| t.response = Response::Lanes(Vec::new()));
+    terminal("a lane fewer", &|t| {
+        node(&s, t);
+        lanes(t).pop();
+    });
+    terminal("a lane more", &|t| {
+        node(&s, t);
+        lanes(t).push(Fp::ZERO)
+    });
+    terminal("a lane at 2^63", &|t| {
+        node(&s, t);
+        lanes(t)[0] = Fp::from_u64(1 << 63)
+    });
+    terminal("a lane at p − 1", &|t| {
+        node(&s, t);
+        lanes(t)[0] = Fp::MINUS_ONE
+    });
+    terminal("a megabyte of lanes", &|t| {
+        t.response = Response::Lanes(vec![Fp::ZERO; 1 << 17])
+    });
+    terminal("a quotient fewer", &|t| {
+        t.quotients.pop();
+    });
+    terminal("a quotient more", &|t| {
+        t.quotients.push(t.quotients[0].clone())
+    });
+    terminal("no quotient", &|t| t.quotients.clear());
+    terminal("a quotient short", &|t| {
+        t.quotients[0].pop();
+    });
+    terminal("a quotient long", &|t| t.quotients[0].push(Fp::ZERO));
+    terminal("the last quotient empty", &|t| {
+        t.quotients.last_mut().unwrap().clear()
+    });
+    terminal("a setup round fewer", &|t| {
+        t.setup.rounds.pop();
+    });
+    terminal("a setup round more", &|t| {
+        t.setup.rounds.push(vec![Fp2::ZERO; 2])
+    });
+    terminal("no setup round", &|t| t.setup.rounds.clear());
+    terminal("a setup round short", &|t| {
+        t.setup.rounds[0].pop();
+    });
     let g = Grouping::Shard;
     assert_eq!(check(&o.batch, &honest, g, proof), Ok(()));
     let wrong = not_refused(&variants, |p| check(&o.batch, &honest, g, p));

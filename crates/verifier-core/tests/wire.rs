@@ -64,7 +64,6 @@ fn one_fold_opening() -> Opening {
         opening: vec![payload(1), payload(2)],
         nonce: 3,
         successor: vec![payload(4)],
-        digest: None,
         norm: None,
         range: Vec::new(),
         fused: Vec::new(),
@@ -279,11 +278,11 @@ fn a_block_s_openings_are_the_specs_layout() {
     }
     assert_eq!(b.len(), at);
     // The empty opening: no fold, then the terminal — its tensor's partials
-    // and rounds, its partials, digest, nonce and response, and its merge's
-    // rounds and `s*`.
+    // and rounds, its partials, nonce, response (its encoding's byte and an
+    // empty Rice code), quotients and scan, and its merge's rounds and `s*`.
     assert_eq!(
         opening_bytes(&Opening::default()).len(),
-        4 + (2 * 16 + 4) + 4 + 8 * 8 + 4 + 4 + (4 + 16)
+        4 + (2 * 16 + 4) + 4 + 4 + (1 + 4) + 4 + (16 + 4 + 16) + (4 + 16)
     );
 }
 

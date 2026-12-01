@@ -296,7 +296,24 @@ impl Crt {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pcs_verify::ring::{fp, mul};
+    use pcs_verify::ring::fp;
+
+    /// `a·b` in `R_d`, schoolbook: the reference, which the verifier never
+    /// forms (`docs/spec/pcs.md` §7.2).
+    fn mul(a: &[Fp], b: &[Fp]) -> Vec<Fp> {
+        let d = a.len();
+        let mut out = vec![Fp::ZERO; d];
+        for (i, &x) in a.iter().enumerate() {
+            for (j, &y) in b.iter().enumerate() {
+                if i + j < d {
+                    out[i + j] += x * y;
+                } else {
+                    out[i + j - d] -= x * y;
+                }
+            }
+        }
+        out
+    }
 
     /// The CRT-NTT's negacyclic product is the ring product, and its cyclic
     /// product of zero-padded inputs the full one, at every size the prover uses.

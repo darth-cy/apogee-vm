@@ -249,7 +249,7 @@ mod tests {
         };
         let mut openings = crate::tests::batches(&[[0, 1], [1, 3]]);
         openings[1].opening.terminal.nonce = 7;
-        openings[1].opening.terminal.response = vec![1, 2, 3];
+        openings[1].opening.terminal.response = verifier_core::Response::Rice(vec![1, 2, 3]);
         let block = BlockProof {
             config: vk.config.clone(),
             statement: statement.clone(),

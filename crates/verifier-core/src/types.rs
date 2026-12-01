@@ -21,7 +21,7 @@ use constraints::memory::check_memory;
 use constraints::{CircuitArtifact, FamilyCircuit, PolyAddress, VirtualKind};
 use field::{Fp, Fp2};
 use gkr_verify::{BoundaryFinals, GkrProof, SumcheckProof};
-use pcs_verify::proof::{Fold, Merge, Scan, Stage, Tensor, Terminal};
+use pcs_verify::proof::{Fold, Merge, Response, Scan, Stage, Tensor, Terminal};
 use pcs_verify::{Commitment, Setup, Shape};
 use transcript::{Digest, Transcript};
 
@@ -335,18 +335,43 @@ fn read_tensor(r: &mut Reader) -> Read<Tensor> {
     })
 }
 
-fn write_digest(w: &mut Writer, d: &[Fp; 8]) {
-    for x in d {
-        w.fp(*x);
+/// A scan, the wire's `Setup`: `σ`, its rounds, `s`.
+fn write_scan(w: &mut Writer, s: &Scan) {
+    w.fp2(s.sigma);
+    write_rounds(w, &s.rounds);
+    w.fp2(s.s);
+}
+
+fn read_scan(r: &mut Reader) -> Read<Scan> {
+    Ok(Scan {
+        sigma: r.fp2()?,
+        rounds: read_rounds(r)?,
+        s: r.fp2()?,
+    })
+}
+
+/// The terminal's response, the wire's `Response` (`docs/spec/proof.md` §9):
+/// `0` then the Rice code's bytes, the native profile, or `1` then the lanes,
+/// the node profile's — one proof either way (`docs/spec/pcs.md` §7.2, R7).
+fn write_response(w: &mut Writer, r: &Response) {
+    match r {
+        Response::Rice(bytes) => {
+            w.u8(0);
+            w.bytes(bytes);
+        }
+        Response::Lanes(lanes) => {
+            w.u8(1);
+            w.fps(lanes);
+        }
     }
 }
 
-fn read_digest(r: &mut Reader) -> Read<[Fp; 8]> {
-    let mut d = [Fp::ZERO; 8];
-    for x in d.iter_mut() {
-        *x = r.fp()?;
+fn read_response(r: &mut Reader) -> Read<Response> {
+    match r.u8()? {
+        0 => Ok(Response::Rice(r.bytes()?.to_vec())),
+        1 => Ok(Response::Lanes(r.fps()?)),
+        _ => Err("a response's encoding is not 0 or 1"),
     }
-    Ok(d)
 }
 
 /// The one Akita proof of an opening batch's column claims,
@@ -368,10 +393,6 @@ pub fn write_opening(w: &mut Writer, p: &Opening) {
         write_lists(w, &f.opening);
         w.u32(f.nonce);
         write_lists(w, &f.successor);
-        w.flag(f.digest.is_some());
-        if let Some(d) = &f.digest {
-            write_digest(w, d);
-        }
         w.flag(f.norm.is_some());
         if let Some(x) = f.norm {
             w.fp(x);
@@ -383,25 +404,24 @@ pub fn write_opening(w: &mut Writer, p: &Opening) {
         }
         write_rounds(w, &f.fused);
         w.fp2(f.value);
-        w.fp2(f.setup.sigma);
-        write_rounds(w, &f.setup.rounds);
-        w.fp2(f.setup.s);
+        write_scan(w, &f.setup);
     }
     let t = &p.terminal;
     write_tensor(w, &t.tensor);
     write_lists(w, &t.partials);
-    write_digest(w, &t.digest);
     w.u32(t.nonce);
-    w.bytes(&t.response);
+    write_response(w, &t.response);
+    write_lists(w, &t.quotients);
+    write_scan(w, &t.setup);
     write_rounds(w, &t.merge.rounds);
     w.fp2(t.merge.s);
 }
 
 /// [`write_opening`]'s reader.
 pub fn read_opening(r: &mut Reader) -> Read<Opening> {
-    // A fold's fixed part: three presence bytes, five counts, the nonce, the
+    // A fold's fixed part: two presence bytes, five counts, the nonce, the
     // value, and its scan's `σ` and `s`.
-    let n = r.count(3 + 5 * 4 + 4 + 3 * 16)?;
+    let n = r.count(2 + 5 * 4 + 4 + 3 * 16)?;
     let mut folds = Vec::new();
     for _ in 0..n {
         let tensor = if r.flag()? {
@@ -412,11 +432,6 @@ pub fn read_opening(r: &mut Reader) -> Read<Opening> {
         let opening = read_lists(r)?;
         let nonce = r.u32()?;
         let successor = read_lists(r)?;
-        let digest = if r.flag()? {
-            Some(read_digest(r)?)
-        } else {
-            None
-        };
         let norm = if r.flag()? { Some(r.fp()?) } else { None };
         let stages = r.count(8)?;
         let range = (0..stages)
@@ -429,17 +444,12 @@ pub fn read_opening(r: &mut Reader) -> Read<Opening> {
             .collect::<Read<Vec<_>>>()?;
         let fused = read_rounds(r)?;
         let value = r.fp2()?;
-        let setup = Scan {
-            sigma: r.fp2()?,
-            rounds: read_rounds(r)?,
-            s: r.fp2()?,
-        };
+        let setup = read_scan(r)?;
         folds.push(Fold {
             tensor,
             opening,
             nonce,
             successor,
-            digest,
             norm,
             range,
             fused,
@@ -450,9 +460,10 @@ pub fn read_opening(r: &mut Reader) -> Read<Opening> {
     let terminal = Terminal {
         tensor: read_tensor(r)?,
         partials: read_lists(r)?,
-        digest: read_digest(r)?,
         nonce: r.u32()?,
-        response: r.bytes()?.to_vec(),
+        response: read_response(r)?,
+        quotients: read_lists(r)?,
+        setup: read_scan(r)?,
         merge: Merge {
             rounds: read_rounds(r)?,
             s: r.fp2()?,

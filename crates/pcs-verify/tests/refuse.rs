@@ -5,7 +5,7 @@
 
 use field::{Fp, Fp2};
 use pcs_verify::proof::{Fold, Proof, Scan};
-use pcs_verify::{setup_need, verify_grouped, Commitment, Grouping, Schedule, Shape, Shard};
+use pcs_verify::{verify_grouped, Commitment, Grouping, Schedule, Shape, Shard};
 use transcript::Transcript;
 
 const GROUPINGS: [Grouping; 2] = [Grouping::Shard, Grouping::Commitment];
@@ -31,7 +31,6 @@ fn empty() -> Fold {
         opening: Vec::new(),
         nonce: 0,
         successor: Vec::new(),
-        digest: None,
         norm: None,
         range: Vec::new(),
         fused: Vec::new(),
@@ -77,16 +76,12 @@ fn good(s: &Shape) -> Owned {
     (commitments, point(s.num_vars as usize), values)
 }
 
-/// Run `case` under `grouping` with `setup` and `proof`, in a transcript that
-/// has absorbed nothing; the refusal, and whether the transcript is untouched.
-fn run(
-    case: &Case,
-    grouping: Grouping,
-    setup: &[Fp],
-    proof: &Proof,
-) -> (Result<(), &'static str>, bool) {
+/// Run `case` under `grouping` with `proof`, in a transcript that has
+/// absorbed nothing; the refusal, and whether the transcript is untouched.
+/// The verifier takes no setup (`docs/spec/pcs.md` §7).
+fn run(case: &Case, grouping: Grouping, proof: &Proof) -> (Result<(), &'static str>, bool) {
     let mut t = Transcript::new();
-    let got = verify_grouped(&mut t, setup, &case.shards(), grouping, proof).map(drop);
+    let got = verify_grouped(&mut t, &case.shards(), grouping, proof).map(drop);
     let untouched = t.event_log().is_empty() && t.snapshot() == Transcript::new().snapshot();
     (got, untouched)
 }
@@ -175,7 +170,7 @@ fn every_refusal_comes_in_order_before_any_message() {
     ];
     for case in &cases {
         for g in GROUPINGS {
-            let (got, untouched) = run(case, g, &[], &Proof::default());
+            let (got, untouched) = run(case, g, &Proof::default());
             assert_eq!(got, Err(case.want), "{}, {g:?}", case.name);
             assert!(
                 untouched,
@@ -206,17 +201,17 @@ fn a_batch_no_table_plans_is_refused_after_its_commitments() {
         want: "no table plans the batch",
     };
     for g in GROUPINGS {
-        let (got, untouched) = run(&case, g, &[], &Proof::default());
+        let (got, untouched) = run(&case, g, &Proof::default());
         assert_eq!(got, Err(case.want), "{g:?}");
         assert!(untouched, "{g:?}");
     }
 }
 
-/// A planned batch is held to its fold count, then to its setup, and only
-/// then reads its first fold, whose first check, the opening payload count,
-/// still precedes its first message.
+/// A planned batch is held to its fold count, and only then reads its first
+/// fold, whose first check, the opening payload count, still precedes its
+/// first message. No setup is asked for: the verifier reads none.
 #[test]
-fn a_planned_batch_is_held_to_its_folds_then_its_setup() {
+fn a_planned_batch_is_held_to_its_folds_before_its_first_fold() {
     let shapes = [shape(12, &[4, 2]), shape(13, &[3]), shape(14, &[1, 1, 1])];
     let case = |want| Case {
         name: "three shards, every commitment fitting",
@@ -225,25 +220,18 @@ fn a_planned_batch_is_held_to_its_folds_then_its_setup() {
     };
     for g in GROUPINGS {
         let s = Schedule::new(&shapes, g).expect("a table plans it");
-        let need = setup_need(&s);
         let folds = |n: usize| Proof {
             folds: vec![empty(); n],
             ..Proof::default()
         };
         let wrong = case("the proof has the wrong folds");
         for n in [0, s.folds() - 1, s.folds() + 1] {
-            let (got, untouched) = run(&wrong, g, &vec![Fp::ZERO; need], &folds(n));
+            let (got, untouched) = run(&wrong, g, &folds(n));
             assert_eq!(got, Err(wrong.want), "{n} folds, {g:?}");
             assert!(untouched, "{g:?}");
         }
-        let short = case("the setup is too short for the batch");
-        for len in [0, need - 1] {
-            let (got, untouched) = run(&short, g, &vec![Fp::ZERO; len], &folds(s.folds()));
-            assert_eq!(got, Err(short.want), "setup {len}, {g:?}");
-            assert!(untouched, "{g:?}");
-        }
         let past = case("the opening has the wrong slices");
-        let (got, untouched) = run(&past, g, &vec![Fp::ZERO; need], &folds(s.folds()));
+        let (got, untouched) = run(&past, g, &folds(s.folds()));
         assert_eq!(got, Err(past.want), "{g:?}");
         assert!(untouched, "{g:?}");
     }

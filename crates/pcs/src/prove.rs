@@ -9,16 +9,16 @@ use pcs_verify::params::{
     Grouping, Level, Method, Schedule, Shape, Terminal as TerminalParams, D_F1, D_F2, GROUPING,
     NONCES,
 };
-use pcs_verify::proof::{Fold, Merge, Proof, Stage, Tensor, Terminal};
+use pcs_verify::proof::{Fold, Merge, Profile, Proof, Stage, Tensor, Terminal};
 use pcs_verify::relation::{
     norm_binding, open_width, relation, view, Layout, Opening, Patterns, Public, Seg, CHUNK,
 };
-use pcs_verify::ring::{digit_top, digits, embed_mul, fp, full_digits, lift, Sparse};
+use pcs_verify::ring::{digit_top, digits, eval, fp, full_digits, lift, powers, Sparse};
 use pcs_verify::sample::fold_challenges;
 use pcs_verify::setup::{setup_eval, weight_dense, SetupClaim};
 use pcs_verify::verify::{
-    batch_weights, challenges, digest, eq_at, leaves, levels, log2_ceil, node_sum, pack_claims,
-    rice_k, successor_shape, tree,
+    batch_weights, challenges, encode, eq_at, leaves, levels, log2_ceil, node_sum, pack_claims,
+    pack_lanes, successor_shape, terminal_weight, tree,
 };
 use poly::eq_table;
 use rayon::prelude::*;
@@ -105,7 +105,7 @@ pub fn open_grouped(
     let mut claims: Vec<SetupClaim> = Vec::new();
     let (mut point, mut value) = (Vec::new(), Fp2::ZERO);
     let mut owned: Option<(Opener, Vec<i8>)> = None;
-    let mut last: Option<(Vec<Vec<Fp>>, Vec<i8>)> = None;
+    let mut last: Option<Vec<i8>> = None;
     for h in 0..s.folds() {
         let next = match &owned {
             None => fold(t, setup, &s, h, &root),
@@ -125,14 +125,16 @@ pub fn open_grouped(
         (point, value) = (next.point, next.value);
         match next.successor {
             Successor::Commit(o) => owned = Some((o, next.witness)),
-            Successor::Terminal(images) => last = Some((images, next.witness)),
+            Successor::Terminal => last = Some(next.witness),
         }
     }
-    let (images, w) = last.expect("the final fold binds the terminal state");
-    let _ = images;
-    let mut terminal = terminal(t, &s.terminal, &point, &w);
-    // The merge (`docs/spec/pcs.md` §7.3): every claim, in transcript order,
-    // into the one the verifier returns.
+    let w = last.expect("the final fold binds the terminal state");
+    // The final fold's successor is every terminal block's inner image (R6).
+    let images = &folds.last().expect("a schedule has a fold").successor;
+    let (mut terminal, claim) = terminal(t, setup, &s.terminal, &point, images, &w);
+    claims.push(claim);
+    // The merge (`docs/spec/pcs.md` §7.3): every claim, in transcript order —
+    // each fold's, then the terminal's — into the one the verifier returns.
     let (merge, merged) = crate::setup::merge(t, setup, &claims);
     debug_assert!(
         claims
@@ -165,7 +167,8 @@ struct Opened<'a> {
 
 enum Successor {
     Commit(Opener),
-    Terminal(Vec<Vec<Fp>>),
+    /// The terminal's inner images, the final fold's successor message.
+    Terminal,
 }
 
 struct Next {
@@ -728,19 +731,14 @@ fn fold(t: &mut Transcript, setup: &[Fp], s: &Schedule, h: usize, groups: &[Inpu
         put(&mut w, lay.q2.start, &q2);
     }
     // 5. Commit to it — the next level's input, `2^μ` entries — or at the
-    // final fold bind the terminal's inner state.
-    let (successor, succ_msg, digest_msg) = match s.next(h) {
+    // final fold send every terminal block's inner image (R6).
+    let (successor, succ_msg) = match s.next(h) {
         Some(n) => {
             let o = commit(setup, n, &Source::Digits(&w));
             let payloads = o.commitment.0.clone();
-            (Successor::Commit(o), payloads, None)
+            (Successor::Commit(o), payloads)
         }
-        None => {
-            let images = terminal_images(setup, &s.terminal, &w);
-            let (head, tail) = images.split_at(images.len() - 1);
-            let d = digest(&tail[0]);
-            (Successor::Terminal(images.clone()), head.to_vec(), Some(d))
-        }
+        None => (Successor::Terminal, terminal_images(setup, &s.terminal, &w)),
     };
     debug_assert_eq!(
         successor_shape(s, h, lay.class()),
@@ -748,9 +746,6 @@ fn fold(t: &mut Transcript, setup: &[Fp], s: &Schedule, h: usize, groups: &[Inpu
     );
     for p in &succ_msg {
         t.append_scalars(PCS_MESSAGE, p);
-    }
-    if let Some(d) = &digest_msg {
-        t.append_scalars(PCS_MESSAGE, d);
     }
     // 6. Ring reduction, range, norm (paper Fig. 6).
     let mu = lay.vars();
@@ -845,7 +840,6 @@ fn fold(t: &mut Transcript, setup: &[Fp], s: &Schedule, h: usize, groups: &[Inpu
             opening: opening_payloads,
             nonce,
             successor: succ_msg,
-            digest: digest_msg,
             norm,
             range: range_stages,
             fused,
@@ -1020,8 +1014,9 @@ fn range(
     (stages, norm, r_virt)
 }
 
-/// The terminal's inner state `t'_λ = A_T·s'_λ` of the trace-packed blocks of `w`.
-fn terminal_images(setup: &[Fp], tm: &TerminalParams, w: &[i8]) -> Vec<Vec<Fp>> {
+/// The terminal's inner images `t_i = A_term·s_i`, one a block of the
+/// trace-packed `w` (paper §8.2): the final fold's successor message (R6).
+pub fn terminal_images(setup: &[Fp], tm: &TerminalParams, w: &[i8]) -> Vec<Vec<Fp>> {
     let l = terminal_level(tm, w.len());
     inner_images(setup, &l, &Source::Digits(w), l.blocks)
 }
@@ -1050,28 +1045,141 @@ fn terminal_level(tm: &TerminalParams, len: usize) -> Level {
     }
 }
 
-/// Signed Rice coding with parameter `k`: zigzag, then the quotient in unary
-/// and `k` low bits, least significant first.
-fn rice_encode(z: &[i64], k: u32) -> Vec<u8> {
-    let mut bits: Vec<bool> = Vec::new();
-    for &v in z {
-        let zz = ((v << 1) ^ (v >> 63)) as u64;
-        bits.extend(core::iter::repeat_n(true, (zz >> k) as usize));
-        bits.push(false);
-        for i in 0..k {
-            bits.push((zz >> i) & 1 == 1);
-        }
-    }
-    let mut out = vec![0u8; bits.len().div_ceil(8)];
-    for (i, b) in bits.into_iter().enumerate() {
-        if b {
-            out[i / 8] |= 1 << (i % 8);
+/// `λ·a` in `R_d` for `λ ∈ E`, embedded as `λ.c0 + λ.c1·e_1` with
+/// `e_1 = X^(d/4) − X^(3d/4)`, the ring-subfield basis element whose square
+/// is 2 (`pcs_verify::ring::embed_eval` evaluates it). Requires `d ≥ 4`.
+fn embed_mul(lambda: Fp2, a: &[Fp]) -> Vec<Fp> {
+    let d = a.len();
+    let m = d / 4;
+    let mut out: Vec<Fp> = a.iter().map(|&x| lambda.c0 * x).collect();
+    if lambda.c1 != Fp::ZERO {
+        for (shift, sign) in [(m, Fp::ONE), (3 * m, -Fp::ONE)] {
+            let c = lambda.c1 * sign;
+            for (j, &x) in a.iter().enumerate() {
+                let k = j + shift;
+                if k < d {
+                    out[k] += c * x;
+                } else {
+                    out[k - d] -= c * x;
+                }
+            }
         }
     }
     out
 }
 
-fn terminal(t: &mut Transcript, tm: &TerminalParams, point: &[Fp2], w: &[i8]) -> Terminal {
+/// `acc += s·c̃·x` in `F_p[X]`, unreduced: a shifted copy of `x` for each
+/// coefficient of `c`, into `acc` of at least `2d − 1` coefficients.
+fn sparse_full(c: &Sparse, x: &[Fp], s: Fp, acc: &mut [Fp]) {
+    for (&p, &v) in c.pos.iter().zip(&c.coef) {
+        let k = s * fp(v as i64);
+        for (o, &y) in acc[p as usize..].iter_mut().zip(x) {
+            *o += k * y;
+        }
+    }
+}
+
+/// The quotient by `X^d + 1` of a row's residual, the `2d` coefficients of an
+/// unreduced product, which `X^d + 1` divides exactly when the row holds in
+/// `R_d` (paper Lemma 3.8): its high half's first `d − 1`. A debug build holds
+/// the division exact — the low half is the high half, and both end in zero.
+fn quotient(row: &[Fp], d: usize) -> Vec<Fp> {
+    let (lo, hi) = row.split_at(d);
+    debug_assert!(
+        lo == hi && hi[d - 1] == Fp::ZERO,
+        "X^d + 1 divides the residual: the row holds in R_d"
+    );
+    hi[..d - 1].to_vec()
+}
+
+/// The quotients of (159) and (160) (`docs/spec/pcs.md` §7.2, R5): for each
+/// row `k < n_A` the residual `Σ_j Ã_{k,j}·z̃_j − Σ_i c̃_i·t̃_{i,k}`, then
+/// `Σ_i c̃_i·ẽ_i − Σ_x ψ̃(a_x)·z̃_x`, unreduced in `F_p[X]` and divided by
+/// `X^d + 1`. `A_term·z` is the CRT-NTT's cyclic product of zero-padded
+/// operands, as a fold's inner rows take it, each response element's spectrum
+/// formed once; the challenge and embedding products are shifted copies.
+fn quotients(
+    setup: &[Fp],
+    tm: &TerminalParams,
+    chal: &[Sparse],
+    images: &[Vec<Fp>],
+    partials: &[Vec<Fp>],
+    eq_pos: &[Fp2],
+    z: &[i64],
+) -> Vec<Vec<Fp>> {
+    let d = tm.d_a;
+    let crt = Crt::new(2 * d, false);
+    let pad = |v: &[Fp]| {
+        let mut o = v.to_vec();
+        o.resize(2 * d, Fp::ZERO);
+        o
+    };
+    let az = (0..tm.m)
+        .into_par_iter()
+        .fold(
+            || vec![crt.zero(); tm.n_a],
+            |mut acc, j| {
+                let mut v = z[j * d..(j + 1) * d].to_vec();
+                v.resize(2 * d, 0);
+                let zs = crt.of_ints(&v);
+                for (k, acc) in acc.iter_mut().enumerate() {
+                    let a = crt.of_field(&pad(view(setup, tm.m, d, k, j)));
+                    crt.mul_acc(acc, &a, &zs);
+                }
+                acc
+            },
+        )
+        .reduce(
+            || vec![crt.zero(); tm.n_a],
+            |mut x, y| {
+                x.iter_mut().zip(&y).for_each(|(x, y)| crt.add(x, y));
+                x
+            },
+        );
+    let mut out: Vec<Vec<Fp>> = az
+        .into_iter()
+        .enumerate()
+        .map(|(k, acc)| {
+            let mut row = crt.back(acc);
+            for (c, image) in chal.iter().zip(images) {
+                sparse_full(c, &image[k * d..(k + 1) * d], -Fp::ONE, &mut row);
+            }
+            quotient(&row, d)
+        })
+        .collect();
+    let mut row = vec![Fp::ZERO; 2 * d];
+    for (c, e) in chal.iter().zip(partials) {
+        sparse_full(c, e, Fp::ONE, &mut row);
+    }
+    for (zx, &a) in z.chunks(d).zip(eq_pos) {
+        for (v, &x) in zx.iter().enumerate() {
+            let x = fp(x);
+            row[v] -= a.c0 * x;
+            row[v + d / 4] -= a.c1 * x;
+            row[v + 3 * d / 4] += a.c1 * x;
+        }
+    }
+    out.push(quotient(&row, d));
+    out
+}
+
+/// The terminal (`docs/spec/pcs.md` §7.2; paper §8.2) of the claim
+/// `w̃(point)` on the final fold's successor `w`, whose blocks' inner images
+/// `images` ([`terminal_images`]) the transcript has absorbed: the tensor
+/// reduction; every partial (R6); the nonce; the response, absorbed as its
+/// lanes and sent Rice-coded, the native profile, which
+/// `pcs_verify::verify::recode` turns into the node's (R7); the quotients by
+/// exact division and the row weights after `α_T` (R5); and `σ_T` and its
+/// scan. Returns the terminal, its merge empty for [`open_grouped`] to fill,
+/// and the scan's setup claim.
+pub fn terminal(
+    t: &mut Transcript,
+    setup: &[Fp],
+    tm: &TerminalParams,
+    point: &[Fp2],
+    images: &[Vec<Fp>],
+    w: &[i8],
+) -> (Terminal, SetupClaim) {
     let l = terminal_level(tm, w.len());
     let d = tm.d_a;
     let (tensor_proof, rho, _, _) = tensor(t, w, point);
@@ -1093,14 +1201,11 @@ fn terminal(t: &mut Transcript, tm: &TerminalParams, point: &[Fp2], w: &[i8]) ->
             e
         })
         .collect();
-    let (head, tail) = partials.split_at(l.blocks - 1);
-    for e in head {
+    for e in &partials {
         t.append_scalars(PCS_MESSAGE, e);
     }
-    let pd = digest(&tail[0]);
-    t.append_scalars(PCS_MESSAGE, &pd);
     let snap = t.snapshot();
-    let (nonce, z) = (0..NONCES)
+    let (nonce, chal, z) = (0..NONCES)
         .find_map(|nonce| {
             let mut tt = Transcript::restore(&snap);
             tt.append_scalar(PCS_MESSAGE, Fp::from_u64(nonce as u64));
@@ -1121,19 +1226,31 @@ fn terminal(t: &mut Transcript, tm: &TerminalParams, point: &[Fp2], w: &[i8]) ->
                 })
                 .collect();
             let n: u128 = z.iter().map(|&v| (v as i128 * v as i128) as u128).sum();
-            (n <= tm.s_max).then_some((nonce, z))
+            (n <= tm.s_max).then_some((nonce, chal, z))
         })
         .expect("some nonce admits the honest terminal response");
     t.append_scalar(PCS_MESSAGE, Fp::from_u64(nonce as u64));
     let _ = t.challenge(PCS_CHALLENGE);
-    let zf: Vec<Fp> = z.iter().map(|&v| fp(v)).collect();
-    t.append_scalars(PCS_MESSAGE, &zf);
-    Terminal {
-        tensor: tensor_proof,
-        partials: head.to_vec(),
-        digest: pd,
-        nonce,
-        response: rice_encode(&z, rice_k(tm)),
-        merge: Merge::default(),
+    t.append_scalars(PCS_MESSAGE, &pack_lanes(&z, tm.s_max));
+    let quotients = quotients(setup, tm, &chal, images, &partials, &eq_pos, &z);
+    for r in &quotients {
+        t.append_scalars(PCS_MESSAGE, r);
     }
+    let alpha = t.challenge(PCS_CHALLENGE);
+    let tau = challenges(t, log2_ceil(tm.n_a));
+    let rows: Vec<Fp2> = (0..tm.n_a).map(|k| eq_at(&tau, k)).collect();
+    let pows = powers(alpha, d);
+    let zf: Vec<Fp> = z.iter().map(|&v| fp(v)).collect();
+    let za: Vec<Fp2> = zf.chunks(d).map(|zj| eval(zj, &pows)).collect();
+    let (scan, claim) = crate::setup::scan(t, setup, terminal_weight(tm, alpha, &rows, &za));
+    let terminal = Terminal {
+        tensor: tensor_proof,
+        partials,
+        nonce,
+        response: encode(tm, &z, Profile::Native),
+        quotients,
+        setup: scan,
+        merge: Merge::default(),
+    };
+    (terminal, claim)
 }
