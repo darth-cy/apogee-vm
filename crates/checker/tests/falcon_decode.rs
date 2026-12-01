@@ -136,6 +136,7 @@ fn traced() -> (Program, TraceArchive) {
             })
             .collect(),
         delegations: vec![ecall::FALCON512_DECODE],
+        rx: Vec::new(),
     };
     let mut params = program::ProgramParams::defaults();
     params.heights[..=family::ATOMICS as usize].fill(1 << 20);

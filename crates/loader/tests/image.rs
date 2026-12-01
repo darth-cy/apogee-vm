@@ -2,7 +2,7 @@
 
 mod common;
 
-use loader::{load_elf, LoaderError, ProgramImage, Segment, Slot};
+use loader::{load_elf, LoaderError, ProgramImage, RxRecord, Segment, Slot};
 
 /// The guests the structural checks here run over, built from `guests/`.
 ///
@@ -46,24 +46,39 @@ fn malformed_wire_forms_are_rejected() {
     const NOP: u32 = 0x0000_0013;
     const RET: u32 = 0x0000_8067;
     // The wire form, spelled in primitives: entry, segments, slot_base, slots,
-    // delegations.
+    // delegations, RX programs.
     type WireSegment<'a> = (u32, u32, &'a [u8]);
     type WireSlot = (u8, u32);
-    type WireImage<'a> = (u32, &'a [WireSegment<'a>], u32, &'a [WireSlot], &'a [u32]);
-    let declaring = |slot_base: u32, slots: &[WireSlot], delegations: &[u32]| -> Vec<u8> {
-        let image: WireImage = (
-            0x0001_0000,
-            &[(0x0001_0000, 4, TEXT)],
-            slot_base,
-            slots,
-            delegations,
-        );
-        let mut buf = [0u8; 256];
-        postcard::to_slice(&image, &mut buf)
-            .expect("the buffer is far larger than this image")
-            .to_vec()
+    type WireImage<'a> = (
+        u32,
+        &'a [WireSegment<'a>],
+        u32,
+        &'a [WireSlot],
+        &'a [u32],
+        &'a [&'a [RxRecord]],
+    );
+    let running =
+        |slot_base: u32, slots: &[WireSlot], delegations: &[u32], rx: &[&[RxRecord]]| -> Vec<u8> {
+            let image: WireImage = (
+                0x0001_0000,
+                &[(0x0001_0000, 4, TEXT)],
+                slot_base,
+                slots,
+                delegations,
+                rx,
+            );
+            let mut buf = [0u8; 512];
+            postcard::to_slice(&image, &mut buf)
+                .expect("the buffer is far larger than this image")
+                .to_vec()
+        };
+    let declaring = |slot_base: u32, slots: &[WireSlot], delegations: &[u32]| {
+        running(slot_base, slots, delegations, &[])
     };
     let wire = |slot_base: u32, slots: &[WireSlot]| declaring(slot_base, slots, &[]);
+    // An `RX_ARITH` `CONST` op, a record the section may hold.
+    const CONST: RxRecord = [constants::family::RX_ARITH as u64, 1, 0, 0, 0, 7, 0];
+    let rx_run = constants::ecall::RX_RUN;
 
     let good = wire(0x0001_0000, &[(1, NOP), (1, RET)]);
     assert_eq!(
@@ -87,12 +102,53 @@ fn malformed_wire_forms_are_rejected() {
             "delegations out of order",
             declaring(0x0001_0000, &[(1, NOP), (1, RET)], &[0x511, 0x510]),
         ),
+        (
+            "an RX program and RX_RUN not declared",
+            running(0x0001_0000, &[(1, NOP), (1, RET)], &[], &[&[CONST]]),
+        ),
+        (
+            "an RX record of no RX family",
+            running(
+                0x0001_0000,
+                &[(1, NOP), (1, RET)],
+                &[rx_run],
+                &[&[[constants::family::RX_ROUNDS as u64, 0, 0, 0, 0, 0, 0]]],
+            ),
+        ),
+        (
+            "an RX record's field at p",
+            running(
+                0x0001_0000,
+                &[(1, NOP), (1, RET)],
+                &[rx_run],
+                &[&[[
+                    constants::family::RX_ARITH as u64,
+                    1,
+                    0,
+                    0,
+                    0,
+                    field::A64_C5,
+                    0,
+                ]]],
+            ),
+        ),
     ] {
         assert!(
             postcard::from_bytes::<ProgramImage>(&bytes).is_err(),
             "{what} was accepted"
         );
     }
+
+    // The same program, declared, reads back with its records.
+    let declared = running(
+        0x0001_0000,
+        &[(1, NOP), (1, RET)],
+        &[rx_run],
+        &[&[CONST], &[]],
+    );
+    let image = postcard::from_bytes::<ProgramImage>(&declared).expect("a declared program");
+    assert_eq!(image.rx, vec![vec![CONST], vec![]]);
+    assert_eq!(image.delegations, vec![rx_run]);
 
     // The segment list has invariants of its own, and a hand-built wire form is
     // the only way to state one it could not have.
@@ -102,6 +158,7 @@ fn malformed_wire_forms_are_rejected() {
             segments,
             0x0001_0000,
             &[(1, NOP), (1, RET)],
+            &[],
             &[],
         );
         let mut buf = [0u8; 256];
@@ -309,6 +366,7 @@ fn initial_word_assembles_words_across_segment_edges() {
         slot_base: 0x0001_3002,
         slots: Vec::new(),
         delegations: Vec::new(),
+        rx: Vec::new(),
     };
     assert_eq!(image.initial_word(0x0001_3000), 0xbbaa_0000);
     assert_eq!(image.initial_word(0x0001_3004), 0x0000_00cc);

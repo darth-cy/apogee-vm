@@ -593,6 +593,7 @@ name = "loader"
 version = "0.1.0"
 dependencies = [
  "constants",
+ "field",
  "postcard",
  "serde",
  "test-support",

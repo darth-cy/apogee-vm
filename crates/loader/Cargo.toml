@@ -7,6 +7,8 @@ publish.workspace = true
 [dependencies]
 # The guest memory map: a PT_LOAD outside RAM is refused.
 constants.workspace = true
+# The modulus: an RX record's fields are canonical (docs/spec/rx.md 3.1).
+field.workspace = true
 serde.workspace = true
 
 [dev-dependencies]

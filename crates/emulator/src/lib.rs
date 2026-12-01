@@ -2156,6 +2156,7 @@ mod tests {
                 Slot::MidInstruction,
             ],
             delegations: Vec::new(),
+            rx: Vec::new(),
         }
     }
 
@@ -3134,6 +3135,7 @@ mod tests {
                 })
                 .collect(),
             delegations: vec![ecall::FALCON512_DECODE],
+            rx: Vec::new(),
         };
         let params = program::ProgramParams::defaults();
         let (tables, config) = program::decode_program(&image, &params).expect("a program");

@@ -206,6 +206,7 @@ fn program() -> Program {
             })
             .collect(),
         delegations: vec![ecall::MPT_ROOT],
+        rx: Vec::new(),
     };
     let params = program::ProgramParams::defaults();
     let (tables, config) = program::decode_program(&image, &params).expect("it decodes");

@@ -122,7 +122,8 @@ pub fn to_postcard(image: &ProgramImage) -> Vec<u8> {
             .segments
             .iter()
             .map(|s| s.bytes.len() + 32)
-            .sum::<usize>();
+            .sum::<usize>()
+        + image.rx.iter().map(|p| 5 + 70 * p.len()).sum::<usize>();
     let mut buf = vec![0u8; bound];
     let used = postcard::to_slice(image, &mut buf).expect("the buffer bound holds");
     used.to_vec()

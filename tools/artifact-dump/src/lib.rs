@@ -4,8 +4,9 @@
 //! # What the artifact is
 //!
 //! Exactly the image's wire form (`docs/spec/program.md` §3): `postcard` over
-//! `entry`, `segments`, `slot_base` and `slots` in declaration order, with **no
-//! header, no magic and no framing of this tool's own**. Reading one back,
+//! `entry`, `segments`, `slot_base`, `slots`, `delegations` and `rx` in
+//! declaration order, with **no header, no magic and no framing of this tool's
+//! own**. Reading one back,
 //!
 //! ```no_run
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -89,7 +90,8 @@ pub fn wire_form(image: &ProgramImage) -> Vec<u8> {
             .segments
             .iter()
             .map(|s| s.bytes.len() + 32)
-            .sum::<usize>();
+            .sum::<usize>()
+        + image.rx.iter().map(|p| 5 + 70 * p.len()).sum::<usize>();
     let mut buf = vec![0u8; bound];
     let used = postcard::to_slice(image, &mut buf).expect("the buffer bound holds");
     used.to_vec()
@@ -137,8 +139,8 @@ fn header(out: &mut String, artifact: &[u8], elf: &[u8], source_label: &str, art
          is one that survived the wire form.\n\
          \n\
          The artifact IS that wire form -- `postcard` over `entry`, `segments`,\n\
-         `slot_base` and `slots` in declaration order, with no header and no\n\
-         framing of its own. Read it back with\n\
+         `slot_base`, `slots`, `delegations` and `rx` in declaration order, with\n\
+         no header and no framing of its own. Read it back with\n\
          \n\
          \x20   let bytes = std::fs::read({artifact_name:?})?;\n\
          \x20   let image: loader::ProgramImage = postcard::from_bytes(&bytes)?;\n\

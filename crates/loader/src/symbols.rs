@@ -1,7 +1,8 @@
 //! The ELF **symbol table**, read beside the image and never into it.
 //!
 //! A [`crate::ProgramImage`] is the post-load memory, the entry pc, the
-//! instruction stream and the delegations its one section declares, and
+//! instruction stream, the delegations its one section declares and the RX
+//! programs another holds, and
 //! program identity is meant to bind exactly that (`docs/spec/program.md` §8). A symbol table is what a linker wrote for a
 //! debugger: it is not part of the image, nothing binds it, and nothing here
 //! can change what a proof is about. What it is for is reading — a listing of
@@ -142,7 +143,8 @@ pub(crate) struct SectionHeader {
 }
 
 /// The section named `name`, by the section-name string table `e_shstrndx`
-/// names: `load_elf` reads its delegation declarations through it.
+/// names: `load_elf` reads its delegation declarations and its RX programs
+/// through it.
 pub(crate) fn section_named(elf: &[u8], name: &str) -> Option<SectionHeader> {
     let mut sections = section_headers(elf)?;
     let names = sections.get(u16le(elf, 0x3e) as usize)?;

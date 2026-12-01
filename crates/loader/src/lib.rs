@@ -15,7 +15,8 @@
 //!    expanding each compressed instruction to the exact 32-bit instruction it
 //!    abbreviates.
 //! 4. Read the delegation declarations from the one section named
-//!    `constants::delegation::SECTION`, and from nothing else.
+//!    `constants::delegation::SECTION`, and the RX programs from the one named
+//!    `constants::delegation::rx::SECTION`, and from nothing else.
 //!
 //! # Addresses are preserved, never compacted
 //!
@@ -56,7 +57,7 @@ mod symbols;
 
 pub use symbols::{function_symbols, symbol_names, FuncSymbol};
 
-use constants::{delegation, guest_memory};
+use constants::{delegation, ecall, family, guest_memory};
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -115,6 +116,14 @@ pub enum LoaderError {
     /// The `constants::delegation::SECTION` section is not `PROGBITS` holding
     /// a whole number of `u32` records within the file.
     MalformedDelegations,
+    /// The `constants::delegation::rx::SECTION` section is not `PROGBITS`
+    /// holding exactly whole programs of [`RxRecord`]s within the file, each
+    /// one [`is_rx_record`] admits (`docs/spec/rx.md` §3.1).
+    MalformedRx,
+    /// The ELF carries RX programs, the `constants::delegation::rx::SECTION`
+    /// section, but does not declare `constants::ecall::RX_RUN`, the one call
+    /// that runs them.
+    UndeclaredRx,
 }
 
 // ---------------------------------------------------------------------------
@@ -151,12 +160,18 @@ pub enum Slot {
     NonInstruction,
 }
 
+/// One op of an RX program as the section `constants::delegation::rx::SECTION`
+/// holds it: the family, `RX_IO`, `RX_ARITH` or `RX_CHAL`, then the op's
+/// fields in its program table's order, each a canonical `Fp`, the unused
+/// ones 0 (`docs/spec/rx.md` §3.1). `program::rx` reads it.
+pub type RxRecord = [u64; delegation::rx::RECORD];
+
 /// A loaded program: the post-load memory image, the entry pc, the expanded
-/// instruction stream at halfword granularity, and the delegations it
-/// declares.
+/// instruction stream at halfword granularity, the delegations it declares
+/// and the RX programs it carries.
 ///
 /// Fields and serialization are a fixed format (`docs/spec/program.md` §3).
-/// The wire form is `postcard` over these five fields in declaration order —
+/// The wire form is `postcard` over these six fields in declaration order —
 /// sorted vectors, never a hash map — so two loads of the same ELF serialize
 /// to the same bytes on any machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -177,6 +192,12 @@ pub struct ProgramImage {
     /// the `u32` records of its `constants::delegation::SECTION` section, none
     /// where it has no such section (`docs/spec/precompiles.md` §1).
     pub delegations: Vec<u32>,
+    /// The RX programs, in the section's order, each its records in order:
+    /// the `constants::delegation::rx::SECTION` section, none where it has no
+    /// such section, and none at all unless `delegations` holds
+    /// `constants::ecall::RX_RUN`. An op's **rpc** is its record's index in
+    /// the programs concatenated (`docs/spec/rx.md` §3.1).
+    pub rx: Vec<Vec<RxRecord>>,
 }
 
 impl ProgramImage {
@@ -287,12 +308,20 @@ pub fn load_elf(bytes: &[u8]) -> Result<ProgramImage, LoaderError> {
         }
     }
 
+    let delegations = delegations(bytes)?;
+    let rx = rx_programs(bytes)?;
+    // A program no call can run would still be committed by the program
+    // tables, and the image would claim a coprocessor it never declared.
+    if rx.is_some() && delegations.binary_search(&ecall::RX_RUN).is_err() {
+        return Err(LoaderError::UndeclaredRx);
+    }
     let image = ProgramImage {
         entry,
         segments: loaded.into_iter().map(|(s, _)| s).collect(),
         slot_base,
         slots,
-        delegations: delegations(bytes)?,
+        delegations,
+        rx: rx.unwrap_or_default(),
     };
 
     // A program whose first instruction is not an instruction is a
@@ -322,6 +351,75 @@ fn delegations(bytes: &[u8]) -> Result<Vec<u32>, LoaderError> {
     numbers.sort_unstable();
     numbers.dedup();
     Ok(numbers)
+}
+
+/// The RX programs of the section `constants::delegation::rx::SECTION` names,
+/// read by name like the declarations, or `None` where the ELF has no such
+/// section: a `u32` count `m`, then `m` programs, each a `u32` count `n` and
+/// `n` records of `RECORD` `u64`s, little-endian, and nothing after the last
+/// (`docs/spec/rx.md` §3.1).
+fn rx_programs(bytes: &[u8]) -> Result<Option<Vec<Vec<RxRecord>>>, LoaderError> {
+    const SHT_PROGBITS: u32 = 1;
+    let Some(section) = symbols::section_named(bytes, delegation::rx::SECTION) else {
+        return Ok(None);
+    };
+    (section.kind == SHT_PROGBITS)
+        .then(|| symbols::slice(bytes, section.offset, section.size))
+        .flatten()
+        .and_then(parse_rx)
+        .map(Some)
+        .ok_or(LoaderError::MalformedRx)
+}
+
+/// A section body's programs, or `None` unless it is exactly whole programs
+/// of records [`is_rx_record`] admits. Every count is checked against the bytes
+/// left before anything is read for it, so a count the body cannot hold
+/// allocates nothing.
+fn parse_rx(body: &[u8]) -> Option<Vec<Vec<RxRecord>>> {
+    const RECORD_BYTES: usize = 8 * delegation::rx::RECORD;
+    let count = |rest: &[u8]| -> Option<usize> {
+        let word: [u8; 4] = rest.get(..4)?.try_into().ok()?;
+        Some(u32::from_le_bytes(word) as usize)
+    };
+    let programs = count(body)?;
+    let mut rest = &body[4..];
+    let mut out = Vec::new();
+    for _ in 0..programs {
+        let n = count(rest)?;
+        let len = n.checked_mul(RECORD_BYTES)?;
+        let records = rest.get(4..4usize.checked_add(len)?)?;
+        let program = records
+            .chunks_exact(RECORD_BYTES)
+            .map(|r| {
+                let mut record = [0u64; delegation::rx::RECORD];
+                for (k, v) in record.iter_mut().enumerate() {
+                    *v = u64le(r, 8 * k);
+                }
+                is_rx_record(&record).then_some(record)
+            })
+            .collect::<Option<Vec<RxRecord>>>()?;
+        out.push(program);
+        rest = &rest[4 + len..];
+    }
+    rest.is_empty().then_some(out)
+}
+
+/// Whether `record` is one an RX program may hold (`docs/spec/rx.md` §3.1):
+/// its family `RX_IO`, `RX_ARITH` or `RX_CHAL`, each field a canonical `Fp`,
+/// and an `RX_CHAL` record's seventh `u64`, which its program table has no
+/// column for, 0. That a record is one of its family's forms is derivation's
+/// to say, not the loader's.
+pub fn is_rx_record(record: &RxRecord) -> bool {
+    let fields = &record[1..];
+    match record[0] {
+        f if f == family::RX_IO as u64 || f == family::RX_ARITH as u64 => {
+            fields.iter().all(|&v| v < field::A64_C5)
+        }
+        f if f == family::RX_CHAL as u64 => {
+            fields.iter().all(|&v| v < field::A64_C5) && record[delegation::rx::RECORD - 1] == 0
+        }
+        _ => false,
+    }
 }
 
 /// Read and validate the ELF header. Returns `(entry, phoff, phentsize, phnum)`.
@@ -608,8 +706,9 @@ fn u32le(b: &[u8], at: usize) -> u32 {
 //
 // The workspace takes `serde` with no features at all, so that the shipped
 // configuration is the one the tests exercise. That means no `Vec` impls, so
-// the three sequences below carry their own visitors. It is more lines than a
+// the sequences below carry their own visitors. It is more lines than a
 // feature flag would be, and it keeps the feature graph one configuration.
+// An RX record is a `[u64; 7]`, which serde's core writes as a tuple.
 // ---------------------------------------------------------------------------
 
 use core::fmt;
@@ -869,14 +968,92 @@ impl<'de> serde::de::DeserializeSeed<'de> for SlotsSeed {
     }
 }
 
+/// The RX programs written as a sequence of programs, each a sequence of
+/// records.
+struct Programs<'a>(&'a [Vec<RxRecord>]);
+
+impl serde::Serialize for Programs<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(self.0.iter().map(|p| Records(p)))
+    }
+}
+
+/// One RX program's records written as a sequence.
+struct Records<'a>(&'a [RxRecord]);
+
+impl serde::Serialize for Records<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(self.0.iter())
+    }
+}
+
+struct ProgramsVisitor;
+
+impl<'de> Visitor<'de> for ProgramsVisitor {
+    type Value = Vec<Vec<RxRecord>>;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("the RX programs")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<Vec<RxRecord>>, A::Error> {
+        // No capacity from the length prefix: it is untrusted, and a record
+        // is 56 bytes in memory.
+        let mut out = Vec::new();
+        while let Some(x) = seq.next_element_seed(RecordsSeed)? {
+            out.push(x);
+        }
+        Ok(out)
+    }
+}
+
+struct RecordsVisitor;
+
+impl<'de> Visitor<'de> for RecordsVisitor {
+    type Value = Vec<RxRecord>;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("an RX program's records")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<RxRecord>, A::Error> {
+        let mut out = Vec::new();
+        while let Some(x) = seq.next_element::<RxRecord>()? {
+            out.push(x);
+        }
+        Ok(out)
+    }
+}
+
+struct ProgramsSeed;
+
+impl<'de> serde::de::DeserializeSeed<'de> for ProgramsSeed {
+    type Value = Vec<Vec<RxRecord>>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_seq(ProgramsVisitor)
+    }
+}
+
+struct RecordsSeed;
+
+impl<'de> serde::de::DeserializeSeed<'de> for RecordsSeed {
+    type Value = Vec<RxRecord>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Vec<RxRecord>, D::Error> {
+        d.deserialize_seq(RecordsVisitor)
+    }
+}
+
 impl serde::Serialize for ProgramImage {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        let mut t = s.serialize_tuple(5)?;
+        let mut t = s.serialize_tuple(6)?;
         t.serialize_element(&self.entry)?;
         t.serialize_element(&Segments(&self.segments))?;
         t.serialize_element(&self.slot_base)?;
         t.serialize_element(&Slots(&self.slots))?;
         t.serialize_element(&Numbers(&self.delegations))?;
+        t.serialize_element(&Programs(&self.rx))?;
         t.end()
     }
 }
@@ -902,12 +1079,16 @@ impl<'de> Visitor<'de> for ProgramImageVisitor {
         let delegations = seq
             .next_element_seed(NumbersSeed)?
             .ok_or_else(|| A::Error::custom("malformed program image: missing delegations"))?;
+        let rx = seq
+            .next_element_seed(ProgramsSeed)?
+            .ok_or_else(|| A::Error::custom("malformed program image: missing rx"))?;
         let image = ProgramImage {
             entry,
             segments,
             slot_base,
             slots,
             delegations,
+            rx,
         };
         validate(&image).map_err(A::Error::custom)?;
         Ok(image)
@@ -916,7 +1097,7 @@ impl<'de> Visitor<'de> for ProgramImageVisitor {
 
 impl<'de> serde::Deserialize<'de> for ProgramImage {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<ProgramImage, D::Error> {
-        d.deserialize_tuple(5, ProgramImageVisitor)
+        d.deserialize_tuple(6, ProgramImageVisitor)
     }
 }
 
@@ -929,6 +1110,12 @@ impl<'de> serde::Deserialize<'de> for ProgramImage {
 fn validate(image: &ProgramImage) -> Result<(), &'static str> {
     if image.delegations.windows(2).any(|w| w[0] >= w[1]) {
         return Err("malformed program image: the delegations are not ascending and distinct");
+    }
+    if !image.rx.iter().flatten().all(is_rx_record) {
+        return Err("malformed program image: an RX record is not one a program may hold");
+    }
+    if !image.rx.is_empty() && image.delegations.binary_search(&ecall::RX_RUN).is_err() {
+        return Err("malformed program image: RX programs, and RX_RUN not declared");
     }
     if !image.slot_base.is_multiple_of(2) {
         return Err("malformed program image: slot_base is odd");

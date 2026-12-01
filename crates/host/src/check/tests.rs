@@ -111,6 +111,7 @@ fn a_guest_that_never_exits_stops_at_the_cap() {
             })
             .collect(),
         delegations: Vec::new(),
+        rx: Vec::new(),
     };
     let setup = setup_of(image);
     let io = common::with_advice(&[], &[]);
