@@ -4,7 +4,7 @@
 use constants::transcript_tags as tags;
 
 /// Every tag by its constant, with its name, in number order.
-const TAGS: [(u64, &str); 39] = [
+const TAGS: [(u64, &str); 40] = [
     (tags::PROTOCOL_SUITE, "PROTOCOL_SUITE"),
     (tags::PUBLIC_INPUTS, "PUBLIC_INPUTS"),
     (tags::SUMCHECK_ROUND, "SUMCHECK_ROUND"),
@@ -44,19 +44,22 @@ const TAGS: [(u64, &str); 39] = [
     (tags::SEGMENT, "SEGMENT"),
     (tags::NODE_SEAL, "NODE_SEAL"),
     (tags::CLAIM_MERGE, "CLAIM_MERGE"),
+    (tags::BATCH_SHAPE, "BATCH_SHAPE"),
 ];
 
 /// The retired numbers: no message carries them, and none is reassigned.
 const RETIRED: [u64; 2] = [13, 30];
 
-/// `NAMES` has one entry per number from 1 to 41, the recursion node's
-/// `CLAIM_MERGE` the last: each tag's own name at `tag − 1`, and `"RETIRED"`
+/// `NAMES` has one entry per number from 1 to 42, the batch shape's
+/// `BATCH_SHAPE` the last: each tag's own name at `tag − 1`, and `"RETIRED"`
 /// at the retired numbers alone. Every number is a tag or retired, once.
 #[test]
 fn every_number_is_a_named_tag_or_retired() {
     assert_eq!(tags::CIRCUIT_DIGEST, 35);
     assert_eq!(tags::CLAIM_MERGE, 41);
-    assert_eq!(tags::NAMES.len(), 41);
+    assert_eq!(tags::BATCH_SHAPE, 42);
+    assert_eq!(tags::NAMES.len(), 42);
+    assert_eq!(tags::NAMES[41], "BATCH_SHAPE");
     assert_eq!(tags::NAMES[34], "CIRCUIT_DIGEST");
     for (tag, name) in TAGS {
         assert_eq!(tags::NAMES[tag as usize - 1], name, "tag {tag}");
@@ -68,7 +71,7 @@ fn every_number_is_a_named_tag_or_retired() {
 
     let mut numbers: Vec<u64> = TAGS.iter().map(|(t, _)| *t).chain(RETIRED).collect();
     numbers.sort_unstable();
-    assert_eq!(numbers, (1..=41).collect::<Vec<u64>>());
+    assert_eq!(numbers, (1..=42).collect::<Vec<u64>>());
 }
 
 /// The node's six tags, `docs/spec/transcript.md` §4: 36 to 41, after stage

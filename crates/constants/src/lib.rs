@@ -239,6 +239,13 @@ pub mod transcript_tags {
     /// [`PCS_CHALLENGE`] and [`PCS_MESSAGE`]. `docs/spec/recursion.md` §4.5.
     pub const CLAIM_MERGE: u64 = 41;
 
+    /// Scalars. O2a, a batch opened under a batch shape, after its shards'
+    /// digests and before its opening: `[G, the mask's ⌈G/32⌉ lanes, each
+    /// position's kind [v, |M|, |W|, |S|]]`, mask lane `j` holding positions
+    /// `32j` to `32j + 31` low bit first (`verifier_core::BatchShape::lanes`).
+    /// A batch under no shape absorbs none. `docs/spec/proof.md` §5.2, §5.3.
+    pub const BATCH_SHAPE: u64 = 42;
+
     /// Every tag's name, indexed by `tag - 1`. **Documentation, never
     /// semantics**, as `challenge_slot::NAMES` is: the number is the tag, and
     /// nothing reads a name to decide anything. `checker::tape` renders a
@@ -248,7 +255,7 @@ pub mod transcript_tags {
     /// One entry per number from 1 to the last tag: the tag's name, or
     /// `"RETIRED"` at the retired 13 and 30. The lookup itself lives in
     /// `checker::tape`.
-    pub const NAMES: [&str; 41] = [
+    pub const NAMES: [&str; 42] = [
         "PROTOCOL_SUITE",
         "PUBLIC_INPUTS",
         "SUMCHECK_ROUND",
@@ -290,6 +297,7 @@ pub mod transcript_tags {
         "SEGMENT",
         "NODE_SEAL",
         "CLAIM_MERGE",
+        "BATCH_SHAPE",
     ];
 }
 
