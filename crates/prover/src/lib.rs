@@ -2093,10 +2093,7 @@ mod tests {
             ranges(&vec![small(); 2 * max + 2], 0, BatchCut::DEFAULT),
             [[0, m], [m, 2 * m], [2 * m, 2 * m + 2]]
         );
-        assert_eq!(
-            ranges(&[small(); 3], 0, cut(1)),
-            [[0, 1], [1, 2], [2, 3]]
-        );
+        assert_eq!(ranges(&[small(); 3], 0, cut(1)), [[0, 1], [1, 2], [2, 3]]);
     }
 
     /// A statement of `zero` `ZERO_WINDOWS` shards after its `INIT_TEARDOWN`
@@ -2652,6 +2649,38 @@ mod tests {
                 .collect::<Vec<_>>(),
             [([0, 8], 35), ([8, 44], 7)]
         );
+    }
+
+    /// **A zero opener is what `pcs::commit` makes of zero columns**
+    /// (`docs/spec/proof.md` §5.3): the same commitment, inner images, outer
+    /// images, quotients and chains, formed with no product, at two kinds'
+    /// root levels and each of their groups.
+    #[test]
+    fn a_zero_opener_is_the_commitment_of_zero_columns() {
+        let setup = pcs::shared_setup();
+        for kind in [small(), shape(family::INIT_TEARDOWN, 16)] {
+            let root = kind.shape().root().expect("a root level");
+            let rows = 1usize << kind.num_vars;
+            let zero = MultilinearPoly::new(PolyBacking::U1(vec![0; rows.div_ceil(64)], rows));
+            for columns in kind.columns.into_iter().filter(|&c| c > 0) {
+                let sources = vec![&zero; columns];
+                let made = pcs::commit(&setup.0, &root, &Source::Columns(&sources));
+                let formed = zero_opener(&root, kind.num_vars, columns);
+                assert_eq!(formed.commitment, made.commitment, "{kind:?}");
+                assert_eq!(formed.inner, made.inner, "{kind:?}");
+                assert_eq!(formed.slices.len(), made.slices.len(), "{kind:?}");
+                let chain = |s: &Slice| {
+                    s.chain.as_ref().map(|c| {
+                        let bits = (c.bits1.clone(), c.bits2.clone());
+                        (bits, c.q1.clone(), c.q2.clone(), c.payload.clone())
+                    })
+                };
+                for (f, m) in formed.slices.iter().zip(&made.slices) {
+                    assert_eq!((&f.image, &f.quotient), (&m.image, &m.quotient));
+                    assert_eq!(chain(f), chain(m), "{kind:?}");
+                }
+            }
+        }
     }
 
     /// `APOGEE_BATCH_CUT`'s form replaces what it names and nothing else, and

@@ -37,7 +37,7 @@ use verifier::{verify_block, verify_shard, BlockProof, SetupClaim, VerifyError, 
 use verifier_core::wire::Writer;
 use verifier_core::{
     check_setup_claim, derive_global_phase, opening_shape, verify_global_memory,
-    verify_opening_batch, verify_shard_local, ColumnClaims, Response, Setup,
+    verify_opening_batch, verify_shard_local, BatchShape, ColumnClaims, Kind, Response, Setup,
 };
 
 /// Step 12's refusal.
@@ -487,6 +487,157 @@ fn the_reference_proofs_seven_bit_flipped_copies_are_refused() {
         assert!(
             matches!(got, Ok(Err(VerifyError::Opening(_)))),
             "{name}: {got:?}"
+        );
+    }
+}
+
+/// The add/sub statement's kinds, and its block proved under a menu of one
+/// shape, those kinds and a second of its last kind after them, so its one
+/// batch is opened with the shape's last position padded
+/// (`docs/spec/proof.md` §5.3, `docs/spec/streaming.md` §2).
+fn padded() -> (VerifyingKey, BlockProof, Vec<Kind>) {
+    let setup = common::setup();
+    let archive = common::archive(&setup.program);
+    let counts = prover::statement_inputs(&setup, &archive)
+        .expect("the statement")
+        .shard_counts;
+    let mut shape = setup.statement_kinds(&counts);
+    shape.push(*shape.last().expect("a shard"));
+    let cut = BatchCut::for_leaf(vec![shape.clone()], BatchCut::DEFAULT);
+    let block = common::streamed_cut(&setup, &common::empty_io(), cut);
+    (setup.vk.clone(), block, shape)
+}
+
+/// **A padded batch verifies** (`docs/spec/proof.md` §5.3): the add/sub
+/// statement cut by a menu whose one shape has a position more than its
+/// shards is one batch, its last position a padding shard, and the block
+/// verifies with one setup claim and reads back from its bytes.
+#[test]
+#[ignore = "proves the add/sub statement, 3.9 GB"]
+fn a_padded_batch_verifies() {
+    let (vk, block, shape) = padded();
+    assert_eq!(block.openings.len(), 1);
+    let opened = block.openings[0]
+        .shape
+        .as_ref()
+        .expect("opened under the menu's shape");
+    assert_eq!(opened.kinds, shape);
+    let mut mask = vec![true; shape.len()];
+    mask[shape.len() - 1] = false;
+    assert_eq!(opened.mask, mask, "the last position padded");
+    assert_eq!(
+        verify_block(&vk, &block, block.statement(), 0).map(|c| c.len()),
+        Ok(1)
+    );
+    assert_eq!(BlockProof::from_bytes(&block.to_bytes()), Ok(block));
+}
+
+/// **Every position, mask bit and shape field is bound** (`docs/spec/proof.md`
+/// §5.2, §5.3): the padded block with its padding moved to the other position
+/// of its kind, its padding kind's `v`, `|M|`, `|W|` or `|S|` moved, a
+/// padding position added, its shape dropped, or its shape replaced by its
+/// shards' alone — each still embedding its batch — is refused at its opening,
+/// O2a having moved; a mask bit flipped or a marked kind moved no longer
+/// embeds it and is refused at B3.
+#[test]
+#[ignore = "proves the add/sub statement, 3.9 GB"]
+fn every_position_mask_bit_and_shape_field_is_bound() {
+    let (vk, block, shape) = padded();
+    let g = shape.len();
+    let with = |change: &dyn Fn(&mut Option<BatchShape>)| {
+        let mut b = block.clone();
+        change(&mut b.openings[0].shape);
+        verify_block(&vk, &b, b.statement(), 0)
+    };
+    let opening =
+        |r: Result<Vec<SetupClaim>, VerifyError>| matches!(r, Err(VerifyError::Opening(_)));
+    let statement =
+        |r: Result<Vec<SetupClaim>, VerifyError>| matches!(r, Err(VerifyError::Statement(_)));
+
+    // The padding at the other position of its kind: the shards' kinds are
+    // the marked ones still.
+    assert!(opening(with(&|s| {
+        let s = s.as_mut().unwrap();
+        s.mask[g - 2] = false;
+        s.mask[g - 1] = true;
+    })));
+    for field in 0..4 {
+        assert!(
+            opening(with(&|s| {
+                let k = &mut s.as_mut().unwrap().kinds[g - 1];
+                match field {
+                    0 => k.num_vars += 1,
+                    f => k.columns[f - 1] += 1,
+                }
+            })),
+            "padding kind field {field}"
+        );
+    }
+    assert!(opening(with(&|s| {
+        let s = s.as_mut().unwrap();
+        s.kinds.push(shape[0]);
+        s.mask.push(false);
+    })));
+    assert!(opening(with(&|s| *s = None)));
+    assert!(opening(with(&|s| {
+        *s = Some(BatchShape::whole(shape[..g - 1].to_vec()));
+    })));
+
+    // No longer embedding the batch: B3.
+    for at in [0, g - 2, g - 1] {
+        assert!(
+            statement(with(&|s| {
+                let s = s.as_mut().unwrap();
+                s.mask[at] = !s.mask[at];
+            })),
+            "mask bit {at}"
+        );
+    }
+    for field in 0..4 {
+        assert!(
+            statement(with(&|s| {
+                let k = &mut s.as_mut().unwrap().kinds[0];
+                match field {
+                    0 => k.num_vars += 1,
+                    f => k.columns[f - 1] += 1,
+                }
+            })),
+            "marked kind field {field}"
+        );
+    }
+}
+
+/// **A block no shape of the menu fits is refused after pass 1**
+/// (`docs/spec/streaming.md` §2): under a menu of no shape, and under one
+/// whose one shape lacks the statement's first kind, the prover answers
+/// `ProverError::Menu` at position 0, naming its kind, before any shard is
+/// proved.
+#[test]
+#[ignore = "runs the add/sub statement's pass 1"]
+fn a_block_no_shape_fits_is_refused() {
+    let setup = common::setup();
+    let archive = common::archive(&setup.program);
+    let counts = prover::statement_inputs(&setup, &archive)
+        .expect("the statement")
+        .shard_counts;
+    let kinds = setup.statement_kinds(&counts);
+    let without_first: Vec<Kind> = kinds.iter().copied().filter(|k| *k != kinds[0]).collect();
+    for menu in [Vec::new(), vec![without_first]] {
+        let cut = BatchCut::for_leaf(menu, BatchCut::DEFAULT);
+        let refused = prover::prove_block_streaming_batched(
+            &setup,
+            &common::empty_io(),
+            common::IN_FLIGHT,
+            cut,
+            0,
+        )
+        .map(|_| ());
+        assert_eq!(
+            refused,
+            Err(prover::ProverError::Menu {
+                position: 0,
+                kind: kinds[0]
+            })
         );
     }
 }

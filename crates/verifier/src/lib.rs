@@ -527,6 +527,88 @@ mod tests {
     /// changes — answers `NonzeroExit`, by `verify_block` and by `verify_shard`
     /// alike: neither reaches the binding checks that would refuse it later.
     /// A panic's 101, the SDK's 70 and 71, a chosen 42, `exit(-1)`.
+    /// **B3 refuses a batch shape that does not embed its batch**
+    /// (`docs/spec/proof.md` §5.3): a mask without one bit set a shard, a mask
+    /// of another length than the shape, a marked kind that is not its
+    /// shard's, and more than `MAX_BATCH_SHARDS` positions are each
+    /// `Statement`, by name, before any proof is read; all but the kind
+    /// already at decode. A shape that embeds its batch, every position
+    /// marked or a padding position among them, passes B3 and is refused at
+    /// check 5, as [`shell_block`] is, and its block reads back from its
+    /// bytes.
+    #[test]
+    fn the_block_refuses_a_shape_that_does_not_embed_its_batch() {
+        use constants::family;
+        use verifier_core::{BatchShape, Kind};
+        let vk = key();
+        let kind = |f| Kind::of_family(&vk, f).expect("a key family");
+        let (it, pi, po) = (
+            kind(family::INIT_TEARDOWN),
+            kind(family::PUBLIC_INPUT),
+            kind(family::PUBLIC_OUTPUT),
+        );
+        assert_ne!(it, pi, "two heights");
+        let shaped = |kinds: Vec<Kind>, mask: Vec<bool>| {
+            let (statement, mut block) = shell_block(&vk);
+            block.openings = batches(&[[0, 3]]);
+            block.openings[0].shape = Some(BatchShape { kinds, mask });
+            (statement, block)
+        };
+        let mut wide = vec![it; verifier_core::MAX_BATCH_SHARDS as usize + 1];
+        wide[1] = pi;
+        wide[2] = po;
+        let mut wide_mask = vec![false; wide.len()];
+        wide_mask[..3].fill(true);
+        let cases = [
+            (
+                shaped(vec![it, pi, po], vec![true, true, false]),
+                "a batch shape's mask has not one bit set a shard of its batch",
+                true,
+            ),
+            (
+                shaped(vec![it, pi], vec![true, true, true]),
+                "a batch shape has not one mask bit a position",
+                true,
+            ),
+            (
+                shaped(wide, wide_mask),
+                "a batch shape has more than MAX_BATCH_SHARDS positions",
+                true,
+            ),
+            (
+                shaped(vec![it, it, po], vec![true; 3]),
+                "a batch shape's marked kind is not its shard's",
+                false,
+            ),
+        ];
+        for ((statement, block), want, at_decode) in cases {
+            assert_eq!(
+                verify_block(&vk, &block, &statement, 0),
+                Err(VerifyError::Statement(want)),
+                "{:?}",
+                block.openings[0].shape
+            );
+            assert_eq!(
+                BlockProof::from_bytes(&block.to_bytes()).is_err(),
+                at_decode,
+                "{want}"
+            );
+        }
+
+        let late = Err(VerifyError::MemoryArgument(
+            "a boundary timestamp is not below 2^38",
+        ));
+        let admitted = [
+            shaped(vec![it, pi, po], vec![true; 3]),
+            shaped(vec![it, it, pi, po], vec![true, false, true, true]),
+            shaped(vec![it, pi, po, po], vec![true, true, true, false]),
+        ];
+        for (statement, block) in admitted {
+            assert_eq!(verify_block(&vk, &block, &statement, 0), late);
+            assert_eq!(BlockProof::from_bytes(&block.to_bytes()), Ok(block));
+        }
+    }
+
     #[test]
     fn a_nonzero_exit_status_is_refused_before_any_other_check() {
         let vk = key();
