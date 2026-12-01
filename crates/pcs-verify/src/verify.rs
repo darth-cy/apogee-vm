@@ -4,7 +4,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use constants::transcript_tags::{PCS_CHALLENGE, PCS_DIGEST, PCS_MESSAGE};
+use constants::transcript_tags::{PCS_CHALLENGE, PCS_MESSAGE};
 use field::{Fp, Fp2};
 use poly::{eq_eval, eq_table};
 use transcript::Transcript;
@@ -642,10 +642,12 @@ impl Contraction {
 // ---------------------------------------------------------------------------
 
 /// The last-block digest: a Poseidon2-A64-C5 sponge over the coefficients
-/// (paper (131), `H_dig`).
+/// (paper (131), `H_dig`), under tag 30, which is retired: the evaluated
+/// terminal (`docs/spec/pcs.md` §7.2) sends no digest, and this goes with it.
+#[allow(deprecated)]
 pub fn digest(coeffs: &[Fp]) -> [Fp; 8] {
     let mut t = Transcript::new();
-    t.append_scalars(PCS_DIGEST, coeffs);
+    t.append_scalars(constants::transcript_tags::PCS_DIGEST, coeffs);
     t.digest()
 }
 

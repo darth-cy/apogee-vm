@@ -462,7 +462,7 @@ fn a6_a8_every_base_claim_is_at_one_point_and_the_schedule_holds() {
                 },
             ]
         );
-        let pcs_tags = [tags::PCS_MESSAGE, tags::PCS_CHALLENGE, tags::PCS_DIGEST];
+        let pcs_tags = [tags::PCS_MESSAGE, tags::PCS_CHALLENGE];
         assert!(log.len() > 2, "the opening follows the digests");
         assert!(
             log[2..].iter().all(|e| match e {

@@ -4,7 +4,7 @@
 use constants::transcript_tags as tags;
 
 /// Every tag by its constant, with its name, in number order.
-const TAGS: [(u64, &str); 34] = [
+const TAGS: [(u64, &str); 33] = [
     (tags::PROTOCOL_SUITE, "PROTOCOL_SUITE"),
     (tags::PUBLIC_INPUTS, "PUBLIC_INPUTS"),
     (tags::SUMCHECK_ROUND, "SUMCHECK_ROUND"),
@@ -33,7 +33,6 @@ const TAGS: [(u64, &str); 34] = [
     (tags::WITNESS_COMMITMENT, "WITNESS_COMMITMENT"),
     (tags::PCS_MESSAGE, "PCS_MESSAGE"),
     (tags::PCS_CHALLENGE, "PCS_CHALLENGE"),
-    (tags::PCS_DIGEST, "PCS_DIGEST"),
     (tags::FAMILY_CIRCUIT, "FAMILY_CIRCUIT"),
     (tags::CIRCUIT_CHECK, "CIRCUIT_CHECK"),
     (tags::OPENING_BATCH, "OPENING_BATCH"),
@@ -42,7 +41,7 @@ const TAGS: [(u64, &str); 34] = [
 ];
 
 /// The retired numbers: no message carries them, and none is reassigned.
-const RETIRED: [u64; 1] = [13];
+const RETIRED: [u64; 2] = [13, 30];
 
 /// `NAMES` has one entry per number from 1 to 35, stage B's
 /// `CIRCUIT_DIGEST` the last: each tag's own name at `tag − 1`, and
