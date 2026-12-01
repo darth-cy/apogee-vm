@@ -2,7 +2,7 @@
 
 The layered-circuit model every family circuit is written in, the artifact that carries one, its
 laws, and the backward pass reducing a circuit's outputs to claims on its committed columns at one
-point, which a shard's opening discharges ([proof.md](proof.md) §5).
+point, which the shard's opening batch discharges ([proof.md](proof.md) §5).
 
 `crates/constraints` is §1–§4; `crates/gkr-verify` is §5's verifier half and the verifier's
 helpers for the memory argument ([memory.md](memory.md) §3, §4) and LogUp

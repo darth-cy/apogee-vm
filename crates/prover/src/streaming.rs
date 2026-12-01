@@ -27,12 +27,13 @@
 //! the same cut, by construction; `crates/prover/tests/block.rs` holds the
 //! block it makes from an archive to the streamed block's bytes.
 //!
-//! What it buys is a peak that does not grow with the shard or cycle count.
-//! `emulator::trace_run`'s output, about 300 bytes a cycle between the memory
-//! event log and the family buffers, does not exist here: the executor is
-//! [`emulator::StreamingRun`], which holds one partial buffer per family and
-//! the last-access tables, and this module holds at most `max_in_flight` shards
-//! at a time (`docs/spec/streaming.md` §1).
+//! What it buys is a working set that does not grow with the shard or cycle
+//! count. `emulator::trace_run`'s output, about 300 bytes a cycle between the
+//! memory event log and the family buffers, does not exist here: the executor
+//! is [`emulator::StreamingRun`], which holds one partial buffer per family and
+//! the last-access tables, and this module works at most `max_in_flight` shards
+//! at a time, holding beside them what the proved shards' openings read
+//! (`docs/spec/streaming.md` §1).
 //!
 //! **The work is pulled, never pushed** (`docs/spec/streaming.md` §5). There
 //! is no producer running ahead of the workers: a worker that has finished its
@@ -130,7 +131,9 @@ pub const DEFAULT_MAX_IN_FLIGHT: usize = 8;
 /// Prove one execution of `setup`'s program over `io` as a block, streaming.
 ///
 /// `max_in_flight` is the backpressure: the number of workers, each holding at
-/// most one shard at a time, and therefore what bounds the peak. It is an
+/// most one shard at a time, and therefore what bounds the work in flight; the
+/// columns held for the openings, and an opening's own tables, which the cut's
+/// budget bounds, are beside it (`docs/spec/streaming.md` §1). It is an
 /// argument and not a constant because the caller is the only one that knows
 /// the machine, [`DEFAULT_MAX_IN_FLIGHT`] the default — a `2^20` `BITWISE` shard's forward pass alone is
 /// 4.2 GiB (`docs/spec/streaming.md` §1). The work inside each shard runs on

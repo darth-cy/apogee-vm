@@ -23,8 +23,8 @@
 //! (`docs/spec/streaming.md` §6). Two consequences a caller sees:
 //!
 //! - `max_in_flight` is an argument. It is the backpressure that bounds the
-//!   peak — the prover's worker count, each worker holding one shard at a
-//!   time — and the caller is the only one that knows the machine.
+//!   shards being worked — the prover's worker count, each worker holding one
+//!   shard at a time — and the caller is the only one that knows the machine.
 //!   [`DEFAULT_MAX_IN_FLIGHT`], 8, is what every caller here passes.
 //! - **There is no archive to return**, so there are no per-phase section
 //!   clocks either. [`Proven::report`] carries the streaming run's own clocks
@@ -102,9 +102,10 @@ pub fn setup(elf: &[u8], params: &ProgramParams) -> Result<ProverSetup, String> 
 /// One untraced execution of the guest, then one call into
 /// `prover::prove_block_streaming`, which executes the guest
 /// twice — once to its statement, once to prove each shard as it fills — and
-/// never holds more than `max_in_flight` shards at once, one per worker.
-/// `max_in_flight` must be at least 1; `docs/spec/streaming.md` §5 is what it
-/// bounds and why the caller chooses it.
+/// never works more than `max_in_flight` shards at once, one per worker,
+/// keeping of each proved shard what its opening batch reads until the
+/// batches are opened at exit. `max_in_flight` must be at least 1;
+/// `docs/spec/streaming.md` §5 is what it bounds and why the caller chooses it.
 ///
 /// A guest whose run is fatal — a misaligned access, a read outside the
 /// addressable window, a journal past its window — returns the executor's

@@ -224,10 +224,10 @@ columns in tuple order, or `INIT_TEARDOWN`'s **image column** (`program::image_i
 `y` being `image.initial_word(4y)` over RAM window 0; then, for a family that reads the generic
 channel, the packed generic table's 4 columns ([lookup.md](lookup.md) §9). They are committed by
 Akita under the family's opening schedule (`program::setup_openers`, [pcs.md](pcs.md) §3), the key
-carries the commitments, and every shard opens its setup columns against its family's
-([proof.md](proof.md) §3, §5), which ties the tables a proof reads to the identity. Computing an
-identity commits every setup column, so it needs every family's circuit: `program_identity` refuses
-a config with a family no circuit proves at its height (`NoCircuit`).
+carries the commitments, and every shard's setup columns are opened, in its batch, against its
+family's ([proof.md](proof.md) §3, §5), which ties the tables a proof reads to the identity.
+Computing an identity commits every setup column, so it needs every family's circuit:
+`program_identity` refuses a config with a family no circuit proves at its height (`NoCircuit`).
 
 **It binds** the entry pc; the family set, every height, `bytecode_size_words` and the code version;
 every circuit that proves the config, so a key made by another registry has another identity and a

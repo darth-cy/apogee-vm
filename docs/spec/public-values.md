@@ -107,8 +107,8 @@ first access, and `PUBLIC_OUTPUT`'s `M[1]` its value at the end.
 base claims, which share one point `u` and each name a column, the verifier takes the one on
 `M[2]` (`PUBLIC_INPUT`) or `M[1]` (`PUBLIC_OUTPUT`), refusing its absence as `Malformed`, and
 compares it with its own evaluation at `u` of the multilinear extension of `public_io_words(input)`
-or `public_io_words(output)`. A mismatch is `MemoryArgument`; the shard's opening holds the claim
-to the committed column (step 11). Column and string are both fixed before `u` is drawn, so a
+or `public_io_words(output)`. A mismatch is `MemoryArgument`; the shard's opening batch holds the
+claim to the committed column (step 11). Column and string are both fixed before `u` is drawn, so a
 column other than the window passes with probability at most `12/|Fp2|`.
 
 `PUBLIC_INPUT`'s teardown is free: a guest may overwrite its input. `PUBLIC_OUTPUT` has no init

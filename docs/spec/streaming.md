@@ -61,9 +61,10 @@ into the statement.
 
 **The opening batches** ([proof.md](proof.md) §5.1). `prover::opening_batches` cuts the
 statement's shards in order, greedily: a batch takes the next shard while it holds fewer than
-`verifier_core::MAX_BATCH_SHARDS`, 64, the planner plans it ([pcs.md](pcs.md) §5), and its root
-successor, the witness its root fold commits, stays within the prover's budget,
-`prover::DEFAULT_BATCH_BUDGET`, `2^30` entries; a shard alone is always a batch. The successor's
+`verifier_core::MAX_BATCH_SHARDS`, 64, and its root successor, the witness its root fold commits,
+stays within the prover's budget, `prover::DEFAULT_BATCH_BUDGET`, `2^30` entries; it is the
+longest such run the planner plans ([pcs.md](pcs.md) §5), a run it refuses passed over rather
+than ending the batch, and a shard alone is always a batch. The successor's
 tables, about 16 bytes an entry, are an opening's working memory: 64 `POSEIDON2` shards at `2^22`
 plan at 6.5e9 entries, which no worker holds, and the reference block's 43 shards at 4.4e8, one
 batch. The bound is the protocol's and the budget the prover's, which the verifier never sees;

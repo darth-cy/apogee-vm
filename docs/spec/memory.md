@@ -339,8 +339,8 @@ The roots are not absorbed: each shard's GKR proof binds its own.
 
 Program identity ([program.md](program.md) §8 is the recipe) binds `entry_pc`, under
 `PROGRAM_ENTRY`, and `INIT_TEARDOWN`'s one setup commitment, the image column's, under
-`SETUP_COMMITMENT`; the `INIT_TEARDOWN` shard's opening takes `S[0]`'s commitment from the
-verifying key, so the column a proof reads is the image's ([proof.md](proof.md) §5, §7). A
+`SETUP_COMMITMENT`; the opening of the `INIT_TEARDOWN` shard's batch takes `S[0]`'s commitment
+from the verifying key, so the column a proof reads is the image's ([proof.md](proof.md) §5, §7). A
 statement over another image, with a trace consistent with that image, is refused by that opening
 — `checker`'s `the_image_column_moved_with_its_teardown_is_refused` is the twin. Without `entry_pc`
 in identity, a key carrying the registered identity beside another entry pc would verify an

@@ -199,8 +199,8 @@ The table is zero past its entries, so over `2^n` rows it is the same four colum
 `n ≥ 18` (`GENERIC_LOG_HEIGHT`). A circuit that reads `GENERIC` names the table as its four setup
 columns after the family's own (`FamilyCircuit::reads_generic_table`), and the family's setup
 commitment commits them with the rest, so program identity digests the table once for every
-family that reads it ([program.md](program.md) §8). Every shard's opening checks its four columns
-against that commitment — `checker`'s `a_poisoned_generic_table_row_is_refused` is the twin.
+family that reads it ([program.md](program.md) §8). Each shard's opening batch checks its four
+columns against that commitment — `checker`'s `a_poisoned_generic_table_row_is_refused` is the twin.
 
 ## 10. The decoder channel
 

@@ -57,20 +57,25 @@ How the core coordinates with the Apogee Deployment Suite and apogee-host is can
    shard is the unit of proving ([circuits.md](spec/circuits.md) §1).
 4. **A shard's proof.** The family's GKR circuit is run backward from its outputs to its base
    columns, a sumcheck a layer ([gkr.md](spec/gkr.md)), ending on one point at which every base
-   column is claimed, and every claim is opened at once against the columns' commitments
-   ([proof.md](spec/proof.md) §5, [pcs.md](spec/pcs.md)).
-5. **The block.** A `BlockProof` is the statement and its shard proofs. `verify_block` runs the
-   global transcript once, each shard's checks, and once the memory reconciliation over every
-   shard's roots ([proof.md](spec/proof.md) §6).
+   column is claimed; the shard's transcript ends in its digest, which binds the claims, and the
+   proof leaves them to its opening batch ([proof.md](spec/proof.md) §4, §5).
+5. **The block.** A `BlockProof` is the statement, its shard proofs and its **opening batches**:
+   ranges of at most 64 shards in statement order, which partition them, each with one Akita proof
+   opening every claim of its shards against the columns' commitments ([proof.md](spec/proof.md)
+   §5.1, [pcs.md](spec/pcs.md) §7). `verify_block` runs the global transcript and the memory
+   reconciliation over every shard's roots once, then batch by batch each shard's checks and the
+   batch's opening ([proof.md](spec/proof.md) §6).
 
 The prover executes the guest twice: once to fix the statement and its challenges, and once to
-prove each shard as it fills. Its memory is bounded by the shards in flight, not by the execution
-([streaming.md](spec/streaming.md)).
+prove each shard as it fills, opening the batches at exit. Its working memory is bounded by the
+shards in flight, not by the execution; beside that, it holds every proved shard's committed
+columns until its batch is opened ([streaming.md](spec/streaming.md) §1, §2).
 
 ## 3. How soundness composes
 
-Each shard's GKR pass ties its circuit's outputs to its base columns' claimed values, and its
-opening ties those to the committed columns. On top of that, these arguments span the execution:
+Each shard's GKR pass ties its circuit's outputs to its base columns' claimed values, and the
+opening of its batch ties those to the committed columns. On top of that, these arguments span the
+execution:
 
 | claim | carried by | |
 | --- | --- | --- |
@@ -85,7 +90,9 @@ Challenges come from a Poseidon2 duplex transcript over A64-C5, each an element 
 extension ([transcript.md](spec/transcript.md)). The
 global transcript absorbs the whole statement, every shard's memory commitment among it, before the
 memory challenges exist; each shard's transcript is seeded from its final state and absorbs the
-shard's witness commitment before its lookup challenges ([proof.md](spec/proof.md) §2, §4).
+shard's witness commitment before its lookup challenges, and each opening batch's is seeded from it
+too and absorbs its shards' digests before the opening's first challenge ([proof.md](spec/proof.md)
+§2, §4, §5.2).
 
 ## 4. What it assumes
 
@@ -114,7 +121,7 @@ shard's witness commitment before its lookup challenges ([proof.md](spec/proof.m
 | code is static | the instruction stream is the image decoded at load; one undecodable word in an executable segment refuses the program ([program.md](spec/program.md)) |
 | code size | `.text` within a decoded table's reach of its load address, 7.94 MiB at `2^22`, and the image within `bytecode_size_words`, 4 MiB by default ([program.md](spec/program.md) §5, §7) |
 | execution length | timestamps are 38 bits: `2^36 − 1` cycles ([execution-trace.md](spec/execution-trace.md) §1) |
-| prover memory | set by the shards in flight ([streaming.md](spec/streaming.md) §5) |
+| prover memory | set by the shards in flight, and by every proved shard's committed columns, held until its batch is opened at exit ([streaming.md](spec/streaming.md) §2, §5) |
 
 ## 6. How the code is checked
 

@@ -1,7 +1,8 @@
 //! **The one thing a proving run archives: the proof.**
 //!
 //! The prover streams, and streaming has no `TraceArchive` — the whole point is
-//! that no shard's columns outlive the worker that proves them
+//! that the execution is never held whole, a shard's columns outliving the
+//! worker that proves them only until its opening batch is opened
 //! (`docs/spec/streaming.md`). What a run has to leave behind is the *proof*,
 //! and producing one can take a quarter of an hour that nobody should pay
 //! twice.

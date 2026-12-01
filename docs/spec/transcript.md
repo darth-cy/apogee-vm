@@ -105,8 +105,9 @@ need not be framed.
 A **challenge** is one element of the quadratic extension `Fp2`: two independent uniform lanes
 of a fresh permutation, `c0` then `c1` in the order they leave the rate. A protocol draws as many as it needs, each under its own tag absorb. A **digest** is the
 whole rate of one more permutation, 8 lanes. Every digest (program identity, `io_digest`
-([public-values.md](public-values.md) §5), `sumcheck::witness_digest`) is a fresh sponge of typed
-messages ended by `digest()`, never by a challenge under one of its message tags.
+([public-values.md](public-values.md) §5), `sumcheck::witness_digest`, and the shard digest, which
+ends a shard's transcript after its challenges ([proof.md](proof.md) §4, §5)) is a fresh sponge of
+typed messages ended by `digest()`, never by a challenge under one of its message tags.
 
 The framing carries no kind, so each tag names exactly one of scalars, bytes or a challenge (§4): a
 tag of two kinds would make `append_bytes(T, b"")` and `append_scalars(T, [])` the same `T, 0`.
@@ -116,8 +117,9 @@ stream. Its serde form is `([Fp; 16], a: u8, s: u8)`, each lane in `Fp`'s 8 cano
 snapshot is a fixed 130 bytes under `postcard`. Decoding refuses a lane at or above `p` and
 the positions the duplex never reaches: `a > 8`, `s` outside `1..=8`, or `a > 0` with `s < 8`. The
 archived path's phase files hold the global transcript, and each shard's after its GKR pass, in this
-form ([streaming.md](streaming.md) §6). A shard transcript is no restored global sponge but a fresh
-one whose first message carries the global state digest ([proof.md](proof.md) §4).
+form ([streaming.md](streaming.md) §6). A shard transcript, and a batch transcript too, is no
+restored global sponge but a fresh one whose first message carries the global state digest
+([proof.md](proof.md) §4, §5.2).
 
 Each typed operation appends `Absorb { tag, n }` (payload lanes: scalars, two per `Fp2` value, or
 chunks) or

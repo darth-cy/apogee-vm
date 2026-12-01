@@ -74,16 +74,26 @@ or a `SIGINT` loses it.
 
 | level | adds |
 | --- | --- |
-| `phase` | the identity in full, in `to_bytes` order as the `verifier` CLI takes it; each shard's `take`, and in pass 2 its `proved`; the global digest and memory challenges, on the `apogee commit` line; each shard's `begin h=` … `gkr done` |
+| `phase` | the identity in full, in `to_bytes` order as the `verifier` CLI takes it; each shard's `take`, and in pass 2 its `proved`; the global digest and memory challenges, on the `apogee commit` line; each shard's `begin h=` … `gkr done`; each opening batch's `apogee open` lines, `[a, b) begin` … `done` |
 | `detail` | each family's circuit inventory; each shard's time window, `g`, `β` and roots; `gkr::self_check` |
 | `deep` | each GKR layer's shape and bytes; the top layer's all-zero columns |
 
-**Where a run died.** A `begin` without its `done` names the shard that died (`FAMILY#index`,
-`[k/N]` its statement position); a pass-2 `take` without its `proved`, one in flight. `fill#`
+**Where a run died.** A shard's `begin` without its `done` names the shard that died
+(`FAMILY#index`, `[k/N]` its statement position); a pass-2 `take` without its `proved`, one in
+flight; an `apogee open` `[a, b) begin` without its `done`, the batch being opened. `fill#`
 is fill order, which picks the failure returned, and `in_flight=` below the bound mid-pass means
 the workers wait on the executor. `fill_ms` is the one-thread fill, `ms` a wall clock shared with
 the shards in flight. Every shard forks from the `apogee commit` line's values, so two runs that
 should agree diverge there or inside a shard.
+
+**The openings.** `apogee stream begin` gives the cut: `per=`, a batch's most shards, and
+`budget=`, its root successor's most entries ([streaming.md](spec/streaming.md) §2). Pass 2 opens
+the batches at exit, after its last shard is proved, each between two `apogee open` lines,
+`[a, b) begin shards=` and `[a, b) done bytes= ms=`: `bytes=` is its `Opening`'s encoding, without
+the 12 bytes of range and length the block adds, and `ms=` its wall clock. `pass 2 done` gives
+`batches=`, `held_bytes=`, the columns and openers held as the openings began, and `open_ms=`, the
+cut and every opening, a part of its `ms=`; the archived path's `apogee block openings done` gives
+`shards=` and `batches=`. A shard's `done bytes=` is its proof alone, which carries no opening.
 
 **`self_check`** recomputes every gate on every row before the backward pass, a second forward
 pass ([gkr.md](spec/gkr.md) §5). `gkr::explain_self_check` turns a failure into the row's first

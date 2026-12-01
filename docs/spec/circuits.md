@@ -58,8 +58,8 @@ lists (the halving ones are `n`), inner columns, artifact bytes, and a shard pro
 | 27 | `MPT_NODES` | 16 | 80 | 57 | 0 | 38 | 0/112/0/0 | 8 | 830 | 186,210 | 32,608 |
 | 28 | `MPT_ROUNDS` | 16 | 36 | 67 | 0 | 85 | 0/3/0/0 | 4 | 110 | 64,811 | 16,416 |
 
-The bytes are the GKR pass and outputs; the witness commitment and the opening come on top
-([proof.md](proof.md) §9, [pcs.md](pcs.md) §7).
+The bytes are the GKR pass and outputs; the witness commitment comes on top, and the opening is
+its batch's ([proof.md](proof.md) §5.1, §9, [pcs.md](pcs.md) §7).
 
 **Heights.** The registry returns `None` above `MAX_TRACE_VARS` = 30, and below the floor
 [lookup.md](lookup.md) §3 derives from the family's channels: 19 with `TIMESTAMP`, else 16 with
