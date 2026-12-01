@@ -18,6 +18,14 @@
 //! programs around it (D6) hold the state in the batch and node blobs.
 //! [`run`] runs them natively.
 //!
+//! **The response shared** (`docs/spec/recursion.md` §6.4 item 2). The
+//! node's `TERMINAL` is [`split`]: it absorbs the response's lanes and reads
+//! none, hands the transcript's state before and after them to the walk
+//! that checks them (`programs::response`), and computes every check after
+//! the response, and with [`merge_split`] the proof's merge's, to a value
+//! the walk's end holds, in `verify`'s order. [`terminal`] is the whole
+//! terminal in one body, the reference the walk is held to.
+//!
 //! **What fixes a program.** `TERMINAL` is a function of its [`Term`]: the
 //! schedule's terminal, the last fold's successor class and the number of
 //! folds, each a function of the root's class (R10), whatever fixes the
@@ -40,6 +48,7 @@ use field::{Fp, Fp2};
 use pcs_verify::params::{lanes, Method, Schedule, Terminal, NONCES, SETUP_VARS};
 use pcs_verify::relation::Layout;
 use pcs_verify::verify::{isqrt, log2_ceil};
+use transcript::RATE;
 use verifier_core::VerifyError;
 
 use super::frame::Cursor;
@@ -48,23 +57,24 @@ use super::opening::arith::{
 };
 use super::opening::{
     absorb_rounds, at_most, block_challenges, chain, challenges, payload, tensor, Claim, Passed,
-    CARRY,
+    Traced, CARRY,
 };
-use crate::builder::{Builder, Class};
+use super::response::{self, Deferred, Walk};
+use crate::builder::{Builder, Class, Lane};
 
 // -- classes ------------------------------------------------------------------
 
 /// `pcs_verify::verify::terminal`'s refusals of the terminal's values, by its
 /// messages.
 const NONCE: Class = VerifyError::Opening("the nonce is out of range");
-const LANE: Class = VerifyError::Opening("a response lane has a bit past its fields");
-const FIELD: Class = VerifyError::Opening("a response field is above 2Z");
-const TAIL: Class = VerifyError::Opening("the last response lane's tail is not zero");
-const BOUND: Class = VerifyError::Opening("the terminal response exceeds its bound");
-const IMAGES: Class = VerifyError::Opening("the terminal's inner images do not hold at α_T");
-const PARTIALS: Class = VerifyError::Opening("the terminal's partials do not hold at α_T");
-const EVALUATION: Class = VerifyError::Opening("the terminal evaluation does not match");
-const SCAN: Class = VerifyError::Opening("the setup sumcheck does not close");
+pub const LANE: Class = VerifyError::Opening("a response lane has a bit past its fields");
+pub const FIELD: Class = VerifyError::Opening("a response field is above 2Z");
+pub const TAIL: Class = VerifyError::Opening("the last response lane's tail is not zero");
+pub const BOUND: Class = VerifyError::Opening("the terminal response exceeds its bound");
+pub const IMAGES: Class = VerifyError::Opening("the terminal's inner images do not hold at α_T");
+pub const PARTIALS: Class = VerifyError::Opening("the terminal's partials do not hold at α_T");
+pub const EVALUATION: Class = VerifyError::Opening("the terminal evaluation does not match");
+pub const SCAN: Class = VerifyError::Opening("the setup sumcheck does not close");
 
 /// `pcs_verify::setup::merge`'s refusal of its close, a proof's merge's or a
 /// node's `MERGE`'s: it runs the same merge (`docs/spec/recursion.md` §4.5).
@@ -119,6 +129,158 @@ impl Term {
 
 // -- TERMINAL -----------------------------------------------------------------
 
+/// What the terminal reads before its response (`docs/spec/pcs.md` §7.2
+/// items 1–3): the inner images, held to the successor's chain; the tensor
+/// reduction; every block's partial; the nonce and the root.
+struct Before<V> {
+    images: Vec<V>,
+    traced: Traced<V>,
+    partials: Vec<Vec<V>>,
+    nonce: V,
+    root: V,
+}
+
+/// Items 1–3, in the batch transcript `sp` after the last fold, on the claim
+/// `last` passes on.
+fn before<B: Builder>(
+    b: &mut B,
+    term: &Term,
+    sp: &mut B::Sponge,
+    last: &Passed<B::V>,
+    cur: &mut Cursor,
+) -> Before<B::V> {
+    let tm = &term.tm;
+    let (d, n_a, blocks) = (tm.d_a, tm.n_a, term.blocks());
+    assert_eq!(last.point.len(), term.vars(), "a claim on the successor");
+    // The inner images (R6), the final fold's successor, held to its chain.
+    let width = n_a * d;
+    let images = b.load(cur.take(blocks * width), blocks * width);
+    let carried = chain(b, &images);
+    b.assert_all_eq(&carried, &last.successor, CARRY);
+    // 1. The tensor reduction, to `θ·f̄(ρ)` at `ρ = (ρ_pack, ρ_pos, ρ_blk)`.
+    let traced = tensor(b, (d, tm.m), sp, cur, &last.point, last.value);
+    // 2. Every block's partial (R6), before the nonce.
+    let partials: Vec<Vec<B::V>> = (0..blocks).map(|_| payload(b, sp, cur, d)).collect();
+    // 3. The nonce, below `NONCES`, then the root of every block's challenge.
+    let nonce = b.append_load(sp, tags::PCS_MESSAGE, cur.take(1), 1)[0];
+    b.bound(nonce, NONCES.ilog2(), NONCE);
+    let root = b.challenge(sp, tags::PCS_CHALLENGE);
+    Before {
+        images,
+        traced,
+        partials,
+        nonce,
+        root,
+    }
+}
+
+/// What the terminal reads after its response (items 5–7): the quotients,
+/// `α_T`, the row weights, `σ_T`; and the blocks' challenges at `α_T` and
+/// `α_T^d + 1`.
+struct After<V> {
+    quotients: Vec<Vec<V>>,
+    alpha: V,
+    w: Vec<V>,
+    sigma: V,
+    c: Vec<V>,
+    wrap: V,
+}
+
+/// Items 5–7, then every block's challenge evaluated at `α_T`, a coordinate
+/// that refuses the nonce refusing the call.
+fn after<B: Builder>(
+    b: &mut B,
+    term: &Term,
+    sp: &mut B::Sponge,
+    cur: &mut Cursor,
+    root: B::V,
+    nonce: B::V,
+) -> After<B::V> {
+    let tm = &term.tm;
+    let (d, n_a) = (tm.d_a, tm.n_a);
+    // 5. The quotients, `r_k` for each row of (159) then `r_e`, every one
+    // absorbed before `α_T`.
+    let quotients: Vec<Vec<B::V>> = (0..=n_a).map(|_| payload(b, sp, cur, d - 1)).collect();
+    // 6. `α_T`, then the row weights `w_k = eq(τ_T, k)` (R5).
+    let alpha = b.challenge(sp, tags::PCS_CHALLENGE);
+    let tau = challenges(b, sp, log2_ceil(n_a));
+    let w: Vec<B::V> = (0..n_a).map(|k| eq_at(b, &tau, k)).collect();
+    // 7. `σ_T`, absorbed before (159) reads it and before its scan's first
+    // challenge.
+    let sigma = b.append_load_ext(sp, tags::PCS_MESSAGE, cur.take(2), 1)[0];
+    // The rows' inputs at `α_T`: `c̃_i(α_T)` and `α_T^d + 1`.
+    let c: Vec<B::V> = block_challenges(
+        b,
+        (tm.family, Method::Trace, 1),
+        alpha,
+        root,
+        nonce,
+        0,
+        term.blocks(),
+    )
+    .into_iter()
+    .map(|(c, _)| c)
+    .collect();
+    let one = b.one();
+    let ad = pow(b, alpha, d as u64);
+    let wrap = b.add(ad, one);
+    After {
+        quotients,
+        alpha,
+        w,
+        sigma,
+        c,
+        wrap,
+    }
+}
+
+/// (159)'s right side: `Σ_k w_k·(Σ_i c̃_i·t̃_{i,k} + (α_T^d + 1)·r̃_k)`.
+fn rows<B: Builder>(b: &mut B, term: &Term, images: &[B::V], a: &After<B::V>) -> B::V {
+    let (d, n_a) = (term.tm.d_a, term.tm.n_a);
+    let width = n_a * d;
+    let mut rows = b.zero();
+    for (k, &wk) in a.w.iter().enumerate() {
+        let mut row = b.zero();
+        for (i, &ci) in a.c.iter().enumerate() {
+            let at = i * width + k * d;
+            let t = horner(b, &images[at..at + d], a.alpha);
+            row = b.muladd(ci, t, row);
+        }
+        let r = horner(b, &a.quotients[k], a.alpha);
+        let row = b.muladd(a.wrap, r, row);
+        rows = b.muladd(wk, row, rows);
+    }
+    rows
+}
+
+/// (160)'s left side, `Σ_i c̃_i·ẽ_i(α_T)`, and `r̃_e(α_T)`.
+fn partial_sums<B: Builder>(b: &mut B, pre: &Before<B::V>, a: &After<B::V>) -> (B::V, B::V) {
+    let mut sum = b.zero();
+    for (e, &ci) in pre.partials.iter().zip(&a.c) {
+        let t = horner(b, e, a.alpha);
+        sum = b.muladd(ci, t, sum);
+    }
+    let re = horner(b, a.quotients.last().expect("r_e"), a.alpha);
+    (sum, re)
+}
+
+/// (161)'s left side, `θ·Σ_i eq(ρ_blk, i)·T(e_i)`.
+fn evaluation<B: Builder>(b: &mut B, pre: &Before<B::V>) -> B::V {
+    let tr = &pre.traced;
+    let chi = eq_table(b, &tr.rho_pack);
+    let weights = trace_weights(b, &chi);
+    let eq_blk = eq_table(b, &tr.rho_blk);
+    let mut sum = b.zero();
+    for (e, &eb) in pre.partials.iter().zip(&eq_blk) {
+        let mut te = b.zero();
+        for (&x, &wt) in e.iter().zip(&weights) {
+            te = b.muladd(wt, x, te);
+        }
+        sum = b.muladd(eb, te, sum);
+    }
+    b.mul(tr.theta, sum)
+}
+
 /// `TERMINAL`'s terminal (`docs/spec/pcs.md` §7.2 items 1–7; paper §8.2):
 /// the claim `w̃(point) = value` that `last` passes on, in the batch
 /// transcript `sp` after the last fold. It reads the inner images again,
@@ -130,6 +292,9 @@ impl Term {
 /// refuses the call there, after the response, where natively it refuses
 /// before); and runs `σ_T`'s scan, its last value held to
 /// `s_T·ω̃_T(ρ_T)`. Returns the scan's setup claim `(ρ_T, s_T)`.
+///
+/// The whole terminal in one body, the response with it: the node's
+/// `TERMINAL` is [`split`], its response a walk of its own.
 ///
 /// Its data: the images, `B_term` of `n_A·d` lanes; the tensor reduction's
 /// four lanes and its rounds; every partial, `d` lanes; the nonce; the
@@ -143,98 +308,163 @@ pub fn terminal<B: Builder>(
     cur: &mut Cursor,
 ) -> Claim<B::V> {
     let tm = &term.tm;
-    let (d, n_a, blocks) = (tm.d_a, tm.n_a, term.blocks());
-    assert_eq!(last.point.len(), term.vars(), "a claim on the successor");
-    // The inner images (R6), the final fold's successor, held to its chain.
-    let width = n_a * d;
-    let images = b.load(cur.take(blocks * width), blocks * width);
-    let carried = chain(b, &images);
-    b.assert_all_eq(&carried, &last.successor, CARRY);
-    // 1. The tensor reduction, to `θ·f̄(ρ)` at `ρ = (ρ_pack, ρ_pos, ρ_blk)`.
-    let tr = tensor(b, (d, tm.m), sp, cur, &last.point, last.value);
-    // 2. Every block's partial (R6), before the nonce.
-    let partials: Vec<Vec<B::V>> = (0..blocks).map(|_| payload(b, sp, cur, d)).collect();
-    // 3. The nonce, below `NONCES`, then the root of every block's challenge.
-    let nonce = b.append_load(sp, tags::PCS_MESSAGE, cur.take(1), 1)[0];
-    b.bound(nonce, NONCES.ilog2(), NONCE);
-    let root = b.challenge(sp, tags::PCS_CHALLENGE);
+    let d = tm.d_a;
+    let pre = before(b, term, sp, last, cur);
     // 4. The response within its bound, absorbed as its lanes (R7).
     let z = response(b, term, sp, cur);
-    // 5. The quotients, `r_k` for each row of (159) then `r_e`, every one
-    // absorbed before `α_T`.
-    let quotients: Vec<Vec<B::V>> = (0..=n_a).map(|_| payload(b, sp, cur, d - 1)).collect();
-    // 6. `α_T`, then the row weights `w_k = eq(τ_T, k)` (R5).
-    let alpha = b.challenge(sp, tags::PCS_CHALLENGE);
-    let tau = challenges(b, sp, log2_ceil(n_a));
-    let w: Vec<B::V> = (0..n_a).map(|k| eq_at(b, &tau, k)).collect();
-    // 7. `σ_T`, absorbed before (159) reads it and before its scan's first
-    // challenge.
-    let sigma = b.append_load_ext(sp, tags::PCS_MESSAGE, cur.take(2), 1)[0];
-    // The rows' inputs at `α_T`: `c̃_i(α_T)`, each `z̃_j(α_T)` and
-    // `α_T^d + 1`.
-    let c: Vec<B::V> = block_challenges(
-        b,
-        (tm.family, Method::Trace, 1),
-        alpha,
-        root,
-        nonce,
-        0,
-        blocks,
-    )
-    .into_iter()
-    .map(|(c, _)| c)
-    .collect();
-    let za: Vec<B::V> = z.chunks(d).map(|zj| horner(b, zj, alpha)).collect();
-    let one = b.one();
-    let ad = pow(b, alpha, d as u64);
-    let wrap = b.add(ad, one);
+    let a = after(b, term, sp, cur, pre.root, pre.nonce);
+    let za: Vec<B::V> = z.chunks(d).map(|zj| horner(b, zj, a.alpha)).collect();
     // (159): `σ_T = Σ_k w_k·(Σ_i c̃_i·t̃_{i,k} + (α_T^d + 1)·r̃_k)`.
-    let mut rows = b.zero();
-    for (k, &wk) in w.iter().enumerate() {
-        let mut row = b.zero();
-        for (i, &ci) in c.iter().enumerate() {
-            let at = i * width + k * d;
-            let t = horner(b, &images[at..at + d], alpha);
-            row = b.muladd(ci, t, row);
-        }
-        let r = horner(b, &quotients[k], alpha);
-        let row = b.muladd(wrap, r, row);
-        rows = b.muladd(wk, row, rows);
-    }
-    b.assert_eq(sigma, rows, IMAGES);
+    let rows = rows(b, term, &pre.images, &a);
+    b.assert_eq(a.sigma, rows, IMAGES);
     // (160): `Σ_i c̃_i·ẽ_i = Σ_x ψ̃(a_x)·z̃_x + (α_T^d + 1)·r̃_e`.
-    let mut sum = b.zero();
-    for (e, &ci) in partials.iter().zip(&c) {
-        let t = horner(b, e, alpha);
-        sum = b.muladd(ci, t, sum);
-    }
-    let psi = embedded(b, &tr.rho_pos, &za, alpha, d);
-    let re = horner(b, &quotients[n_a], alpha);
-    let rhs = b.muladd(wrap, re, psi);
+    let (sum, re) = partial_sums(b, &pre, &a);
+    let psi = embedded(b, &pre.traced.rho_pos, &za, a.alpha, d);
+    let rhs = b.muladd(a.wrap, re, psi);
     b.assert_eq(sum, rhs, PARTIALS);
     // (161): `θ·Σ_i eq(ρ_blk, i)·T(e_i)` is the tensor reduction's value.
-    let chi = eq_table(b, &tr.rho_pack);
-    let weights = trace_weights(b, &chi);
-    let eq_blk = eq_table(b, &tr.rho_blk);
-    let mut sum = b.zero();
-    for (e, &eb) in partials.iter().zip(&eq_blk) {
-        let mut te = b.zero();
-        for (&x, &wt) in e.iter().zip(&weights) {
-            te = b.muladd(wt, x, te);
-        }
-        sum = b.muladd(eb, te, sum);
-    }
-    let lhs = b.mul(tr.theta, sum);
-    b.assert_eq(lhs, tr.value, EVALUATION);
+    let lhs = evaluation(b, &pre);
+    b.assert_eq(lhs, pre.traced.value, EVALUATION);
     // 8. The scan: `σ_T = Σ_p S[p]·ω_T(p)` to the setup claim
     // `S̃(ρ_T) = s_T`, `ω̃_T(ρ_T)` from its three axes.
     let (rounds, rho) = absorb_rounds(b, sp, cur, SETUP_VARS, 2);
     let s = b.append_load_ext(sp, tags::PCS_MESSAGE, cur.take(2), 1)[0];
-    let fin = replay(b, &rounds, &rho, sigma);
-    let weight = weight_at(b, tm, alpha, &w, &za, &rho);
+    let fin = replay(b, &rounds, &rho, a.sigma);
+    let weight = weight_at(b, tm, a.alpha, &a.w, &za, &rho);
     let expect = b.mul(s, weight);
     b.assert_eq(fin, expect, SCAN);
     Claim { rho, s }
+}
+
+/// What the node's `TERMINAL` hands the response's walk
+/// (`docs/spec/recursion.md` §6.4 item 2): the terminal's setup claim, the
+/// walk's state at its start, and the checks it defers to the walk's end,
+/// the proof's merge's among them once the phase program has run it
+/// ([`merge_split`]; until then 0, and the claim the terminal's).
+#[derive(Clone, Debug)]
+pub struct Split<V> {
+    pub claim: Claim<V>,
+    pub walk: Walk<V>,
+    pub deferred: Deferred<V>,
+}
+
+/// The node's `TERMINAL` (`docs/spec/recursion.md` §6.4 item 2): the
+/// terminal's messages as [`terminal`] reads them, its response's lanes
+/// absorbed where they lie and none read, so that a walk of fixed programs
+/// that every tail of `k` fields a lane shares checks them
+/// (`programs::response`). The transcript's state before the lanes, after
+/// their message's frame, starts the walk, and its state after them is the
+/// one the walk's end holds its own to.
+///
+/// Every check `verify::terminal` makes after the response — (159), (160),
+/// (161), the scan — is computed to a value and deferred to the walk's end,
+/// so the node refuses in `verify`'s order: the response's fields and its
+/// norm, then these. A coordinate that refuses the nonce is refused here,
+/// before the response, as natively. `sp` is taken and the transcript after
+/// the scan returned, for the proof's merge.
+///
+/// Its data: [`terminal`]'s, but the response's fields.
+pub fn split<B: Builder>(
+    b: &mut B,
+    term: &Term,
+    mut sp: B::Sponge,
+    last: &Passed<B::V>,
+    cur: &mut Cursor,
+) -> (Split<B::V>, B::Sponge) {
+    let tm = &term.tm;
+    let d = tm.d_a;
+    let (w_bits, k, count) = term.lanes();
+    let top = isqrt(tm.s_max);
+    assert!(
+        d == response::CHUNK && tm.m <= 1 << response::BITS,
+        "a terminal's ring is a chunk, its chunks at most 2^12"
+    );
+    assert!(
+        w_bits as usize * k <= 63
+            && 2 * top < 1 << 32
+            && (term.coefficients() as u128) * top * top < 1 << 62,
+        "a lane below 2^63, a field below 2^32 and a norm below 2^62, which the field sums exactly"
+    );
+    let pre = before(b, term, &mut sp, last, cur);
+    // 4. The response's lanes, absorbed where they lie: the transcript
+    // before them, after their frame, is the walk's to start from, and
+    // after them the walk's to end at.
+    b.begin(
+        &mut sp,
+        tags::PCS_MESSAGE,
+        Lane::Const(Fp::from_u64(count as u64)),
+    );
+    let start = b.save(sp);
+    let mut sp = b.restore(&start);
+    b.absorb_ram(&mut sp, cur.take(count), count);
+    let end = b.save(sp);
+    let mut sp = b.restore(&end);
+    let a = after(b, term, &mut sp, cur, pre.root, pre.nonce);
+
+    // Every check after the response, to a value.
+    let rows = rows(b, term, &pre.images, &a);
+    let images = b.sub(a.sigma, rows);
+    let (sum, re) = partial_sums(b, &pre, &a);
+    let wre = b.mul(a.wrap, re);
+    let partials = b.sub(sum, wre);
+    let (plus, minus) = embed_factors(b, a.alpha, d);
+    let lhs = evaluation(b, &pre);
+    let evaluation = b.sub(lhs, pre.traced.value);
+    // 8. The scan's messages; its last check `fin = s·coef·cols·rows`,
+    // `cols` the walk's.
+    let (rounds, rho) = absorb_rounds(b, &mut sp, cur, SETUP_VARS, 2);
+    let s = b.append_load_ext(&mut sp, tags::PCS_MESSAGE, cur.take(2), 1)[0];
+    let fin = replay(b, &rounds, &rho, a.sigma);
+    let (coef, rws) = weight_parts(b, tm, a.alpha, &a.w, &rho);
+    let sc = b.mul(s, coef);
+    let scale = b.mul(sc, rws);
+
+    // The walk's start: its points, `ρ_pos`, its conjugate and the scan's
+    // columns' coordinates, each padded with zeros to twelve.
+    let z = b.zero();
+    let pad = |xs: &[B::V]| -> [B::V; response::BITS] {
+        core::array::from_fn(|j| xs.get(j).copied().unwrap_or(z))
+    };
+    let rho_pos = &pre.traced.rho_pos;
+    let bars: Vec<B::V> = rho_pos.iter().map(|&r| conj(b, r)).collect();
+    let lo = log2(d);
+    let cols = &rho[lo..lo + log2(tm.m)];
+    let walk = Walk {
+        chunk: z,
+        sponge: core::array::from_fn(|j| match j {
+            0 => b.base(start.absorbed.into()),
+            _ => start.lanes[j - 1],
+        }),
+        alpha: a.alpha,
+        centre: konst(b, Fp::from_u64(top as u64)),
+        place: konst(b, Fp::from_u64(1 << w_bits)),
+        points: [pad(rho_pos), pad(&bars), pad(cols)],
+        sums: [z; response::FORMS],
+        norm: z,
+        deferred: [z; RATE],
+    };
+    let claim = Claim { rho, s };
+    let deferred = Deferred {
+        after: end.lanes,
+        s_max: konst(b, Fp::from_u64(tm.s_max as u64)),
+        images,
+        partials,
+        plus,
+        minus,
+        evaluation,
+        fin,
+        scale,
+        merge: z,
+        claim: claim.clone(),
+    };
+    (
+        Split {
+            claim,
+            walk,
+            deferred,
+        },
+        sp,
+    )
 }
 
 /// The response (R7), its lanes absorbed as one message: `z`, coefficient
@@ -304,15 +534,7 @@ pub fn embedded<B: Builder>(
     alpha: B::V,
     d: usize,
 ) -> B::V {
-    let quarter = pow(b, alpha, (d / 4) as u64);
-    let half = b.mul(quarter, quarter);
-    let three = b.mul(half, quarter);
-    let e = b.sub(quarter, three);
-    let iota_4 = b.constant(IOTA * Fp2::from(HALF * HALF));
-    let k = b.mul(iota_4, e);
-    let h = konst(b, HALF);
-    let plus = b.add(h, k);
-    let minus = b.sub(h, k);
+    let (plus, minus) = embed_factors(b, alpha, d);
     let a = eq_table(b, rho_pos);
     let bars: Vec<B::V> = rho_pos.iter().map(|&r| conj(b, r)).collect();
     let abar = eq_table(b, &bars);
@@ -323,6 +545,22 @@ pub fn embedded<B: Builder>(
     }
     let t = b.mul(plus, sa);
     b.muladd(minus, sb, t)
+}
+
+/// [`embedded`]'s two factors, `1/2 + K` and `1/2 − K`,
+/// `K = ι·(α^{d/4} − α^{3d/4})/4`: the sum is `(1/2 + K)·Σ_x a_x·z_x +
+/// (1/2 − K)·Σ_x ā_x·z_x`.
+pub fn embed_factors<B: Builder>(b: &mut B, alpha: B::V, d: usize) -> (B::V, B::V) {
+    let quarter = pow(b, alpha, (d / 4) as u64);
+    let half = b.mul(quarter, quarter);
+    let three = b.mul(half, quarter);
+    let e = b.sub(quarter, three);
+    let iota_4 = b.constant(IOTA * Fp2::from(HALF * HALF));
+    let k = b.mul(iota_4, e);
+    let h = konst(b, HALF);
+    let plus = b.add(h, k);
+    let minus = b.sub(h, k);
+    (plus, minus)
 }
 
 /// `T(X^ν)` for every `ν < d` at `χ = eq(ρ_pack, ·)`, `ring::trace_weights`:
@@ -362,19 +600,35 @@ pub fn weight_at<B: Builder>(
 ) -> B::V {
     let lo = log2(tm.d_a);
     let mid = lo + log2(tm.m);
-    let coef = geometric(b, &rho[..lo], alpha);
+    let (coef, rows) = weight_parts(b, tm, alpha, w, rho);
     let eq_cols = eq_table(b, &rho[lo..mid]);
     let mut cols = b.zero();
     for (&e, &zj) in eq_cols.iter().zip(za) {
         cols = b.muladd(e, zj, cols);
     }
+    let t = b.mul(coef, cols);
+    b.mul(t, rows)
+}
+
+/// `ω̃_T(ρ)`'s two axes that read no response: the coefficients',
+/// `Π_b (1 − ρ_b + ρ_b·α^{2^b})` over the low `log₂ d` bits, and the rows',
+/// `Σ_k w_k·eq(ρ, k)` over the bits past the columns'.
+pub fn weight_parts<B: Builder>(
+    b: &mut B,
+    tm: &Terminal,
+    alpha: B::V,
+    w: &[B::V],
+    rho: &[B::V],
+) -> (B::V, B::V) {
+    let lo = log2(tm.d_a);
+    let mid = lo + log2(tm.m);
+    let coef = geometric(b, &rho[..lo], alpha);
     let mut rows = b.zero();
     for (k, &wk) in w.iter().enumerate() {
         let e = eq_at(b, &rho[mid..], k);
         rows = b.muladd(wk, e, rows);
     }
-    let t = b.mul(coef, cols);
-    b.mul(t, rows)
+    (coef, rows)
 }
 
 // -- the merges ---------------------------------------------------------------
@@ -395,6 +649,33 @@ pub fn merge<B: Builder>(
     claims: &[Claim<B::V>],
     cur: &mut Cursor,
 ) -> Claim<B::V> {
+    let (claim, fin, expect) = merge_parts(b, sp, claims, cur);
+    b.assert_eq(fin, expect, MERGE);
+    claim
+}
+
+/// [`merge`], its last check deferred: the merged claim and `fin − expect`,
+/// which the node's response walk holds to 0 at its end, after the
+/// terminal's checks, as `verify` merges after the terminal
+/// (`docs/spec/recursion.md` §6.4 item 2).
+pub fn merge_split<B: Builder>(
+    b: &mut B,
+    sp: &mut B::Sponge,
+    claims: &[Claim<B::V>],
+    cur: &mut Cursor,
+) -> (Claim<B::V>, B::V) {
+    let (claim, fin, expect) = merge_parts(b, sp, claims, cur);
+    let d = b.sub(fin, expect);
+    (claim, d)
+}
+
+/// The merge's messages and its last check's two sides.
+fn merge_parts<B: Builder>(
+    b: &mut B,
+    sp: &mut B::Sponge,
+    claims: &[Claim<B::V>],
+    cur: &mut Cursor,
+) -> (Claim<B::V>, B::V, B::V) {
     let n = claims.first().expect("a merge takes a claim").rho.len();
     assert!(
         claims.iter().all(|c| c.rho.len() == n),
@@ -411,8 +692,7 @@ pub fn merge<B: Builder>(
     }
     let fin = replay(b, &rounds, &rho, target);
     let expect = b.mul(s, weight);
-    b.assert_eq(fin, expect, MERGE);
-    Claim { rho, s }
+    (Claim { rho, s }, fin, expect)
 }
 
 /// `MERGE` (`docs/spec/recursion.md` §4.5): the claim `next` merged into the

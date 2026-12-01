@@ -11,6 +11,10 @@
 //! (`A`, `B`) and [`Weigh::weights_shared`] (`D`, `F₁`, `F₂`) `weights`'
 //! uses. Every term is the native one, summed in another order in a field;
 //! every index is a constant of the program.
+//!
+//! The `B` view's run profile is a root's, not a group's
+//! (`docs/spec/recursion.md` §6.4 item 3): [`profile`] computes it once, and
+//! [`Weigh::weights_group_with`] reads a group's rows from it.
 
 use field::{Fp, Fp2};
 use pcs_verify::local::Run;
@@ -52,6 +56,56 @@ pub enum Open<V> {
         theta: V,
         value: V,
     },
+}
+
+/// `s`, the runs of `δ` digits a `B` or `D` view's chunk of witness weights
+/// reads together: the `eq` table over the image's place coordinates past a
+/// chunk's.
+fn chunk_runs(l: &Level) -> usize {
+    let places = l.places();
+    1 << (log2(l.d_a * places) - CH - log2(places))
+}
+
+/// `W`, the runs a row of group `gl`'s `B` view sums to, read `s` runs of
+/// `δ` at a time, `l` the fold's shared level.
+fn b_row(l: &Level, gl: &Level) -> usize {
+    slice_width(gl) / (chunk_runs(l) * l.open_digits)
+}
+
+/// The `B` profile's length at fold `plan`, a root: the longest of its
+/// groups' views, `n_B·W` runs' sums (`docs/spec/recursion.md` §6.4 item 3).
+pub fn profile_len(plan: &Plan) -> usize {
+    let l = plan.level();
+    plan.parts()
+        .iter()
+        .map(|(gl, _)| gl.n_b * b_row(l, gl))
+        .max()
+        .expect("a fold has a group")
+}
+
+/// The `B` view's run profile at `(ρ, r₂)` of fold `plan`, its first `n`
+/// runs' sums: `F(j) = Σ_{y<s} ys[y]·G((j·s + y)·δ)`, `G` a run's sum over
+/// the setup's elements and `ys` the chunks' witness weights. Group `g`'s
+/// row `i`, run `k`, is `F(i·W_g + k)`: every group of a root shares the
+/// level's `δ`, places and `ys`, and a row of `W_g` runs starts where the
+/// row before it ends, so a group reads a prefix (`DigitRuns::profile`).
+pub fn profile<B: Builder>(
+    b: &mut B,
+    plan: &Plan,
+    rho: &[B::V],
+    r2: &[B::V],
+    n: usize,
+) -> Vec<B::V> {
+    let l = plan.level();
+    let (delta, places) = (l.open_digits, l.places());
+    let lp = log2(places);
+    let j_t = log2(l.d_a * places);
+    let mut runs = DigitRuns::new(b, rho, r2, delta, places);
+    let ys = eq_table(b, &r2[CH + lp..j_t]);
+    let width = n * ys.len() * delta;
+    runs.profile(b, 1, width, &ys)
+        .pop()
+        .expect("a profile of one row")
 }
 
 /// The index of the run of `len` entries that starts `s`.
@@ -489,8 +543,21 @@ impl<'p, V: Copy> Weigh<'p, V> {
     }
 
     /// Group `g`'s uses of `ω̃(ρ)` (`setup::weights`): its `A` on its
-    /// response, and each of its outer slices' `B` on its blocks' images.
+    /// response, and each of its outer slices' `B` on its blocks' images,
+    /// the `B` view's run profile its own.
     pub fn weights_group<B: Builder<V = V>>(&mut self, b: &mut B, g: usize) -> Uses<V> {
+        self.weights_group_with(b, g, None)
+    }
+
+    /// [`Weigh::weights_group`], the `B` view's run profile read from
+    /// `profile`, the root's ([`profile`]), where given: group `g`'s row
+    /// `i`, run `k` at `i·W_g + k`.
+    pub fn weights_group_with<B: Builder<V = V>>(
+        &mut self,
+        b: &mut B,
+        g: usize,
+        profile: Option<&[V]>,
+    ) -> Uses<V> {
         let plan = self.plan;
         let parts = plan.parts();
         let gl = parts[g].0.clone();
@@ -523,13 +590,23 @@ impl<'p, V: Copy> Weigh<'p, V> {
 
         // B: an image is `s_A` runs of `δ`, read a block of its slice at a
         // time, each slice adding its witness side from its offset.
-        let mut runs = DigitRuns::new(b, &rho, &r2, self.delta, places);
         let chunk = self.chunk(b);
         let image = l.d_a * places;
         let j_t = log2(image);
         let mut ht = High::new(b, &r2[j_t..]);
-        let ys = eq_table(b, &r2[CH + lp..j_t]);
-        let x = runs.profile(b, gl.n_b, slice_width(&gl), &ys);
+        let x: Vec<Vec<V>> = match profile {
+            Some(f) => {
+                let row = b_row(&l, &gl);
+                (0..gl.n_b)
+                    .map(|i| f[i * row..(i + 1) * row].to_vec())
+                    .collect()
+            }
+            None => {
+                let mut runs = DigitRuns::new(b, &rho, &r2, self.delta, places);
+                let ys = eq_table(b, &r2[CH + lp..j_t]);
+                runs.profile(b, gl.n_b, slice_width(&gl), &ys)
+            }
+        };
         let at = index(ga.t, image);
         for sl in ga.slices.clone() {
             let (first, blocks) = plan.layout.slices[sl];

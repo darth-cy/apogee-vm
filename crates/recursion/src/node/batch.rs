@@ -8,27 +8,41 @@
 //! calls, `P`, whose lanes ride beside `B` in the next call's data:
 //!
 //! ```text
-//! stage    programs              B.s          P
-//! SHARDS   SHARD, WORDS          a … b        a public window's walk (programs::shard)
-//! GROUPS   GROUP(g)*, ROOT_END   a + g        shape | the root fold's Pending | consumer χ
-//! FOLDS    FOLD(h)*, TERMINAL    h            class | Passed | the folds' claims so far
-//! MERGE    MERGE                 —            the opening's claim (ρ*, s*)
-//! END      BATCH_END             —            none
+//! stage      programs                  B.s     P                                       side
+//! SHARDS     SHARD, WORDS, ROOT        a … b   a public window's walk (programs::shard)
+//! SHARD_END  SHARD_END                 a … b   the shard's digest | the walk's seal
+//! PROFILE    PROFILE                   a       shape | the root fold's Pending | χ
+//! GROUPS     GROUP(g)*, ROOT_END       a + g   shape | Pending | consumer χ | F's seal   F
+//! FOLDS      FOLD(h)*, TERMINAL        h       class | Passed | the folds' claims so far
+//! RESPONSE   RESPONSE*, RESPONSE_END   —       k | the walk (programs::response)        D
+//! MERGE      MERGE                     —       the opening's claim (ρ*, s*)
+//! END        BATCH_END                 —       none
 //! ```
 //!
-//! `ROOT` moves `SHARDS` to `GROUPS`, `ROOT_END` to `FOLDS`, `TERMINAL` to
-//! `MERGE` and `MERGE` to `END`. `shape` (the batch shape's digest, of the
-//! programs `ROOT`, `GROUP` and `ROOT_END` are compiled for) and `class` (the
-//! root's class, of which the tail is a function, R10) are not lanes of the
-//! data: each program seals `P` with its own as constants, so a program of
-//! another shape or class than the one that sealed `P` cannot read it. The
+//! `SHARD` moves `SHARDS` to `SHARD_END` and `SHARD_END` back; `ROOT` moves
+//! `SHARDS` to `PROFILE`, `PROFILE` to `GROUPS`, `ROOT_END` to `FOLDS`,
+//! `TERMINAL` to `RESPONSE`, `RESPONSE_END` to `MERGE` and `MERGE` to `END`.
+//! `shape` (the batch shape's digest, of the programs `ROOT`, `PROFILE`,
+//! `GROUP` and `ROOT_END` are compiled for), `class` (the root's class, of
+//! which the tail is a function, R10) and `k` (the response's fields a lane,
+//! which the walk's programs are compiled for) are not lanes of the data:
+//! each program seals `P` with its own as constants, so a program of another
+//! shape, class or `k` than the one that sealed `P` cannot read it. The
 //! batch's own shape is held by the claim chain: `ROOT_END` holds the chain
 //! the `GROUP`s extended to the one the `SHARD`s did (§3.5).
+//!
+//! The **side** blob rides beside `P`, held to a seal among `P`'s lanes:
+//! written once and read unchanged, or read once, it is not sealed again
+//! each call (`docs/spec/recursion.md` §6.4). In `GROUPS` it is `F`, the
+//! `B` view's run profile `PROFILE` computed, which each `GROUP` reads; in
+//! `RESPONSE` it is `D`, the deferred checks `TERMINAL` computed, which
+//! `RESPONSE_END` makes.
 //!
 //! Every batch is grouped by shard (`Grouping::Shard`), a group a shard, so
 //! `GROUP(g)` takes the shard at `a + g`.
 
 use constants::recursion::{phase, seal};
+use constants::transcript_tags as tags;
 use field::Fp;
 use pcs_verify::params::{Grouping, Schedule};
 use pcs_verify::relation::Layout;
@@ -41,13 +55,15 @@ use crate::builder::{Builder, Class, Lane, Ledger, LANE_BYTES};
 use crate::programs::frame::{
     assert_is, enter, leave, seal_lanes, zeros, Context, Cursor, Digest, Record, BLOB, ORDER,
 };
+use crate::programs::opening::terms::profile_len;
 use crate::programs::opening::{self, Claim, Passed, Pending, Plan, Root};
+use crate::programs::response::{self, Walk};
 use crate::programs::shard::{self, Batch};
 use crate::programs::terminal::{self, Term};
 
 /// The batch blob's stages (`docs/spec/recursion.md` §4.3), its first lane.
 pub mod stage {
-    pub use crate::programs::shard::stage::SHARDS;
+    pub use crate::programs::shard::stage::{SHARDS, SHARD_END};
     /// After `ROOT`: the groups, then `ROOT_END`.
     pub const GROUPS: u64 = 2;
     /// After `ROOT_END`: the tail's levels, then `TERMINAL`.
@@ -56,6 +72,10 @@ pub mod stage {
     pub const MERGE: u64 = 4;
     /// After `MERGE`: `BATCH_END`.
     pub const END: u64 = 5;
+    /// After `ROOT`: the `B` profile, `PROFILE`, then the groups.
+    pub const PROFILE: u64 = 7;
+    /// After `TERMINAL`: the response's walk, then the merge.
+    pub const RESPONSE: u64 = 8;
 }
 
 /// `BATCH_BEGIN`'s refusal of a range no partition makes, `BlockProof::shape`'s
@@ -101,11 +121,53 @@ fn consts<V>(xs: &[Fp]) -> Vec<Lane<V>> {
     xs.iter().map(|&x| Lane::Const(x)).collect()
 }
 
-/// `P` in `GROUPS`: the shape, the root fold's state, the consumer chain.
-fn groups_p<V: Copy>(shape: &LaneDigest, p: &Pending<V>, chi: &Digest<V>) -> Vec<Lane<V>> {
+/// `P` in `PROFILE` and `GROUPS`: the shape, the root fold's state, the
+/// consumer chain, and in `GROUPS` the seal of `F`, the `B` profile beside
+/// it.
+fn groups_p<V: Copy>(
+    shape: &LaneDigest,
+    p: &Pending<V>,
+    chi: &Digest<V>,
+    profile: Option<&Digest<V>>,
+) -> Vec<Lane<V>> {
     let mut out = consts(shape);
     out.extend(p.lanes());
     out.extend(chi.iter().map(|&x| Lane::Base(x)));
+    if let Some(f) = profile {
+        out.extend(f.iter().map(|&x| Lane::Base(x)));
+    }
+    out
+}
+
+/// A digest's eight lanes at the cursor.
+fn digest_at<B: Builder>(b: &mut B, cur: &mut Cursor) -> Digest<B::V> {
+    let xs = b.load(cur.take(RATE), RATE);
+    core::array::from_fn(|j| xs[j])
+}
+
+/// The side blob's `n` values at the cursor, two lanes each, held to
+/// `sealed = seal(BATCH, ·)` of their lanes: absorbed where they lie, each
+/// word touched once.
+fn side_ext<B: Builder>(b: &mut B, cur: &mut Cursor, n: usize, sealed: &Digest<B::V>) -> Vec<B::V> {
+    let mut sp = b.fresh();
+    b.absorb(
+        &mut sp,
+        &[
+            Lane::Const(Fp::from_u64(tags::NODE_SEAL)),
+            Lane::Const(Fp::from_u64(1 + 2 * n as u64)),
+            Lane::Const(Fp::from_u64(seal::BATCH)),
+        ],
+    );
+    let xs = b.absorb_load_ext(&mut sp, cur.take(2 * n), n);
+    let d = b.digest(sp);
+    b.assert_all_eq(&d, sealed, BLOB);
+    xs
+}
+
+/// `P` in `RESPONSE`: `k`, then the walk.
+fn response_p<V: Copy>(k: usize, w: &Walk<V>) -> Vec<Lane<V>> {
+    let mut out = consts(&[Fp::from_u64(k as u64)]);
+    out.extend(w.lanes());
     out
 }
 
@@ -253,7 +315,7 @@ pub fn batch_begin<B: Builder>(b: &mut B, ledger: &Ledger) -> Left<B::V> {
 ///
 /// `opening::root_entry` holds `B` at the shards' end; then the root fold's
 /// messages; the transcript is parked in `B`, `B.s` set to `a`, and `P` is
-/// the root fold's state with an empty consumer chain.
+/// the root fold's state with an empty consumer chain, for `PROFILE`.
 pub fn root<B: Builder>(b: &mut B, ledger: &Ledger, root: &Root, at: u8) -> Left<B::V> {
     assert_eq!(
         root.grouping,
@@ -265,37 +327,80 @@ pub fn root<B: Builder>(b: &mut B, ledger: &Ledger, root: &Root, at: u8) -> Left
     let mut cur = Cursor(P_AT);
     let p = opening::root(b, root, &mut sp, &mut cur);
     batch.sponge = shard::park(b, sp);
-    batch.stage = set(b, stage::GROUPS);
+    batch.stage = set(b, stage::PROFILE);
     batch.s = batch.a;
     let chi = zeros(b);
-    let pending = pend(b, &mut batch, Some(groups_p(&shape_digest(root), &p, &chi)));
+    let pending = pend(
+        b,
+        &mut batch,
+        Some(groups_p(&shape_digest(root), &p, &chi, None)),
+    );
     finish(b, ledger, r, anchor, &batch, vec![pending])
 }
 
+/// `PROFILE` of the batch shape `root` (§6.4 item 3). Its data: `R`, `B`,
+/// `P` (the root fold's state, then the consumer chain).
+///
+/// After `ROOT`: `F`, the `B` view's run profile at the root's `ρ` and `r₂`
+/// (`opening::profile`), as long as the shape's longest group view; its
+/// seal joins `P` and its lanes ride beside it, the stage `GROUPS`.
+pub fn profile<B: Builder>(b: &mut B, ledger: &Ledger, root: &Root) -> Left<B::V> {
+    let (r, anchor, mut batch) = resume(b, ledger, Some(stage::PROFILE));
+    let shape = shape_digest(root);
+    let mut cur = Cursor(P_AT);
+    let p = Pending::load(b, &root.plan, &mut cur);
+    let chi = digest_at(b, &mut cur);
+    held(b, &groups_p(&shape, &p, &chi, None), &batch);
+
+    let f = opening::profile(b, root, &p);
+    let side: Vec<Lane<B::V>> = f.iter().map(|&x| Lane::Ext(x)).collect();
+    let sealed = seal_lanes(b, seal::BATCH, &side);
+    batch.stage = set(b, stage::GROUPS);
+    let pending = pend(
+        b,
+        &mut batch,
+        Some(groups_p(&shape, &p, &chi, Some(&sealed))),
+    );
+    finish(
+        b,
+        ledger,
+        r,
+        anchor,
+        &batch,
+        vec![pending, (Blob::Side, side)],
+    )
+}
+
 /// `GROUP(g)` of the batch shape `root`. Its data: `R`, `B`, `P` (the root
-/// fold's state, then the consumer chain), then the group's point, values
-/// and commitments' payloads (`opening::group`).
+/// fold's state, the consumer chain, `F`'s seal), `F`, then the group's
+/// point, values and commitments' payloads (`opening::group_with`).
 ///
 /// At `B.s = a + g`, the group's shard: its terms added to the root fold's
-/// sums, its claims' link extending the consumer chain (§3.5).
+/// sums, its `B` view's run profile read from `F`, held to its seal, and
+/// its claims' link extending the consumer chain (§3.5).
 pub fn group<B: Builder>(b: &mut B, ledger: &Ledger, root: &Root, g: usize) -> Left<B::V> {
     let (r, anchor, mut batch) = resume(b, ledger, Some(stage::GROUPS));
     let shape = shape_digest(root);
     let mut cur = Cursor(P_AT);
     let mut p = Pending::load(b, &root.plan, &mut cur);
-    let chi = b.load(cur.take(RATE), RATE);
-    let chi: Digest<B::V> = core::array::from_fn(|j| chi[j]);
-    held(b, &groups_p(&shape, &p, &chi), &batch);
+    let chi = digest_at(b, &mut cur);
+    let sealed = digest_at(b, &mut cur);
+    held(b, &groups_p(&shape, &p, &chi, Some(&sealed)), &batch);
+    let f = side_ext(b, &mut cur, profile_len(&root.plan), &sealed);
     let shard_of = root.plan.schedule.groups[g].shard as u64;
     let k = b.base(shard_of);
     let s = b.add(batch.a, k);
     b.assert_eq(batch.s, s, ORDER);
 
-    let read = opening::group(b, root, g, &mut p, &mut cur);
+    let read = opening::group_with(b, root, g, &mut p, Some(&f), &mut cur);
     let chi = opening::claim_link(b, &chi, batch.s, &read);
     let one = b.one();
     batch.s = b.add(batch.s, one);
-    let pending = pend(b, &mut batch, Some(groups_p(&shape, &p, &chi)));
+    let pending = pend(
+        b,
+        &mut batch,
+        Some(groups_p(&shape, &p, &chi, Some(&sealed))),
+    );
     finish(b, ledger, r, anchor, &batch, vec![pending])
 }
 
@@ -303,15 +408,19 @@ pub fn group<B: Builder>(b: &mut B, ledger: &Ledger, root: &Root, g: usize) -> L
 ///
 /// Every group ran (`B.s = b`); the root fold's last checks
 /// (`opening::root_end`); the consumer chain is the producer's, `B.claims`
-/// (§3.5). `P` becomes the class, the root's pass and its setup claim, and
-/// `B.s` the next level, 1.
+/// (§3.5). `P` becomes the class, the root's pass and its setup claim, `B.s`
+/// the next level, 1, and the side blob `F` is done with.
 pub fn root_end<B: Builder>(b: &mut B, ledger: &Ledger, root: &Root) -> Left<B::V> {
     let (r, anchor, mut batch) = resume(b, ledger, Some(stage::GROUPS));
     let mut cur = Cursor(P_AT);
     let p = Pending::load(b, &root.plan, &mut cur);
-    let chi = b.load(cur.take(RATE), RATE);
-    let chi: Digest<B::V> = core::array::from_fn(|j| chi[j]);
-    held(b, &groups_p(&shape_digest(root), &p, &chi), &batch);
+    let chi = digest_at(b, &mut cur);
+    let sealed = digest_at(b, &mut cur);
+    held(
+        b,
+        &groups_p(&shape_digest(root), &p, &chi, Some(&sealed)),
+        &batch,
+    );
     b.assert_eq(batch.s, batch.b, ORDER);
 
     let (passed, claim) = opening::root_end(b, root, &p);
@@ -320,7 +429,14 @@ pub fn root_end<B: Builder>(b: &mut B, ledger: &Ledger, root: &Root) -> Left<B::
     batch.s = set(b, 1);
     let class = root_class(&root.plan.schedule);
     let pending = pend(b, &mut batch, Some(folds_p(class, &passed, &[claim])));
-    finish(b, ledger, r, anchor, &batch, vec![pending])
+    finish(
+        b,
+        ledger,
+        r,
+        anchor,
+        &batch,
+        vec![pending, (Blob::Side, Vec::new())],
+    )
 }
 
 /// `FOLD(h)`, level `h ≥ 1` of `schedule`'s tail, the batch transcript at
@@ -355,15 +471,21 @@ pub fn fold<B: Builder>(
 
 /// `TERMINAL` of `schedule`'s terminal class, the batch transcript at `at`.
 /// Its data: `R`, `B`, `P` (the last fold's pass and every fold's claim),
-/// then the terminal's images and messages and the merge's
-/// (`terminal::terminal`, `terminal::merge`).
+/// then the terminal's images and messages, its response's lanes but not
+/// their fields, and the merge's (`terminal::split`,
+/// `terminal::merge_split`).
 ///
-/// After every level (`B.s` the folds' count): the terminal, then the merge
-/// of the proof's claims, every fold's and the terminal's, to `(ρ*, s*)`,
-/// which `P` carries to `MERGE`. The batch transcript ends here.
+/// After every level (`B.s` the folds' count): the terminal, its response's
+/// lanes absorbed and left to the walk (§6.4 item 2), then the merge of the
+/// proof's claims, every fold's and the terminal's, to `(ρ*, s*)`. Every
+/// check after the response, the merge's among them, is deferred: `D`, the
+/// side blob, holds them and the merged claim, `P` the walk's state at its
+/// start, sealed with the response's `k`; the stage `RESPONSE`. The batch
+/// transcript ends here.
 pub fn terminal<B: Builder>(b: &mut B, ledger: &Ledger, schedule: &Schedule, at: u8) -> Left<B::V> {
     let term = Term::new(schedule);
     let class = root_class(schedule);
+    let (_, k, _) = term.lanes();
     let (r, anchor, mut batch) = resume(b, ledger, Some(stage::FOLDS));
     let mut cur = Cursor(P_AT);
     let last = Passed::load(b, term.vars(), &mut cur);
@@ -371,16 +493,71 @@ pub fn terminal<B: Builder>(b: &mut B, ledger: &Ledger, schedule: &Schedule, at:
     held(b, &folds_p(class, &last, &claims), &batch);
     assert_is(b, batch.s, term.folds as u64, ORDER);
 
-    let mut sp = shard::resume(b, &batch.sponge, at);
-    let t = terminal::terminal(b, &term, &mut sp, &last, &mut cur);
-    claims.push(t);
-    let merged = terminal::merge(b, &mut sp, &claims, &mut cur);
+    let sp = shard::resume(b, &batch.sponge, at);
+    let (split, mut sp) = terminal::split(b, &term, sp, &last, &mut cur);
+    claims.push(split.claim.clone());
+    let (merged, closes) = terminal::merge_split(b, &mut sp, &claims, &mut cur);
     drop(sp);
+    let mut deferred = split.deferred;
+    deferred.merge = closes;
+    deferred.claim = merged;
+    let mut walk = split.walk;
+    walk.deferred = deferred.seal(b);
     let z = b.zero();
     batch.sponge = [z; 1 + WIDTH];
-    batch.stage = set(b, stage::MERGE);
-    let pending = pend(b, &mut batch, Some(merged.lanes()));
+    batch.stage = set(b, stage::RESPONSE);
+    let pending = pend(b, &mut batch, Some(response_p(k, &walk)));
+    finish(
+        b,
+        ledger,
+        r,
+        anchor,
+        &batch,
+        vec![pending, (Blob::Side, deferred.lanes())],
+    )
+}
+
+/// `RESPONSE(k, n)`, a piece of the response's walk (§6.4 item 2). Its
+/// data: `R`, `B`, `P` (the walk's state), then the piece's `n` lanes and
+/// their `k` fields each (`response::piece`).
+///
+/// In the stage `RESPONSE`, `P` sealed with `k`: the lanes absorbed into the
+/// transcript the walk carries, each held to its fields, their chunks
+/// weighed into the walk's sums.
+pub fn response<B: Builder>(b: &mut B, ledger: &Ledger, k: usize, n: usize) -> Left<B::V> {
+    let (r, anchor, mut batch) = resume(b, ledger, Some(stage::RESPONSE));
+    let mut cur = Cursor(P_AT);
+    let mut walk = Walk::load(b, &mut cur);
+    held(b, &response_p(k, &walk), &batch);
+    response::piece(b, k, n, &mut walk, &mut cur);
+    let pending = pend(b, &mut batch, Some(response_p(k, &walk)));
     finish(b, ledger, r, anchor, &batch, vec![pending])
+}
+
+/// `RESPONSE_END(k, r)`, the walk's end (§6.4 item 2). Its data: `R`, `B`,
+/// `P` (the walk's state), `D` (the deferred checks, held to their seal in
+/// `P`), then the last lanes and their fields (`response::end`).
+///
+/// The last `r` chunks and the tail; the walk's transcript held to the one
+/// `TERMINAL` absorbed; then the deferred checks in `verify`'s order. `P`
+/// becomes the merged claim `(ρ*, s*)`, the stage `MERGE`, and the side blob
+/// is done with.
+pub fn response_end<B: Builder>(b: &mut B, ledger: &Ledger, k: usize, r: usize) -> Left<B::V> {
+    let (rec, anchor, mut batch) = resume(b, ledger, Some(stage::RESPONSE));
+    let mut cur = Cursor(P_AT);
+    let mut walk = Walk::load(b, &mut cur);
+    held(b, &response_p(k, &walk), &batch);
+    let claim = response::end(b, k, r, &mut walk, &mut cur);
+    batch.stage = set(b, stage::MERGE);
+    let pending = pend(b, &mut batch, Some(claim.lanes()));
+    finish(
+        b,
+        ledger,
+        rec,
+        anchor,
+        &batch,
+        vec![pending, (Blob::Side, Vec::new())],
+    )
 }
 
 /// `MERGE(first)` (§4.5). Its data: `R`, `B`, `P` (the opening's claim

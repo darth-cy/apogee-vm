@@ -5,6 +5,7 @@
 //! ```text
 //! O1                at BATCH_BEGIN: the batch transcript's first message
 //! ROOT              the root fold's messages, to the fused and setup sumchecks' ends
+//! PROFILE           the B view's run profile at the root's ρ and r₂, once a root (§6.4)
 //! GROUP(g)*         one a group: its point, values and payloads; its blocks' challenges;
 //!                   its terms of m_local(r₂), the targets and ω̃(ρ); the claim chain
 //! ROOT_END          the shared terms; the fused and setup sumchecks' last checks
@@ -45,7 +46,7 @@ use transcript::RATE;
 use verifier_core::VerifyError;
 
 use self::arith::{affine, bit, conj, eq_eval, konst, log2, node_sum, pow, replay, HALF, IOTA};
-use self::terms::{kappa, Open, Weigh};
+use self::terms::{kappa, profile_len, Open, Weigh};
 use super::frame::{assert_is, seal_lanes, zeros, Cursor, Digest, ORDER};
 use super::shard::{self, Batch};
 use crate::builder::{Builder, Class, Lane};
@@ -912,6 +913,17 @@ pub fn root<B: Builder>(
     }
 }
 
+// -- PROFILE --------------------------------------------------------------------
+
+/// `PROFILE`: the `B` view's run profile of the root `root` at its scan's
+/// `ρ` and its fused point `r₂` (`docs/spec/recursion.md` §6.4 item 3), the
+/// runs' sums every `GROUP` call of the root reads, as long as its longest
+/// group's view (`terms::profile`). It reads no data.
+pub fn profile<B: Builder>(b: &mut B, root: &Root, p: &Pending<B::V>) -> Vec<B::V> {
+    let plan = &root.plan;
+    terms::profile(b, plan, &p.claim.rho, &p.r2, profile_len(plan))
+}
+
 // -- GROUP ----------------------------------------------------------------------
 
 /// The claims of group `g` at its point: `pack_claims`' segments of the
@@ -973,6 +985,20 @@ pub fn group<B: Builder>(
     p: &mut Pending<B::V>,
     cur: &mut Cursor,
 ) -> Read<B::V> {
+    group_with(b, root, g, p, None, cur)
+}
+
+/// [`group`], its `B` view's run profile read from `profile`, the root's
+/// ([`profile`]), where given: the node's `GROUP(𝔰, g)`, which shares it
+/// (`docs/spec/recursion.md` §6.4 item 3).
+pub fn group_with<B: Builder>(
+    b: &mut B,
+    root: &Root,
+    g: usize,
+    p: &mut Pending<B::V>,
+    profile: Option<&[B::V]>,
+    cur: &mut Cursor,
+) -> Read<B::V> {
     let plan = &root.plan;
     let (shard, commitments) = root.commitments(g);
     let vars = root.kinds[shard].num_vars as usize;
@@ -1011,7 +1037,7 @@ pub fn group<B: Builder>(
     p.local = sum_into(b, p.local, &local);
     let target = w.targets_group(b, g, &slices, &open);
     p.target = b.add(p.target, target);
-    let omega = w.weights_group(b, g);
+    let omega = w.weights_group_with(b, g, profile);
     p.omega = sum_into(b, p.omega, &omega);
     Read {
         point,

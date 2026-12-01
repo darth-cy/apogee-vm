@@ -13,10 +13,13 @@
 //!   `FOLD` (§4.3 item 3), and their native run;
 //! - [`terminal`]: its terminal and the merge of its claims, `TERMINAL`
 //!   (§4.3 item 3), the node's `MERGE` of a claim into its running one
-//!   (§4.5), and their native run.
+//!   (§4.5), and their native run;
+//! - [`response`]: the walk of the terminal's response, `RESPONSE` and
+//!   `RESPONSE_END`, which every tail of its lanes' shape shares (§6.4).
 
 pub mod frame;
 pub mod open;
 pub mod opening;
+pub mod response;
 pub mod shard;
 pub mod terminal;

@@ -11,6 +11,12 @@
 //! that refuses is refused with `verify`'s message. Every value the proof
 //! carries is the programs' to check.
 //!
+//! [`run`], [`opening`] and [`terminal`] run `TERMINAL` as the node does,
+//! its response a walk of calls of its own (`docs/spec/recursion.md` §6.4
+//! item 2, `programs::response`); [`run_whole`] and [`terminal_whole`] run
+//! the whole terminal in one body, the response with it, which the shared
+//! walk is held to.
+//!
 //! No native verifier merges two claims as a node does: [`merge_transcript`]
 //! and [`merge_pair_native`] are `MERGE`'s counterpart, the transcript a
 //! merge of two claims is proved in and `setup::merge` over it.
@@ -23,15 +29,20 @@ use pcs_verify::verify::recode;
 use pcs_verify::{Error, Schedule, SetupClaim, Shape, Shard};
 use transcript::{Transcript, WIDTH};
 
-use super::{merge, merge_pair as merge_pair_body, terminal as terminal_body, Term};
+use super::{
+    merge, merge_pair as merge_pair_body, merge_split, split as split_body,
+    terminal as terminal_body, Term,
+};
 use crate::builder::{Builder, Saved};
 use crate::native::{Native, Tape};
 use crate::programs::frame::{native_lanes, Cursor};
 use crate::programs::open::run::Refusal;
 use crate::programs::opening::run::{
-    call, check, degrees, refused, run as folds, setup_claim, sponge_lanes, Folded, Lay,
+    call, check, degrees, refused, run as folds, run_whole as folds_whole, setup_claim,
+    sponge_lanes, Folded, Lay,
 };
 use crate::programs::opening::{Claim, Kind, Passed};
+use crate::programs::response::{end, last_lanes, piece, pieces, Deferred, Walk};
 
 /// What `TERMINAL` leaves: the terminal's setup claim `(ρ_T, s_T)`, and the
 /// merge of the proof's claims `(ρ*, s*)`, `pcs_verify::verify`'s answer,
@@ -92,12 +103,53 @@ pub fn fields(term: &Term, packed: &[Fp]) -> Vec<Fp> {
 
 /// The terminal's data in its program's order — the images, then its
 /// messages — each count and length held to the terminal's as
-/// `verify::terminal` holds them, in its order.
+/// `verify::terminal` holds them, in its order: the whole terminal's, the
+/// response's fields after its lanes.
 pub(crate) fn lay_terminal(
     term: &Term,
     images: &[Vec<Fp>],
     p: &Terminal,
     w: &mut Lay,
+) -> Result<(), Refusal> {
+    lay_terminal_with(term, images, p, w, true)
+}
+
+/// The node's `TERMINAL`'s data: [`lay_terminal`]'s but the response's
+/// fields, which the walk reads ([`lay_walk`]).
+pub(crate) fn lay_split(
+    term: &Term,
+    images: &[Vec<Fp>],
+    p: &Terminal,
+    w: &mut Lay,
+) -> Result<(), Refusal> {
+    lay_terminal_with(term, images, p, w, false)
+}
+
+/// The response's walk's data, a call's each: its lanes, then their fields,
+/// the bulk pieces' then the end's (`programs::response`).
+pub(crate) fn lay_walk(term: &Term, p: &Terminal) -> Result<Vec<Vec<Fp>>, Refusal> {
+    let packed = lanes_of(term, &p.response)?;
+    let (_, k, _) = term.lanes();
+    let (bulk, r) = pieces(term.tm.m, k);
+    let mut out = Vec::with_capacity(bulk.len() + 1);
+    let mut at = 0;
+    for n in bulk.into_iter().chain([last_lanes(k, r)]) {
+        let lanes = &packed[at..at + n];
+        let mut data = lanes.to_vec();
+        data.extend(fields(term, lanes));
+        out.push(data);
+        at += n;
+    }
+    assert_eq!(at, packed.len(), "the walk reads every lane");
+    Ok(out)
+}
+
+fn lay_terminal_with(
+    term: &Term,
+    images: &[Vec<Fp>],
+    p: &Terminal,
+    w: &mut Lay,
+    with_fields: bool,
 ) -> Result<(), Refusal> {
     let tm = &term.tm;
     let (d, blocks) = (tm.d_a, term.blocks());
@@ -129,7 +181,9 @@ pub(crate) fn lay_terminal(
     w.lanes(&[Fp::from_u64(p.nonce.into())]);
     let packed = lanes_of(term, &p.response)?;
     w.lanes(&packed);
-    w.lanes(&fields(term, &packed));
+    if with_fields {
+        w.lanes(&fields(term, &packed));
+    }
     check(
         p.quotients.len() == tm.n_a + 1,
         "the terminal has the wrong quotients",
@@ -162,13 +216,88 @@ pub(crate) fn lay_merge(n: usize, p: &Merge, w: &mut Lay) -> Result<(), Refusal>
     Ok(())
 }
 
-/// `TERMINAL` natively, after `folded`, the folds of an opening under
-/// `schedule`: in the batch transcript they leave, on the last fold's claim,
-/// `images` read as the successor it passed on — the last fold's — and with
-/// every fold's setup claim, which its merge takes before the terminal's.
-/// Returns what the terminal leaves, or the first refusal, the plan's or the
-/// call's.
+/// `TERMINAL` natively as the node runs it, after `folded`, the folds of an
+/// opening under `schedule`: in the batch transcript they leave, on the last
+/// fold's claim, `images` read as the successor it passed on — the last
+/// fold's — and with every fold's setup claim, which its merge takes before
+/// the terminal's. The terminal and the merge are one call, the response's
+/// walk a call a piece and its end one more, the walk's state and the
+/// deferred checks carried through each call's advice. Returns what the
+/// terminal leaves, or the first refusal, the plan's or a call's.
 pub fn run(
+    schedule: &Schedule,
+    folded: &Folded,
+    images: &[Vec<Fp>],
+    p: &Terminal,
+) -> Result<Ended, Refusal> {
+    let term = Term::new(schedule);
+    assert_eq!(folded.claims.len(), term.folds, "a setup claim a fold");
+    let mut w = Lay(sponge_lanes(&folded.sponge));
+    w.lanes(&native_lanes(&folded.last.lanes()));
+    for c in &folded.claims {
+        lay_claim(c, &mut w);
+    }
+    lay_split(&term, images, p, &mut w)?;
+    lay_merge(SETUP_VARS, &p.merge, &mut w)?;
+    let data = lay_walk(&term, p)?;
+    let (pos_a, pos_s) = (folded.sponge.absorbed, folded.sponge.squeezed);
+    let mut native = Native::new(Tape::default());
+    let (t, walk, deferred) = call(&mut native, "TERMINAL".into(), &w.0, |b, cur| {
+        let (sp, _) = b.restore_load(cur.take(WIDTH), pos_a, pos_s);
+        let last = Passed::load(b, term.vars(), cur);
+        let mut claims: Vec<Claim<Fp2>> = (0..term.folds).map(|_| Claim::load(b, cur)).collect();
+        let (split, mut sp) = split_body(b, &term, sp, &last, cur);
+        claims.push(split.claim.clone());
+        let (merged, closes) = merge_split(b, &mut sp, &claims, cur);
+        let mut d = split.deferred;
+        d.merge = closes;
+        d.claim = merged;
+        let mut walk = split.walk;
+        walk.deferred = d.seal(b);
+        (split.claim, walk, d)
+    })?;
+    let m = walk_native(&mut native, &term, walk, &deferred, &data)?;
+    Ok(Ended {
+        terminal: setup_claim(&t),
+        claim: setup_claim(&m),
+    })
+}
+
+/// The response's walk natively: `RESPONSE(k, n)` a bulk piece, then
+/// `RESPONSE_END(k, r)`, each a call over the walk's state, the end's over
+/// the deferred checks too, then its data. The end's answer, or the first
+/// refusal.
+fn walk_native(
+    native: &mut Native,
+    term: &Term,
+    start: Walk<Fp2>,
+    deferred: &Deferred<Fp2>,
+    data: &[Vec<Fp>],
+) -> Result<Claim<Fp2>, Refusal> {
+    let (_, k, _) = term.lanes();
+    let (bulk, r) = pieces(term.tm.m, k);
+    let mut walk = start;
+    for (&n, d) in bulk.iter().zip(data) {
+        let mut w = Lay(native_lanes(&walk.lanes()));
+        w.lanes(d);
+        walk = call(native, format!("RESPONSE({k}, {n})"), &w.0, |b, cur| {
+            let mut next = Walk::load(b, cur);
+            piece(b, k, n, &mut next, cur);
+            next
+        })?;
+    }
+    let mut w = Lay(native_lanes(&walk.lanes()));
+    w.lanes(&native_lanes(&deferred.lanes()));
+    w.lanes(data.last().expect("the end's data"));
+    call(native, format!("RESPONSE_END({k}, {r})"), &w.0, |b, cur| {
+        let mut last = Walk::load(b, cur);
+        end(b, k, r, &mut last, cur)
+    })
+}
+
+/// `TERMINAL` natively as one body, the response with it, then the merge
+/// ([`run`]'s reference): what the walk shares is held to it.
+pub fn run_whole(
     schedule: &Schedule,
     folded: &Folded,
     images: &[Vec<Fp>],
@@ -221,11 +350,58 @@ pub fn opening(
     Ok((folded, ended))
 }
 
-/// The terminal alone, natively: `TERMINAL`'s terminal without its merge,
-/// on the claim `last`, in the transcript `sponge` after a final fold that
-/// absorbed `images` as its successor. Returns its setup claim, as
-/// `pcs_verify::verify::terminal` does, or the first refusal.
+/// [`opening`] with every part whole: each `GROUP` its own `B` profile, the
+/// terminal one body, its response with it ([`run_whole`]). The reference
+/// the node's shared parts are held to.
+pub fn opening_whole(
+    kinds: &[Kind],
+    shards: &[Shard],
+    grouping: Grouping,
+    proof: &Proof,
+    first: u32,
+    sponge: Saved<Fp2>,
+) -> Result<(Folded, Ended), Refusal> {
+    let folded = folds_whole(kinds, shards, grouping, proof, first, sponge)?;
+    let shapes: Vec<Shape> = kinds.iter().map(Kind::shape).collect();
+    let schedule = Schedule::new(&shapes, grouping).expect("the folds ran on its schedule");
+    let last = proof.folds.last().expect("the folds ran");
+    let ended = run_whole(&schedule, &folded, &last.successor, &proof.terminal)?;
+    Ok((folded, ended))
+}
+
+/// The terminal alone, natively as the node runs it: `TERMINAL`'s terminal
+/// without its merge, then the response's walk, on the claim `last`, in the
+/// transcript `sponge` after a final fold that absorbed `images` as its
+/// successor. Returns its setup claim, as `pcs_verify::verify::terminal`
+/// does, or the first refusal.
 pub fn terminal(
+    term: &Term,
+    sponge: &Saved<Fp2>,
+    last: &Passed<Fp2>,
+    images: &[Vec<Fp>],
+    p: &Terminal,
+) -> Result<SetupClaim, Refusal> {
+    let mut w = Lay(sponge_lanes(sponge));
+    w.lanes(&native_lanes(&last.lanes()));
+    lay_split(term, images, p, &mut w)?;
+    let data = lay_walk(term, p)?;
+    let (pos_a, pos_s) = (sponge.absorbed, sponge.squeezed);
+    let mut native = Native::new(Tape::default());
+    let (walk, deferred) = call(&mut native, "TERMINAL".into(), &w.0, |b, cur| {
+        let (sp, _) = b.restore_load(cur.take(WIDTH), pos_a, pos_s);
+        let last = Passed::load(b, term.vars(), cur);
+        let (split, _) = split_body(b, term, sp, &last, cur);
+        let mut walk = split.walk;
+        walk.deferred = split.deferred.seal(b);
+        (walk, split.deferred)
+    })?;
+    let t = walk_native(&mut native, term, walk, &deferred, &data)?;
+    Ok(setup_claim(&t))
+}
+
+/// The terminal alone as one body, the response with it ([`terminal`]'s
+/// reference).
+pub fn terminal_whole(
     term: &Term,
     sponge: &Saved<Fp2>,
     last: &Passed<Fp2>,

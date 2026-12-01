@@ -19,7 +19,8 @@ use verifier_core::{
 };
 
 use super::{
-    piece_words, public as public_window, shard, stage, words, Batch, Left, Pending, Shape, Shard,
+    piece_words, public as public_window, shard, shard_end, stage, words, Batch, Left, Pending,
+    Shape, Shard,
 };
 use crate::builder::{Builder, Ledger, LANE_BYTES};
 use crate::native::{Fail, Native, Tape};
@@ -31,13 +32,15 @@ use verifier_core::FamilyCircuit;
 pub const PIECE_MAX: usize = 256;
 
 /// One call: its program and parameters but the batch sponge's position,
-/// which the batch blob carries, and its data as raw lanes.
+/// which the batch blob carries, and its data as raw lanes. `SHARD_END`
+/// reads only the pending state its `SHARD` left.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
     Shard {
         circuit: Box<FamilyCircuit>,
         data: Vec<u64>,
     },
+    ShardEnd,
     Words {
         string: u64,
         lanes: usize,
@@ -51,9 +54,10 @@ impl Step {
     pub fn name(&self, at: u8) -> String {
         match self {
             Step::Shard { circuit, .. } => format!(
-                "SHARD({}, 2^{}, {at})",
+                "SHARD({}, 2^{})",
                 circuit.family, circuit.artifact.trace_vars
             ),
+            Step::ShardEnd => format!("SHARD_END({at})"),
             Step::Words {
                 string,
                 lanes,
@@ -197,8 +201,8 @@ pub fn words_steps(string: u64, bytes: &[u8]) -> Vec<Step> {
 }
 
 /// The calls of the shards `proofs`, at positions `start` on, under `vk`
-/// and `public` whose global phase is `glob`: one `SHARD` each, a public
-/// window's followed by its `WORDS`. `public` is a statement
+/// and `public` whose global phase is `glob`: one `SHARD` and its
+/// `SHARD_END` each, a public window's followed by its `WORDS`. `public` is a statement
 /// `derive_global_phase` accepts under `vk`; anything else may panic.
 pub fn plan(
     vk: &VerifyingKey,
@@ -234,6 +238,7 @@ pub fn plan(
             circuit: Box::new(circuit),
             data,
         });
+        steps.push(Step::ShardEnd);
         if let Some((string, ..)) = walk {
             steps.extend(words_steps(string, string_of(public, string)));
         }
@@ -305,7 +310,8 @@ pub fn claim_link(
     verifier_core::seal(seal::LINK, &lanes)
 }
 
-/// `SHARD` and `WORDS` over one ledger in the `BATCH` phase, natively.
+/// `SHARD`, `SHARD_END` and `WORDS` over one ledger in the `BATCH` phase,
+/// natively.
 pub struct Runner {
     pub native: Native,
     pub ledger: Ledger,
@@ -313,8 +319,11 @@ pub struct Runner {
     pub record: Record<Fp>,
     /// The batch blob `R.batch` seals.
     pub batch: Vec<Fp>,
-    /// The pending blob `B.pending` seals, empty when no walk runs.
+    /// The pending blob `B.pending` seals, empty when none is.
     pub pending: Vec<Fp>,
+    /// A public window's walk blob, from its `SHARD` until its `SHARD_END`
+    /// leaves its seal pending.
+    pub walk: Vec<Fp>,
     /// The calls run.
     pub calls: usize,
 }
@@ -340,6 +349,7 @@ impl Runner {
             record,
             batch,
             pending: Vec::new(),
+            walk: Vec::new(),
             calls: 0,
         }
     }
@@ -349,7 +359,8 @@ impl Runner {
         Batch::from_lanes(&self.batch)
     }
 
-    /// The batch sponge's position, which picks a `SHARD` call's variant.
+    /// The batch sponge's position, which picks a `SHARD_END` call's
+    /// variant.
     pub fn at(&self) -> u8 {
         u8::try_from(self.batch[Batch::<()>::LANES - 1 - transcript::WIDTH].to_u64())
             .expect("a carried position is at most 8")
@@ -361,13 +372,14 @@ impl Runner {
         self.step_at(step, None)
     }
 
-    /// [`Runner::step`], a `SHARD` call at the position `at` where given:
-    /// the variant a prover who picks another runs.
+    /// [`Runner::step`], a `SHARD_END` call at the position `at` where
+    /// given: the variant a prover who picks another runs.
     pub fn step_at(&mut self, step: &Step, at: Option<u8>) -> Result<Option<Shard<Fp2>>, Fail> {
         let mut advice: Vec<u64> = self.record.lanes().iter().map(|x| x.to_u64()).collect();
         advice.extend(self.batch.iter().map(|x| x.to_u64()));
         match step {
             Step::Shard { data, .. } => advice.extend_from_slice(data),
+            Step::ShardEnd => advice.extend(self.pending.iter().map(|x| x.to_u64())),
             Step::Words { words, .. } => {
                 advice.extend(self.pending.iter().map(|x| x.to_u64()));
                 advice.extend_from_slice(words);
@@ -383,9 +395,10 @@ impl Runner {
             self.native
                 .call(step.name(at), ADVICE_ORIGIN, |b| match step {
                     Step::Shard { circuit, .. } => {
-                        let s = shard(b, &ledger, circuit, at);
+                        let s = shard(b, &ledger, circuit);
                         (s.left.clone(), Some(s))
                     }
+                    Step::ShardEnd => (shard_end(b, &ledger, at), None),
                     Step::Words {
                         string,
                         lanes,
@@ -410,6 +423,12 @@ impl Runner {
             .as_deref()
             .map(native_lanes)
             .unwrap_or_default();
+        if let Some(s) = &computed {
+            self.walk = s.walk.as_deref().map(native_lanes).unwrap_or_default();
+        }
+        if matches!(step, Step::ShardEnd) {
+            self.pending = std::mem::take(&mut self.walk);
+        }
         Ok(computed)
     }
 
@@ -464,7 +483,8 @@ pub fn shards(
     Ok((runner.blob(), computed))
 }
 
-/// The pending blob, as values, of a runner mid-walk.
+/// The pending blob, as values, of a runner mid-walk: none between a
+/// `SHARD` and its `SHARD_END`, whose pending state is not a walk's.
 pub fn pending(runner: &Runner) -> Option<Pending<Fp2>> {
-    (!runner.pending.is_empty()).then(|| Pending::from_lanes(&runner.pending))
+    (runner.pending.len() == Pending::<()>::LANES).then(|| Pending::from_lanes(&runner.pending))
 }

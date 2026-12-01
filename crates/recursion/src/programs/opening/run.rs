@@ -1,9 +1,12 @@
 //! An opening batch's folds run natively, call by call
-//! (`docs/spec/recursion.md` §6.2, §6.5): `ROOT` in the batch transcript, a
-//! `GROUP` a group, `ROOT_END`, then a `FOLD` a later level, each a
-//! [`Native`] call whose advice is the state the call before it left —
-//! where the node's batch blob holds it — then the call's data, laid out
-//! here from a `pcs_verify::Proof`.
+//! (`docs/spec/recursion.md` §6.2, §6.5): `ROOT` in the batch transcript,
+//! `PROFILE`, a `GROUP` a group, `ROOT_END`, then a `FOLD` a later level,
+//! each a [`Native`] call whose advice is the state the call before it left
+//! — where the node's batch blob holds it — then the call's data, laid out
+//! here from a `pcs_verify::Proof`. [`run`] is the node's, the `B` view's
+//! run profile `PROFILE`'s, which every `GROUP` reads (§6.4 item 3);
+//! [`run_whole`] is each `GROUP` its own, the reference the shared profile is
+//! held to.
 //!
 //! The plan refuses, before the call that would read it and with
 //! `pcs_verify::verify`'s class and message, a batch or a proof the
@@ -20,7 +23,9 @@ use pcs_verify::{SetupClaim, Shape, Shard};
 use transcript::{Digest as LaneDigest, RATE, WIDTH};
 use verifier_core::VerifyError;
 
-use super::{claim_link, fold, group, root, root_end, Claim, Kind, Passed, Pending, Plan, Root};
+use super::{
+    claim_link, fold, group_with, profile, root, root_end, Claim, Kind, Passed, Pending, Plan, Root,
+};
 use crate::builder::{Builder, Saved};
 use crate::native::{Native, Tape};
 use crate::programs::frame::{native_lanes, Cursor};
@@ -274,8 +279,9 @@ pub(crate) fn setup_claim(c: &Claim<Fp2>) -> SetupClaim {
     }
 }
 
-/// The folds of the opening `proof` of `shards` under `grouping`, natively:
-/// `ROOT` resumed in the batch transcript `sponge`, a `GROUP` a group,
+/// The folds of the opening `proof` of `shards` under `grouping`, natively
+/// as the node runs them: `ROOT` resumed in the batch transcript `sponge`,
+/// `PROFILE`, a `GROUP` a group, each reading `PROFILE`'s `B` profile,
 /// `ROOT_END`, a `FOLD` a later level. `kinds` are the shards' (their
 /// shapes `shards`'), `first` the first shard's statement position, which
 /// the claim chain's links carry. Returns what the terminal and the merge
@@ -287,6 +293,31 @@ pub fn run(
     proof: &Proof,
     first: u32,
     sponge: Saved<Fp2>,
+) -> Result<Folded, Refusal> {
+    run_with(kinds, shards, grouping, proof, first, sponge, true)
+}
+
+/// [`run`] with no `PROFILE`, each `GROUP` computing its own `B` profile:
+/// the reference the shared profile is held to.
+pub fn run_whole(
+    kinds: &[Kind],
+    shards: &[Shard],
+    grouping: Grouping,
+    proof: &Proof,
+    first: u32,
+    sponge: Saved<Fp2>,
+) -> Result<Folded, Refusal> {
+    run_with(kinds, shards, grouping, proof, first, sponge, false)
+}
+
+fn run_with(
+    kinds: &[Kind],
+    shards: &[Shard],
+    grouping: Grouping,
+    proof: &Proof,
+    first: u32,
+    sponge: Saved<Fp2>,
+    shared: bool,
 ) -> Result<Folded, Refusal> {
     let shapes = shapes(shards)?;
     assert_eq!(
@@ -314,6 +345,21 @@ pub fn run(
     })?;
     calls.push("ROOT".to_string());
 
+    // PROFILE: the `B` profile every GROUP reads, at the root's `ρ` and `r₂`.
+    let profiled = match shared {
+        true => {
+            let w = Lay(native_lanes(&pending.lanes()));
+            let plan = &r.plan;
+            let f = call(&mut native, "PROFILE".into(), &w.0, |b, cur| {
+                let p = Pending::load(b, plan, cur);
+                profile(b, &r, &p)
+            })?;
+            calls.push("PROFILE".to_string());
+            Some(f)
+        }
+        false => None,
+    };
+
     // A GROUP a group, each extending the consumer claim chain under
     // `Grouping::Shard`.
     let mut chain = [Fp::ZERO; RATE];
@@ -327,6 +373,9 @@ pub fn run(
         let s = first + u32::try_from(group_of.shard).expect("a batch's shards are below 2^32");
         w.lanes(&[Fp::from_u64(s.into())]);
         w.lanes(&chain);
+        if let Some(f) = &profiled {
+            w.exts(f);
+        }
         w.exts(sh.point);
         w.exts(&sh.values[from..to]);
         for (c, _) in &sh.commitments[group_of.commitments.clone()] {
@@ -334,12 +383,14 @@ pub fn run(
         }
         let name = format!("GROUP({g})");
         let plan = &r.plan;
+        let n = profiled.as_ref().map(Vec::len);
         let (p, link) = call(&mut native, name.clone(), &w.0, |b, cur| {
             let mut p = Pending::load(b, plan, cur);
             let s = b.load(cur.take(1), 1)[0];
             let chi = b.load(cur.take(RATE), RATE);
             let chi: [Fp2; RATE] = core::array::from_fn(|j| chi[j]);
-            let read = group(b, &r, g, &mut p, cur);
+            let f = n.map(|n| b.load_ext(cur.take(2 * n), n));
+            let read = group_with(b, &r, g, &mut p, f.as_deref(), cur);
             let next = match grouping {
                 Grouping::Shard => claim_link(b, &chi, s, &read),
                 Grouping::Commitment => chi,

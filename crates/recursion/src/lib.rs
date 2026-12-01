@@ -13,8 +13,8 @@
 //!
 //! Here: the builder ([`builder`]), its native and RX back ends ([`native`],
 //! [`emit`]), the programs over the builder ([`programs`]: the phase
-//! programs' frame, `OPEN`, `SHARD`, the opening's folds, its terminal and
-//! the merges), and the node they make ([`node`]: `START`, `FINISH`,
+//! programs' frame, `OPEN`, `SHARD`, the opening's folds, its terminal, the
+//! response's walk and the merges), and the node they make ([`node`]: `START`, `FINISH`,
 //! `FLIP`, the batch's phase programs, `CLOSE`, a child's takeover, and the
 //! node's native run, §3, §4). The tables, the image and the plan (§2, §6.4, §6.5) build on
 //! them.

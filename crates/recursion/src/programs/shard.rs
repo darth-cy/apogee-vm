@@ -1,19 +1,28 @@
-//! `SHARD(f, h, at)` and `WORDS(string, n, last)`, `docs/spec/recursion.md`
-//! §4.3 item 2: one shard of an opening batch verified as
-//! `verify_shard_local` verifies it (`docs/spec/proof.md` §6 steps 4–10c),
-//! its GKR pass driven by the circuit's artifact (`docs/spec/gkr.md` §5),
-//! and a public window's step 10c walked over its string.
+//! `SHARD(f, h)`, `SHARD_END(at)` and `WORDS(string, n, last)`,
+//! `docs/spec/recursion.md` §4.3 item 2: one shard of an opening batch
+//! verified as `verify_shard_local` verifies it (`docs/spec/proof.md` §6
+//! steps 4–10c), its GKR pass driven by the circuit's artifact
+//! (`docs/spec/gkr.md` §5), its digest absorbed as the batch's O2, and a
+//! public window's step 10c walked over its string.
 //!
 //! Each is a phase program of the `BATCH` phase: op 0 loads `Σ`, `R` is held
 //! to it, the batch blob ([`Batch`], its shard form) to `R.batch`, and the
 //! last op stores `Σ′` ([`super::frame`]). A call's data at `dp`:
 //!
 //! ```text
-//! SHARD    R, B, then the shard: index, [window: ZERO_WINDOWS only], the proof's global
-//!          digest, ts_window, the W commitment's lanes, the outputs, each transition's
-//!          rounds and claims from the top transition down, d_M, d_S, [len: a public window]
-//! WORDS    R, B, the pending blob P, then the piece's words
+//! SHARD      R, B, then the shard: index, [window: ZERO_WINDOWS only], the proof's global
+//!            digest, ts_window, the W commitment's lanes, the outputs, each transition's
+//!            rounds and claims from the top transition down, d_M, d_S, [len: a public window]
+//! SHARD_END  R, B, the pending state: the shard's digest, the seal of the walk to come
+//! WORDS      R, B, the pending blob P, then the piece's words
 //! ```
+//!
+//! **The O2 shared** (§6.4 item 1). `SHARD` is one program a `(f, h)`: it
+//! leaves its digest, with the seal of a public window's walk to come (0 for
+//! none), as the pending state of the stage `SHARD_END`. `SHARD_END(at)`, a
+//! small program of each of the batch sponge's four positions, absorbs the
+//! digest as O2 and leaves the walk's seal pending, so a public window's
+//! `WORDS` follow it.
 //!
 //! **What `SHARD` checks** is `verify_shard_local`'s, in its order: step 4
 //! (the time window), step 5 (the seed's digest), the shapes (fixed by the
@@ -73,9 +82,16 @@ pub fn constraint(k: usize) -> Class {
 /// The batch blob's stage, its first lane: which programs may continue it.
 /// `ROOT` and the opening's programs number theirs after these.
 pub mod stage {
-    /// From `BATCH_BEGIN` to `s = b`: `SHARD` and `WORDS`.
+    /// From `BATCH_BEGIN` to `s = b`: `SHARD` and `WORDS`, and `ROOT` at the
+    /// end.
     pub const SHARDS: u64 = 1;
+    /// After `SHARD`: its O2, `SHARD_END`, which returns to `SHARDS`.
+    pub const SHARD_END: u64 = 6;
 }
+
+/// `SHARD_END`'s pending state: the shard's digest, then the seal of the
+/// public window's walk to come, 0 for none.
+pub const END_LANES: usize = 2 * RATE;
 
 /// The strings a public window carries, as `WORDS` and the blobs name them.
 pub const INPUT_STRING: u64 = 0;
@@ -88,8 +104,9 @@ pub const PUBLIC_VARS: usize = family::PUBLIC_WINDOW_HEIGHT.trailing_zeros() as 
 /// lanes, then whole rate blocks.
 pub const STRING_AT: u8 = 2;
 
-/// Where `B` lies past `R`; a `SHARD` call's data past `B`; a `WORDS`
-/// call's `P` past `B` and its words past `P`.
+/// Where `B` lies past `R`; a `SHARD` call's data past `B`; a `SHARD_END`
+/// call's pending state and a `WORDS` call's `P` past `B`, and its words
+/// past `P`.
 const BATCH_AT: u32 = LANE_BYTES * Record::<()>::LANES as u32;
 const SHARD_DATA_AT: u32 = BATCH_AT + LANE_BYTES * Batch::<()>::LANES as u32;
 const PENDING_AT: u32 = SHARD_DATA_AT;
@@ -865,7 +882,9 @@ pub struct Left<V> {
 }
 
 /// The values a `SHARD` call computed, beside what it left: the shard digest
-/// (S5), its claims, its roots and `d_W`, as `ColumnClaims` holds them.
+/// (S5), its claims, its roots and `d_W`, as `ColumnClaims` holds them; and
+/// a public window's walk blob, whose seal `SHARD_END` leaves pending, for
+/// the plan to lay out before its `WORDS`.
 #[derive(Clone, Debug)]
 pub struct Shard<V> {
     pub left: Left<V>,
@@ -874,6 +893,7 @@ pub struct Shard<V> {
     pub values: Vec<V>,
     pub roots: [V; 2],
     pub d_w: Digest<V>,
+    pub walk: Option<Vec<Lane<V>>>,
 }
 
 /// `start ≤ end ≤ 2^38`, both lanes below `2^39`: step 4.
@@ -888,14 +908,18 @@ fn time_window<B: Builder>(b: &mut B, lit: &mut Literals<B::V>, start: B::V, end
 }
 
 /// The batch blob and `R`, held to `Σ` and to each other, the blob's stage
-/// the shards'.
-fn resume_batch<B: Builder>(b: &mut B, ledger: &Ledger) -> (Record<B::V>, B::V, Batch<B::V>) {
+/// `stage`.
+fn resume_batch<B: Builder>(
+    b: &mut B,
+    ledger: &Ledger,
+    stage: u64,
+) -> (Record<B::V>, B::V, Batch<B::V>) {
     let e = enter(b, ledger);
     assert_is(b, e.record.phase, phase::BATCH, ORDER);
     let batch = Batch::load(b, BATCH_AT);
     let sealed = seal_lanes(b, seal::BATCH, &batch.lanes());
     b.assert_all_eq(&sealed, &e.record.batch, BLOB);
-    assert_is(b, batch.stage, stage::SHARDS, ORDER);
+    assert_is(b, batch.stage, stage, ORDER);
     (e.record, e.anchor, batch)
 }
 
@@ -965,22 +989,23 @@ fn window<B: Builder>(
     }
 }
 
-/// `SHARD(f, h, at)`: the next shard of the batch, of the circuit `c` (its
-/// family and height), the batch sponge at `at` (§4.3 item 2).
+/// `SHARD(f, h)`: the next shard of the batch, of the circuit `c` (its
+/// family and height), one program a `(f, h)` (§4.3 item 2, §6.4 item 1).
 ///
-/// Steps 4, 5, S1–S3, the GKR pass, S5 and O2, step 9; then the record
+/// Steps 4, 5, S1–S3, the GKR pass, S5, step 9; then the record
 /// `[s, f, h, index, window, d_M, d_S, roots]` extends the chain, the roots
 /// the products, and `seal(LINK, χ ++ [s, d_M, d_W, d_S, u, values])` the
-/// claim chain. A public window's claim `(u, v)` is left pending for
-/// [`words`], its string's sponge begun with `len` and its sum
-/// `len·eq(u, 0)`.
-pub fn shard<B: Builder>(b: &mut B, ledger: &Ledger, c: &FamilyCircuit, at: u8) -> Shard<B::V> {
+/// claim chain. S5's digest is left to [`shard_end`], the stage
+/// `SHARD_END`'s pending state the digest and the seal of a public window's
+/// walk, 0 for none: its claim `(u, v)` pending for [`words`], its string's
+/// sponge begun with `len` and its sum `len·eq(u, 0)`.
+pub fn shard<B: Builder>(b: &mut B, ledger: &Ledger, c: &FamilyCircuit) -> Shard<B::V> {
     let artifact = &c.artifact;
     let (f, h) = (c.family, artifact.trace_vars);
     let shape = Shape::of(artifact);
     let mut lit = Literals::new();
 
-    let (record, anchor, mut batch) = resume_batch(b, ledger);
+    let (record, anchor, mut batch) = resume_batch(b, ledger, stage::SHARDS);
     for x in batch.pending {
         b.assert_zero(x, ORDER);
     }
@@ -1023,11 +1048,8 @@ pub fn shard<B: Builder>(b: &mut B, ledger: &Ledger, c: &FamilyCircuit, at: u8) 
     let ch = challenges(b, &mut lit, c, &batch.glob, window, g, beta);
     let pass = gkr(b, &mut lit, artifact, &ch, &mut sp, &mut cur);
 
-    // S5, then O2 in the batch transcript.
+    // S5, which `SHARD_END` absorbs as the batch's O2.
     let digest = b.digest(sp);
-    let mut bsp = resume(b, &batch.sponge, at);
-    b.append_scalars(&mut bsp, tags::SHARD_DIGEST, &digest);
-    batch.sponge = park(b, bsp);
 
     // Step 9.
     for (j, spec) in c.channels.iter().enumerate() {
@@ -1078,8 +1100,8 @@ pub fn shard<B: Builder>(b: &mut B, ledger: &Ledger, c: &FamilyCircuit, at: u8) 
     link.extend(ext(&pass.values));
     batch.claims = seal_lanes(b, seal::LINK, &link);
 
-    // A public window's walk, begun.
-    let pending = public(f).map(|(string, slot, _)| {
+    // A public window's walk, begun: its seal pending after `SHARD_END`.
+    let walk = public(f).map(|(string, slot, _)| {
         assert_eq!(
             pass.point.len(),
             PUBLIC_VARS,
@@ -1115,14 +1137,21 @@ pub fn shard<B: Builder>(b: &mut B, ledger: &Ledger, c: &FamilyCircuit, at: u8) 
             next: one,
             sponge,
         };
-        let lanes = p.lanes();
-        batch.pending = seal_lanes(b, seal::BATCH, &lanes);
-        lanes
+        p.lanes()
     });
+    let walk_seal = match &walk {
+        Some(lanes) => seal_lanes(b, seal::BATCH, lanes),
+        None => [zero; RATE],
+    };
 
+    // SHARD_END's pending state: the digest, then the walk's seal.
+    let mut end = digest.to_vec();
+    end.extend_from_slice(&walk_seal);
+    batch.pending = b.seal(tags::NODE_SEAL, seal::BATCH, &end);
+    batch.stage = lit.get(b, Fp::from_u64(stage::SHARD_END));
     let next = b.add(batch.s, one);
     batch.s = next;
-    let left = finish(b, ledger, record, anchor, &batch, pending);
+    let left = finish(b, ledger, record, anchor, &batch, Some(base(&end)));
     Shard {
         left,
         digest,
@@ -1130,7 +1159,28 @@ pub fn shard<B: Builder>(b: &mut B, ledger: &Ledger, c: &FamilyCircuit, at: u8) 
         values: pass.values,
         roots,
         d_w,
+        walk,
     }
+}
+
+/// `SHARD_END(at)`: the last `SHARD`'s O2, the batch sponge at `at`, one
+/// program of each position (§4.3 item 2, §6.4 item 1).
+///
+/// In the stage `SHARD_END`, its pending state held to `B.pending`: the
+/// digest is absorbed as `SHARD_DIGEST` in the batch transcript resumed at
+/// `at`, which the blob must hold, and the walk's seal becomes `B.pending`,
+/// the stage `SHARDS` again.
+pub fn shard_end<B: Builder>(b: &mut B, ledger: &Ledger, at: u8) -> Left<B::V> {
+    let (record, anchor, mut batch) = resume_batch(b, ledger, stage::SHARD_END);
+    let end = b.load(Cursor(PENDING_AT).take(END_LANES), END_LANES);
+    let held = b.seal(tags::NODE_SEAL, seal::BATCH, &end);
+    b.assert_all_eq(&held, &batch.pending, BLOB);
+    let mut bsp = resume(b, &batch.sponge, at);
+    b.append_scalars(&mut bsp, tags::SHARD_DIGEST, &end[..RATE]);
+    batch.sponge = park(b, bsp);
+    batch.pending = core::array::from_fn(|j| end[RATE + j]);
+    batch.stage = b.base(stage::SHARDS);
+    finish(b, ledger, record, anchor, &batch, None)
 }
 
 // -- WORDS -------------------------------------------------------------------------------------
@@ -1272,7 +1322,7 @@ pub fn words<B: Builder>(
     let count = piece_words(n, last);
     let mut lit = Literals::new();
 
-    let (record, anchor, mut batch) = resume_batch(b, ledger);
+    let (record, anchor, mut batch) = resume_batch(b, ledger, stage::SHARDS);
     let p = Pending::load(b, PENDING_AT);
     let sealed = seal_lanes(b, seal::BATCH, &p.lanes());
     b.assert_all_eq(&sealed, &batch.pending, BLOB);

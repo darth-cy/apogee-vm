@@ -8,8 +8,10 @@
 //! FLIP               after every phase call: LEDGER_OUT into LEDGER_IN
 //! OPEN(k, BASE)      programs::open, phase OPEN_k
 //! BATCH_BEGIN        a batch's range, block and h_a from the advice; O1     (batch)
-//! SHARD, WORDS       programs::shard, while s < b
-//! ROOT, GROUP(g)*, ROOT_END, FOLD(h)*, TERMINAL, MERGE                       (batch)
+//! SHARD, SHARD_END   programs::shard, while s < b: a shard, then its O2; a public
+//! WORDS              window's walk after its SHARD_END
+//! ROOT, PROFILE, GROUP(g)*, ROOT_END, FOLD(h)*                               (batch)
+//! TERMINAL, RESPONSE*, RESPONSE_END, MERGE                                   (batch)
 //! BATCH_END(sink)    the segment held to ctx_k and taken into it, or into segs (batch)
 //! CLOSE(k)           a BASE context closed: C3–C5, the block claim
 //! OPEN(0, NODE)      programs::open, a child's statement, its input parsed
@@ -230,14 +232,17 @@ pub enum Sink {
     Segs,
 }
 
-/// A blob a program rewrote: the node blob, a context, the batch blob, or
-/// the state the batch blob seals in `B.pending`.
+/// A blob a program rewrote: the node blob, a context, the batch blob, the
+/// state the batch blob seals in `B.pending`, or the side blob that state
+/// seals in turn, read where it is needed and written once (§4.3): the `B`
+/// profile in the stage `GROUPS`, the deferred checks in `RESPONSE`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Blob {
     Node,
     Ctx(usize),
     Batch,
     Pending,
+    Side,
 }
 
 /// What a phase program leaves: `R′`, whose seal it stored, and each blob it

@@ -46,8 +46,9 @@ use crate::programs::frame::{self, initial_node, initial_record, native_lanes, C
 use crate::programs::open::{self, lanes as w, run::Step as OpenStep, Frame};
 use crate::programs::opening::run::{check, lay_fold, refused, shapes, Lay};
 use crate::programs::opening::{Kind, Plan, Root};
+use crate::programs::response::{last_lanes, pieces};
 use crate::programs::shard::{self, run::Step as ShardStep, Batch};
-use crate::programs::terminal::run::{lay_merge, lay_terminal, merge_transcript};
+use crate::programs::terminal::run::{lay_merge, lay_split, lay_walk, merge_transcript};
 use crate::programs::terminal::Term;
 
 pub use crate::programs::open::run::Refusal;
@@ -172,6 +173,8 @@ pub fn run_in(layout: Layout, input: &NodeInput, items: &[Item]) -> Result<Run, 
         ctx: [Vec::new(), Vec::new()],
         batch: Vec::new(),
         pending: Vec::new(),
+        side: Vec::new(),
+        walk: Vec::new(),
         claim: None,
         setup,
         calls: Vec::new(),
@@ -324,6 +327,9 @@ struct Runner {
     ctx: [Vec<Fp>; 2],
     batch: Vec<Fp>,
     pending: Vec<Fp>,
+    side: Vec<Fp>,
+    /// A public window's walk blob, from its `SHARD` until its `SHARD_END`.
+    walk: Vec<Fp>,
     claim: Option<SetupClaim>,
     /// The setup prefix a merge is proved over (`pcs::setup::merge`).
     setup: Arc<[Fp]>,
@@ -373,6 +379,7 @@ impl Runner {
                 Blob::Ctx(k) => self.ctx[k] = lanes,
                 Blob::Batch => self.batch = lanes,
                 Blob::Pending => self.pending = lanes,
+                Blob::Side => self.side = lanes,
             }
         }
     }
@@ -384,6 +391,7 @@ impl Runner {
             Blob::Ctx(k) => &self.ctx[k],
             Blob::Batch => &self.batch,
             Blob::Pending => &self.pending,
+            Blob::Side => &self.side,
         }
     }
 
@@ -655,20 +663,21 @@ impl Runner {
 
     // -- a batch -------------------------------------------------------------------
 
-    /// The batch transcript's position, which picks a `SHARD`, `FOLD` or
-    /// `TERMINAL` call's variant.
+    /// The batch transcript's position, which picks a `SHARD_END`, `ROOT`,
+    /// `FOLD` or `TERMINAL` call's variant.
     fn at(&self) -> u8 {
         u8::try_from(self.batch[Batch::<()>::LANES - 1 - WIDTH].to_u64())
             .expect("a carried position is at most 8")
     }
 
-    /// One `SHARD` or `WORDS` call, laid out as `shard::run::Runner` lays it:
-    /// what a `SHARD` computed.
+    /// One `SHARD`, `SHARD_END` or `WORDS` call, laid out as
+    /// `shard::run::Runner` lays it: what a `SHARD` computed.
     fn shard_step(&mut self, step: &ShardStep) -> Result<Option<shard::Shard<Fp2>>, Refusal> {
         let mut data = self.record.lanes();
         data.extend_from_slice(&self.batch);
         match step {
             ShardStep::Shard { data: d, .. } => data.extend(d.iter().map(|&x| u(x))),
+            ShardStep::ShardEnd => data.extend_from_slice(&self.pending),
             ShardStep::Words { words, .. } => {
                 data.extend_from_slice(&self.pending);
                 data.extend(words.iter().map(|&x| u(x)));
@@ -679,9 +688,10 @@ impl Runner {
         let name = step.name(at);
         let (left, computed) = self.exec(&name, &data, |b| match step {
             ShardStep::Shard { circuit, .. } => {
-                let s = shard::shard(b, &ledger, circuit, at);
+                let s = shard::shard(b, &ledger, circuit);
                 (s.left.clone(), Some(s))
             }
+            ShardStep::ShardEnd => (shard::shard_end(b, &ledger, at), None),
             ShardStep::Words {
                 string,
                 lanes,
@@ -696,6 +706,12 @@ impl Runner {
             .as_deref()
             .map(native_lanes)
             .unwrap_or_default();
+        if let Some(s) = &computed {
+            self.walk = s.walk.as_deref().map(native_lanes).unwrap_or_default();
+        }
+        if matches!(step, ShardStep::ShardEnd) {
+            self.pending = std::mem::take(&mut self.walk);
+        }
         self.done(name, data)?;
         Ok(computed)
     }
@@ -789,8 +805,9 @@ impl Runner {
         Ok(())
     }
 
-    /// The opening of `shards` of `kinds` by `proof`: `ROOT`, a `GROUP` a
-    /// group, `ROOT_END`, a `FOLD` a later level, `TERMINAL`, then `MERGE`.
+    /// The opening of `shards` of `kinds` by `proof`: `ROOT`, `PROFILE`, a
+    /// `GROUP` a group, `ROOT_END`, a `FOLD` a later level, `TERMINAL`, the
+    /// response's walk, then `MERGE`.
     fn opening(
         &mut self,
         kinds: &[Kind],
@@ -818,6 +835,10 @@ impl Runner {
         self.node_call(format!("ROOT({at})"), &state, &wr.0, |b| {
             steps::root(b, &ledger, &root, at)
         })?;
+        self.node_call("PROFILE".into(), &state, &[], |b| {
+            steps::profile(b, &ledger, &root)
+        })?;
+        let grouped = [Blob::Batch, Blob::Pending, Blob::Side];
 
         for g in 0..root.groups() {
             let group = &schedule.groups[g];
@@ -832,7 +853,7 @@ impl Runner {
             for (c, _) in &sh.commitments[group.commitments.clone()] {
                 wg.lanes(&c.0.concat());
             }
-            self.node_call(format!("GROUP({g})"), &state, &wg.0, |b| {
+            self.node_call(format!("GROUP({g})"), &grouped, &wg.0, |b| {
                 steps::group(b, &ledger, &root, g)
             })?;
         }
@@ -856,11 +877,26 @@ impl Runner {
         let term = Term::new(&schedule);
         let last = proof.folds.last().expect("a proof has its folds");
         let mut wt = Lay::default();
-        lay_terminal(&term, &last.successor, &proof.terminal, &mut wt)?;
+        lay_split(&term, &last.successor, &proof.terminal, &mut wt)?;
         lay_merge(SETUP_VARS, &proof.terminal.merge, &mut wt)?;
+        let walk = lay_walk(&term, &proof.terminal)?;
         let at = self.at();
         self.node_call(format!("TERMINAL({at})"), &state, &wt.0, |b| {
             steps::terminal(b, &ledger, &schedule, at)
+        })?;
+
+        // The response's walk: its bulk pieces, then its end.
+        let (_, k, _) = term.lanes();
+        let (bulk, r) = pieces(term.tm.m, k);
+        for (&n, data) in bulk.iter().zip(&walk) {
+            self.node_call(format!("RESPONSE({k}, {n})"), &state, data, |b| {
+                steps::response(b, &ledger, k, n)
+            })?;
+        }
+        let data = walk.last().expect("the walk's end");
+        debug_assert_eq!(data.len(), (k + 1) * last_lanes(k, r));
+        self.node_call(format!("RESPONSE_END({k}, {r})"), &grouped, data, |b| {
+            steps::response_end(b, &ledger, k, r)
         })?;
         self.merge()
     }
