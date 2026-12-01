@@ -16,7 +16,7 @@ compression of commitment and opening payloads to 16 field elements while it pay
 a verifier small enough to run inside the VM checks it: the verifier reads no setup coefficient,
 forms no ring product and inverts nothing. Each change is inside the paper's analysis (**in**), an
 encoding the analysis does not see (**enc**), or a statement argued in the review packet (**new**;
-`reports/apogee-recursion-review-packet-2026-11-30/REPORT.md`, "the packet", approved by the
+`reports/2026-11-30-apogee-recursion-review-packet/REPORT.md`, "the packet", approved by the
 owner):
 
 | # | change | | here | argued |
