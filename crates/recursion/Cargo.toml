@@ -10,6 +10,9 @@ publish.workspace = true
 [dependencies]
 # `guest_memory::ADVICE_ORIGIN`, where the native back end's tape lies.
 constants.workspace = true
+# The circuit artifact `SHARD`'s GKR pass is driven by: its gate lists, gates
+# and virtual tables (`docs/spec/gkr.md` §1–§3).
+constraints.workspace = true
 field.workspace = true
 # The challenge families and their sampler, `sample::Shell`, which the native
 # back end draws a folding challenge with, and `ring::powers`.
@@ -19,6 +22,10 @@ transcript.workspace = true
 verifier-core.workspace = true
 
 [dev-dependencies]
+# `gkr::forward` and `gkr::prove`, which make the honest shard proofs
+# `tests/shard.rs` holds `SHARD` to, and `poly`'s columns.
+gkr.workspace = true
+poly.workspace = true
 # `boundary_factors`, which `OPEN`'s factors are held to.
 gkr-verify.workspace = true
 # A seeded RNG, and `guest_elf` through `crates/prover/tests/common`, whose

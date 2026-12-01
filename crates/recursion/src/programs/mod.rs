@@ -6,7 +6,10 @@
 //!   node blob, the block context and how a program enters and leaves the
 //!   ledger (§3);
 //! - [`open`]: `OPEN`, a statement opened into a block context (§4.2), and
-//!   its native run.
+//!   its native run;
+//! - [`shard`]: `SHARD` and `WORDS`, a batch's shards verified, their GKR
+//!   passes driven by the circuits' artifacts (§4.3), and their native run.
 
 pub mod frame;
 pub mod open;
+pub mod shard;
