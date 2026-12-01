@@ -4,16 +4,19 @@
 //! `contract::contract`, and its setup terms, each weighed by its view entry
 //! read from a random setup, against `Σ_p S[p]·ω(p)` over
 //! `setup::weight_dense`'s `ω` (§4.1), at random public inputs of the fold's
-//! real shape; and the aligned layout (R10) it walks: every local run a power
-//! of two at a multiple of itself, every segment inside the class `2^μ`, and
-//! no term on a padding entry. Shared by this crate's `tests/contract.rs`,
-//! `tests/plan.rs` and `tests/scan.rs`, on synthetic levels and shapes, and
-//! `verifier-core`'s, on the menu.
+//! real shape; the local terms' factors (§4.2, `local::local`) against the
+//! walk's local terms run family by run family, and against the runs; and
+//! the aligned layout (R10) it walks: every local run a power of two at a
+//! multiple of itself, every segment inside the class `2^μ`, and no term on a
+//! padding entry. Shared by this crate's `tests/contract.rs`,
+//! `tests/local.rs`, `tests/plan.rs` and `tests/scan.rs`, on synthetic levels
+//! and shapes, and `verifier-core`'s, on the menu.
 
 #![allow(dead_code)]
 
 use field::{Fp, Fp2};
 use pcs_verify::contract::{contract, kappa};
+use pcs_verify::local::{local, Local, Run, RUNS};
 use pcs_verify::params::{Level, Method, D_C, D_F1, D_F2, Q_BITS};
 use pcs_verify::relation::{
     norm_binding, terms, view, Entry, Kind, Layout, Opening, Pat, Public, Seg, CHUNK,
@@ -274,12 +277,145 @@ pub fn setup_sum(setup: &[Fp], omega: &[Fp2]) -> Fp2 {
         .fold(Fp2::ZERO, |a, (&w, &s)| a + w * s)
 }
 
+/// What a row of a fold is (`docs/spec/pcs.md` §4): a group's fold row or
+/// one of its inner rows, an outer or an opening row, a first-map or a
+/// second-map row, the scalar row.
+#[derive(Clone, Copy, Debug)]
+enum Row {
+    Fold(usize),
+    Inner(usize),
+    Outer,
+    Open,
+    First,
+    Second,
+    Scalar,
+}
+
+/// The walk's local terms by run family (`local::Run`): a local term's row
+/// and its chunk's segment name its family — and only the segments a local
+/// row reads (`docs/spec/pcs.md` §4, Alignment) name one, so a local term on
+/// a setup view's window, `A`'s, `B`'s, `D`'s, `F₁`'s or `F₂`'s, has none.
+pub struct Families<'a> {
+    rows: Vec<Row>,
+    lay: &'a Layout,
+}
+
+impl<'a> Families<'a> {
+    pub fn new(parts: &[(&Level, Vec<usize>)], lay: &'a Layout) -> Families<'a> {
+        let l = parts[0].0;
+        let mut rows = Vec::with_capacity(lay.rows());
+        for (g, (gl, _)) in parts.iter().enumerate() {
+            rows.push(Row::Fold(g));
+            rows.extend((0..gl.n_a).map(|_| Row::Inner(g)));
+        }
+        let outer: usize = (0..lay.slices.len()).map(|sl| lay.chain(sl).1).sum();
+        rows.extend((0..outer).map(|_| Row::Outer));
+        rows.extend((0..lay.opens.len() * l.n_d).map(|_| Row::Open));
+        if l.compress {
+            rows.extend((0..lay.chains()).map(|_| Row::First));
+            rows.extend((0..lay.chains()).map(|_| Row::Second));
+        }
+        rows.push(Row::Scalar);
+        assert_eq!(rows.len(), lay.rows(), "every row named");
+        Families { rows, lay }
+    }
+
+    /// The family of row `row`'s local term on chunk `c`. Panics on one
+    /// outside every segment its row's local runs lie in.
+    pub fn of(&self, row: usize, c: usize) -> Run {
+        let lay = self.lay;
+        let none = (Seg::default(), Run::Norm);
+        let reads: [(Seg, Run); 3] = match self.rows[row] {
+            Row::Fold(g) => {
+                let ga = &lay.groups[g];
+                [
+                    (lay.e, Run::Partials),
+                    (ga.z, Run::Response),
+                    (ga.q_fold, Run::FoldQuotient),
+                ]
+            }
+            Row::Inner(g) => {
+                let ga = &lay.groups[g];
+                [(ga.t, Run::Images), (ga.q_inner, Run::InnerQuotients), none]
+            }
+            Row::Outer => [
+                (lay.c1, Run::Recomposed),
+                (lay.q_outer, Run::ImageQuotients),
+                none,
+            ],
+            Row::Open => [
+                (lay.c1, Run::Recomposed),
+                (lay.q_open, Run::ImageQuotients),
+                none,
+            ],
+            Row::First => [(lay.c2, Run::Gadgets), (lay.q1, Run::ChainQuotients), none],
+            Row::Second => [(lay.q2, Run::ChainQuotients), none, none],
+            Row::Scalar => [(lay.e, Run::Scalar), none, none],
+        };
+        let x = c * CHUNK;
+        reads
+            .iter()
+            .find(|(s, _)| s.start <= x && x < s.start + s.len)
+            .map(|&(_, run)| run)
+            .unwrap_or_else(|| {
+                panic!(
+                    "row {row} ({:?}): a local term on chunk {c}",
+                    self.rows[row]
+                )
+            })
+    }
+}
+
+/// The local terms' factors (`local::local`, `docs/spec/pcs.md` §4.2) at the
+/// public inputs `public`: run family by run family the walk's local terms,
+/// `walked` as [`Families`] sorts them; together, and with every row's
+/// target, the runs' `(m_local, targets)`; and the same over no setup, which
+/// they never read. Returns them.
+pub fn check_local(
+    public: &Public,
+    eq_rows: &[Fp2],
+    r2: &[Fp2],
+    norm: Option<(Fp2, &[Fp2])>,
+    walked: &[Fp2; RUNS],
+    runs: (Fp2, &[Fp2]),
+) -> Local {
+    let m = local(public, eq_rows, r2, norm);
+    for run in Run::ALL {
+        assert_eq!(
+            m.get(run),
+            walked[run as usize],
+            "{run:?}: the factors give the walk's terms"
+        );
+    }
+    assert_eq!(
+        (m.value(), m.targets.as_slice()),
+        runs,
+        "the factors give the runs"
+    );
+    let bare = Public {
+        setup: &[],
+        ..*public
+    };
+    assert_eq!(
+        local(&bare, eq_rows, r2, norm),
+        m,
+        "the factors read no setup coefficient"
+    );
+    m
+}
+
 /// Check fold `parts`, `claims` its input's, at one random draw of its public
 /// inputs from `seed`: its layout is aligned, the walk puts no term on a
 /// padding entry, the walk's local terms and the runs give one contraction,
-/// one set of row targets and one `κ̃`, and its setup terms over `setup` are
-/// `Σ_p S[p]·ω(p)`, `ω` within the setup.
-pub fn check_fold(parts: &[(&Level, Vec<usize>)], claims: &Claims, setup: &[Fp], seed: u64) {
+/// one set of row targets and one `κ̃`, the factors give the walk's local
+/// terms family by family ([`check_local`]), which it returns, and its setup
+/// terms over `setup` are `Σ_p S[p]·ω(p)`, `ω` within the setup.
+pub fn check_fold(
+    parts: &[(&Level, Vec<usize>)],
+    claims: &Claims,
+    setup: &[Fp],
+    seed: u64,
+) -> Local {
     let mut rng = Rng(seed);
     let lay = Layout::new(parts);
     check_aligned(parts, &lay);
@@ -348,31 +484,40 @@ pub fn check_fold(parts: &[(&Level, Vec<usize>)], claims: &Claims, setup: &[Fp],
     let norm = l.s_max.map(|_| (eta, r_virt.as_slice()));
 
     // The walk: every term, chunk by chunk, each on entries a row binds; the
-    // local terms contracted, and the setup terms each weighed by its view
-    // entry, read from the setup — the views' direct scan.
+    // local terms contracted, each also into its run family's part, and the
+    // setup terms each weighed by its view entry, read from the setup — the
+    // views' direct scan.
     let mut walk = Contraction::new(&public, norm.map(|(_, r)| r), &r2);
     let mut direct = Contraction::new(&public, None, &r2);
     let mut views = Views::new(&public, setup);
+    let families = Families::new(parts, &lay);
+    let mut by_family = [Fp2::ZERO; RUNS];
     let walked = terms(&public, &mut |row, c, p, w, kind| {
         assert!(
             data.holds(c, p),
             "row {row}: a term on padding, chunk {c}, {p:?}"
         );
         match kind {
-            Kind::Local => walk.add(eq_rows[row] * w, c, p),
+            Kind::Local => {
+                let w = eq_rows[row] * w;
+                by_family[families.of(row, c) as usize] += w * walk.at(c, p);
+                walk.add(w, c, p)
+            }
             Kind::Setup(e) => direct.add(eq_rows[row] * w * views.entry(e), c, p),
         }
     });
     if let Some((eta, r)) = norm {
         norm_binding(l, &lay, eta, r, &mut |c, p, w| {
             assert!(data.holds(c, p), "the norm binding on padding, chunk {c}");
+            by_family[Run::Norm as usize] += w * walk.at(c, p);
             walk.add(w, c, p)
         });
     }
-    // The runs.
+    // The runs, and the factors.
     let (value, targets) = contract(&public, &eq_rows, &r2, norm);
     assert_eq!(targets, walked, "one relation, one set of targets");
     assert_eq!(value, walk.value(), "the runs give the walk's contraction");
+    let m = check_local(&public, &eq_rows, &r2, norm, &by_family, (value, &targets));
     // The setup's part: its weight, within the setup, against the views.
     let omega = weight_dense(&public, &eq_rows, &r2);
     assert!(omega.len() <= setup.len(), "ω lies in the setup");
@@ -387,13 +532,15 @@ pub fn check_fold(parts: &[(&Level, Vec<usize>)], claims: &Claims, setup: &[Fp],
         kappa_at(&lay, &r_virt, &r2, gamma, zeta),
         "κ̃ in closed form is the chunks' sum"
     );
+    m
 }
 
 /// Every fold of `s`, each at `draws` random draws of its public inputs, over
 /// a random setup as long as the schedule reads: at the root a group's point
-/// has its shard's variables.
-pub fn check_schedule(s: &Schedule, draws: u64, seed: u64) {
+/// has its shard's variables. Returns every draw's factors, folds in order.
+pub fn check_schedule(s: &Schedule, draws: u64, seed: u64) -> Vec<Local> {
     let mut rng = Rng(seed);
+    let mut out = Vec::new();
     let setup: Vec<Fp> = (0..setup_need(s)).map(|_| rng.fp()).collect();
     let root: Vec<(usize, usize)> = s
         .groups
@@ -408,9 +555,15 @@ pub fn check_schedule(s: &Schedule, draws: u64, seed: u64) {
     for h in 0..s.folds() {
         let parts = s.parts(h);
         for d in 0..draws {
-            check_fold(&parts, &claims, &setup, seed ^ ((h as u64) << 32) ^ d);
+            out.push(check_fold(
+                &parts,
+                &claims,
+                &setup,
+                seed ^ ((h as u64) << 32) ^ d,
+            ));
         }
         // The next fold opens this one's whole witness, its class.
         claims = Claims::After(Layout::new(&parts).vars());
     }
+    out
 }
