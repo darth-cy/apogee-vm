@@ -11,14 +11,18 @@ setup, not memory**: a row's op is a row of its family's program table, which th
 (§3), so no circuit checks an op word and derivation checks the program once.
 
 A node program's image declares `RX_RUN` and carries the programs ([recursion.md](recursion.md) §2);
-no app guest does, and nothing here assumes one. Of this page the numbers and the program are built: `crates/constants` holds the
+no app guest is meant to, and nothing here assumes one, but two test guests do. Of this page the numbers and the program are built: `crates/constants` holds the
 ecall, the family ids 29 to 32, the address spaces 11 and 12, the channels 5 and 6, `delegation::rx`
 (§3.1, §4.1, and the masks' bits of §5) and the four families' rows of `delegation::TYPES`;
 `loader::load_elf` reads the section (§3.1), and `program::rx` builds the program tables and the
 binomial table (§3.2, §4.3) and lays out the masks and the carries (§5, §7). The executor runs a
 call, `Machine::rx_run` (§2, §4.1), drawing each challenge's member as a native verifier does
 (§2.4, §9), and records its entries (§7). All four families have their circuits and fills
-(§5.2–§5.5), `RX_CHAL`'s at `2^16` to `2^20` alone (§4.3).
+(§5.2–§5.5), `RX_CHAL`'s at `2^16` to `2^20` alone (§4.3). The guest SDK's `rx` module encodes
+records at compile time, writes the section (§3.1) and makes the call (§4.1), for the test guests
+`guests/rx-chain`, a hash chain of one `RX_IO` op and one permutation a link (§8), and
+`guests/rx-ops`, every `RX_ARITH` op and a challenge of each family, whose blocks prove and verify
+end to end.
 
 **Not here.** `SETUP_EVAL`, family 33, serves only the Groth16 wrap and waits for that pathway's
 decision. The sampler `RX_CHAL` proves, the paper's own unranking of a uniform index into the whole
@@ -188,7 +192,9 @@ reads the section by its name, as it reads the declarations ([program.md](progra
 `ProgramImage::rx`, the programs in order, each its records, and refuses one that is not `PROGBITS`
 holding exactly whole programs of such records (`MalformedRx`): a record whose family is not one of
 the three, a field at or above `p`, or a nonzero seventh `u64` in an `RX_CHAL` record, which its
-table has no column for, is not one. It is not a loaded segment: no op word is in RAM. An image
+table has no column for, is not one. It is not a loaded segment: no op word is in RAM. The guest SDK writes it from
+`const` programs (`guest_sdk::rx_programs!`), and its linker script keeps it and makes it not
+allocated (`INFO`), in no segment. An image
 declaring `RX_RUN` without it has empty program tables; one with it that does not declare `RX_RUN`
 is refused (`UndeclaredRx`), `m = 0` included. The image's wire form carries the programs, and its
 reader re-checks every record and that an image holding a program declares `RX_RUN`

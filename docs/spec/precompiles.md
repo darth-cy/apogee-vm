@@ -6,7 +6,7 @@ Poseidon2-A64-C5 permutation, `mul_div_u256`, a crit-bit trie's root, and Falcon
 check, decoder and sampler. `constants::delegation::TYPES` is the registry; this page is the
 mechanism (§1, §2), the calls' circuits (§3, §4, §6–§9) and the SDK over them (§5; the trie's,
 §6.2–§6.3; Falcon-512's HashToPoint, §7.7). A seventh, `RX_RUN`, the recursion coprocessor, is
-specified in [rx.md](rx.md) on this page's mechanism and not yet built.
+specified in [rx.md](rx.md) on this page's mechanism, its SDK `guest_sdk::rx` (rx.md §3.1, §4.1).
 
 The VM has no Keccak precompile. A bitwise hash is inefficient to prove: in a 254-purchase
 `guests/amazon` proof, Keccak's three families took 25.8% of shard time against Poseidon2's 5.3%.
@@ -33,8 +33,8 @@ construction, as Falcon-512's HashToPoint is (§7.7). Restoring Keccak is a nega
 | `0x0518` | `RX_CHAL` | 31 | an op | 0 | 1 | `RANGE16`, `DECODER`, `RX_VALUE`, `RX_BINOMIAL` |
 | `0x0518` | `RX_ROUNDS` | 32 | a permutation | 0 | 16 | `RANGE16` |
 
-The last four are [rx.md](rx.md)'s, in `TYPES`: the executor runs `RX_RUN` (rx.md §4.1), and no
-circuit proves the four yet.
+The last four are [rx.md](rx.md)'s, in `TYPES`: the executor runs `RX_RUN` (rx.md §4.1), and each
+of the four has its circuit (rx.md §5).
 
 A call is one cycle of `ADD_SUB_LUI_AUIPC`: `a7` the number, `a0` the frame's word-aligned base,
 both preserved; the row writes no register and falls through. Each family of the number records
