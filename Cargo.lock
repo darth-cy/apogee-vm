@@ -1078,6 +1078,7 @@ dependencies = [
  "gkr-verify",
  "pcs-verify",
  "poly",
+ "test-support",
  "transcript",
 ]
 

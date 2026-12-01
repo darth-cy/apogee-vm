@@ -1,0 +1,107 @@
+# v2.0.0's circuits, byte for byte: the SHA-256 of `verifier_core::circuit_bytes`
+# (the family, its artifact's bytes, its channel specs) for every family v2.0.0
+# registers at every height of `HEIGHT_MENU` that `constraints::family_circuit`
+# builds it at: root-geometry.txt's 84 shapes. A program's identity digests these
+# bytes for every family of its config (`docs/spec/program.md` §8), so a digest
+# that moves moves the identity of every program with that family at that height.
+# Checked by `tests/circuit_pins.rs`. A shape not listed is not pinned here: RX's
+# families and `ADD_SUB_LUI_AUIPC` at 2^16 are stage C's, not v2.0.0's.
+#
+# Not yet recorded: every digest reads `unrecorded`, and the test is ignored.
+# Record it once, at the commit that adds this file or another at which no
+# v2.0.0 circuit has moved (before stage C's builder channels and its compact
+# ADD_SUB_LUI_AUIPC), with
+#
+#     cargo test --release -p verifier-core --test circuit_pins -- --ignored
+#
+# whose failure prints every line with its digest: replace the lines below with
+# them and drop the test's `#[ignore]`. From then on stage C must leave every
+# line as it is. If a line moves, stop and report it: whether identities may
+# change is the owner's call, and re-recording this file is never the way to
+# make a change pass.
+#
+# family          id  n  SHA-256 of circuit_bytes
+ADD_SUB_LUI_AUIPC  0 20  unrecorded
+ADD_SUB_LUI_AUIPC  0 22  unrecorded
+JUMP_BRANCH_SLT    1 20  unrecorded
+JUMP_BRANCH_SLT    1 22  unrecorded
+BITWISE            2 20  unrecorded
+BITWISE            2 22  unrecorded
+MUL_DIV            3 20  unrecorded
+MUL_DIV            3 22  unrecorded
+MEM_WORD           4 20  unrecorded
+MEM_WORD           4 22  unrecorded
+MEM_SUBWORD        5 20  unrecorded
+MEM_SUBWORD        5 22  unrecorded
+ATOMICS            6 20  unrecorded
+ATOMICS            6 22  unrecorded
+INIT_TEARDOWN      7 12  unrecorded
+INIT_TEARDOWN      7 16  unrecorded
+INIT_TEARDOWN      7 18  unrecorded
+INIT_TEARDOWN      7 20  unrecorded
+INIT_TEARDOWN      7 22  unrecorded
+ZERO_WINDOWS       8 12  unrecorded
+ZERO_WINDOWS       8 16  unrecorded
+ZERO_WINDOWS       8 18  unrecorded
+ZERO_WINDOWS       8 20  unrecorded
+ZERO_WINDOWS       8 22  unrecorded
+PUBLIC_INPUT       9 12  unrecorded
+PUBLIC_INPUT       9 16  unrecorded
+PUBLIC_INPUT       9 18  unrecorded
+PUBLIC_INPUT       9 20  unrecorded
+PUBLIC_INPUT       9 22  unrecorded
+PUBLIC_OUTPUT     10 12  unrecorded
+PUBLIC_OUTPUT     10 16  unrecorded
+PUBLIC_OUTPUT     10 18  unrecorded
+PUBLIC_OUTPUT     10 20  unrecorded
+PUBLIC_OUTPUT     10 22  unrecorded
+ADVICE_WINDOWS    11 12  unrecorded
+ADVICE_WINDOWS    11 16  unrecorded
+ADVICE_WINDOWS    11 18  unrecorded
+ADVICE_WINDOWS    11 20  unrecorded
+ADVICE_WINDOWS    11 22  unrecorded
+POSEIDON2         12 16  unrecorded
+POSEIDON2         12 18  unrecorded
+POSEIDON2         12 20  unrecorded
+POSEIDON2         12 22  unrecorded
+POSEIDON2_ROUNDS  13 12  unrecorded
+POSEIDON2_ROUNDS  13 16  unrecorded
+POSEIDON2_ROUNDS  13 18  unrecorded
+POSEIDON2_ROUNDS  13 20  unrecorded
+POSEIDON2_ROUNDS  13 22  unrecorded
+MUL_DIV_U256      14 16  unrecorded
+MUL_DIV_U256      14 18  unrecorded
+MUL_DIV_U256      14 20  unrecorded
+MUL_DIV_U256      14 22  unrecorded
+FALCON            21 16  unrecorded
+FALCON            21 18  unrecorded
+FALCON            21 20  unrecorded
+FALCON            21 22  unrecorded
+FALCON_SPLIT      22 16  unrecorded
+FALCON_SPLIT      22 18  unrecorded
+FALCON_SPLIT      22 20  unrecorded
+FALCON_SPLIT      22 22  unrecorded
+FALCON_PRODUCT    23 16  unrecorded
+FALCON_PRODUCT    23 18  unrecorded
+FALCON_PRODUCT    23 20  unrecorded
+FALCON_PRODUCT    23 22  unrecorded
+FALCON_SAMPLE     24 16  unrecorded
+FALCON_SAMPLE     24 18  unrecorded
+FALCON_SAMPLE     24 20  unrecorded
+FALCON_SAMPLE     24 22  unrecorded
+FALCON_DECODE     25 16  unrecorded
+FALCON_DECODE     25 18  unrecorded
+FALCON_DECODE     25 20  unrecorded
+FALCON_DECODE     25 22  unrecorded
+MPT               26 16  unrecorded
+MPT               26 18  unrecorded
+MPT               26 20  unrecorded
+MPT               26 22  unrecorded
+MPT_NODES         27 16  unrecorded
+MPT_NODES         27 18  unrecorded
+MPT_NODES         27 20  unrecorded
+MPT_NODES         27 22  unrecorded
+MPT_ROUNDS        28 16  unrecorded
+MPT_ROUNDS        28 18  unrecorded
+MPT_ROUNDS        28 20  unrecorded
+MPT_ROUNDS        28 22  unrecorded

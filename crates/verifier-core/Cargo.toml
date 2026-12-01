@@ -20,3 +20,8 @@ gkr-verify.workspace = true
 pcs-verify.workspace = true
 poly.workspace = true
 transcript.workspace = true
+
+[dev-dependencies]
+# SHA-256 and hex for `tests/circuit_pins.rs`, which pins every v2.0.0
+# circuit's bytes. It has no dependencies of its own.
+test-support.workspace = true
