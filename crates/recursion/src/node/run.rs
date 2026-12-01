@@ -15,22 +15,29 @@
 //!
 //! The native run takes no frame list: `START` copies zeros, and nothing
 //! reads the frames natively. The plan (D8) builds the list from the calls.
+//!
+//! A segment's sink is the item's where it names one, and otherwise the
+//! honest prover's: `ctx1` where it is open for the segment's block, its
+//! `identity` and `glob`, and the node's `segs` otherwise (§6.2).
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use constants::guest_memory::{ADVICE_ORIGIN, PUBLIC_INPUT_ORIGIN, PUBLIC_OUTPUT_ORIGIN};
 use field::{Fp, Fp2};
 use pcs_verify::params::{Grouping, GROUPING, SETUP_VARS};
 use pcs_verify::SetupClaim;
-use transcript::{RATE, WIDTH};
+use transcript::{Digest, RATE, WIDTH};
 use verifier_core::{
-    committed_groups, public_io_words, BlockClaim, BlockProof, GlobalChallenges, NodeInput,
-    NodeJournal, NodeLists, OpeningBatch, ProgramIdentity, VerifyError, VerifyingKey,
+    committed_groups, derive_global_phase, public_io_words, record_chain, BlockClaim, BlockProof,
+    GlobalChallenges, NodeInput, NodeJournal, NodeLists, OpeningBatch, ProgramIdentity,
+    PublicInputs, Segment, ShardProof, VerifyError, VerifyingKey,
 };
 
 use super::batch as steps;
+use super::take::{self, Seg, JOURNAL_WORDS, TAKE_MAX};
 use super::{
-    claim_lanes, close, finish, flip, start, Blob, Layout, Left, CLAIM_LANES, INPUT_LANES,
+    claim_lanes, close, finish, flip, start, Blob, Layout, Left, Sink, CLAIM_LANES, INPUT_LANES,
     JOURNAL_LANES,
 };
 use crate::builder::LANE_BYTES;
@@ -45,7 +52,7 @@ use crate::programs::terminal::Term;
 
 pub use crate::programs::open::run::Refusal;
 
-/// What a node verifies, in its order (`docs/spec/recursion.md` §6.5).
+/// What a node verifies, in its order (`docs/spec/recursion.md` §6.2, §6.5).
 #[derive(Clone, Copy, Debug)]
 pub enum Item<'a> {
     /// A base block under its key, verified whole: `OPEN(0, BASE)`, each
@@ -54,6 +61,70 @@ pub enum Item<'a> {
         vk: &'a VerifyingKey,
         block: &'a BlockProof,
     },
+    /// One opening batch of a base block, as a leaf takes it: `BATCH`, its
+    /// segment sunk into `sink`, or as the run routes it where `None`. The
+    /// statement lays out the shards' records; `glob` and `chain_a`, `h_a`,
+    /// are the advice's, as the segment states them (`docs/spec/proof.md`
+    /// §10.2). [`Item::batch_of`] makes one from a proved block.
+    Batch {
+        vk: &'a VerifyingKey,
+        public: &'a PublicInputs,
+        glob: GlobalChallenges,
+        chain_a: Digest,
+        shards: &'a [ShardProof],
+        batch: &'a OpeningBatch,
+        sink: Option<Sink>,
+    },
+    /// A child node's proof under its key, with the lists beside it:
+    /// `OPEN(0, NODE)`, its batches into `ctx0`, `CLOSE(0, NODE)` and the
+    /// takeover, its segments sunk into `sinks`, one a segment, or as the run
+    /// routes them where `None`.
+    Child {
+        vk: &'a VerifyingKey,
+        block: &'a BlockProof,
+        lists: &'a NodeLists,
+        sinks: Option<&'a [Sink]>,
+    },
+    /// A closing's start: `OPEN(1, BASE)` of a base block's statement and
+    /// key, its segments then sunk into `ctx1`.
+    Open {
+        vk: &'a VerifyingKey,
+        public: &'a PublicInputs,
+    },
+    /// A closing's end: `CLOSE(1)`, the block's claim.
+    Close,
+}
+
+impl<'a> Item<'a> {
+    /// Opening batch `k` of `block` under `vk`, a leaf's item: the statement's
+    /// `glob` at layer 0 and its record chain at the batch's start, routed.
+    /// `derive_global_phase`'s refusal where it refuses the statement, and a
+    /// batch not of the statement's shards `BATCH_LEN`.
+    pub fn batch_of(
+        vk: &'a VerifyingKey,
+        block: &'a BlockProof,
+        k: usize,
+    ) -> Result<Item<'a>, VerifyError> {
+        let public = &block.statement;
+        let glob = derive_global_phase(vk, public, 0)?;
+        let batch = block.openings.get(k).ok_or(steps::BATCH_LEN)?;
+        let (a, b) = (batch.start as usize, batch.end as usize);
+        let shards = block
+            .shards
+            .get(a..b)
+            .filter(|s| !s.is_empty())
+            .ok_or(steps::BATCH_LEN)?;
+        let chain_a = *record_chain(vk, public).get(a).ok_or(steps::BATCH_LEN)?;
+        Ok(Item::Batch {
+            vk,
+            public,
+            glob,
+            chain_a,
+            shards,
+            batch,
+            sink: None,
+        })
+    }
 }
 
 /// One call of the run: its program, the lanes at its data pointer as the
@@ -83,10 +154,16 @@ pub fn run(input: &NodeInput, items: &[Item]) -> Result<Run, Refusal> {
 
 /// [`run`] in `layout`.
 pub fn run_in(layout: Layout, input: &NodeInput, items: &[Item]) -> Result<Run, Refusal> {
-    let setup = match items.first() {
-        Some(Item::Block { vk, .. }) => vk.pcs.0.clone(),
-        None => Arc::from(Vec::new()),
-    };
+    let setup = items
+        .iter()
+        .find_map(|item| match item {
+            Item::Block { vk, .. }
+            | Item::Batch { vk, .. }
+            | Item::Child { vk, .. }
+            | Item::Open { vk, .. } => Some(vk.pcs.0.clone()),
+            Item::Close => None,
+        })
+        .unwrap_or_else(|| Arc::from(Vec::new()));
     let mut r = Runner {
         native: Native::new(Tape::default()),
         layout,
@@ -99,12 +176,46 @@ pub fn run_in(layout: Layout, input: &NodeInput, items: &[Item]) -> Result<Run, 
         setup,
         calls: Vec::new(),
         claims: Vec::new(),
+        segments: Vec::new(),
     };
     r.start(input)?;
     for item in items {
         match *item {
             Item::Block { vk, block } => {
                 let claim = r.block(&input.admitted, vk, block)?;
+                r.claims.push(claim);
+            }
+            Item::Batch {
+                vk,
+                public,
+                glob,
+                chain_a,
+                shards,
+                batch,
+                sink,
+            } => {
+                let head = Head {
+                    identity: vk.identity.0,
+                    glob,
+                    chain_a,
+                };
+                let sink = sink.unwrap_or_else(|| r.route(&head.identity, &glob));
+                r.batch(vk, public, &head, shards, batch, sink)?;
+            }
+            Item::Child {
+                vk,
+                block,
+                lists,
+                sinks,
+            } => r.child(&input.admitted, vk, block, lists, sinks)?,
+            Item::Open { vk, public } => {
+                let steps = open::run::plan(vk, public, &input.admitted).map_err(Refusal::Plan)?;
+                for step in &steps {
+                    r.open_step(1, step)?;
+                }
+            }
+            Item::Close => {
+                let claim = r.close_base(1)?;
                 r.claims.push(claim);
             }
         }
@@ -114,10 +225,69 @@ pub fn run_in(layout: Layout, input: &NodeInput, items: &[Item]) -> Result<Run, 
         journal,
         lists: NodeLists {
             claims: r.claims,
-            segments: Vec::new(),
+            segments: r.segments,
         },
         calls: r.calls,
     })
+}
+
+/// What `BATCH_BEGIN` reads: the block's identity, `glob` and the record
+/// chain at the batch's start.
+#[derive(Clone, Copy, Debug)]
+struct Head {
+    identity: Digest,
+    glob: GlobalChallenges,
+    chain_a: Digest,
+}
+
+impl Head {
+    /// An open context's: its block and its cursor's chain.
+    fn of(ctx: &[Fp]) -> Head {
+        let c = Context::from_lanes(ctx);
+        Head {
+            identity: digest_of(&c.identity),
+            glob: GlobalChallenges {
+                memory: core::array::from_fn(|j| c.glob[j]),
+                digest: c.glob[5],
+            },
+            chain_a: digest_of(&c.chain),
+        }
+    }
+}
+
+/// A walk of `n` entries in calls of at most `TAKE_MAX`: each call's range
+/// and whether it is the walk's last; an empty walk one call.
+fn walk(n: usize) -> Vec<(Range<usize>, bool)> {
+    if n == 0 {
+        return vec![(0..0, true)];
+    }
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < n {
+        let end = (at + TAKE_MAX).min(n);
+        out.push((at..end, end == n));
+        at = end;
+    }
+    out
+}
+
+/// A walk of segments to `sinks`, cut where the sink changes and at
+/// `TAKE_MAX`: each call's range, sink and whether it is the last.
+fn runs(sinks: &[Sink]) -> Vec<(Range<usize>, Sink, bool)> {
+    if sinks.is_empty() {
+        return vec![(0..0, Sink::Segs, true)];
+    }
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < sinks.len() {
+        let mut end = at + 1;
+        while end < sinks.len() && sinks[end] == sinks[at] && end - at < TAKE_MAX {
+            end += 1;
+        }
+        out.push((at..end, sinks[at], end == sinks.len()));
+        at = end;
+    }
+    out
 }
 
 /// A call's lanes as the advice's bytes.
@@ -159,6 +329,7 @@ struct Runner {
     setup: Arc<[Fp]>,
     calls: Vec<Call>,
     claims: Vec<BlockClaim>,
+    segments: Vec<Segment>,
 }
 
 impl Runner {
@@ -302,18 +473,157 @@ impl Runner {
         for step in &steps {
             self.open_step(0, step)?;
         }
-        for batch in &block.openings {
-            self.batch(vk, block, batch)?;
+        self.batches(vk, block)?;
+        self.close_base(0)
+    }
+
+    /// Every opening batch of `block`, the block `ctx0` holds, into `ctx0`.
+    fn batches(&mut self, vk: &VerifyingKey, block: &BlockProof) -> Result<(), Refusal> {
+        for ob in &block.openings {
+            let proofs = block
+                .shards
+                .get(ob.start as usize..ob.end as usize)
+                .filter(|p| !p.is_empty())
+                .ok_or(Refusal::Plan(steps::BATCH_LEN))?;
+            let head = Head::of(&self.ctx[0]);
+            self.batch(vk, &block.statement, &head, proofs, ob, Sink::Ctx(0))?;
         }
-        let ctx = Context::from_lanes(&self.ctx[0]);
+        Ok(())
+    }
+
+    /// `CLOSE(k)` of the `BASE` context `ctx_k`: its claim.
+    fn close_base(&mut self, k: usize) -> Result<BlockClaim, Refusal> {
+        if self.ctx[k].len() != Context::<()>::LANES {
+            return Err(Refusal::Plan(frame::ORDER));
+        }
+        let ctx = Context::from_lanes(&self.ctx[k]);
         let ledger = self.layout.ledger;
-        self.node_call("CLOSE(0)".into(), &[Blob::Ctx(0), Blob::Node], &[], |b| {
-            close(b, &ledger, 0)
-        })?;
+        self.node_call(
+            format!("CLOSE({k})"),
+            &[Blob::Ctx(k), Blob::Node],
+            &[],
+            |b| close(b, &ledger, k),
+        )?;
         Ok(BlockClaim {
             identity: ProgramIdentity(digest_of(&ctx.identity)),
             io: digest_of(&ctx.io),
         })
+    }
+
+    /// The honest sink of a segment of `identity` under `glob`: `ctx1` where
+    /// it is open for that block, the node's `segs` otherwise.
+    fn route(&self, identity: &Digest, glob: &GlobalChallenges) -> Sink {
+        if self.ctx[1].len() == Context::<()>::LANES {
+            let h = Head::of(&self.ctx[1]);
+            if h.identity == *identity && h.glob == *glob {
+                return Sink::Ctx(1);
+            }
+        }
+        Sink::Segs
+    }
+
+    // -- a child ---------------------------------------------------------------------
+
+    /// A child node's proof: `OPEN(0, NODE)` at the layer its input names,
+    /// its batches into `ctx0`, `CLOSE(0, NODE)`, `TAKE` over its journal,
+    /// `MERGE` of its claim, then its lists' walks.
+    fn child(
+        &mut self,
+        admitted: &[ProgramIdentity],
+        vk: &VerifyingKey,
+        block: &BlockProof,
+        lists: &NodeLists,
+        sinks: Option<&[Sink]>,
+    ) -> Result<(), Refusal> {
+        let public = &block.statement;
+        let layer = public
+            .input
+            .get(..4)
+            .map_or(0, |w| u32::from_le_bytes(w.try_into().expect("four bytes")));
+        let steps = open::run::plan_node(vk, public, admitted, layer).map_err(Refusal::Plan)?;
+        for step in &steps {
+            self.open_step(0, step)?;
+        }
+        self.batches(vk, block)?;
+
+        let ledger = self.layout.ledger;
+        let state = [Blob::Ctx(0), Blob::Node];
+        self.node_call("CLOSE(0, NODE)".into(), &state, &[], |b| {
+            take::close(b, &ledger)
+        })?;
+        let words = open::run::words(&public.output, JOURNAL_WORDS);
+        self.node_call("TAKE".into(), &state, &words, |b| take::take(b, &ledger))?;
+        let journal =
+            NodeJournal::from_bytes(&public.output).map_err(|_| Refusal::Plan(take::JOURNAL))?;
+        self.take_merge(&journal.setup)?;
+
+        for (range, last) in walk(lists.claims.len()) {
+            let n = range.len();
+            let data: Vec<Fp> = lists.claims[range].iter().flat_map(|c| c.lanes()).collect();
+            self.node_call(format!("TAKE_CLAIMS({n}, {last})"), &state, &data, |b| {
+                take::claims(b, &ledger, n, last)
+            })?;
+        }
+        self.claims.extend_from_slice(&lists.claims);
+
+        let routed: Vec<Sink> = match sinks {
+            Some(s) => s.to_vec(),
+            None => lists
+                .segments
+                .iter()
+                .map(|s| self.route(&s.identity.0, &s.glob))
+                .collect(),
+        };
+        assert_eq!(
+            routed.len(),
+            lists.segments.len(),
+            "a sink for every segment"
+        );
+        for (range, sink, last) in runs(&routed) {
+            let n = range.len();
+            let into = match sink {
+                Sink::Segs => Blob::Node,
+                Sink::Ctx(k) => Blob::Ctx(k),
+            };
+            let segments = &lists.segments[range];
+            let data: Vec<Fp> = segments.iter().flat_map(|s| s.lanes()).collect();
+            let name = format!("TAKE_SEGMENTS({n}, {sink:?}, {last})");
+            self.node_call(name, &[Blob::Ctx(0), into], &data, |b| {
+                take::segments(b, &ledger, n, sink, last)
+            })?;
+            if sink == Sink::Segs {
+                self.segments.extend_from_slice(segments);
+            }
+        }
+        Ok(())
+    }
+
+    /// The takeover's `MERGE` of the journal's claim `next`: the node's
+    /// first claim, or merged into the running one.
+    fn take_merge(&mut self, next: &SetupClaim) -> Result<(), Refusal> {
+        let ledger = self.layout.ledger;
+        let mut data = claim_lanes(next);
+        data.extend_from_slice(&self.node);
+        match self.claim {
+            None => {
+                self.node_call("MERGE(first, take)".into(), &[Blob::Ctx(0)], &data, |b| {
+                    take::merge(b, &ledger, true)
+                })?;
+                self.claim = Some(*next);
+            }
+            Some(running) => {
+                let mut t = merge_transcript(&running, next);
+                let (m, merged) = pcs::setup::merge(&mut t, &self.setup, &[running, *next]);
+                let mut wm = Lay(claim_lanes(&running));
+                lay_merge(SETUP_VARS, &m, &mut wm)?;
+                data.extend(wm.0);
+                self.node_call("MERGE(take)".into(), &[Blob::Ctx(0)], &data, |b| {
+                    take::merge(b, &ledger, false)
+                })?;
+                self.claim = Some(merged);
+            }
+        }
+        Ok(())
     }
 
     /// One call of `OPEN(k)`, laid out as `open::run::Runner` lays it.
@@ -322,20 +632,10 @@ impl Runner {
         if !matches!(step, OpenStep::Header { .. }) {
             data.extend_from_slice(&self.ctx[k]);
         }
-        if matches!(step, OpenStep::Admit { .. }) {
+        if matches!(step, OpenStep::Admit { .. } | OpenStep::ChildInput { .. }) {
             data.extend_from_slice(&self.node);
         }
-        data.extend(match step {
-            OpenStep::Header { data, .. }
-            | OpenStep::Identity { data, .. }
-            | OpenStep::Admit { data, .. }
-            | OpenStep::Family { data, .. }
-            | OpenStep::Position { data, .. }
-            | OpenStep::End { data } => data.clone(),
-            OpenStep::Window { ids } => ids.clone(),
-            OpenStep::Input { lanes, .. } | OpenStep::Output { lanes, .. } => lanes.clone(),
-            OpenStep::Global => Vec::new(),
-        });
+        data.extend(step.data());
         let work = &self.ctx[k];
         let at = |slot: usize| match work.len() {
             open::WORK_LANES => open::position(work, slot),
@@ -346,19 +646,8 @@ impl Runner {
             ledger: self.layout.ledger,
             ctx: k,
         };
-        let base = frame::BASE;
-        let out: frame::Out<Fp2> = self.exec(&step.name(), &data, |b| match step {
-            OpenStep::Header { families, .. } => open::header(b, &fr, base, *families),
-            OpenStep::Window { ids } => open::window(b, &fr, ids.len(), g),
-            OpenStep::Identity { circuit, .. } => open::identity(b, &fr, circuit, a),
-            OpenStep::Admit { families, .. } => open::admit(b, &fr, base, *families, a),
-            OpenStep::Input { lanes, last } => open::string_in(b, &fr, lanes.len(), a, *last),
-            OpenStep::Output { lanes, last } => open::string_out(b, &fr, lanes.len(), a, c, *last),
-            OpenStep::Global => open::global(b, &fr, g),
-            OpenStep::Family { family, .. } => open::family(b, &fr, *family),
-            OpenStep::Position { circuit, .. } => open::position_shard(b, &fr, circuit, g),
-            OpenStep::End { .. } => open::statement_end(b, &fr, g),
-        })?;
+        let out: frame::Out<Fp2> =
+            self.exec(&step.name(), &data, |b| step.run(b, &fr, [a, c, g]))?;
         self.record = base_record(&out.record);
         self.ctx[k] = native_lanes(&out.blob);
         self.done(step.name(), data)
@@ -411,35 +700,32 @@ impl Runner {
         Ok(computed)
     }
 
-    /// `BATCH(ctx0)` of opening batch `ob` of `block`: `BATCH_BEGIN`, its
-    /// shards, its opening, `MERGE`, `BATCH_END(0)`.
+    /// `BATCH(sink)` of opening batch `ob`, its shards `proofs`, of the
+    /// block of statement `public` under `vk`: `BATCH_BEGIN` from `head`, its
+    /// shards, its opening, `MERGE`, `BATCH_END(sink)`.
     fn batch(
         &mut self,
         vk: &VerifyingKey,
-        block: &BlockProof,
+        public: &PublicInputs,
+        head: &Head,
+        proofs: &[ShardProof],
         ob: &OpeningBatch,
+        sink: Sink,
     ) -> Result<(), Refusal> {
-        let public = &block.statement;
         let ledger = self.layout.ledger;
-        let ctx = Context::from_lanes(&self.ctx[0]);
-        let glob = GlobalChallenges {
-            memory: core::array::from_fn(|j| ctx.glob[j]),
-            digest: ctx.glob[5],
-        };
+        let glob = head.glob;
         let (a, end) = (ob.start, ob.end);
-        let proofs = block
-            .shards
-            .get(a as usize..end as usize)
-            .filter(|p| !p.is_empty())
-            .ok_or(Refusal::Plan(steps::BATCH_LEN))?;
+        if proofs.is_empty() || proofs.len() as u64 != u64::from(end.wrapping_sub(a)) {
+            return Err(Refusal::Plan(steps::BATCH_LEN));
+        }
 
-        // BATCH_BEGIN, the honest advice: the context's block and cursor.
-        let mut data: Vec<Fp> = digest_of(&ctx.identity).to_vec();
-        for g in ctx.glob {
+        // BATCH_BEGIN: the block and the chain at a.
+        let mut data: Vec<Fp> = head.identity.to_vec();
+        for g in glob.memory.iter().chain([&glob.digest]) {
             data.extend([g.c0, g.c1]);
         }
         data.extend([u(a.into()), u(end.into())]);
-        data.extend(digest_of(&ctx.chain));
+        data.extend(head.chain_a);
         self.node_call("BATCH_BEGIN".into(), &[], &data, |b| {
             steps::batch_begin(b, &ledger)
         })?;
@@ -488,13 +774,19 @@ impl Runner {
             .collect();
         self.opening(&kinds, &shards, &ob.opening)?;
 
-        // BATCH_END into ctx0.
-        self.node_call(
-            "BATCH_END(0)".into(),
-            &[Blob::Batch, Blob::Pending, Blob::Ctx(0)],
-            &[],
-            |b| steps::batch_end(b, &ledger, 0),
-        )
+        // BATCH_END into its sink.
+        let (name, into) = match sink {
+            Sink::Ctx(k) => (format!("BATCH_END({k})"), Blob::Ctx(k)),
+            Sink::Segs => ("BATCH_END(segs)".into(), Blob::Node),
+        };
+        let segment = Seg::of(&Batch::from_lanes(&self.batch)).segment();
+        self.node_call(name, &[Blob::Batch, Blob::Pending, into], &[], |b| {
+            steps::batch_end_to(b, &ledger, sink)
+        })?;
+        if sink == Sink::Segs {
+            self.segments.push(segment);
+        }
+        Ok(())
     }
 
     /// The opening of `shards` of `kinds` by `proof`: `ROOT`, a `GROUP` a

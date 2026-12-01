@@ -30,7 +30,7 @@ use super::{lanes as w, position, Circuit, Frame};
 use crate::builder::LANE_BYTES;
 use crate::native::{Fail, Native, Tape};
 use crate::programs::frame::{
-    initial_node, initial_record, native_lanes, Context, Out, Record, BASE,
+    initial_node, initial_record, native_lanes, Context, Out, Record, BASE, NODE,
 };
 use constants::guest_memory::ADVICE_ORIGIN;
 
@@ -46,29 +46,71 @@ pub const WINDOWS_MAX: usize = 8;
 /// the run reads from the work blob, and its data.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
-    Header { families: usize, data: Vec<Fp> },
-    Window { ids: Vec<Fp> },
-    Identity { circuit: Circuit, data: Vec<Fp> },
-    Admit { families: usize, data: Vec<Fp> },
-    Input { lanes: Vec<Fp>, last: bool },
-    Output { lanes: Vec<Fp>, last: bool },
+    Header {
+        families: usize,
+        kind: u64,
+        data: Vec<Fp>,
+    },
+    Window {
+        ids: Vec<Fp>,
+    },
+    Identity {
+        circuit: Circuit,
+        data: Vec<Fp>,
+    },
+    Admit {
+        families: usize,
+        kind: u64,
+        data: Vec<Fp>,
+    },
+    Input {
+        lanes: Vec<Fp>,
+        last: bool,
+    },
+    /// A child's whole input, `STRING(input, NODE)`: its 258 words.
+    ChildInput {
+        words: Vec<Fp>,
+    },
+    Output {
+        lanes: Vec<Fp>,
+        last: bool,
+    },
     Global,
-    Family { family: u32, data: Vec<Fp> },
-    Position { circuit: Circuit, data: Vec<Fp> },
-    End { data: Vec<Fp> },
+    Family {
+        family: u32,
+        data: Vec<Fp>,
+    },
+    Position {
+        circuit: Circuit,
+        data: Vec<Fp>,
+    },
+    End {
+        data: Vec<Fp>,
+    },
 }
 
 impl Step {
     /// The program's name, as a [`Fail`] reports it.
     pub fn name(&self) -> String {
         match self {
-            Step::Header { families, .. } => format!("HEADER({families})"),
+            Step::Header {
+                families,
+                kind: BASE,
+                ..
+            } => format!("HEADER({families})"),
+            Step::Header { families, .. } => format!("HEADER({families}, NODE)"),
             Step::Window { ids } => format!("WINDOW({})", ids.len()),
             Step::Identity { circuit, .. } => {
                 format!("IDENTITY({}, {})", circuit.family, circuit.height)
             }
-            Step::Admit { families, .. } => format!("ADMIT({families})"),
+            Step::Admit {
+                families,
+                kind: BASE,
+                ..
+            } => format!("ADMIT({families})"),
+            Step::Admit { families, .. } => format!("ADMIT({families}, NODE)"),
             Step::Input { lanes, last } => format!("STRING(input, {}, {last})", lanes.len()),
+            Step::ChildInput { .. } => "STRING(input, NODE)".into(),
             Step::Output { lanes, last } => format!("STRING(output, {}, {last})", lanes.len()),
             Step::Global => "GLOBAL".into(),
             Step::Family { family, .. } => format!("FAMILY({family})"),
@@ -76,6 +118,42 @@ impl Step {
                 format!("POSITION({}, {})", circuit.family, circuit.height)
             }
             Step::End { .. } => "STATEMENT_END".into(),
+        }
+    }
+}
+
+impl Step {
+    /// The lanes the call reads past `R`, its blob and the node blob.
+    pub fn data(&self) -> Vec<Fp> {
+        match self {
+            Step::Header { data, .. }
+            | Step::Identity { data, .. }
+            | Step::Admit { data, .. }
+            | Step::Family { data, .. }
+            | Step::Position { data, .. }
+            | Step::End { data } => data.clone(),
+            Step::Window { ids } => ids.clone(),
+            Step::Input { lanes, .. } | Step::Output { lanes, .. } => lanes.clone(),
+            Step::ChildInput { words } => words.clone(),
+            Step::Global => Vec::new(),
+        }
+    }
+
+    /// The step's program over `b` in `fr`, the sponges `A`, `C` and `G` at
+    /// the positions `[a, c, g]`.
+    pub fn run<B: crate::Builder>(&self, b: &mut B, fr: &Frame, [a, c, g]: [u8; 3]) -> Out<B::V> {
+        match self {
+            Step::Header { families, kind, .. } => super::header(b, fr, *kind, *families),
+            Step::Window { ids } => super::window(b, fr, ids.len(), g),
+            Step::Identity { circuit, .. } => super::identity(b, fr, circuit, a),
+            Step::Admit { families, kind, .. } => super::admit(b, fr, *kind, *families, a),
+            Step::Input { lanes, last } => super::string_in(b, fr, lanes.len(), a, *last),
+            Step::ChildInput { .. } => super::child_input(b, fr, a),
+            Step::Output { lanes, last } => super::string_out(b, fr, lanes.len(), a, c, *last),
+            Step::Global => super::global(b, fr, g),
+            Step::Family { family, .. } => super::family(b, fr, *family),
+            Step::Position { circuit, .. } => super::position_shard(b, fr, circuit, g),
+            Step::End { .. } => super::statement_end(b, fr, g),
         }
     }
 }
@@ -133,6 +211,47 @@ pub fn plan(
     public: &PublicInputs,
     admitted: &[ProgramIdentity],
 ) -> Result<Vec<Step>, VerifyError> {
+    plan_of(vk, public, admitted, None)
+}
+
+/// The steps of `OPEN(0, NODE)` for a child's statement `public` under its
+/// key `vk`, proved at `layer`, in a node admitting `admitted`: as [`plan`],
+/// but the header's layer, the identity's slot in `admitted` (0 where it is
+/// none, which `ADMIT` refuses) and the input as its words, the bytes past
+/// 1,032 dropped and those short of it 0 (which `HEADER` refuses).
+pub fn plan_node(
+    vk: &VerifyingKey,
+    public: &PublicInputs,
+    admitted: &[ProgramIdentity],
+    layer: u32,
+) -> Result<Vec<Step>, VerifyError> {
+    plan_of(vk, public, admitted, Some(layer))
+}
+
+/// The words of `bytes` as lanes, four bytes a word, padded with zeros or
+/// cut to `n` words.
+pub fn words(bytes: &[u8], n: usize) -> Vec<Fp> {
+    (0..n)
+        .map(|i| {
+            let mut w = [0u8; 4];
+            for (j, x) in w.iter_mut().enumerate() {
+                *x = bytes.get(4 * i + j).copied().unwrap_or(0);
+            }
+            u(u32::from_le_bytes(w).into())
+        })
+        .collect()
+}
+
+fn plan_of(
+    vk: &VerifyingKey,
+    public: &PublicInputs,
+    admitted: &[ProgramIdentity],
+    child: Option<u32>,
+) -> Result<Vec<Step>, VerifyError> {
+    let kind = match child {
+        None => BASE,
+        Some(_) => NODE,
+    };
     let statement = VerifyError::Statement;
     let families = &vk.config.families;
     let m = families.len();
@@ -203,7 +322,14 @@ pub fn plan(
     data.extend(public.shard_counts.iter().map(|&c| u(c.into())));
     data.push(u(public.input.len() as u64));
     data.push(u(public.output.len() as u64));
-    steps.push(Step::Header { families: m, data });
+    if let Some(layer) = child {
+        data.push(u(layer.into()));
+    }
+    steps.push(Step::Header {
+        families: m,
+        kind,
+        data,
+    });
 
     // WINDOW.
     let ids: Vec<Fp> = public.windows.iter().map(|&id| u(id.into())).collect();
@@ -233,15 +359,32 @@ pub fn plan(
         let lane = (0..RATE).find(|&l| id[l] != identity.0[l]).unwrap_or(0);
         hints.push(u(lane as u64));
     }
-    data.extend(hints);
+    match child {
+        None => data.extend(hints),
+        Some(_) => {
+            let slot = admitted.iter().position(|id| *id == identity);
+            data.push(u(slot.unwrap_or(0) as u64));
+        }
+    }
     for c in &vk.circuits {
         data.extend(digest_lanes(&circuit_digest(c)));
     }
-    steps.push(Step::Admit { families: m, data });
+    steps.push(Step::Admit {
+        families: m,
+        kind,
+        data,
+    });
 
     // STRING.
-    for (lanes, last) in pieces(&super::byte_lanes(&public.input)) {
-        steps.push(Step::Input { lanes, last });
+    match child {
+        None => {
+            for (lanes, last) in pieces(&super::byte_lanes(&public.input)) {
+                steps.push(Step::Input { lanes, last });
+            }
+        }
+        Some(_) => steps.push(Step::ChildInput {
+            words: words(&public.input, super::INPUT_WORDS),
+        }),
     }
     for (lanes, last) in pieces(&super::byte_lanes(&public.output)) {
         steps.push(Step::Output { lanes, last });
@@ -362,20 +505,10 @@ impl Runner {
         if !matches!(step, Step::Header { .. }) {
             advice.extend_from_slice(&self.blob);
         }
-        if matches!(step, Step::Admit { .. }) {
+        if matches!(step, Step::Admit { .. } | Step::ChildInput { .. }) {
             advice.extend_from_slice(&self.node);
         }
-        advice.extend(match step {
-            Step::Header { data, .. }
-            | Step::Identity { data, .. }
-            | Step::Admit { data, .. }
-            | Step::Family { data, .. }
-            | Step::Position { data, .. }
-            | Step::End { data } => data.clone(),
-            Step::Window { ids } => ids.clone(),
-            Step::Input { lanes, .. } | Step::Output { lanes, .. } => lanes.clone(),
-            Step::Global => Vec::new(),
-        });
+        advice.extend(step.data());
         let tape = self.native.tape_mut();
         tape.advice = advice
             .iter()
@@ -387,18 +520,7 @@ impl Runner {
         let [a, c, g] = at.unwrap_or([self.at(w::SP_A), self.at(w::SP_C), self.at(w::SP_G)]);
         let out: Out<Fp2> = self
             .native
-            .call(step.name(), ADVICE_ORIGIN, |b| match step {
-                Step::Header { families, .. } => super::header(b, &fr, BASE, *families),
-                Step::Window { ids } => super::window(b, &fr, ids.len(), g),
-                Step::Identity { circuit, .. } => super::identity(b, &fr, circuit, a),
-                Step::Admit { families, .. } => super::admit(b, &fr, BASE, *families, a),
-                Step::Input { lanes, last } => super::string_in(b, &fr, lanes.len(), a, *last),
-                Step::Output { lanes, last } => super::string_out(b, &fr, lanes.len(), a, c, *last),
-                Step::Global => super::global(b, &fr, g),
-                Step::Family { family, .. } => super::family(b, &fr, *family),
-                Step::Position { circuit, .. } => super::position_shard(b, &fr, circuit, g),
-                Step::End { .. } => super::statement_end(b, &fr, g),
-            })?;
+            .call(step.name(), ADVICE_ORIGIN, |b| step.run(b, &fr, [a, c, g]))?;
         self.calls += 1;
         // FLIP: LEDGER_OUT to LEDGER_IN.
         let ledger = self.frame.ledger;

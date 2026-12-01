@@ -1164,7 +1164,12 @@ fn pow2<B: Builder>(b: &mut B, lit: &mut Literals<B::V>, bits: u32) -> B::V {
 /// words makes 1, 2 or 3, the bytes past it 0. Each word is held below
 /// `2^32` and each part of one split across two lanes to its bytes, so the
 /// lanes are the words' one packing.
-fn pack<B: Builder>(b: &mut B, lit: &mut Literals<B::V>, ws: &[B::V], class: Class) -> Vec<B::V> {
+pub(crate) fn pack<B: Builder>(
+    b: &mut B,
+    lit: &mut Literals<B::V>,
+    ws: &[B::V],
+    class: Class,
+) -> Vec<B::V> {
     let mut out = Vec::new();
     for g in ws.chunks(7) {
         let len = g.len();

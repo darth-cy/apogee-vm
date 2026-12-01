@@ -10,8 +10,13 @@
 //! BATCH_BEGIN        a batch's range, block and h_a from the advice; O1     (batch)
 //! SHARD, WORDS       programs::shard, while s < b
 //! ROOT, GROUP(g)*, ROOT_END, FOLD(h)*, TERMINAL, MERGE                       (batch)
-//! BATCH_END(k)       the segment held to ctx_k and taken into it            (batch)
+//! BATCH_END(sink)    the segment held to ctx_k and taken into it, or into segs (batch)
 //! CLOSE(k)           a BASE context closed: C3–C5, the block claim
+//! OPEN(0, NODE)      programs::open, a child's statement, its input parsed
+//! CLOSE(0, NODE)     a child's context closed: C3–C5, then the takeover     (take)
+//! TAKE, MERGE        the child's journal, held to its output; its claim     (take)
+//! TAKE_CLAIMS*       the child's claims into blocks                         (take)
+//! TAKE_SEGMENTS*     the child's segments into ctx1 or segs                 (take)
 //! FINISH             slot K − 1: the journal
 //! ```
 //!
@@ -20,11 +25,14 @@
 //! order its doc lists, then its own lanes. The batch blob's later stages
 //! and the opening's state between calls are [`batch`]'s.
 //!
-//! One block in one leaf: segments into the node's list, children, `ctx1`
-//! and the takeover are E5's.
+//! `ctx0` holds a block verified whole here, a base block or a child's, and
+//! `ctx1` a base block this node closes from segments (§4.1): `OPEN(1,
+//! BASE)`, segments sunk into it by `BATCH_END(1)` or `TAKE_SEGMENTS`, and
+//! `CLOSE(1)`. A child's context closes into the takeover ([`take`]).
 
 pub mod batch;
 pub mod run;
+pub mod take;
 
 use constants::guest_memory::{PUBLIC_INPUT_ORIGIN, PUBLIC_OUTPUT_ORIGIN, RAM_ORIGIN};
 use constants::recursion::{phase, seal, FAM_MAX, NODE_INPUT_BYTES, NODE_JOURNAL_BYTES};
@@ -213,6 +221,15 @@ impl<V: Copy> Node<V> {
     }
 }
 
+/// Where a segment goes (§4.3 item 4, §4.4): into the open block context
+/// `ctx_k`, held by the per-segment checks, or appended to the node's
+/// `segs`. A program's parameter: the advice picks the program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sink {
+    Ctx(usize),
+    Segs,
+}
+
 /// A blob a program rewrote: the node blob, a context, the batch blob, or
 /// the state the batch blob seals in `B.pending`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -364,28 +381,8 @@ pub fn finish<B: Builder>(b: &mut B, ledger: &Ledger) {
 /// P_write, factors)` (C5), with closing's classes; then `(identity, io)`
 /// extends `blocks`, `nblocks` and `items` count it, and `ctx_k` closes.
 pub fn close<B: Builder>(b: &mut B, ledger: &Ledger, k: usize) -> Left<B::V> {
-    assert!(k < 2, "a node has two block contexts");
-    let e = enter(b, ledger);
-    let mut r = e.record;
-    assert_is(b, r.phase, phase::IDLE, ORDER);
-    let mut cur = Cursor(RECORD_BYTES);
-    let ctx = Context::load(b, cur.offset());
-    cur.take(Context::<()>::LANES);
-    let sealed = seal_lanes(b, seal::CONTEXT, &ctx.lanes());
-    b.assert_all_eq(&sealed, &r.ctx[k], BLOB);
-    assert_is(b, ctx.kind, BASE, ORDER);
-
-    // C3: every position taken, the chain at h_star.
-    b.assert_eq(ctx.next, ctx.n, closing::RANGE);
-    b.assert_all_eq(&ctx.chain, &ctx.h_star, closing::CHAIN);
-    // C4: each string carried once (`BATCH_END` held each to its digest).
-    assert_is(b, ctx.seen[0], 1, closing::INPUT_ONCE);
-    assert_is(b, ctx.seen[1], 1, closing::OUTPUT_ONCE);
-    // C5: `R_b·P_read = W_b·P_write`, not 0.
-    let read = b.mul(ctx.factors[1], ctx.products[0]);
-    let write = b.mul(ctx.factors[0], ctx.products[1]);
-    b.assert_eq(read, write, closing::UNRECONCILED);
-    b.inv(read, closing::UNRECONCILED);
+    let (mut r, anchor, ctx) = closing(b, ledger, k, BASE);
+    let cur = Cursor(RECORD_BYTES + LANE_BYTES * Context::<()>::LANES as u32);
 
     // The block claim, appended.
     let mut node = Node::load(b, cur.offset(), &r.node);
@@ -400,7 +397,7 @@ pub fn close<B: Builder>(b: &mut B, ledger: &Ledger, k: usize) -> Left<B::V> {
     node.items = b.add(node.items, one);
     r.node = node.seal(b);
     r.ctx[k] = zeros(b);
-    leave(b, ledger, &r, e.anchor);
+    leave(b, ledger, &r, anchor);
     Left {
         record: r,
         blobs: vec![
@@ -408,6 +405,40 @@ pub fn close<B: Builder>(b: &mut B, ledger: &Ledger, k: usize) -> Left<B::V> {
             (Blob::Ctx(k), Vec::new()),
         ],
     }
+}
+
+/// `CLOSE(k, kind)`'s entry and its closing checks (`docs/spec/proof.md`
+/// §10.3): in phase `IDLE`, the context `ctx_k` seals at `dp + |R|`, of kind
+/// `kind`: the cursor at `(n, h_star)` (C3), both strings seen (C4), and
+/// `reconciles(P_read, P_write, factors)` (C5), with closing's classes. `R`,
+/// the anchor and the context, for the close to finish.
+pub(crate) fn closing<B: Builder>(
+    b: &mut B,
+    ledger: &Ledger,
+    k: usize,
+    kind: u64,
+) -> (Record<B::V>, B::V, Context<B::V>) {
+    assert!(k < 2, "a node has two block contexts");
+    let e = enter(b, ledger);
+    let r = e.record;
+    assert_is(b, r.phase, phase::IDLE, ORDER);
+    let ctx = Context::load(b, RECORD_BYTES);
+    let sealed = seal_lanes(b, seal::CONTEXT, &ctx.lanes());
+    b.assert_all_eq(&sealed, &r.ctx[k], BLOB);
+    assert_is(b, ctx.kind, kind, ORDER);
+
+    // C3: every position taken, the chain at h_star.
+    b.assert_eq(ctx.next, ctx.n, closing::RANGE);
+    b.assert_all_eq(&ctx.chain, &ctx.h_star, closing::CHAIN);
+    // C4: each string carried once (`BATCH_END` held each to its digest).
+    assert_is(b, ctx.seen[0], 1, closing::INPUT_ONCE);
+    assert_is(b, ctx.seen[1], 1, closing::OUTPUT_ONCE);
+    // C5: `R_b·P_read = W_b·P_write`, not 0.
+    let read = b.mul(ctx.factors[1], ctx.products[0]);
+    let write = b.mul(ctx.factors[0], ctx.products[1]);
+    b.assert_eq(read, write, closing::UNRECONCILED);
+    b.inv(read, closing::UNRECONCILED);
+    (r, e.anchor, ctx)
 }
 
 /// The running claim's lanes as `FINISH` and `MERGE` read them: `ρ` then

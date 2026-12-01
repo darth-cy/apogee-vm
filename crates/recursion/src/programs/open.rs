@@ -25,13 +25,17 @@
 //! plan picks each call's variant ([`run`]). `STATEMENT_END` replaces the work
 //! blob with §4.1's [`Context`].
 //!
-//! `BASE` only: a child node's block (`NODE`, its public input parsed and its
-//! identity admitted) is E5's.
+//! A child node's block (`NODE`, into `ctx0` only) runs the same steps but
+//! three: `HEADER(m, NODE)` reads the child's layer for G1 and holds the
+//! strings' lengths a node input's and a node journal's; `ADMIT(m, NODE)`
+//! finds the identity in the admitted list; and its input is one call,
+//! [`child_input`], which parses it: its layer from 1 to below the node's,
+//! its list the node's `fam`.
 
 pub mod run;
 
 use constants::memory::HALT_PC;
-use constants::recursion::{phase, seal};
+use constants::recursion::{phase, seal, FAM_MAX, NODE_INPUT_BYTES, NODE_JOURNAL_BYTES};
 use constants::transcript_tags as tags;
 use constants::{address_space, family, guest_memory, PROTOCOL_VERSION};
 use field::{Fp, Fp2};
@@ -42,8 +46,9 @@ use verifier_core::{
 
 use super::frame::{
     assert_is, blob, enter, leave, link, seal_lanes, zeros, Context, Cursor, Digest, Out, Record,
-    BASE, ORDER,
+    BASE, NODE, NODE_FAM, NODE_LANES, ORDER,
 };
+use super::shard::{pack, Literals};
 use crate::builder::{Builder, Class, Lane, Ledger, Saved, LANE_BYTES};
 
 // -- classes ----------------------------------------------------------------
@@ -84,6 +89,24 @@ const WALK: Class =
 const TIMESTAMP: Class = VerifyError::MemoryArgument("a boundary timestamp is not below 2^38");
 const EXIT_LOW: Class = VerifyError::MemoryArgument("x10's final low word is not the exit status");
 
+/// `ADMIT(m, NODE)`: a child's identity is not one the node admits
+/// (`docs/spec/recursion.md` §1.4).
+pub const NOT_ADMITTED: Class = VerifyError::Statement("a child's identity is not an admitted one");
+/// `HEADER(m, NODE)`: a child's strings are not a node input and journal.
+pub const CHILD_STRINGS: Class =
+    VerifyError::Statement("a child's strings are not a node input and a node journal");
+/// `STRING(input, NODE)`: a word of the child's input not below `2^32`.
+pub const CHILD_INPUT: Class = VerifyError::Statement("a child's public input is not a node input");
+/// `STRING(input, NODE)`: the child's layer not the header's, or not from 1
+/// to below the node's.
+pub const CHILD_LAYER: Class =
+    VerifyError::Statement("a child's layer is not from 1 to below the node's");
+/// `STRING(input, NODE)`: the child admits another list than the node.
+pub const CHILD_FAM: Class = VerifyError::Statement("a child's admitted list is not the node's");
+
+/// A child's public input as words: a `NodeInput`'s 1,032 bytes.
+pub const INPUT_WORDS: usize = NODE_INPUT_BYTES / 4;
+
 // -- the work blob ------------------------------------------------------------
 
 /// The stage of `OPEN`, the work blob's first lane: which walk runs.
@@ -100,6 +123,8 @@ pub mod stage {
     pub const GLOBAL: u64 = 5;
     /// After `GLOBAL`: the statement walk.
     pub const WALK: u64 = 6;
+    /// After `ADMIT` of a `NODE`: the child's input, one call.
+    pub const CHILD_INPUT: u64 = 7;
 }
 
 /// The work blob's lanes: scalars, then digests, then the carried sponges,
@@ -375,8 +400,16 @@ fn decrement<B: Builder>(b: &mut B, x: B::V, class: Class) -> B::V {
 /// Steps 0 and 2 and the counts' total (§4.2 item 1); identity messages 1–3;
 /// G1–G3 and G4's frame; the header chain over each `(f, h, count)`. `ctx_k`
 /// must be closed and the phase `IDLE`.
+///
+/// A `NODE`'s data is a `BASE`'s then the child's layer, which G1 absorbs
+/// where a base block has 0 and the context keeps; its strings' lengths are
+/// held to a node input's and a node journal's ([`CHILD_STRINGS`]).
+/// [`child_input`] holds the layer to the input's.
 pub fn header<B: Builder>(b: &mut B, fr: &Frame, kind: u64, m: usize) -> Out<B::V> {
-    assert_eq!(kind, BASE, "a child's statement (NODE) is E5's");
+    assert!(
+        kind == BASE || (kind == NODE && fr.ctx == 0),
+        "a child's block opens into ctx0"
+    );
     let e = enter(b, &fr.ledger);
     assert_is(b, e.record.phase, phase::IDLE, ORDER);
     for &x in &e.record.ctx[fr.ctx] {
@@ -393,6 +426,10 @@ pub fn header<B: Builder>(b: &mut B, fr: &Frame, kind: u64, m: usize) -> Out<B::
     let entry = b.load(cur.take(1), 1)[0];
     let cs = b.load(cur.take(m), m);
     let lens = b.load(cur.take(2), 2);
+    let layer = match kind {
+        BASE => b.zero(),
+        _ => b.load(cur.take(1), 1)[0],
+    };
 
     // The config's families ascending, so that statement order is one.
     b.bound(fs[0], 16, ASCENDING);
@@ -467,6 +504,10 @@ pub fn header<B: Builder>(b: &mut B, fr: &Frame, kind: u64, m: usize) -> Out<B::
         let room = b.sub(payload, len);
         b.bound(room, 14, class);
     }
+    if kind == NODE {
+        assert_is(b, lens[0], NODE_INPUT_BYTES as u64, CHILD_STRINGS);
+        assert_is(b, lens[1], NODE_JOURNAL_BYTES as u64, CHILD_STRINGS);
+    }
 
     // The header chain: each family's (f, h, count), in config order.
     let mut head = zeros(b);
@@ -485,7 +526,6 @@ pub fn header<B: Builder>(b: &mut B, fr: &Frame, kind: u64, m: usize) -> Out<B::
     b.append_scalars(&mut id, tags::PROGRAM_ENTRY, &[entry]);
     let mut g = b.fresh();
     let version = b.base(PROTOCOL_VERSION.into());
-    let layer = b.zero();
     b.append_scalars(&mut g, tags::PROTOCOL_SUITE, &[version, layer]);
     b.append_scalars(&mut g, tags::VM_CONFIG, &config);
     b.append_scalars(&mut g, tags::SHARD_COUNTS, &cs);
@@ -616,9 +656,15 @@ pub fn identity<B: Builder>(b: &mut B, fr: &Frame, c: &Circuit, at: u8) -> Out<B
 /// `identity = digest()`; holds the admitted list to the node blob's `fam`;
 /// and asserts `identity` none of its 16 slots: at the lane the advice names
 /// a slot, the difference has an inverse. It then begins the strings' sponges.
+///
+/// `ADMIT(m, NODE)`, of a context `HEADER` opened as `NODE`, reads one hint
+/// for the 16, the slot the identity is at, and asserts each of its lanes
+/// the slot's and the slot below `count` ([`NOT_ADMITTED`]); the input is
+/// then [`child_input`]'s.
 pub fn admit<B: Builder>(b: &mut B, fr: &Frame, kind: u64, m: usize, at: u8) -> Out<B::V> {
-    assert_eq!(kind, BASE, "a child's admission (NODE) is E5's");
+    assert!(kind == BASE || kind == NODE, "a context is BASE or NODE");
     let mut call = resume_call(b, fr, Some(stage::IDENTITY));
+    assert_is(b, call.work.get(w::KIND), kind, ORDER);
     let mut cur = Cursor(DATA_AT);
     let node = blob(
         b,
@@ -630,7 +676,11 @@ pub fn admit<B: Builder>(b: &mut B, fr: &Frame, kind: u64, m: usize, at: u8) -> 
     cur.take(super::frame::NODE_LANES);
     let fam = &node[super::frame::NODE_FAM..super::frame::NODE_FAM + RATE];
     let list = b.load(cur.take(1 + 8 * 16), 1 + 8 * 16);
-    let hints = b.hint(cur.take(16), 16);
+    let nh = match kind {
+        BASE => FAM_MAX,
+        _ => 1,
+    };
+    let hints = b.hint(cur.take(nh), nh);
     let digests = b.load(cur.take(RATE * m), RATE * m);
     let work = &mut call.work;
 
@@ -647,13 +697,28 @@ pub fn admit<B: Builder>(b: &mut B, fr: &Frame, kind: u64, m: usize, at: u8) -> 
     b.append_scalars(&mut sp, tags::ADMITTED, &list);
     let admitted = b.digest(sp);
     b.assert_all_eq(&admitted, fam, super::frame::BLOB);
-    for (slot, &hint) in hints.iter().enumerate() {
-        let diffs: Vec<B::V> = (0..RATE)
-            .map(|l| b.sub(identity[l], list[1 + RATE * slot + l]))
-            .collect();
-        let block = b.block(&diffs);
-        let d = b.read(&block, hint, ADMITTED);
-        b.inv(d, ADMITTED);
+    if kind == BASE {
+        for (slot, &hint) in hints.iter().enumerate() {
+            let diffs: Vec<B::V> = (0..RATE)
+                .map(|l| b.sub(identity[l], list[1 + RATE * slot + l]))
+                .collect();
+            let block = b.block(&diffs);
+            let d = b.read(&block, hint, ADMITTED);
+            b.inv(d, ADMITTED);
+        }
+    } else {
+        // The identity at slot `hints[0]`, below `count`.
+        let index = hints[0];
+        for (l, &x) in identity.iter().enumerate() {
+            let column: Vec<B::V> = (0..FAM_MAX).map(|j| list[1 + RATE * j + l]).collect();
+            let block = b.block(&column);
+            let y = b.read(&block, index, NOT_ADMITTED);
+            b.assert_eq(y, x, NOT_ADMITTED);
+        }
+        let one = b.one();
+        let room = b.sub(list[0], index);
+        let room = b.sub(room, one);
+        b.bound(room, 4, NOT_ADMITTED);
     }
     work.set_digest(w::IDENTITY, &identity);
 
@@ -671,7 +736,11 @@ pub fn admit<B: Builder>(b: &mut B, fr: &Frame, kind: u64, m: usize, at: u8) -> 
         Lane::Base(work.get(w::LEN_OUT)),
     );
     park(b, work, w::SP_C, output);
-    set_stage(b, work, stage::INPUT);
+    let next = match kind {
+        BASE => stage::INPUT,
+        _ => stage::CHILD_INPUT,
+    };
+    set_stage(b, work, next);
     finish(b, fr, call)
 }
 
@@ -686,21 +755,84 @@ pub fn string_in<B: Builder>(b: &mut B, fr: &Frame, n: usize, at: u8, last: bool
     let mut sp = resume(b, work, w::SP_A, at);
     b.absorb_ram(&mut sp, Cursor(DATA_AT).take(n), n);
     if last {
-        let saved = b.save(sp);
-        let ended = b.restore(&saved);
-        let d_in = b.digest(ended);
-        let mut io = b.restore(&saved);
-        b.begin(
-            &mut io,
-            tags::PUBLIC_OUTPUT_STREAM,
-            Lane::Base(work.get(w::LEN_OUT)),
-        );
-        work.set_digest(w::D_IN, &d_in);
-        park(b, work, w::SP_A, io);
-        set_stage(b, work, stage::OUTPUT);
+        input_ended(b, work, sp);
     } else {
         park(b, work, w::SP_A, sp);
     }
+    finish(b, fr, call)
+}
+
+/// The input's sponge `sp` past its last lane: `d_in` taken, and the
+/// output's message begun in the same sponge, which becomes `io`'s.
+fn input_ended<B: Builder>(b: &mut B, work: &mut Work<B::V>, sp: B::Sponge) {
+    let saved = b.save(sp);
+    let ended = b.restore(&saved);
+    let d_in = b.digest(ended);
+    let mut io = b.restore(&saved);
+    b.begin(
+        &mut io,
+        tags::PUBLIC_OUTPUT_STREAM,
+        Lane::Base(work.get(w::LEN_OUT)),
+    );
+    work.set_digest(w::D_IN, &d_in);
+    park(b, work, w::SP_A, io);
+    set_stage(b, work, stage::OUTPUT);
+}
+
+/// `STRING(input, NODE)`, a child's whole input, the input's sponge at
+/// `at`. Its data: the node blob, then the child's public input as its 258
+/// words (`docs/spec/recursion.md` §1.1: the layer, the 16 identities' lanes
+/// a pair of words each, the count).
+///
+/// The words, each below `2^32`, packed into the input's lanes as `WORDS`
+/// packs a window's (36 runs of 7 words and a last of 6, whose last word,
+/// the count, is below `2^8`: the 148th lane, its high bytes, is 0) and
+/// absorbed ([`CHILD_INPUT`]); `d_in` taken and the output begun, as the
+/// last piece of a `BASE`'s input. Its layer is the header's, from 1 to
+/// below the node's ([`CHILD_LAYER`]), and the `ADMITTED` digest of its count
+/// and identities the node blob's `fam` ([`CHILD_FAM`]): the child admits
+/// the node's list, at a lower layer.
+///
+/// A pair of words above `p` makes a lane another field element than the
+/// bytes say, but no node reads one: its `START` loads canonical lanes.
+pub fn child_input<B: Builder>(b: &mut B, fr: &Frame, at: u8) -> Out<B::V> {
+    let mut call = resume_call(b, fr, Some(stage::CHILD_INPUT));
+    let mut cur = Cursor(DATA_AT);
+    let node = blob(b, cur.offset(), NODE_LANES, seal::NODE, &call.record.node);
+    cur.take(NODE_LANES);
+    let ws = b.load(cur.take(INPUT_WORDS), INPUT_WORDS);
+    let work = &mut call.work;
+
+    // The lanes, absorbed: the packed words', then the count's high bytes.
+    let mut lit = Literals::new();
+    let lanes = pack(b, &mut lit, &ws, CHILD_INPUT);
+    let mut lanes = base_lanes(&lanes);
+    lanes.push(Lane::Const(Fp::ZERO));
+    debug_assert_eq!(lanes.len(), NODE_INPUT_BYTES.div_ceil(7));
+    let mut sp = resume(b, work, w::SP_A, at);
+    b.absorb(&mut sp, &lanes);
+
+    // The layer: the header's, from 1 to ℓ − 1.
+    let layer = ws[0];
+    b.assert_eq(layer, work.get(w::LAYER), CHILD_LAYER);
+    b.inv(layer, CHILD_LAYER);
+    let one = b.one();
+    let below = b.sub(node[0], layer);
+    let below = b.sub(below, one);
+    b.bound(below, 8, CHILD_LAYER);
+
+    // The list: fam over its count and identities, the node's.
+    let k32 = b.base(1 << 32);
+    let mut message = vec![ws[INPUT_WORDS - 1]];
+    for j in 0..RATE * FAM_MAX {
+        message.push(b.muladd(ws[2 + 2 * j], k32, ws[1 + 2 * j]));
+    }
+    let mut fs = b.fresh();
+    b.append_scalars(&mut fs, tags::ADMITTED, &message);
+    let fam = b.digest(fs);
+    b.assert_all_eq(&fam, &node[NODE_FAM..NODE_FAM + RATE], CHILD_FAM);
+
+    input_ended(b, work, sp);
     finish(b, fr, call)
 }
 

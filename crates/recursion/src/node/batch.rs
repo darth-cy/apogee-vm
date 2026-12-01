@@ -33,10 +33,10 @@ use field::Fp;
 use pcs_verify::params::{Grouping, Schedule};
 use pcs_verify::relation::Layout;
 use transcript::{Digest as LaneDigest, RATE, WIDTH};
-use verifier_core::node::closing;
 use verifier_core::{VerifyError, MAX_BATCH_SHARDS};
 
-use super::{Blob, Left, Node, RECORD_BYTES};
+use super::take::{self, Seg};
+use super::{Blob, Left, Node, Sink, RECORD_BYTES};
 use crate::builder::{Builder, Class, Lane, Ledger, LANE_BYTES};
 use crate::programs::frame::{
     assert_is, enter, leave, seal_lanes, zeros, Context, Cursor, Digest, Record, BLOB, ORDER,
@@ -398,18 +398,7 @@ pub fn merge<B: Builder>(b: &mut B, ledger: &Ledger, first: bool) -> Left<B::V> 
     held(b, &next.lanes(), &batch);
     let mut node = Node::load(b, cur.offset(), &r.node);
     cur.take(Node::<()>::LANES);
-    let merged = if first {
-        for &x in &node.claim {
-            b.assert_zero(x, ORDER);
-        }
-        next
-    } else {
-        let running = Claim::load(b, &mut cur);
-        let sealed = seal_lanes(b, seal::CLAIM, &running.lanes());
-        b.assert_all_eq(&sealed, &node.claim, BLOB);
-        terminal::merge_pair(b, &running, &next, &mut cur)
-    };
-    node.claim = seal_lanes(b, seal::CLAIM, &merged.lanes());
+    take_claim(b, &mut node, next, first, &mut cur);
     r.node = node.seal(b);
     batch.stage = set(b, stage::END);
     let pending = pend(b, &mut batch, None);
@@ -422,6 +411,31 @@ pub fn merge<B: Builder>(b: &mut B, ledger: &Ledger, first: bool) -> Left<B::V> 
         &batch,
         vec![pending, (Blob::Node, lanes)],
     )
+}
+
+/// `MERGE`'s core (§4.5), the batch's and the takeover's: `next` becomes
+/// the node blob's running claim, as its first (`first`, `N.claim` held 0)
+/// or merged into the running one at the cursor — its lanes, held to
+/// `N.claim`, then the merge's rounds and `s*` (`terminal::merge_pair`).
+pub(crate) fn take_claim<B: Builder>(
+    b: &mut B,
+    node: &mut Node<B::V>,
+    next: Claim<B::V>,
+    first: bool,
+    cur: &mut Cursor,
+) {
+    let merged = if first {
+        for &x in &node.claim {
+            b.assert_zero(x, ORDER);
+        }
+        next
+    } else {
+        let running = Claim::load(b, cur);
+        let sealed = seal_lanes(b, seal::CLAIM, &running.lanes());
+        b.assert_all_eq(&sealed, &node.claim, BLOB);
+        terminal::merge_pair(b, &running, &next, cur)
+    };
+    node.claim = seal_lanes(b, seal::CLAIM, &merged.lanes());
 }
 
 // -- BATCH_END -----------------------------------------------------------------------
@@ -441,38 +455,8 @@ pub fn batch_end<B: Builder>(b: &mut B, ledger: &Ledger, k: usize) -> Left<B::V>
     let mut ctx = Context::load(b, P_AT);
     let sealed = seal_lanes(b, seal::CONTEXT, &ctx.lanes());
     b.assert_all_eq(&sealed, &r.ctx[k], BLOB);
-
-    // C2.
-    b.assert_all_eq(&batch.identity, &ctx.identity, closing::IDENTITY);
-    b.assert_all_eq(&batch.glob, &ctx.glob, closing::GLOB);
-    // C3.
-    b.assert_eq(batch.a, ctx.next, closing::RANGE);
-    b.assert_all_eq(&batch.chain_a, &ctx.chain, closing::CHAIN);
-    ctx.next = batch.b;
-    ctx.chain = batch.chain;
-    // C4, each string: carried at most once, as its digest.
-    let wants = [ctx.d_in, ctx.d_out];
-    let classes = [
-        [closing::INPUT_ONCE, closing::INPUT],
-        [closing::OUTPUT_ONCE, closing::OUTPUT],
-    ];
-    for (j, [once, wrong]) in classes.into_iter().enumerate() {
-        let carried = batch.strings[j];
-        let flag = carried[0];
-        let both = b.mul(flag, ctx.seen[j]);
-        b.assert_zero(both, once);
-        for (l, &want) in wants[j].iter().enumerate() {
-            let d = b.sub(carried[1 + l], want);
-            let y = b.mul(flag, d);
-            b.assert_zero(y, wrong);
-        }
-        ctx.seen[j] = b.add(ctx.seen[j], flag);
-    }
-    // C5's products.
-    ctx.products = [
-        b.mul(ctx.products[0], batch.products[0]),
-        b.mul(ctx.products[1], batch.products[1]),
-    ];
+    // C2 to C5's per-segment checks.
+    take::sink(b, &mut ctx, &Seg::of(&batch));
 
     let lanes = ctx.lanes();
     r.ctx[k] = seal_lanes(b, seal::CONTEXT, &lanes);
@@ -486,5 +470,43 @@ pub fn batch_end<B: Builder>(b: &mut B, ledger: &Ledger, k: usize) -> Left<B::V>
             (Blob::Batch, Vec::new()),
             (Blob::Pending, Vec::new()),
         ],
+    }
+}
+
+/// `BATCH_END(segs)` (§4.3 item 4). Its data: `R`, `B`, the node blob.
+///
+/// The batch at its end; its segment — the block's `identity` and `glob`,
+/// `[a, b)`, `h_a` to `h_b`, the products, the strings — appended to the
+/// node's `segs` as its 60 lanes (`docs/spec/proof.md` §10.2), `nsegs` and
+/// `items` counting it. Nothing holds it here: a closing holds it later
+/// (§4.4). The batch closes and the phase returns to `IDLE`.
+pub fn batch_end_segs<B: Builder>(b: &mut B, ledger: &Ledger) -> Left<B::V> {
+    let (mut r, anchor, batch) = resume(b, ledger, Some(stage::END));
+    let mut node = Node::load(b, P_AT, &r.node);
+    take::append(b, &mut node, &Seg::of(&batch));
+    let one = b.one();
+    node.items = b.add(node.items, one);
+    r.node = node.seal(b);
+    r.batch = zeros(b);
+    r.phase = set(b, phase::IDLE);
+    leave(b, ledger, &r, anchor);
+    Left {
+        record: r,
+        blobs: vec![
+            (
+                Blob::Node,
+                node.lanes().into_iter().map(Lane::Base).collect(),
+            ),
+            (Blob::Batch, Vec::new()),
+            (Blob::Pending, Vec::new()),
+        ],
+    }
+}
+
+/// `BATCH_END(sink)`: [`batch_end`] into `ctx_k`, or [`batch_end_segs`].
+pub fn batch_end_to<B: Builder>(b: &mut B, ledger: &Ledger, sink: Sink) -> Left<B::V> {
+    match sink {
+        Sink::Ctx(k) => batch_end(b, ledger, k),
+        Sink::Segs => batch_end_segs(b, ledger),
     }
 }
