@@ -18,7 +18,9 @@
 //! length — so they are formed once an offset, and a run costs one product a
 //! bucket. A vector over a value's digits is laid in its `δ̂` places, zero on
 //! the padding. The value is the walk's exactly: the same terms, summed in
-//! another order in a field.
+//! another order in a field. It is the reference of [`crate::local`], which
+//! forms it from the run families' factors (R9, §4.2) and which the verifier
+//! runs.
 //!
 //! [`terms`]: crate::relation::terms
 //! [`Contraction`]: crate::verify::Contraction

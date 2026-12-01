@@ -9,7 +9,7 @@ use field::{Fp, Fp2};
 use poly::{eq_eval, eq_table};
 use transcript::Transcript;
 
-use crate::contract::{contract, kappa};
+use crate::contract::kappa;
 use crate::params::{
     Grouping, Level, Method, Schedule, Shape, Terminal, D_C, D_F2, FAMILY_64, GROUPING,
 };
@@ -562,7 +562,8 @@ fn fold(
         payloads: &payloads,
     };
     // The fused sumcheck (paper (125), (93)): its challenges first, then the
-    // relation's target and its local weight at r₂, contracted run by run.
+    // relation's target and its local weight at r₂, from its run families'
+    // factors (R9).
     check(
         f.fused.len() == mu,
         "the fused sumcheck has the wrong rounds",
@@ -574,11 +575,19 @@ fn fold(
     let sigma_s = sigma(t, &f.setup);
     let eq_rows = eq_table(&tau1);
     let norm = l.s_max.map(|_| (eta_norm, rg.point.as_slice()));
-    let (local, targets) = contract(&public, &eq_rows, &r2, norm);
+    let m_local = crate::local::local(&public, &eq_rows, &r2, norm);
+    let (local, targets) = (m_local.value(), m_local.targets);
     let kappa = kappa(&lay, &rg.point, &r2, gamma, zeta_bin);
-    // A debug build holds both to the walk's local terms, their reference.
+    // A debug build holds the factors to the runs and to the walk's local
+    // terms, their references, and κ̃ to the chunks.
     #[cfg(debug_assertions)]
     {
+        let runs = crate::contract::contract(&public, &eq_rows, &r2, norm);
+        assert_eq!(
+            (local, &targets),
+            (runs.0, &runs.1),
+            "the factors give the runs"
+        );
         let mut walk = Contraction::new(&public, norm.map(|(_, r)| r), &r2);
         let walked = crate::relation::terms(&public, &mut |row, c, p, w, kind| {
             if kind == crate::relation::Kind::Local {
@@ -588,7 +597,11 @@ fn fold(
         if let Some((eta, r)) = norm {
             crate::relation::norm_binding(l, &lay, eta, r, &mut |c, p, w| walk.add(w, c, p));
         }
-        assert_eq!((walk.value(), &walked), (local, &targets), "the runs walk");
+        assert_eq!(
+            (walk.value(), &walked),
+            (local, &targets),
+            "the factors walk"
+        );
         assert_eq!(kappa_at(&lay, &rg.point, &r2, gamma, zeta_bin), kappa);
     }
     let target = targets
@@ -608,13 +621,16 @@ fn fold(
     Ok((r2, v, setup_claim))
 }
 
-/// The walk's sink, the reference of [`contract`], which the verifier runs:
-/// `Σ weight·eq(r₂, chunk·64 + k)·pattern(k)`, as
+/// The walk's sink, the reference of [`local`], which the verifier runs, and
+/// of [`contract`]: `Σ weight·eq(r₂, chunk·64 + k)·pattern(k)`, as
 /// `Σ weight·eq(r₂[6..], chunk)·G(pattern)` with `G(p) = Σ_k p(k)·eq(r₂[..6], k)`.
 /// `eq(r₂[6..], ·)` is two half tables, as the sumcheck prover keeps `eq`:
 /// a chunk's is the product of its low bits' and its high bits', so the
 /// tables hold about twice the square root of the witness's chunks, never one
 /// entry a chunk.
+///
+/// [`contract`]: crate::contract::contract
+/// [`local`]: crate::local::local
 pub struct Contraction {
     lo: Vec<Fp2>,
     hi: Vec<Fp2>,

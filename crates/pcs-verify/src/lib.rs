@@ -12,6 +12,7 @@
 //! - [`relation`]: a fold's witness layout and its quotient-lifted rows, each
 //!   term local or the setup's;
 //! - [`contract`]: the local terms contracted against `eq(r₂, ·)` run by run;
+//! - [`local`]: the same, `m_local(r₂)`, from its run families' factors (R9);
 //! - [`setup`]: the setup's part, its weight, its scan and the setup claim;
 //! - [`proof`]: the messages;
 //! - [`verify`]: the verifier of an opening batch.
@@ -27,6 +28,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod contract;
+pub mod local;
 pub mod params;
 pub mod proof;
 pub mod relation;
