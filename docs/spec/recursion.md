@@ -623,10 +623,12 @@ copied from them.
 
 `recursion::Native` evaluates a program on values, reading the advice from a tape, and fails at
 the first false assertion with the class of the native step it mirrors (`VerifyError`,
-[proof.md](proof.md) §6). `recursion::native::run(node_input, items) -> Result<Run, Refusal>`
-runs §4's steps over the items in their plan's order (§6.5), the ledger included, and returns the
-journal, the lists and every call's data and record, or the refusal, which names the class and,
-at a call, the program and op: it is the node's verifier without the VM, and the plan's source.
+[proof.md](proof.md) §6). `recursion::native::run(node_input, menu, items) -> Result<Run,
+Refusal>` runs §4's steps over the items in their plan's order (§6.5), the ledger included, and
+returns the journal, the lists and every call's data and record, or the refusal, which names the
+class and, at a call, the program and op: it is the node's verifier without the VM, and the plan's
+source. `menu` is the class's (§5.1): a batch under no shape or one off it is refused before
+`START`, `Refusal::Menu`.
 Its items: a base block verified whole (`OPEN(0, BASE)`, its batches into `ctx0`, `CLOSE(0)`); one
 opening batch of a base block, its segment sunk into `ctx1` or `segs` (a leaf's); a child node's
 proof and its lists (`OPEN(0, NODE)`, its batch into `ctx0`, `CLOSE(0, NODE)` and the takeover,
