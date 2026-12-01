@@ -224,10 +224,11 @@ step, what those assertions establish, and §1.3 is their conjunction.
 | 3 `CONTEXT` | a block context |
 | 4 `BATCH` | the batch blob |
 | 5 `CLAIM` | a setup claim `(ρ, s)`, 46 lanes |
-| 6 `COMMITMENT` | a commitment's payloads, concatenated: `d_M`, `d_W`, `d_S` |
-| 7 `LINK` | a claim chain's link (§4.3) |
-| 8 `KEY` | a key table's link (§4.2) |
-| 9 `LIST` | a list walk's link (§3.5) |
+| 6 `LINK` | a claim chain's link (§4.3) |
+| 7 `KEY` | a key table's link (§4.2) |
+| 8 `LIST` | a list walk's link (§3.5) |
+
+A commitment's digest, `d_M`, `d_W` or `d_S`, is [proof.md](proof.md) §10.1's, not a seal.
 
 ### 3.5 Lists
 
@@ -290,8 +291,8 @@ does ([proof.md](proof.md) §6, steps 0–3, G1–G9) and with the identity reco
    their digests `d_in`, `d_out` ([proof.md](proof.md) §10.2); the counts' total `n`, below `2^32`.
    For `NODE`, the child's public input parsed (§1.1): its `layer` below `ℓ`, its `fam` the node's.
 2. `IDENTITY(f, h)`, one call a family in config order: absorbs the family's setup commitment into
-   the identity sponge (message 4) and seals it, `d_S = seal(COMMITMENT, S_f)`, extending the key
-   table chain with `(f, h, d_S, count_f)`; then the circuit digests, constants of the program
+   the identity sponge (message 4) and takes its digest `d_S` ([proof.md](proof.md) §10.1), extending
+   the key table chain with `(f, h, d_S, count_f)`; then the circuit digests, constants of the program
    (message 5), and `identity = digest()` ([program.md](program.md) §8). `ADMIT` reads the
    admitted list, holds it to `fam`, and asserts `identity` outside it (`BASE`) or at an index the
    advice gives (`NODE`).
@@ -324,11 +325,11 @@ and makes a segment of it ([proof.md](proof.md) §10.2):
    for a public window, step 10c against the string's words, its digest recorded. Then the
    shard's record ([proof.md](proof.md) §10.1) with `d_M` and `d_S` from the advice, extending the
    chain from `h_s`; the roots into the products; and the claim chain's link
-   `seal(LINK, [s, d_M, d_W, d_S, u, values])`, `d_W` the witness commitment's seal.
+   `seal(LINK, [s, d_M, d_W, d_S, u, values])`, `d_W` the witness commitment's digest.
 3. `ROOT`, `GROUP(f, h)`, `FOLD(level)`, `TERMINAL`: step 11 over the batch's `Opening`, as
    [pcs.md](pcs.md) §7 verifies it. `ROOT` runs the root fold's messages to the fused and setup
    sumchecks' ends; one `GROUP` call a group, in order, reads its commitments' payloads, point and
-   values from the advice, seals the payloads and extends the consumer claim chain, draws its
+   values from the advice, digests the payloads and extends the consumer claim chain, draws its
    blocks' challenges from the fold's root and nonce, and adds its terms to `m_local(r₂)` and
    `ω̃(ρ)` ([pcs.md](pcs.md) §4.2); `ROOT_END` makes the fold's last checks; one `FOLD` a level of the
    tail, a fixed program of the successor's class (R10); `TERMINAL`; then [pcs.md](pcs.md) §7.3's

@@ -23,7 +23,9 @@ is the caller's (§2). A verifier holds one value from a channel the prover does
 program identity, and compares it with the key's; the key itself may come from anyone (§7). The
 `verifier` CLI makes that comparison ([tools.md](../tools.md) §6); `host::verify(vk, block)`, which
 is `verify_block(vk, block, block.statement(), 0)`, does not, and leaves its caller to check the
-identity and the statement's input and output too.
+identity and the statement's input and output too. A tree of recursion nodes ends in a final proof,
+which `verifier::verify_final` checks and which, once recursion is built, is the only proof the CLI
+reads (§10.4).
 
 ### 1.1 `PublicInputs`
 
@@ -495,3 +497,134 @@ as `host::proof_archive`, writes four files, each a bare `to_bytes` with no head
 `load_verifying_key`. `.identity` records what the run claimed, and `read_proof` returns it
 unchecked: a verifier's identity comes from its own channel (§1). `.public` repeats the statement
 `.block` carries, for the CLI, which takes it as a file ([tools.md](../tools.md) §6).
+
+## 10. Segments, closing and the final proof
+
+A block may be verified in parts, one opening batch at a time and in different recursion nodes
+([recursion.md](recursion.md)). A **segment** is what verifying one batch establishes, a
+**closing** holds a block's segments to its statement, and a tree of nodes ends in one **final
+proof**. Together they check what `verify_block` checks but B4 ([recursion.md](recursion.md) §7).
+
+### 10.1 The shard record
+
+Statement position `i` (§1.2) has the **record**, 25 lanes:
+
+```text
+record_i   [i, family, trace_vars, index, window, d_M (8), d_S (8), read_root, write_root]
+window     shard_window(family, index, windows, trace_vars) for a window family, else 0
+d_M        the digest of the position's memory commitment, the statement's
+d_S        the digest of its family's setup commitment, the key's
+```
+
+A commitment's **digest** is `digest()` of a fresh sponge after
+`absorb_commitment(tag, commitment)`: `MEMORY_COMMITMENT` for `M`, `WITNESS_COMMITMENT` for `W`,
+`SETUP_COMMITMENT` for `S`, the empty commitment an empty message (§3). The **record chain** is
+`h_0 = 0` (8 lanes) and `h_{i+1} = digest()` of a fresh sponge after
+`append_scalars(SHARD_RECORD, [h_i, record_i])`; `h_n`, over the statement's `n` positions, is a
+function of the statement and the key alone.
+
+### 10.2 Segments
+
+```text
+Segment   identity Fp[8], glob Fp2[6], a u32, b u32, chain_a Fp[8], chain_b Fp[8],
+          read Fp2, write Fp2, input opt<Fp[8]>, output opt<Fp[8]>
+```
+
+`glob` is the five memory challenges then the global state digest (§2, G8–G9), as the batch was
+verified under them. A string's digest is `digest()` of a fresh sponge after
+`append_bytes(PUBLIC_INPUT_STREAM, input)`, or `PUBLIC_OUTPUT_STREAM` and `output`. As a chain's
+entry ([recursion.md](recursion.md) §1.2) a segment is its 60 lanes in this order, an absent digest
+a 0 then 8 zero lanes and a present one a 1 then its lanes.
+
+A node lists a segment when it has verified, against an identity's key and under `glob`, the
+batch `[a, b)` of a block it does not hold whole: for each position `i` in `[a, b)`, a shard proof
+of the record's family, height and index passing steps 4–10a under `glob` at the record's window,
+step 10c against a string of the segment's digest where the shard is a public window; and the
+batch's opening, step 11 against the commitments of digests `d_M`, `d_W` and `d_S`
+([recursion.md](recursion.md) §4.3), its setup claim merged into the node's. Then `chain_b` is the
+record chain from `chain_a` over the records `a … b − 1`, `read` and `write` the products of their
+roots, and `input` (`output`) is present exactly when the range holds the `PUBLIC_INPUT`
+(`PUBLIC_OUTPUT`) shard.
+
+A segment says nothing of `glob`: a node takes it from the advice. Proved under other challenges,
+it closes nothing (§10.3).
+
+### 10.3 Closing
+
+The segments `σ_0 … σ_{m−1}` close the block of statement `public` under key `vk` when:
+
+| | class | check |
+| --- | --- | --- |
+| C1 | as B2 | steps 0–3 and G1–G9 at layer 0 (`derive_global_phase`), the identity recomputed from the key ([program.md](program.md) §8), and not an admitted one ([recursion.md](recursion.md) §1.4) |
+| C2 | `Statement` | each `σ_j`'s `identity` is the key's and its `glob` is C1's |
+| C3 | `Statement` | `a_0 = 0`, `b_j = a_{j+1}`, `b_{m−1} = n`; `σ_0.chain_a = h_0`, `σ_j.chain_b = σ_{j+1}.chain_a`, `σ_{m−1}.chain_b = h_n` |
+| C4 | `MemoryArgument` | exactly one `input`, equal to `input`'s digest, and one `output`, `output`'s |
+| C5 | `MemoryArgument` | every boundary timestamp below `2^38`; `v_10 = 0`; `reconciles(Π read, Π write, boundary_factors(challenges, vk.entry_pc, boundary))` |
+
+Then `(identity, io_digest(input, output))` is a block claim. What each check stands for:
+
+- **C3 is shard-set exactness and step 10a.** Every record names its position, so linked chains
+  ending at `h_n` cover each position once, in order, with the statement's family, height, index
+  and window, its memory commitment, its family's setup commitment and its roots: what B3 and
+  10a check, and the commitments step 11 opened. Each segment is one batch of at most
+  `MAX_BATCH_SHARDS` shards ([recursion.md](recursion.md) §4.3), and the ranges partition `[0, n)`:
+  §5.1's rule.
+- **C2** is B2's global phase for every shard and every batch: each was seeded with C1's digest
+  and run under its challenges.
+- **C4** is step 10c's strings; **C5** is step 10b, the products of products being the products of
+  every shard's roots.
+- **B6 and B7** are the segments' own (§10.2): each batch's shards and opening passed in a node, its
+  setup claim merged up the tree and checked once by the final verifier (§10.4).
+
+A block held whole in one node runs the same checks with its batches' segments, in that node
+([recursion.md](recursion.md) §4); `verifier_core::close_segments(vk, public, segments)` is their
+native form, and a block cut into batches and closed is accepted exactly when `verify_block`
+accepts it, but at B4. A child node's block is closed the same way in the node that verifies it,
+at the child's layer and with its identity admitted ([recursion.md](recursion.md) §4.4).
+
+### 10.4 The final proof
+
+A **final proof** is a top node's block and its claims, written by
+`verifier::proof_archive::write_final(dir, stem, …)`:
+
+```text
+<stem>.vk        the top node's VerifyingKey
+<stem>.public    its PublicInputs: input a NodeInput, output a NodeJournal (recursion.md §1)
+<stem>.block     its BlockProof
+<stem>.claims    list<(identity Fp[8], io Fp[8])>, the journal's claims
+```
+
+`verifier::verify_final(admitted, vk, block, public, claims)`, `admitted` the verifier's list of
+admitted identities from a channel the prover does not control, refuses in order:
+
+| | class | check |
+| --- | --- | --- |
+| F1 | `Statement` | `vk.identity` is in `admitted` |
+| F2 | `Statement` | `public.input` is a `NodeInput` whose identities are `admitted`'s, and `public.output` a `NodeJournal` with its `fam` and `layer` |
+| F3 | as `verify_block` | `verify_block(vk, block, public, layer)`: B7 checks the top proof's own setup claims |
+| F4 | `Statement` | `nsegs = 0`: no open segment |
+| F5 | `Opening` | `check_setup_claim(vk, journal.setup)`: `S̃(ρ) = s` over the key's prefix |
+| F6 | `Statement` | `claims` has `nblocks` entries and the journal's `blocks` chain |
+
+and returns `claims`. F5 is the claim every opening below the top merged into ([recursion.md](recursion.md)
+§4.5): without it no proof below is sound ([pcs.md](pcs.md) §7.3). Once recursion is built the
+`verifier` CLI's one form is `verifier final <admitted> <dir> <stem>`, `<admitted>` a file of
+identities, 128 lowercase hex digits a line: it runs `verify_final`, prints each claim, and exits
+as `block` does ([tools.md](../tools.md) §6); the `block` form is retired, and `verify_block`
+stays the library's entry point.
+
+### 10.5 Wire forms
+
+In §9's encoding:
+
+```text
+NodeInput      layer u32, count u32, admitted Fp[8][16]                    1,032 bytes
+NodeJournal    fam Fp[8], layer u32, rho Fp2[22], s Fp2, nblocks u32, blocks Fp[8],
+               nsegs u32, segs Fp[8]                                       572 bytes
+Segment        identity Fp[8], glob Fp2[6], a u32, b u32, chain_a Fp[8], chain_b Fp[8],
+               read Fp2, write Fp2, input opt<Fp[8]>, output opt<Fp[8]>
+NodeLists      claims list<(Fp[8], Fp[8])>, segments list<Segment>         beside a node proof
+```
+
+`verifier_core::node` decodes them, refusing what §9's decoders refuse, a `count` outside
+`[1, 16]`, a nonzero identity past it, and a `layer` outside `[1, 255]`.

@@ -1,0 +1,148 @@
+# Orchestration: classes, joins and the scheduler
+
+How a list of blocks becomes one final proof ([proof.md](proof.md) §10.4): the node classes (§1),
+the jobs (§2), the job graph and how it forms the tree (§3), the scheduler on one machine (§4) and
+on many (§5), and what a schedule changes (§6). One rule runs through it, the owner's **eager
+rule**: a job starts as soon as its inputs exist and the machine admits it, so no job waits for
+work it does not read. The node is [recursion.md](recursion.md); the block prover, whose batches
+already open as soon as they close, is [streaming.md](streaming.md). Nothing here is built:
+`crates/tree` (§4) and the prover's hooks (§2) are to come.
+
+## 1. Node classes
+
+A **class** fixes a node's R-profile heights ([recursion.md](recursion.md) §2.1), its slot count
+`K` and its window height, and so its identity and what it can verify. Indicative values, from the
+recursion design's model (§3.4, §8 there), each fixed when the class is first built:
+
+| class | `RX_ROUNDS` | `RX_ARITH` | `RX_IO` | `RX_CHAL` | `K` | permutations | typical use |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `N18` | `2^18` | `2^18` | `2^16` | `2^16` | `2^10` | 16,000 | a join of one node; a leaf under a specialized table |
+| `N20` | `2^20` | `2^20` | `2^18` | `2^16` | `2^11` | 65,000 | the reference block's leaf; a join of 7 |
+| `N22` | `2^22` | `2^20` | `2^20` | `2^18` | `2^12` | 262,000 | a 40-to-60-shard block of `2^22` shards; a join of 28 |
+
+Every class runs `ADD_SUB_LUI_AUIPC` at `2^16` and its window families at `2^18`. A class's
+identity is one per table ([recursion.md](recursion.md) §6.4): every table holds the R-profile's
+programs, so every node can join; `N20` and `N22` hold the universal table and so verify any
+registered program's batches; an `N18` leaf holds one `VmConfig`'s and is another identity. A
+**deployment's admitted list** is the identities of the classes it runs, at most 16, and every node
+of the deployment takes it as its public input ([recursion.md](recursion.md) §1.1).
+
+**A node block is one batch.** A child is verified as one batch ([recursion.md](recursion.md)
+§4.3), so a node is proved under `prover::BatchCut::WHOLE`, `per` the ceiling and no budget: a
+machine whose memory cannot hold that batch's opening cannot prove the class, and the scheduler
+does not run it there (§4).
+
+**A class's capacity** is what a node of it verifies in one run: its `K − 2` prover slots, half of
+them `FLIP`s, and its families' heights, every call within one shard of `RX_ARITH` and `RX_CHAL`.
+`recursion::cost(class, items)` counts it from the plan's native run ([recursion.md](recursion.md)
+§6.5) without running the VM, and §3 and §4 use it.
+
+## 2. Jobs
+
+| job | input | output | runs |
+| --- | --- | --- | --- |
+| `Block(b)` | block `b`'s setup and I/O; its cut (§4) | after pass 1, the statement's memory part and `glob`; as each batch opens, its `BatchReady`; at the end, the `BlockProof` | the streaming prover, at layer 0 |
+| `Leaf(items)` | batches (`BatchReady`) or whole blocks | a `NodeProof` | §2.1 |
+| `Join(children, closing)` | node proofs; for each block it closes, the block's statement and key | a `NodeProof` | §2.1 |
+| `Final` | the top `NodeProof` | the final proof ([proof.md](proof.md) §10.4) | `verify_final` once, then the archive |
+
+`BatchReady` is what a leaf needs of one batch `[a, b)`: the shard proofs of its positions, its
+`Opening`, `glob`, the statement's memory commitments and window list, the strings where it holds a
+public window, and the key. The prover makes it at the batch's eager opening ([streaming.md](streaming.md)
+§2): `prover::prove_block_streaming_events(setup, io, max_in_flight, cut, layer, on_batch)` calls
+`on_batch` with each batch as it is opened, in the order they open, and returns the block as
+`prove_block_streaming_batched` does.
+
+### 2.1 A node job
+
+`tree::prove_node(class, layer, items)`:
+
+1. `recursion::plan(class, input, items)` runs the node natively and lays out the frames and the
+   advice ([recursion.md](recursion.md) §6.5); a refusal there is the items' `VerifyError`, and no
+   VM runs;
+2. the node's image and key, `tree::NodeSetup`, built once a class;
+3. `prove_block_streaming` over that setup and `GuestIo { input: NodeInput, advice }`, at `layer`,
+   under `BatchCut::WHOLE`;
+4. the `NodeProof`: the block, its `PublicInputs`, and its `NodeLists` ([proof.md](proof.md) §10.5).
+
+A leaf's layer is 1, a join's one more than its highest child's, at most 255.
+
+## 3. The job graph
+
+| edge | from | to | when |
+| --- | --- | --- | --- |
+| E1 | `Block(b)`, a block of several batches | `Leaf` of batch `k` | `on_batch` for `k` |
+| E2 | `Block(b)`, a block of one batch, or a small block | `Leaf` of the block | `Block(b)` ends |
+| E3 | `Block(b)` | the `Join` closing `b` | `Block(b)` ends: the statement's roots and the key |
+| E4 | a `Leaf` or `Join` | a `Join` | its `NodeProof` exists |
+| E5 | the last proof | `Final` | every block is a claim of it |
+
+A batch's leaf never waits for the rest of its block (E1): its inputs exist once its shards are
+proved and opened, and pass 1 fixed `glob`, the commitments, the windows and the strings. A block
+of one batch, which closes only at exit, is one leaf over the whole block, which needs the roots
+of every shard (E2).
+
+### 3.1 Forming the tree
+
+- **Leaves.** A block of several batches has a leaf a batch, each listing one segment. A block of
+  one batch has one leaf, which opens, verifies and closes it ([recursion.md](recursion.md) §4).
+  Blocks too small to fill a leaf share one, consecutive blocks while the class's capacity holds.
+- **Order.** Claims keep the order the blocks were submitted in: a node lists its items' claims in
+  order ([recursion.md](recursion.md) §1.2), and a join's children are consecutive in submission order.
+- **Joins.** The scheduler holds the node proofs not yet taken, in order. A join forms over the run
+  of consecutive ready proofs that starts at the first untaken one, as soon as the run reaches the
+  fan-in that the largest affordable class's capacity allows, or a node worker is idle and the run
+  holds two proofs, or every job upstream of the run has ended. A join that is not full is not
+  delayed: it holds fewer items, and its unused slots run nothing.
+- **Closings.** A block's segments close in the first join whose children carry all of them: it
+  opens `ctx1` for the block from E3's statement and key and routes the segments into it as it takes
+  them over ([recursion.md](recursion.md) §4.4). A join that holds some of a block's segments carries
+  them up, open.
+- **The top.** When every block is a claim of one proof with no open segment, that proof is the
+  top: `Final` runs. Depth is `1 + ⌈log_F M⌉` layers for `M` leaves at fan-in `F`.
+
+## 4. One machine
+
+`tree::Scheduler` holds the job graph and runs ready jobs concurrently:
+
+- **Resources.** The machine's memory and cores, `prover::machine_memory` and
+  `prover::machine_cores` ([streaming.md](streaming.md) §2). Each job has a memory estimate:
+  `Block(b)`'s from its cut's model, its in-flight window, held columns and one opening's tables
+  ([streaming.md](streaming.md) §1, §2); a node job's from its class: its shards' `shard_bytes` at
+  `max_in_flight` and its one batch's opening, 16 to 48 GB by class (design §7.1).
+- **Admission.** A ready job starts when its estimate fits the memory not yet promised to running
+  jobs. Ready jobs are taken downstream first — `Final`, then joins, then leaves, then a new block —
+  and within a kind in submission order; a new block's pass 1 starts only when nothing downstream is
+  ready or nothing downstream fits.
+- **Cores.** Every job's own parallelism is rayon's global pool ([streaming.md](streaming.md) §5),
+  which running jobs share; `max_in_flight` is the machine's, as `prove_block_streaming` takes it.
+- **The cut for recursion.** A block bound for recursion is cut so that each batch fits its leaf:
+  `BatchCut::for_leaf(class, machine)` is the machine's cut ([streaming.md](streaming.md) §2) with
+  `per` lowered to the shards the leaf class verifies, by `recursion::cost`.
+- **Failure.** A job's refusal stops the run with its error, the earliest in submission order, as
+  the streaming pipeline returns its earliest failure ([streaming.md](streaming.md) §5); no partial
+  final proof is written.
+
+`host::prove_final(setups, ios, deployment) -> Result<FinalProof, String>` is the entry point: it
+proves every block, builds the tree and returns the final proof, beside a report of each job's wall
+clock, memory and layer.
+
+## 5. Many machines
+
+- **The unit is the batch.** A worker proves a consecutive range of a block's shards, opens them
+  as one batch and runs their leaf, returning a node proof with one segment; columns never leave
+  it. `prover::prove_range(setup, io, statement, [a, b))` is pass 2 restricted to the range: it
+  executes the block and proves and opens only the shards of `[a, b)`, under the statement and
+  `glob` of one pass 1, which a coordinator runs once and ships.
+- **Closing and joins** run on any machine: a closing takes the block's statement and key as
+  advice and hashes the statement's shard list once, about 12 permutations a shard.
+- **What crosses a machine** is a node proof, about 300 KB, its lists, and for a closing the
+  statement and key. The transport is not specified here.
+
+## 6. What a schedule changes
+
+A join takes the proofs that are ready when it forms (§3.1), so the tree's shape, and the final
+proof's bytes, depend on the timing of a run; its claims, and their order, do not. Each node proof
+is the same for the same items and class at any thread count ([streaming.md](streaming.md) §5),
+and `recursion::plan` is a pure function of its inputs. Tests that compare bytes fix the tree:
+`tree::Scheduler::with_shape` forms joins of a given fan-in over proofs in order, and waits.
