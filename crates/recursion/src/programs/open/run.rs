@@ -12,8 +12,9 @@
 //! else the statement says is the programs' to check.
 //!
 //! [`Runner`] runs the steps in order over one ledger: each call's advice is
-//! `R`, the blobs it touches and its data; it picks each walk program's
-//! variant from the positions the work blob carries; it keeps a call's stores
+//! `R`, the blobs it touches and its data ([`Step::advice`]); it picks each
+//! walk program's variant from the positions the walk blob carries
+//! ([`positions`]); it keeps a call's stores
 //! only if the call accepts, and then flips `LEDGER_OUT` into `LEDGER_IN` as
 //! `FLIP` does. Its steps are a list a test may reorder, drop or edit.
 
@@ -27,11 +28,11 @@ use verifier_core::{
     ZERO_DIGEST,
 };
 
-use super::{lanes as w, position, Circuit, Frame};
+use super::{position, walk, Circuit, Frame, Left, WALK_LANES};
 use crate::builder::LANE_BYTES;
 use crate::native::{Fail, Native, Tape};
 use crate::programs::frame::{
-    initial_node, initial_record, native_lanes, Context, Out, Record, BASE, NODE,
+    initial_node, initial_record, native_lanes, Context, Record, BASE, NODE,
 };
 use constants::guest_memory::ADVICE_ORIGIN;
 
@@ -44,7 +45,7 @@ pub const PIECE_MAX: usize = 256;
 pub const WINDOWS_MAX: usize = 8;
 
 /// One call of `OPEN`: its program and parameters but the positions, which
-/// the run reads from the work blob, and its data.
+/// the run reads from the walk blob, and its data.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
     Header {
@@ -81,13 +82,22 @@ pub enum Step {
         family: u32,
         data: Vec<Fp>,
     },
+    /// `COMMITMENT(ℓ)`: the next shard's memory commitment, `ℓ` lanes.
+    Commitment {
+        lanes: Vec<Fp>,
+    },
+    /// `POSITION(f, h)`: the shard's roots and, for `ZERO_WINDOWS`, its
+    /// window id.
     Position {
         circuit: Circuit,
         data: Vec<Fp>,
     },
-    End {
+    /// `BOUNDARY`: the boundary's 95 scalars.
+    Boundary {
         data: Vec<Fp>,
     },
+    /// `STATEMENT_END`: its data the hand-off `BOUNDARY` left, the run's.
+    End,
 }
 
 impl Step {
@@ -115,36 +125,40 @@ impl Step {
             Step::Output { lanes, last } => format!("STRING(output, {}, {last})", lanes.len()),
             Step::Global => "GLOBAL".into(),
             Step::Family { family, .. } => format!("FAMILY({family})"),
+            Step::Commitment { lanes } => format!("COMMITMENT({})", lanes.len()),
             Step::Position { circuit, .. } => {
                 format!("POSITION({}, {})", circuit.family, circuit.height)
             }
-            Step::End { .. } => "STATEMENT_END".into(),
+            Step::Boundary { .. } => "BOUNDARY".into(),
+            Step::End => "STATEMENT_END".into(),
         }
     }
-}
 
-impl Step {
     /// The table's name of this step's program opening `ctx_k`, its sponges
     /// `A`, `C` and `G` at `[a, c, g]` (`crate::table::names`): the name a
-    /// node's run gives the call and its plan finds the program by.
+    /// node's run gives the call and its plan finds the program by. Only
+    /// `HEADER`'s and `STATEMENT_END`'s name `k` (`docs/spec/recursion.md`
+    /// §4.2).
     pub fn program(&self, k: usize, [a, c, g]: [u8; 3]) -> String {
         use crate::table::names;
         match self {
             Step::Header { families, kind, .. } => names::header(k, *kind, *families),
-            Step::Window { ids } => names::window(k, ids.len(), g),
-            Step::Identity { circuit, .. } => names::identity(k, circuit.family, circuit.height, a),
-            Step::Admit { families, kind, .. } => names::admit(k, *kind, *families, a),
-            Step::Input { lanes, last } => names::input(k, lanes.len(), a, *last),
+            Step::Window { ids } => names::window(ids.len(), g),
+            Step::Identity { circuit, .. } => names::identity(circuit.family, circuit.height, a),
+            Step::Admit { families, kind, .. } => names::admit(*kind, *families, a),
+            Step::Input { lanes, last } => names::input(lanes.len(), a, *last),
             Step::ChildInput { .. } => names::child_input(a),
-            Step::Output { lanes, last } => names::output(k, lanes.len(), a, c, *last),
-            Step::Global => names::global(k, g),
-            Step::Family { family, .. } => names::family(k, *family),
-            Step::Position { circuit, .. } => names::position(k, circuit.family, circuit.height, g),
-            Step::End { .. } => names::statement_end(k, g),
+            Step::Output { lanes, last } => names::output(lanes.len(), a, c, *last),
+            Step::Global => names::global(g),
+            Step::Family { family, .. } => names::family(*family),
+            Step::Commitment { lanes } => names::commitment(lanes.len(), g),
+            Step::Position { circuit, .. } => names::position(circuit.family, circuit.height),
+            Step::Boundary { .. } => names::boundary(g),
+            Step::End => names::statement_end(k),
         }
     }
 
-    /// The lanes the call reads past `R`, its blob and the node blob.
+    /// The lanes the call reads past `R` and its blobs.
     pub fn data(&self) -> Vec<Fp> {
         match self {
             Step::Header { data, .. }
@@ -152,30 +166,88 @@ impl Step {
             | Step::Admit { data, .. }
             | Step::Family { data, .. }
             | Step::Position { data, .. }
-            | Step::End { data } => data.clone(),
+            | Step::Boundary { data } => data.clone(),
             Step::Window { ids } => ids.clone(),
-            Step::Input { lanes, .. } | Step::Output { lanes, .. } => lanes.clone(),
+            Step::Input { lanes, .. } | Step::Output { lanes, .. } | Step::Commitment { lanes } => {
+                lanes.clone()
+            }
             Step::ChildInput { words } => words.clone(),
-            Step::Global => Vec::new(),
+            Step::Global | Step::End => Vec::new(),
         }
+    }
+
+    /// Whether the call is a body, which reads the work blob beside the walk
+    /// blob (`docs/spec/recursion.md` §4.2): every program but `HEADER`, which
+    /// makes both, and those of the walk blob alone, the input's bulk pieces,
+    /// the output's pieces, `COMMITMENT` and `BOUNDARY`.
+    pub fn is_body(&self) -> bool {
+        !matches!(
+            self,
+            Step::Header { .. }
+                | Step::Input { last: false, .. }
+                | Step::Output { .. }
+                | Step::Commitment { .. }
+                | Step::Boundary { .. }
+        )
+    }
+
+    /// The lanes a call of the step reads, in order: `R`; the walk blob, but
+    /// for `HEADER`; the work blob, for a body; the node blob, for `ADMIT`
+    /// and `STRING(input, NODE)`; then its data, which for `STATEMENT_END`
+    /// is the hand-off `hand`.
+    pub fn advice(
+        &self,
+        record: &Record<Fp>,
+        walk: &[Fp],
+        work: &[Fp],
+        node: &[Fp],
+        hand: &[Fp],
+    ) -> Vec<Fp> {
+        let mut out = record.lanes();
+        if !matches!(self, Step::Header { .. }) {
+            out.extend_from_slice(walk);
+        }
+        if self.is_body() {
+            out.extend_from_slice(work);
+        }
+        if matches!(self, Step::Admit { .. } | Step::ChildInput { .. }) {
+            out.extend_from_slice(node);
+        }
+        match self {
+            Step::End => out.extend_from_slice(hand),
+            _ => out.extend(self.data()),
+        }
+        out
     }
 
     /// The step's program over `b` in `fr`, the sponges `A`, `C` and `G` at
     /// the positions `[a, c, g]`.
-    pub fn run<B: crate::Builder>(&self, b: &mut B, fr: &Frame, [a, c, g]: [u8; 3]) -> Out<B::V> {
+    pub fn run<B: crate::Builder>(&self, b: &mut B, fr: &Frame, [a, c, g]: [u8; 3]) -> Left<B::V> {
+        let l = &fr.ledger;
         match self {
             Step::Header { families, kind, .. } => super::header(b, fr, *kind, *families),
-            Step::Window { ids } => super::window(b, fr, ids.len(), g),
-            Step::Identity { circuit, .. } => super::identity(b, fr, circuit, a),
-            Step::Admit { families, kind, .. } => super::admit(b, fr, *kind, *families, a),
-            Step::Input { lanes, last } => super::string_in(b, fr, lanes.len(), a, *last),
-            Step::ChildInput { .. } => super::child_input(b, fr, a),
-            Step::Output { lanes, last } => super::string_out(b, fr, lanes.len(), a, c, *last),
-            Step::Global => super::global(b, fr, g),
-            Step::Family { family, .. } => super::family(b, fr, *family),
-            Step::Position { circuit, .. } => super::position_shard(b, fr, circuit, g),
-            Step::End { .. } => super::statement_end(b, fr, g),
+            Step::Window { ids } => super::window(b, l, ids.len(), g),
+            Step::Identity { circuit, .. } => super::identity(b, l, circuit, a),
+            Step::Admit { families, kind, .. } => super::admit(b, l, *kind, *families, a),
+            Step::Input { lanes, last } => super::string_in(b, l, lanes.len(), a, *last),
+            Step::ChildInput { .. } => super::child_input(b, l, a),
+            Step::Output { lanes, last } => super::string_out(b, l, lanes.len(), a, c, *last),
+            Step::Global => super::global(b, l, g),
+            Step::Family { family, .. } => super::family(b, l, *family),
+            Step::Commitment { lanes } => super::commitment(b, l, lanes.len(), g),
+            Step::Position { circuit, .. } => super::position_shard(b, l, circuit),
+            Step::Boundary { .. } => super::boundary(b, l, g),
+            Step::End => super::statement_end(b, fr),
         }
+    }
+}
+
+/// The positions of the sponges `A`, `C` and `G` the walk blob `walk`
+/// carries, which pick a call's variant; 0 where no walk blob is.
+pub fn positions(walk: &[Fp]) -> [u8; 3] {
+    match walk.len() {
+        WALK_LANES => [walk::SP_A, walk::SP_C, walk::SP_G].map(|s| position(walk, s)),
+        _ => [0; 3],
     }
 }
 
@@ -433,7 +505,10 @@ fn plan_of(
         };
         steps.push(Step::Family { family: f, data });
         for index in 0..count as usize {
-            let mut data = memory[position].clone();
+            steps.push(Step::Commitment {
+                lanes: memory[position].clone(),
+            });
+            let mut data = Vec::with_capacity(5);
             for root in public.memory_roots[position] {
                 data.extend(super::ext_lanes(root));
             }
@@ -455,9 +530,10 @@ fn plan_of(
         }
     }
 
-    steps.push(Step::End {
+    steps.push(Step::Boundary {
         data: boundary_scalars(&public.boundary),
     });
+    steps.push(Step::End);
     Ok(steps)
 }
 
@@ -476,9 +552,16 @@ pub struct Runner {
     pub record: Record<Fp>,
     /// The node blob `R.node` seals.
     pub node: Vec<Fp>,
-    /// The blob `R.ctx_k` seals: the work blob while `OPEN` runs, the context
-    /// after `STATEMENT_END`.
-    pub blob: Vec<Fp>,
+    /// The walk blob `R.batch` seals while `OPEN` runs; empty before and
+    /// after.
+    pub walk: Vec<Fp>,
+    /// The work blob the walk blob seals.
+    pub work: Vec<Fp>,
+    /// The hand-off `BOUNDARY` sealed in the walk blob, which
+    /// `STATEMENT_END` reads beside it.
+    pub hand: Vec<Fp>,
+    /// The context `R.ctx_k` seals once `STATEMENT_END` has run.
+    pub ctx: Vec<Fp>,
     /// The calls run.
     pub calls: usize,
 }
@@ -499,21 +582,16 @@ impl Runner {
             frame,
             record,
             node,
-            blob: Vec::new(),
+            walk: Vec::new(),
+            work: Vec::new(),
+            hand: Vec::new(),
+            ctx: Vec::new(),
             calls: 0,
         }
     }
 
-    /// The carried position at `slot` of the work blob; 0 where none is.
-    fn at(&self, slot: usize) -> u8 {
-        match self.blob.len() {
-            super::WORK_LANES => position(&self.blob, slot),
-            _ => 0,
-        }
-    }
-
     /// One call: `step`'s program over `R`, the blobs it reads and its data,
-    /// each sponge resumed at the position the work blob carries.
+    /// each sponge resumed at the position the walk blob carries.
     pub fn step(&mut self, step: &Step) -> Result<(), Fail> {
         self.step_at(step, None)
     }
@@ -522,14 +600,7 @@ impl Runner {
     /// sponges `A`, `C` and `G` where given: what a prover who picks another
     /// variant runs.
     pub fn step_at(&mut self, step: &Step, at: Option<[u8; 3]>) -> Result<(), Fail> {
-        let mut advice = self.record.lanes();
-        if !matches!(step, Step::Header { .. }) {
-            advice.extend_from_slice(&self.blob);
-        }
-        if matches!(step, Step::Admit { .. } | Step::ChildInput { .. }) {
-            advice.extend_from_slice(&self.node);
-        }
-        advice.extend(step.data());
+        let advice = step.advice(&self.record, &self.walk, &self.work, &self.node, &self.hand);
         let tape = self.native.tape_mut();
         tape.advice = advice
             .iter()
@@ -538,8 +609,8 @@ impl Runner {
         tape.dp = ADVICE_ORIGIN;
 
         let fr = self.frame;
-        let [a, c, g] = at.unwrap_or([self.at(w::SP_A), self.at(w::SP_C), self.at(w::SP_G)]);
-        let out: Out<Fp2> = self
+        let [a, c, g] = at.unwrap_or(positions(&self.walk));
+        let out: Left<Fp2> = self
             .native
             .call(step.name(), ADVICE_ORIGIN, |b| step.run(b, &fr, [a, c, g]))?;
         self.calls += 1;
@@ -549,12 +620,29 @@ impl Runner {
             let x = self.native.peek_lane(ledger.output + LANE_BYTES * j);
             self.native.poke_lane(ledger.input + LANE_BYTES * j, u(x));
         }
+        self.apply(&out);
+        Ok(())
+    }
+
+    /// What a call left: `R′`, the walk blob, and the work blob, the hand-off
+    /// and the context where it wrote them.
+    fn apply(&mut self, out: &Left<Fp2>) {
         self.record = out.record.map(|v| {
             assert_eq!(v.c1, Fp::ZERO, "a record's lanes are base values");
             v.c0
         });
-        self.blob = native_lanes(&out.blob);
-        Ok(())
+        self.walk = native_lanes(&out.walk);
+        if let Some(work) = &out.work {
+            self.work = native_lanes(work);
+        }
+        if let Some(hand) = &out.hand {
+            self.hand = native_lanes(hand);
+        }
+        if let Some(ctx) = &out.context {
+            self.ctx = native_lanes(ctx);
+            self.work.clear();
+            self.hand.clear();
+        }
     }
 
     /// Every step in order; the context `OPEN` opened.
@@ -567,7 +655,7 @@ impl Runner {
 
     /// The context `R.ctx_k` seals, once `STATEMENT_END` has run.
     pub fn context(&self) -> Context<Fp2> {
-        Context::from_lanes(&self.blob)
+        Context::from_lanes(&self.ctx)
     }
 }
 

@@ -302,6 +302,35 @@ pub fn blob<B: Builder>(
     lanes
 }
 
+/// The `n` base lanes at `dp + at`, held to `sealed = seal(kind, lanes)` as
+/// [`blob`] holds them, but absorbed into the seal where they lie: each word
+/// touched once, and an op a lane fewer than loading the lanes and sealing
+/// the values (`docs/spec/recursion.md` §6.4 item 4).
+pub fn held<B: Builder>(
+    b: &mut B,
+    at: u32,
+    n: usize,
+    kind: u64,
+    sealed: &Digest<B::V>,
+) -> Vec<B::V> {
+    let mut sp = b.fresh();
+    b.absorb(&mut sp, &seal_frame(kind, n));
+    let lanes = b.absorb_load(&mut sp, At::Dp(at), n);
+    let s = b.digest(sp);
+    b.assert_all_eq(&s, sealed, BLOB);
+    lanes
+}
+
+/// A seal's three constant lanes, `NODE_SEAL`, `1 + width`, `kind`, before
+/// `width` lanes.
+pub fn seal_frame<V>(kind: u64, width: usize) -> [Lane<V>; 3] {
+    [
+        Lane::Const(Fp::from_u64(tags::NODE_SEAL)),
+        Lane::Const(Fp::from_u64(1 + width as u64)),
+        Lane::Const(Fp::from_u64(kind)),
+    ]
+}
+
 /// `seal(kind, lanes)` of lanes some of which are `Fp2` values, two lanes
 /// each: one `NODE_SEAL` message of `1 + width` lanes.
 pub fn seal_lanes<B: Builder>(b: &mut B, kind: u64, lanes: &[Lane<B::V>]) -> Digest<B::V> {

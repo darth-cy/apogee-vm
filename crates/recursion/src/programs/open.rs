@@ -7,23 +7,35 @@
 //! The step is a fixed sequence of phase programs, each a function here:
 //!
 //! ```text
-//! HEADER(m)            the header's checks; identity messages 1–3; G1–G3, G4's frame;
+//! HEADER(k, m)         the header's checks; identity messages 1–3; G1–G3, G4's frame;
 //!                      the header chain over each family's (f, h, count)
 //! WINDOW(n)*           the window ids: G4, the window rules, the header chain
 //! IDENTITY(f, h)*      one a config family: message 4, d_S, the key table, the circuit chain
 //! ADMIT(m)             message 5 from the circuit chain; identity; not admitted
-//! STRING(…)*           input and output: io, d_in, d_out
-//! GLOBAL               G5, G6
-//! FAMILY(f), POSITION(f, h)*   the statement walk: G6a, the records, h_star
-//! STATEMENT_END        the chains; G7–G9, glob; 10b's ranges; factors
+//! STRING(…)*           input and output: io's, d_in's and d_out's sponges; d_in
+//! GLOBAL               io and d_out; G5, G6
+//! FAMILY(f), then COMMITMENT(ℓ) and POSITION(f, h) a shard
+//!                      the statement walk: G6a, d_M, the records, h_star
+//! BOUNDARY             G7–G9: the boundary, glob
+//! STATEMENT_END(k)     the chains; 10b's ranges; factors; the context into ctx_k
 //! ```
 //!
-//! While the step runs, `ctx_k` seals the context's **opening form**, the
-//! [`Work`] blob: its stage, which orders the walks, its counters, its chains
-//! and the sponges carried between calls. A walk program resumes a sponge at
-//! the position its blob holds, a parameter of the program it asserts; the
-//! plan picks each call's variant ([`run`]). `STATEMENT_END` replaces the work
-//! blob with §4.1's [`Context`].
+//! While the step runs, `R.batch` seals its **walk blob** ([`walk`]): the
+//! stage, which orders the walks, the seal of the **work blob** ([`lanes`]:
+//! the counters, the chains, the fields already known), a hand-off, and the
+//! sponges carried between calls. `ctx_k` stays closed until
+//! `STATEMENT_END(k)` seals §4.1's [`Context`] into it, so only `HEADER(k)`
+//! and `STATEMENT_END(k)` name a context: every other program asserts the
+//! phase `OPEN_0` or `OPEN_1`, one walk for both contexts.
+//!
+//! A program that absorbs where the statement moves a sponge reads and
+//! writes the walk blob alone (§6.4 item 4): the input's bulk pieces, the
+//! output's pieces, [`commitment`] and [`boundary`]. Every other is a
+//! **body**: it reads the work blob beside the walk blob and reseals it into
+//! it. A walk program resumes a sponge at the position the walk blob holds,
+//! a parameter of the program it asserts; the plan picks each call's variant
+//! ([`run`]). A digest needs no position, so [`global`] digests `io`'s and
+//! `d_out`'s sponges where the output's last piece left them.
 //!
 //! A child node's block (`NODE`, into `ctx0` only) runs the same steps but
 //! three: `HEADER(m, NODE)` reads the child's layer for G1 and holds the
@@ -45,11 +57,11 @@ use verifier_core::{
 };
 
 use super::frame::{
-    assert_is, blob, enter, leave, link, seal_lanes, zeros, Context, Cursor, Digest, Out, Record,
-    BASE, NODE, NODE_FAM, NODE_LANES, ORDER,
+    assert_is, enter, held, leave, link, seal_frame, seal_lanes, zeros, Context, Cursor, Digest,
+    Record, BASE, BLOB, NODE, NODE_FAM, NODE_LANES, ORDER,
 };
 use super::shard::{pack, Literals};
-use crate::builder::{Builder, Class, Lane, Ledger, Saved, LANE_BYTES};
+use crate::builder::{At, Builder, Class, Lane, Ledger, Saved, LANE_BYTES};
 
 // -- classes ----------------------------------------------------------------
 
@@ -107,9 +119,9 @@ pub const CHILD_FAM: Class = VerifyError::Statement("a child's admitted list is 
 /// A child's public input as words: a `NodeInput`'s 1,032 bytes.
 pub const INPUT_WORDS: usize = NODE_INPUT_BYTES / 4;
 
-// -- the work blob ------------------------------------------------------------
+// -- the blobs ------------------------------------------------------------------
 
-/// The stage of `OPEN`, the work blob's first lane: which walk runs.
+/// The stage of `OPEN`, the walk blob's first lane: which walk runs.
 pub mod stage {
     /// After `HEADER`: the window walk.
     pub const WINDOWS: u64 = 1;
@@ -119,47 +131,74 @@ pub mod stage {
     pub const INPUT: u64 = 3;
     /// After the input's last piece: the output's.
     pub const OUTPUT: u64 = 4;
-    /// After the output's last piece.
+    /// After the output's last piece: `io`'s and `d_out`'s sponges at their
+    /// ends, which `GLOBAL` digests.
     pub const GLOBAL: u64 = 5;
     /// After `GLOBAL`: the statement walk.
     pub const WALK: u64 = 6;
     /// After `ADMIT` of a `NODE`: the child's input, one call.
     pub const CHILD_INPUT: u64 = 7;
+    /// After `BOUNDARY`: the hand-off seals the boundary and `glob`.
+    pub const BOUNDED: u64 = 8;
+
+    /// After `COMMITMENT` of a memory commitment of `lanes` lanes: its `d_M`
+    /// in the hand-off, which `POSITION(f, h)` takes where `lanes` is its
+    /// family's `M` shape. Above every other stage.
+    pub const fn committed(lanes: usize) -> u64 {
+        16 + lanes as u64
+    }
 }
 
-/// The work blob's lanes: scalars, then digests, then the carried sponges,
-/// each its `absorbed` count then its 16 lanes.
+/// The walk blob's lanes (`docs/spec/recursion.md` §4.2): the stage, the
+/// work blob's seal, the hand-off, then the carried sponges, each its
+/// `absorbed` count then its 16 lanes: `A` (the identity's, then the
+/// input's and `io`'s), `C` (`d_out`'s) and `G` (the global one).
+pub mod walk {
+    use transcript::{RATE, WIDTH};
+
+    pub const STAGE: usize = 0;
+    /// `seal(CONTEXT, W)` of the work blob.
+    pub const WORK: usize = 1;
+    /// `d_M` after `COMMITMENT`; the seal of the boundary and `glob` after
+    /// `BOUNDARY`; 0 otherwise.
+    pub const HAND: usize = WORK + RATE;
+    pub const SP_A: usize = HAND + RATE;
+    pub const SP_C: usize = SP_A + 1 + WIDTH;
+    pub const SP_G: usize = SP_C + 1 + WIDTH;
+    pub const COUNT: usize = SP_G + 1 + WIDTH;
+}
+
+/// The work blob's lanes: scalars, then digests.
 pub mod lanes {
     use transcript::RATE;
 
-    pub const STAGE: usize = 0;
-    pub const KIND: usize = 1;
-    pub const LAYER: usize = 2;
+    pub const KIND: usize = 0;
+    pub const LAYER: usize = 1;
     /// The key's entry pc, which `factors` reads.
-    pub const ENTRY: usize = 3;
+    pub const ENTRY: usize = 2;
     /// The counts' total.
-    pub const N: usize = 4;
+    pub const N: usize = 3;
     /// The window families' one height.
-    pub const HW: usize = 5;
+    pub const HW: usize = 4;
     /// `ZERO_WINDOWS`' count: the windows'.
-    pub const NZERO: usize = 6;
-    pub const LEN_IN: usize = 7;
-    pub const LEN_OUT: usize = 8;
+    pub const NZERO: usize = 5;
+    pub const LEN_IN: usize = 6;
+    pub const LEN_OUT: usize = 7;
     /// Windows the window walk has still to absorb.
-    pub const W_LEFT: usize = 9;
+    pub const W_LEFT: usize = 8;
     /// The last window absorbed, 0 before the first.
-    pub const W_LAST: usize = 10;
+    pub const W_LAST: usize = 9;
     /// The statement walk's next position.
-    pub const POS: usize = 11;
+    pub const POS: usize = 10;
     /// The current family's next shard index.
-    pub const INDEX: usize = 12;
+    pub const INDEX: usize = 11;
     /// The current family's shards left.
-    pub const REMAINING: usize = 13;
+    pub const REMAINING: usize = 12;
     /// The last family's statement rank, 0 before the first.
-    pub const RANK: usize = 14;
-    pub const CUR_F: usize = 15;
-    pub const CUR_H: usize = 16;
-    pub const CUR_DS: usize = 17;
+    pub const RANK: usize = 13;
+    pub const CUR_F: usize = 14;
+    pub const CUR_H: usize = 15;
+    pub const CUR_DS: usize = 16;
     /// `INIT_TEARDOWN`'s and `ZERO_WINDOWS`' `d_S`, which statement order
     /// reads first and the key table does not hold.
     pub const DS_INIT: usize = CUR_DS + RATE;
@@ -177,30 +216,32 @@ pub mod lanes {
     pub const KEYS_C: usize = KEYS_P + RATE;
     /// The circuit digests' chain.
     pub const CIRC: usize = KEYS_C + RATE;
-    /// The identity sponge, then the input's and `io`'s.
-    pub const SP_A: usize = CIRC + RATE;
-    /// `d_out`'s sponge.
-    pub const SP_C: usize = SP_A + 17;
-    /// The global sponge.
-    pub const SP_G: usize = SP_C + 17;
-    pub const COUNT: usize = SP_G + 17;
+    pub const COUNT: usize = CIRC + RATE;
 }
 
 use lanes as w;
 
+/// The walk blob's lane count.
+pub const WALK_LANES: usize = walk::COUNT;
 /// The work blob's lane count.
 pub const WORK_LANES: usize = w::COUNT;
+/// The boundary's scalars, `BOUNDARY`'s data.
+pub const BOUNDARY_LANES: usize = 95;
+/// The hand-off `BOUNDARY` seals: the boundary's scalars, then `glob`'s six
+/// values, two lanes each.
+pub const HAND_LANES: usize = BOUNDARY_LANES + 12;
 
-/// Where a call's blob and data lie past `R`: the work blob, then the call's
-/// own lanes.
-const WORK_AT: u32 = LANE_BYTES * Record::<()>::LANES as u32;
-const DATA_AT: u32 = WORK_AT + LANE_BYTES * WORK_LANES as u32;
+/// Where a call's blobs and data lie past `R`: the walk blob, then a walk
+/// blob program's data or a body's work blob, then a body's data.
+const WALK_AT: u32 = LANE_BYTES * Record::<()>::LANES as u32;
+const PAST_WALK: u32 = WALK_AT + LANE_BYTES * WALK_LANES as u32;
+const PAST_WORK: u32 = PAST_WALK + LANE_BYTES * WORK_LANES as u32;
 
-/// The work blob as values.
+/// A blob's lanes as values.
 #[derive(Clone, Debug)]
-pub struct Work<V>(pub Vec<V>);
+pub struct Lanes<V>(pub Vec<V>);
 
-impl<V: Copy> Work<V> {
+impl<V: Copy> Lanes<V> {
     fn get(&self, at: usize) -> V {
         self.0[at]
     }
@@ -218,10 +259,10 @@ impl<V: Copy> Work<V> {
     }
 }
 
-/// The `absorbed` count of the sponge carried at `slot` of a work blob's
+/// The `absorbed` count of the sponge carried at `slot` of a walk blob's
 /// lanes: what the plan reads to pick a walk program's variant.
-pub fn position(work: &[Fp], slot: usize) -> u8 {
-    u8::try_from(work[slot].to_u64()).expect("a carried position is at most 8")
+pub fn position(walk: &[Fp], slot: usize) -> u8 {
+    u8::try_from(walk[slot].to_u64()).expect("a carried position is at most 8")
 }
 
 // -- the table's view of a circuit --------------------------------------------
@@ -284,7 +325,8 @@ const _: () = assert!(
 );
 
 /// The program's place in the ledger: its addresses and the context `k` it
-/// opens.
+/// opens. Only `HEADER` and `STATEMENT_END` read `k`; every other program
+/// takes the ledger alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Frame {
     pub ledger: Ledger,
@@ -298,56 +340,109 @@ impl Frame {
     }
 }
 
+/// What an `OPEN` program leaves: `R′`; the walk blob `R′.batch` seals,
+/// empty once `STATEMENT_END` cleared it; the work blob, where the program
+/// rewrote it; the hand-off `BOUNDARY` sealed in the walk blob, whose lanes
+/// ride beside it; and the context `STATEMENT_END` sealed into `ctx_k`. The
+/// plan lays them out for the next call; the native run reads them here.
+#[derive(Clone, Debug)]
+pub struct Left<V> {
+    pub record: Record<V>,
+    pub walk: Vec<Lane<V>>,
+    pub work: Option<Vec<Lane<V>>>,
+    pub hand: Option<Vec<Lane<V>>>,
+    pub context: Option<Vec<Lane<V>>>,
+}
+
 // -- the shared prologue and epilogue -------------------------------------------
 
-/// A call of `OPEN` past `HEADER`: `R`, the anchor, the work blob.
+/// A call of `OPEN` past `HEADER`: `R`, the anchor, the walk blob and, for a
+/// body, the work blob.
 struct Call<V> {
     record: Record<V>,
     anchor: V,
-    work: Work<V>,
+    walk: Lanes<V>,
+    work: Option<Lanes<V>>,
 }
 
-/// Enters the ledger in phase `OPEN_k`, reads the work blob `ctx_k` seals and
-/// holds its stage `stage`.
-fn resume_call<B: Builder>(b: &mut B, fr: &Frame, stage: Option<u64>) -> Call<B::V> {
-    let e = enter(b, &fr.ledger);
-    assert_is(b, e.record.phase, fr.opening(), ORDER);
-    let lanes = blob(b, WORK_AT, WORK_LANES, seal::CONTEXT, &e.record.ctx[fr.ctx]);
-    let work = Work(lanes);
+impl<V> Call<V> {
+    /// A body's two blobs.
+    fn parts(&mut self) -> (&mut Lanes<V>, &mut Lanes<V>) {
+        let work = self.work.as_mut().expect("a body reads the work blob");
+        (&mut self.walk, work)
+    }
+}
+
+/// Holds `R.phase` an `OPEN` phase, `OPEN_0` or `OPEN_1`: the walk names no
+/// context (`docs/spec/recursion.md` §4.2).
+fn opening<B: Builder>(b: &mut B, phase: B::V) {
+    let (p0, p1) = (b.base(phase::OPEN_0), b.base(phase::OPEN_1));
+    let d0 = b.sub(phase, p0);
+    let d1 = b.sub(phase, p1);
+    let z = b.mul(d0, d1);
+    b.assert_zero(z, ORDER);
+}
+
+/// Enters the ledger in an `OPEN` phase and reads the walk blob `R.batch`
+/// seals, its stage `stage` where given.
+fn resume_walk<B: Builder>(b: &mut B, ledger: &Ledger, stage: Option<u64>) -> Call<B::V> {
+    let e = enter(b, ledger);
+    opening(b, e.record.phase);
+    let walk = Lanes(held(b, WALK_AT, WALK_LANES, seal::CONTEXT, &e.record.batch));
     if let Some(s) = stage {
-        assert_is(b, work.get(w::STAGE), s, ORDER);
+        assert_is(b, walk.get(walk::STAGE), s, ORDER);
     }
     Call {
         record: e.record,
         anchor: e.anchor,
-        work,
+        walk,
+        work: None,
     }
 }
 
-/// Seals the work blob into `ctx_k` and leaves the ledger.
-fn finish<B: Builder>(b: &mut B, fr: &Frame, call: Call<B::V>) -> Out<B::V> {
+/// [`resume_walk`], then the work blob the walk blob seals: a body's entry.
+fn resume_body<B: Builder>(b: &mut B, ledger: &Ledger, stage: Option<u64>) -> Call<B::V> {
+    let mut call = resume_walk(b, ledger, stage);
+    let sealed = call.walk.digest(walk::WORK);
+    let work = held(b, PAST_WALK, WORK_LANES, seal::CONTEXT, &sealed);
+    call.work = Some(Lanes(work));
+    call
+}
+
+/// Seals the work blob, where the call holds one, into the walk blob, the
+/// walk blob into `R.batch`, and leaves the ledger.
+fn finish<B: Builder>(b: &mut B, ledger: &Ledger, call: Call<B::V>) -> Left<B::V> {
     let Call {
         mut record,
         anchor,
+        mut walk,
         work,
     } = call;
-    record.ctx[fr.ctx] = b.seal(tags::NODE_SEAL, seal::CONTEXT, &work.0);
-    leave(b, &fr.ledger, &record, anchor);
-    Out {
+    let work = work.map(|work| {
+        let sealed = b.seal(tags::NODE_SEAL, seal::CONTEXT, &work.0);
+        walk.set_digest(walk::WORK, &sealed);
+        base_lanes(&work.0)
+    });
+    record.batch = b.seal(tags::NODE_SEAL, seal::CONTEXT, &walk.0);
+    leave(b, ledger, &record, anchor);
+    Left {
         record,
-        blob: work.0.iter().map(|&v| Lane::Base(v)).collect(),
+        walk: base_lanes(&walk.0),
+        work,
+        hand: None,
+        context: None,
     }
 }
 
-fn set_stage<B: Builder>(b: &mut B, work: &mut Work<B::V>, s: u64) {
+fn set_stage<B: Builder>(b: &mut B, walk: &mut Lanes<B::V>, s: u64) {
     let v = b.base(s);
-    work.set(w::STAGE, v);
+    walk.set(walk::STAGE, v);
 }
 
 /// The sponge carried at `slot`, resumed at `absorbed`, which its blob holds.
-fn resume<B: Builder>(b: &mut B, work: &Work<B::V>, slot: usize, absorbed: u8) -> B::Sponge {
-    assert_is(b, work.get(slot), absorbed.into(), ORDER);
-    let lanes: [B::V; WIDTH] = core::array::from_fn(|j| work.get(slot + 1 + j));
+fn resume<B: Builder>(b: &mut B, walk: &Lanes<B::V>, slot: usize, absorbed: u8) -> B::Sponge {
+    assert_is(b, walk.get(slot), absorbed.into(), ORDER);
+    let lanes: [B::V; WIDTH] = core::array::from_fn(|j| walk.get(slot + 1 + j));
     b.restore(&Saved {
         lanes,
         absorbed,
@@ -355,25 +450,38 @@ fn resume<B: Builder>(b: &mut B, work: &Work<B::V>, slot: usize, absorbed: u8) -
     })
 }
 
+/// The sponge carried at `slot`, for its digest alone: its state as it lies,
+/// its position read nowhere. A digest permutes the state and squeezes
+/// (`docs/spec/transcript.md` §2), where the position names only where the
+/// next lane would go (`docs/spec/recursion.md` §3.5).
+fn ended<B: Builder>(b: &mut B, walk: &Lanes<B::V>, slot: usize) -> B::Sponge {
+    let lanes: [B::V; WIDTH] = core::array::from_fn(|j| walk.get(slot + 1 + j));
+    b.restore(&Saved {
+        lanes,
+        absorbed: RATE as u8,
+        squeezed: RATE as u8,
+    })
+}
+
 /// Carries `sp` at `slot`: its position, then its lanes.
-fn park<B: Builder>(b: &mut B, work: &mut Work<B::V>, slot: usize, sp: B::Sponge) {
+fn park<B: Builder>(b: &mut B, walk: &mut Lanes<B::V>, slot: usize, sp: B::Sponge) {
     let saved = b.save(sp);
     assert_eq!(
         saved.squeezed, RATE as u8,
         "a carried sponge is between absorbs"
     );
     let p = b.base(saved.absorbed.into());
-    work.set(slot, p);
+    walk.set(slot, p);
     for (j, &x) in saved.lanes.iter().enumerate() {
-        work.set(slot + 1 + j, x);
+        walk.set(slot + 1 + j, x);
     }
 }
 
 /// Clears the sponge slot `slot`: its sponge has ended.
-fn clear<B: Builder>(b: &mut B, work: &mut Work<B::V>, slot: usize) {
+fn clear<B: Builder>(b: &mut B, walk: &mut Lanes<B::V>, slot: usize) {
     let z = b.zero();
     for j in 0..=WIDTH {
-        work.set(slot + j, z);
+        walk.set(slot + j, z);
     }
 }
 
@@ -390,7 +498,7 @@ fn decrement<B: Builder>(b: &mut B, x: B::V, class: Class) -> B::V {
 
 // -- HEADER ---------------------------------------------------------------------
 
-/// `HEADER(m)` of a `BASE` statement over `m` config families. Its data:
+/// `HEADER(k, m)` of a `BASE` statement over `m` config families. Its data:
 ///
 /// ```text
 /// exit_status, j0 (INIT_TEARDOWN's index in the config), f[m], h[m],
@@ -399,23 +507,24 @@ fn decrement<B: Builder>(b: &mut B, x: B::V, class: Class) -> B::V {
 ///
 /// Steps 0 and 2 and the counts' total (§4.2 item 1); identity messages 1–3;
 /// G1–G3 and G4's frame; the header chain over each `(f, h, count)`. `ctx_k`
-/// must be closed and the phase `IDLE`.
+/// must be closed, `R.batch` 0 and the phase `IDLE`; it enters `OPEN_k`, the
+/// walk blob in `R.batch`.
 ///
 /// A `NODE`'s data is a `BASE`'s then the child's layer, which G1 absorbs
 /// where a base block has 0 and the context keeps; its strings' lengths are
 /// held to a node input's and a node journal's ([`CHILD_STRINGS`]).
 /// [`child_input`] holds the layer to the input's.
-pub fn header<B: Builder>(b: &mut B, fr: &Frame, kind: u64, m: usize) -> Out<B::V> {
+pub fn header<B: Builder>(b: &mut B, fr: &Frame, kind: u64, m: usize) -> Left<B::V> {
     assert!(
         kind == BASE || (kind == NODE && fr.ctx == 0),
         "a child's block opens into ctx0"
     );
     let e = enter(b, &fr.ledger);
     assert_is(b, e.record.phase, phase::IDLE, ORDER);
-    for &x in &e.record.ctx[fr.ctx] {
+    for &x in e.record.ctx[fr.ctx].iter().chain(&e.record.batch) {
         b.assert_zero(x, ORDER);
     }
-    let mut cur = Cursor(WORK_AT);
+    let mut cur = Cursor(WALK_AT);
     // Step 0, before anything the statement says is checked.
     let exit = b.load(cur.take(1), 1)[0];
     b.assert_zero(exit, NONZERO_EXIT);
@@ -532,8 +641,7 @@ pub fn header<B: Builder>(b: &mut B, fr: &Frame, kind: u64, m: usize) -> Out<B::
     b.begin(&mut g, tags::MEMORY_WINDOWS, Lane::Base(nzero));
 
     let z = b.zero();
-    let mut work = Work(vec![z; WORK_LANES]);
-    set_stage(b, &mut work, stage::WINDOWS);
+    let mut work = Lanes(vec![z; WORK_LANES]);
     let k = b.base(kind);
     work.set(w::KIND, k);
     work.set(w::LAYER, layer);
@@ -545,17 +653,20 @@ pub fn header<B: Builder>(b: &mut B, fr: &Frame, kind: u64, m: usize) -> Out<B::
     work.set(w::LEN_OUT, lens[1]);
     work.set(w::W_LEFT, nzero);
     work.set_digest(w::HEAD_P, &head);
-    park(b, &mut work, w::SP_A, id);
-    park(b, &mut work, w::SP_G, g);
+    let mut walk = Lanes(vec![z; WALK_LANES]);
+    set_stage(b, &mut walk, stage::WINDOWS);
+    park(b, &mut walk, walk::SP_A, id);
+    park(b, &mut walk, walk::SP_G, g);
 
     let mut record = e.record;
     record.phase = b.base(fr.opening());
     let call = Call {
         record,
         anchor: e.anchor,
-        work,
+        walk,
+        work: Some(work),
     };
-    finish(b, fr, call)
+    finish(b, &fr.ledger, call)
 }
 
 // -- WINDOW ---------------------------------------------------------------------
@@ -564,11 +675,11 @@ pub fn header<B: Builder>(b: &mut B, fr: &Frame, kind: u64, m: usize) -> Out<B::
 /// at `g_at`. Each id is one of the `count(ZERO_WINDOWS)` the header named,
 /// strictly above the last, below `2^29/h`; G4 absorbs it and the header
 /// chain extends with it.
-pub fn window<B: Builder>(b: &mut B, fr: &Frame, n: usize, g_at: u8) -> Out<B::V> {
-    let mut call = resume_call(b, fr, Some(stage::WINDOWS));
-    let ids = b.load(Cursor(DATA_AT).take(n), n);
-    let mut g = resume(b, &call.work, w::SP_G, g_at);
-    let work = &mut call.work;
+pub fn window<B: Builder>(b: &mut B, ledger: &Ledger, n: usize, g_at: u8) -> Left<B::V> {
+    let mut call = resume_body(b, ledger, Some(stage::WINDOWS));
+    let ids = b.load(Cursor(PAST_WORK).take(n), n);
+    let (walk, work) = call.parts();
+    let mut g = resume(b, walk, walk::SP_G, g_at);
     let hw = work.get(w::HW);
     let mut left = work.get(w::W_LEFT);
     let mut last = work.get(w::W_LAST);
@@ -586,8 +697,8 @@ pub fn window<B: Builder>(b: &mut B, fr: &Frame, n: usize, g_at: u8) -> Out<B::V
     work.set(w::W_LEFT, left);
     work.set(w::W_LAST, last);
     work.set_digest(w::HEAD_P, &head);
-    park(b, work, w::SP_G, g);
-    finish(b, fr, call)
+    park(b, walk, walk::SP_G, g);
+    finish(b, ledger, call)
 }
 
 // -- IDENTITY and ADMIT ---------------------------------------------------------
@@ -600,26 +711,26 @@ pub fn window<B: Builder>(b: &mut B, fr: &Frame, n: usize, g_at: u8) -> Out<B::V
 /// `INIT_TEARDOWN` and `ZERO_WINDOWS` and extends the key table with
 /// `(f, h, d_S, count)` for every other family; and extends the circuit chain
 /// with the family's circuit digest, a constant.
-pub fn identity<B: Builder>(b: &mut B, fr: &Frame, c: &Circuit, at: u8) -> Out<B::V> {
-    let mut call = resume_call(b, fr, None);
-    let work = &mut call.work;
+pub fn identity<B: Builder>(b: &mut B, ledger: &Ledger, c: &Circuit, at: u8) -> Left<B::V> {
+    let mut call = resume_body(b, ledger, None);
+    let (walk, work) = call.parts();
     // The first call ends the window walk, which must have absorbed every id.
-    let s = work.get(w::STAGE);
+    let s = walk.get(walk::STAGE);
     let (s1, s2) = (b.base(stage::WINDOWS), b.base(stage::IDENTITY));
     let (d1, d2) = (b.sub(s, s1), b.sub(s, s2));
     let either = b.mul(d1, d2);
     b.assert_zero(either, ORDER);
     b.assert_zero(work.get(w::W_LEFT), WINDOW_COUNT);
-    work.set(w::STAGE, s2);
+    walk.set(walk::STAGE, s2);
 
-    let mut cur = Cursor(DATA_AT);
+    let mut cur = Cursor(PAST_WORK);
     let count = b.load(cur.take(1), 1)[0];
     let f = b.base(c.family.into());
     let h = b.base(c.height.into());
     let head = link(b, seal::LIST, &work.digest(w::HEAD_C), &[f, h, count]);
     work.set_digest(w::HEAD_C, &head);
 
-    let mut id = resume(b, work, w::SP_A, at);
+    let mut id = resume(b, walk, walk::SP_A, at);
     let payload = b.append_load(
         &mut id,
         tags::SETUP_COMMITMENT,
@@ -643,8 +754,8 @@ pub fn identity<B: Builder>(b: &mut B, fr: &Frame, c: &Circuit, at: u8) -> Out<B
     let digest: Vec<B::V> = c.digest.iter().map(|x| b.base(x.to_u64())).collect();
     let circ = link(b, seal::LIST, &work.digest(w::CIRC), &digest);
     work.set_digest(w::CIRC, &circ);
-    park(b, work, w::SP_A, id);
-    finish(b, fr, call)
+    park(b, walk, walk::SP_A, id);
+    finish(b, ledger, call)
 }
 
 /// `ADMIT(m)` of a `BASE` statement over `m` config families, the identity
@@ -661,20 +772,14 @@ pub fn identity<B: Builder>(b: &mut B, fr: &Frame, c: &Circuit, at: u8) -> Out<B
 /// for the 16, the slot the identity is at, and asserts each of its lanes
 /// the slot's and the slot below `count` ([`NOT_ADMITTED`]); the input is
 /// then [`child_input`]'s.
-pub fn admit<B: Builder>(b: &mut B, fr: &Frame, kind: u64, m: usize, at: u8) -> Out<B::V> {
+pub fn admit<B: Builder>(b: &mut B, ledger: &Ledger, kind: u64, m: usize, at: u8) -> Left<B::V> {
     assert!(kind == BASE || kind == NODE, "a context is BASE or NODE");
-    let mut call = resume_call(b, fr, Some(stage::IDENTITY));
-    assert_is(b, call.work.get(w::KIND), kind, ORDER);
-    let mut cur = Cursor(DATA_AT);
-    let node = blob(
-        b,
-        cur.offset(),
-        super::frame::NODE_LANES,
-        seal::NODE,
-        &call.record.node,
-    );
-    cur.take(super::frame::NODE_LANES);
-    let fam = &node[super::frame::NODE_FAM..super::frame::NODE_FAM + RATE];
+    let mut call = resume_body(b, ledger, Some(stage::IDENTITY));
+    let sealed = call.record.node;
+    let mut cur = Cursor(PAST_WORK);
+    let node = held(b, cur.offset(), NODE_LANES, seal::NODE, &sealed);
+    cur.take(NODE_LANES);
+    let fam = &node[NODE_FAM..NODE_FAM + RATE];
     let list = b.load(cur.take(1 + 8 * 16), 1 + 8 * 16);
     let nh = match kind {
         BASE => FAM_MAX,
@@ -682,9 +787,10 @@ pub fn admit<B: Builder>(b: &mut B, fr: &Frame, kind: u64, m: usize, at: u8) -> 
     };
     let hints = b.hint(cur.take(nh), nh);
     let digests = b.load(cur.take(RATE * m), RATE * m);
-    let work = &mut call.work;
+    let (walk, work) = call.parts();
+    assert_is(b, work.get(w::KIND), kind, ORDER);
 
-    let mut id = resume(b, work, w::SP_A, at);
+    let mut id = resume(b, walk, walk::SP_A, at);
     let mut circ = zeros(b);
     for d in digests.chunks(RATE) {
         circ = link(b, seal::LIST, &circ, d);
@@ -696,7 +802,7 @@ pub fn admit<B: Builder>(b: &mut B, fr: &Frame, kind: u64, m: usize, at: u8) -> 
     let mut sp = b.fresh();
     b.append_scalars(&mut sp, tags::ADMITTED, &list);
     let admitted = b.digest(sp);
-    b.assert_all_eq(&admitted, fam, super::frame::BLOB);
+    b.assert_all_eq(&admitted, fam, BLOB);
     if kind == BASE {
         for (slot, &hint) in hints.iter().enumerate() {
             let diffs: Vec<B::V> = (0..RATE)
@@ -728,43 +834,58 @@ pub fn admit<B: Builder>(b: &mut B, fr: &Frame, kind: u64, m: usize, at: u8) -> 
         tags::PUBLIC_INPUT_STREAM,
         Lane::Base(work.get(w::LEN_IN)),
     );
-    park(b, work, w::SP_A, input);
+    park(b, walk, walk::SP_A, input);
     let mut output = b.fresh();
     b.begin(
         &mut output,
         tags::PUBLIC_OUTPUT_STREAM,
         Lane::Base(work.get(w::LEN_OUT)),
     );
-    park(b, work, w::SP_C, output);
+    park(b, walk, walk::SP_C, output);
     let next = match kind {
         BASE => stage::INPUT,
         _ => stage::CHILD_INPUT,
     };
-    set_stage(b, work, next);
-    finish(b, fr, call)
+    set_stage(b, walk, next);
+    finish(b, ledger, call)
 }
 
 // -- STRING ---------------------------------------------------------------------
 
 /// A piece of the input: `n` lanes of 7 bytes, absorbed where they lie into
-/// the input's sponge at `at`. The last piece takes `d_in` and begins the
-/// output's message in the same sponge, which becomes `io`'s.
-pub fn string_in<B: Builder>(b: &mut B, fr: &Frame, n: usize, at: u8, last: bool) -> Out<B::V> {
-    let mut call = resume_call(b, fr, Some(stage::INPUT));
-    let work = &mut call.work;
-    let mut sp = resume(b, work, w::SP_A, at);
-    b.absorb_ram(&mut sp, Cursor(DATA_AT).take(n), n);
-    if last {
-        input_ended(b, work, sp);
-    } else {
-        park(b, work, w::SP_A, sp);
+/// the input's sponge at `at`. A bulk piece reads the walk blob alone. The
+/// last piece is a body: it takes `d_in` and begins the output's message in
+/// the same sponge, which becomes `io`'s.
+pub fn string_in<B: Builder>(
+    b: &mut B,
+    ledger: &Ledger,
+    n: usize,
+    at: u8,
+    last: bool,
+) -> Left<B::V> {
+    if !last {
+        let mut call = resume_walk(b, ledger, Some(stage::INPUT));
+        let mut sp = resume(b, &call.walk, walk::SP_A, at);
+        b.absorb_ram(&mut sp, Cursor(PAST_WALK).take(n), n);
+        park(b, &mut call.walk, walk::SP_A, sp);
+        return finish(b, ledger, call);
     }
-    finish(b, fr, call)
+    let mut call = resume_body(b, ledger, Some(stage::INPUT));
+    let (walk, work) = call.parts();
+    let mut sp = resume(b, walk, walk::SP_A, at);
+    b.absorb_ram(&mut sp, Cursor(PAST_WORK).take(n), n);
+    input_ended(b, walk, work, sp);
+    finish(b, ledger, call)
 }
 
 /// The input's sponge `sp` past its last lane: `d_in` taken, and the
 /// output's message begun in the same sponge, which becomes `io`'s.
-fn input_ended<B: Builder>(b: &mut B, work: &mut Work<B::V>, sp: B::Sponge) {
+fn input_ended<B: Builder>(
+    b: &mut B,
+    walk: &mut Lanes<B::V>,
+    work: &mut Lanes<B::V>,
+    sp: B::Sponge,
+) {
     let saved = b.save(sp);
     let ended = b.restore(&saved);
     let d_in = b.digest(ended);
@@ -775,8 +896,8 @@ fn input_ended<B: Builder>(b: &mut B, work: &mut Work<B::V>, sp: B::Sponge) {
         Lane::Base(work.get(w::LEN_OUT)),
     );
     work.set_digest(w::D_IN, &d_in);
-    park(b, work, w::SP_A, io);
-    set_stage(b, work, stage::OUTPUT);
+    park(b, walk, walk::SP_A, io);
+    set_stage(b, walk, stage::OUTPUT);
 }
 
 /// `STRING(input, NODE)`, a child's whole input, the input's sponge at
@@ -795,13 +916,14 @@ fn input_ended<B: Builder>(b: &mut B, work: &mut Work<B::V>, sp: B::Sponge) {
 ///
 /// A pair of words above `p` makes a lane another field element than the
 /// bytes say, but no node reads one: its `START` loads canonical lanes.
-pub fn child_input<B: Builder>(b: &mut B, fr: &Frame, at: u8) -> Out<B::V> {
-    let mut call = resume_call(b, fr, Some(stage::CHILD_INPUT));
-    let mut cur = Cursor(DATA_AT);
-    let node = blob(b, cur.offset(), NODE_LANES, seal::NODE, &call.record.node);
+pub fn child_input<B: Builder>(b: &mut B, ledger: &Ledger, at: u8) -> Left<B::V> {
+    let mut call = resume_body(b, ledger, Some(stage::CHILD_INPUT));
+    let sealed = call.record.node;
+    let mut cur = Cursor(PAST_WORK);
+    let node = held(b, cur.offset(), NODE_LANES, seal::NODE, &sealed);
     cur.take(NODE_LANES);
     let ws = b.load(cur.take(INPUT_WORDS), INPUT_WORDS);
-    let work = &mut call.work;
+    let (walk, work) = call.parts();
 
     // The lanes, absorbed: the packed words', then the count's high bytes.
     let mut lit = Literals::new();
@@ -809,7 +931,7 @@ pub fn child_input<B: Builder>(b: &mut B, fr: &Frame, at: u8) -> Out<B::V> {
     let mut lanes = base_lanes(&lanes);
     lanes.push(Lane::Const(Fp::ZERO));
     debug_assert_eq!(lanes.len(), NODE_INPUT_BYTES.div_ceil(7));
-    let mut sp = resume(b, work, w::SP_A, at);
+    let mut sp = resume(b, walk, walk::SP_A, at);
     b.absorb(&mut sp, &lanes);
 
     // The layer: the header's, from 1 to ℓ − 1.
@@ -832,53 +954,61 @@ pub fn child_input<B: Builder>(b: &mut B, fr: &Frame, at: u8) -> Out<B::V> {
     let fam = b.digest(fs);
     b.assert_all_eq(&fam, &node[NODE_FAM..NODE_FAM + RATE], CHILD_FAM);
 
-    input_ended(b, work, sp);
-    finish(b, fr, call)
+    input_ended(b, walk, work, sp);
+    finish(b, ledger, call)
 }
 
-/// A piece of the output: `n` lanes of 7 bytes into `io`'s sponge at `at` and
-/// `d_out`'s at `out_at`. The last piece takes both digests.
+/// A piece of the output, the walk blob alone: `n` lanes of 7 bytes into
+/// `io`'s sponge at `at` and `d_out`'s at `out_at`. The last piece leaves
+/// both where they end, for [`global`] to digest; an empty last piece
+/// touches neither and is at no position.
 pub fn string_out<B: Builder>(
     b: &mut B,
-    fr: &Frame,
+    ledger: &Ledger,
     n: usize,
     at: u8,
     out_at: u8,
     last: bool,
-) -> Out<B::V> {
-    let mut call = resume_call(b, fr, Some(stage::OUTPUT));
-    let work = &mut call.work;
-    let mut io = resume(b, work, w::SP_A, at);
-    let mut out = resume(b, work, w::SP_C, out_at);
-    let lanes = b.absorb_load(&mut io, Cursor(DATA_AT).take(n), n);
-    b.absorb(&mut out, &base_lanes(&lanes));
-    if last {
-        let io = b.digest(io);
-        let d_out = b.digest(out);
-        work.set_digest(w::IO, &io);
-        work.set_digest(w::D_OUT, &d_out);
-        clear(b, work, w::SP_A);
-        clear(b, work, w::SP_C);
-        set_stage(b, work, stage::GLOBAL);
-    } else {
-        park(b, work, w::SP_A, io);
-        park(b, work, w::SP_C, out);
+) -> Left<B::V> {
+    assert!(n > 0 || last, "a bulk piece has lanes");
+    let mut call = resume_walk(b, ledger, Some(stage::OUTPUT));
+    let walk = &mut call.walk;
+    if n > 0 {
+        let mut io = resume(b, walk, walk::SP_A, at);
+        let mut out = resume(b, walk, walk::SP_C, out_at);
+        let lanes = b.absorb_load(&mut io, Cursor(PAST_WALK).take(n), n);
+        b.absorb(&mut out, &base_lanes(&lanes));
+        park(b, walk, walk::SP_A, io);
+        park(b, walk, walk::SP_C, out);
     }
-    finish(b, fr, call)
+    if last {
+        set_stage(b, walk, stage::GLOBAL);
+    }
+    finish(b, ledger, call)
 }
 
 // -- GLOBAL ---------------------------------------------------------------------
 
-/// `GLOBAL`, the global sponge at `g_at`: G5, the identity, and G6, `io`.
-pub fn global<B: Builder>(b: &mut B, fr: &Frame, g_at: u8) -> Out<B::V> {
-    let mut call = resume_call(b, fr, Some(stage::GLOBAL));
-    let work = &mut call.work;
-    let mut g = resume(b, work, w::SP_G, g_at);
+/// `GLOBAL`, the global sponge at `g_at`: `io` and `d_out`, the digests of
+/// the sponges the output's last piece left, wherever they end; then G5, the
+/// identity, and G6, `io`.
+pub fn global<B: Builder>(b: &mut B, ledger: &Ledger, g_at: u8) -> Left<B::V> {
+    let mut call = resume_body(b, ledger, Some(stage::GLOBAL));
+    let (walk, work) = call.parts();
+    let sp = ended(b, walk, walk::SP_A);
+    let io = b.digest(sp);
+    let sp = ended(b, walk, walk::SP_C);
+    let d_out = b.digest(sp);
+    work.set_digest(w::IO, &io);
+    work.set_digest(w::D_OUT, &d_out);
+    clear(b, walk, walk::SP_A);
+    clear(b, walk, walk::SP_C);
+    let mut g = resume(b, walk, walk::SP_G, g_at);
     b.append_scalars(&mut g, tags::PROGRAM_IDENTITY, &work.digest(w::IDENTITY));
-    b.append_scalars(&mut g, tags::PUBLIC_INPUTS, &work.digest(w::IO));
-    park(b, work, w::SP_G, g);
-    set_stage(b, work, stage::WALK);
-    finish(b, fr, call)
+    b.append_scalars(&mut g, tags::PUBLIC_INPUTS, &io);
+    park(b, walk, walk::SP_G, g);
+    set_stage(b, walk, stage::WALK);
+    finish(b, ledger, call)
 }
 
 // -- the statement walk -----------------------------------------------------------
@@ -887,13 +1017,13 @@ pub fn global<B: Builder>(b: &mut B, fr: &Frame, g_at: u8) -> Out<B::V> {
 /// used up and `f` follows it in statement order. `INIT_TEARDOWN` and
 /// `ZERO_WINDOWS` take the entry the work blob kept; any other family the key
 /// table's next, from the data `[h, d_S, count]`.
-pub fn family<B: Builder>(b: &mut B, fr: &Frame, f: u32) -> Out<B::V> {
-    let mut call = resume_call(b, fr, Some(stage::WALK));
+pub fn family<B: Builder>(b: &mut B, ledger: &Ledger, f: u32) -> Left<B::V> {
+    let mut call = resume_body(b, ledger, Some(stage::WALK));
     let entry = match f {
         family::INIT_TEARDOWN | family::ZERO_WINDOWS => None,
-        _ => Some(b.load(Cursor(DATA_AT).take(RATE + 2), RATE + 2)),
+        _ => Some(b.load(Cursor(PAST_WORK).take(RATE + 2), RATE + 2)),
     };
-    let work = &mut call.work;
+    let (_, work) = call.parts();
     b.assert_zero(work.get(w::REMAINING), COUNT_UNUSED);
     let r = b.base(rank(f));
     let step = b.sub(r, work.get(w::RANK));
@@ -918,33 +1048,48 @@ pub fn family<B: Builder>(b: &mut B, fr: &Frame, f: u32) -> Out<B::V> {
     work.set(w::REMAINING, count);
     let z = b.zero();
     work.set(w::INDEX, z);
-    finish(b, fr, call)
+    finish(b, ledger, call)
 }
 
-/// `POSITION(f, h)`: one statement shard of the current family, the global
-/// sponge at `g_at`. Its data: the memory commitment's payloads, the two
-/// roots, and for `ZERO_WINDOWS` the window id, the header chain's next.
-///
-/// G6a absorbs the commitment, of the `M` shape of `(f, h)`; `h_star` extends
-/// with the position's record (`docs/spec/proof.md` §10.1).
-pub fn position_shard<B: Builder>(b: &mut B, fr: &Frame, c: &Circuit, g_at: u8) -> Out<B::V> {
-    let mut call = resume_call(b, fr, Some(stage::WALK));
-    let mut cur = Cursor(DATA_AT);
-    let work = &mut call.work;
-    assert_is(b, work.get(w::CUR_F), c.family.into(), ORDER);
-    assert_is(b, work.get(w::CUR_H), c.height.into(), ORDER);
-    let remaining = decrement(b, work.get(w::REMAINING), COUNT_PAST);
-
-    let mut g = resume(b, work, w::SP_G, g_at);
+/// `COMMITMENT(ℓ)`, the walk blob alone, the global sponge at `g_at`: the
+/// next statement shard's memory commitment, its `ℓ` lanes the data,
+/// absorbed (G6a) and digested into `d_M`, which the hand-off holds for the
+/// `POSITION` after it; the stage `COMMITTED(ℓ)` names `ℓ`.
+pub fn commitment<B: Builder>(b: &mut B, ledger: &Ledger, lanes: usize, g_at: u8) -> Left<B::V> {
+    let mut call = resume_walk(b, ledger, Some(stage::WALK));
+    let walk = &mut call.walk;
+    let mut g = resume(b, walk, walk::SP_G, g_at);
     let payload = b.append_load(
         &mut g,
         tags::MEMORY_COMMITMENT,
-        cur.take(c.memory_lanes),
-        c.memory_lanes,
+        Cursor(PAST_WALK).take(lanes),
+        lanes,
     );
     let mut sp = b.fresh();
     b.append_scalars(&mut sp, tags::MEMORY_COMMITMENT, &payload);
     let d_m = b.digest(sp);
+    walk.set_digest(walk::HAND, &d_m);
+    park(b, walk, walk::SP_G, g);
+    set_stage(b, walk, stage::committed(lanes));
+    finish(b, ledger, call)
+}
+
+/// `POSITION(f, h)`: one statement shard of the current family, after the
+/// `COMMITMENT` of a commitment of the `M` shape of `(f, h)`, whose `d_M` it
+/// takes from the hand-off. Its data: the two roots, and for `ZERO_WINDOWS`
+/// the window id, the header chain's next. `h_star` extends with the
+/// position's record (`docs/spec/proof.md` §10.1).
+pub fn position_shard<B: Builder>(b: &mut B, ledger: &Ledger, c: &Circuit) -> Left<B::V> {
+    let mut call = resume_body(b, ledger, Some(stage::committed(c.memory_lanes)));
+    let mut cur = Cursor(PAST_WORK);
+    let (walk, work) = call.parts();
+    let d_m = walk.digest(walk::HAND);
+    let z = zeros(b);
+    walk.set_digest(walk::HAND, &z);
+    set_stage(b, walk, stage::WALK);
+    assert_is(b, work.get(w::CUR_F), c.family.into(), ORDER);
+    assert_is(b, work.get(w::CUR_H), c.height.into(), ORDER);
+    let remaining = decrement(b, work.get(w::REMAINING), COUNT_PAST);
     let roots = b.load(cur.take(4), 4);
 
     let index = work.get(w::INDEX);
@@ -986,11 +1131,10 @@ pub fn position_shard<B: Builder>(b: &mut B, fr: &Frame, c: &Circuit, g_at: u8) 
     let next = b.add(index, one);
     work.set(w::INDEX, next);
     work.set(w::REMAINING, remaining);
-    park(b, work, w::SP_G, g);
-    finish(b, fr, call)
+    finish(b, ledger, call)
 }
 
-// -- STATEMENT_END -----------------------------------------------------------------
+// -- BOUNDARY and STATEMENT_END -----------------------------------------------------
 
 /// `T(AS, addr, ts, val, hi) = γ_M + AS + α_addr·addr + α_ts·ts + α_val·val
 /// + α_hi·hi` (`docs/spec/memory.md` §1), `mem` the five memory challenges in
@@ -1035,30 +1179,95 @@ fn factors<B: Builder>(b: &mut B, mem: &[B::V; 5], entry: B::V, bnd: &[B::V]) ->
     (write, read)
 }
 
-/// `STATEMENT_END`, the global sponge at `g_at`. Its data: the boundary's 95
-/// scalars.
+/// The hand-off's lanes: the boundary's scalars, then `glob`, the five
+/// memory challenges and the digest, two lanes each.
+fn hand_lanes<V: Copy>(bnd: &[V], glob: &[V; 6]) -> Vec<Lane<V>> {
+    let mut out = base_lanes(bnd);
+    out.extend(glob.iter().map(|&x| Lane::Ext(x)));
+    debug_assert_eq!(out.iter().map(Lane::width).sum::<usize>(), HAND_LANES);
+    out
+}
+
+/// `BOUNDARY`, the walk blob alone, the global sponge at `g_at`. Its data:
+/// the boundary's 95 scalars.
+///
+/// G7 absorbs the boundary; G8 and G9 draw the five memory challenges and
+/// the digest, `glob`. The global sponge ends, and the hand-off seals the
+/// boundary and `glob`, whose lanes ride beside the walk blob into
+/// `STATEMENT_END`.
+pub fn boundary<B: Builder>(b: &mut B, ledger: &Ledger, g_at: u8) -> Left<B::V> {
+    let mut call = resume_walk(b, ledger, Some(stage::WALK));
+    let walk = &mut call.walk;
+    let mut g = resume(b, walk, walk::SP_G, g_at);
+    let bnd = b.append_load(
+        &mut g,
+        tags::MEMORY_BOUNDARY,
+        Cursor(PAST_WALK).take(BOUNDARY_LANES),
+        BOUNDARY_LANES,
+    );
+    let mut drawn = Vec::with_capacity(6);
+    for _ in 0..5 {
+        drawn.push(b.challenge(&mut g, tags::MEMORY_CHALLENGE));
+    }
+    drawn.push(b.challenge(&mut g, tags::GLOBAL_STATE_DIGEST));
+    let glob: [B::V; 6] = core::array::from_fn(|j| drawn[j]);
+    clear(b, walk, walk::SP_G);
+    let hand = hand_lanes(&bnd, &glob);
+    let sealed = seal_lanes(b, seal::CONTEXT, &hand);
+    walk.set_digest(walk::HAND, &sealed);
+    set_stage(b, walk, stage::BOUNDED);
+    let mut left = finish(b, ledger, call);
+    left.hand = Some(hand);
+    left
+}
+
+/// The hand-off at `dp + at`, absorbed into its seal where it lies and held
+/// to `sealed`: the boundary's scalars, and `glob`'s six values.
+fn hand_held<B: Builder>(b: &mut B, at: u32, sealed: &Digest<B::V>) -> (Vec<B::V>, [B::V; 6]) {
+    let mut sp = b.fresh();
+    b.absorb(&mut sp, &seal_frame(seal::CONTEXT, HAND_LANES));
+    let bnd = b.absorb_load(&mut sp, At::Dp(at), BOUNDARY_LANES);
+    let at = at + LANE_BYTES * BOUNDARY_LANES as u32;
+    let glob = b.absorb_load_ext(&mut sp, At::Dp(at), 6);
+    let s = b.digest(sp);
+    b.assert_all_eq(&s, sealed, BLOB);
+    (bnd, core::array::from_fn(|j| glob[j]))
+}
+
+/// `STATEMENT_END(k)`, in the phase `OPEN_k`, after `BOUNDARY`. Its data: the
+/// hand-off, held to the walk blob's.
 ///
 /// The walk covered `n` positions and every family, and the chains are
-/// equal; G7 absorbs the boundary, whose timestamps are below `2^38` and
-/// whose `x10` low word is 0 (10b); G8 and G9 are `glob`; `factors` the
-/// boundary's. The work blob becomes §4.1's context, its cursor at `(0, h_0)`
-/// and its products 1, and the phase `IDLE`.
-pub fn statement_end<B: Builder>(b: &mut B, fr: &Frame, g_at: u8) -> Out<B::V> {
-    let call = resume_call(b, fr, Some(stage::WALK));
-    let work = &call.work;
+/// equal; the boundary's timestamps are below `2^38` and its `x10` low word
+/// is 0 (10b); `factors` the boundary's. §4.1's context, its cursor at
+/// `(0, h_0)` and its products 1, is sealed into `ctx_k`, still closed;
+/// `R.batch` is cleared, and the phase is `IDLE`.
+pub fn statement_end<B: Builder>(b: &mut B, fr: &Frame) -> Left<B::V> {
+    let e = enter(b, &fr.ledger);
+    assert_is(b, e.record.phase, fr.opening(), ORDER);
+    let walk = Lanes(held(b, WALK_AT, WALK_LANES, seal::CONTEXT, &e.record.batch));
+    assert_is(b, walk.get(walk::STAGE), stage::BOUNDED, ORDER);
+    let work = Lanes(held(
+        b,
+        PAST_WALK,
+        WORK_LANES,
+        seal::CONTEXT,
+        &walk.digest(walk::WORK),
+    ));
+    let (bnd, glob) = hand_held(b, PAST_WORK, &walk.digest(walk::HAND));
+    for &x in &e.record.ctx[fr.ctx] {
+        b.assert_zero(x, ORDER);
+    }
     b.assert_zero(work.get(w::REMAINING), COUNT_UNUSED);
     b.assert_eq(work.get(w::POS), work.get(w::N), WALK);
     b.assert_all_eq(&work.digest(w::HEAD_P), &work.digest(w::HEAD_C), WALK);
     b.assert_all_eq(&work.digest(w::KEYS_P), &work.digest(w::KEYS_C), WALK);
 
-    let mut g = resume(b, work, w::SP_G, g_at);
-    let bnd = b.append_load(&mut g, tags::MEMORY_BOUNDARY, Cursor(DATA_AT).take(95), 95);
     for &t in &bnd[..33] {
         b.bound(t, 38, TIMESTAMP);
     }
     b.assert_zero(bnd[33 + 9], EXIT_LOW);
-    let mem: [B::V; 5] = core::array::from_fn(|_| b.challenge(&mut g, tags::MEMORY_CHALLENGE));
-    let digest = b.challenge(&mut g, tags::GLOBAL_STATE_DIGEST);
+    let mem: [B::V; 5] = core::array::from_fn(|j| glob[j]);
     let (w_b, r_b) = factors(b, &mem, work.get(w::ENTRY), &bnd);
 
     let (z, one) = (b.zero(), b.one());
@@ -1067,7 +1276,7 @@ pub fn statement_end<B: Builder>(b: &mut B, fr: &Frame, g_at: u8) -> Out<B::V> {
         layer: work.get(w::LAYER),
         identity: work.digest(w::IDENTITY),
         io: work.digest(w::IO),
-        glob: [mem[0], mem[1], mem[2], mem[3], mem[4], digest],
+        glob,
         n: work.get(w::N),
         h_star: work.digest(w::H_STAR),
         next: z,
@@ -1080,13 +1289,17 @@ pub fn statement_end<B: Builder>(b: &mut B, fr: &Frame, g_at: u8) -> Out<B::V> {
         child: [z; RATE],
     };
     let lanes = context.lanes();
-    let mut record = call.record;
+    let mut record = e.record;
     record.phase = b.base(phase::IDLE);
     record.ctx[fr.ctx] = seal_lanes(b, seal::CONTEXT, &lanes);
-    leave(b, &fr.ledger, &record, call.anchor);
-    Out {
+    record.batch = zeros(b);
+    leave(b, &fr.ledger, &record, e.anchor);
+    Left {
         record,
-        blob: lanes,
+        walk: Vec::new(),
+        work: None,
+        hand: None,
+        context: Some(lanes),
     }
 }
 

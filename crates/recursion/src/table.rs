@@ -12,10 +12,11 @@
 //! START, FINISH, FLIP                       the fixed slots and the flip, at the class's layout
 //! OPEN(k, kind)                             for each config the menu opens: a node class's,
 //!                                           NODE into ctx0; a profile's, BASE into ctx0 and ctx1
-//!   HEADER, IDENTITY, ADMIT, WINDOW         at the positions the config fixes
-//!   STRING, GLOBAL, POSITION, STATEMENT_END a base block's at every position its counts and
+//!   HEADER(k), STATEMENT_END(k)             a context's; the walk between them is both's
+//!   IDENTITY, ADMIT, WINDOW                 at the positions the config fixes
+//!   STRING, GLOBAL, COMMITMENT, BOUNDARY    a base block's at every position its counts and
 //!                                           strings may put them; a node's at its one
-//!   FAMILY                                  one a config family
+//!   FAMILY, POSITION                        one a config family; one a (f, h)
 //! BATCH_BEGIN, SHARD(f, h), SHARD_END(at)   a SHARD a (f, h) of the menu's shapes; at 2, 4, 6, 8
 //! WORDS(string, n, last)                    both public strings, every piece
 //! ROOT, PROFILE, GROUP, ROOT_END            a shape's (§5.1), ROOT at 2, 4, 6, 8
@@ -50,9 +51,9 @@ use crate::programs::terminal::Term;
 /// The programs' names (`docs/spec/recursion.md` §6.4): one function a
 /// program kind, over the parameters that make two programs differ. The
 /// native run names its calls with them (`node::run`), so the plan finds a
-/// call's program in the table by its name. `k` is the block context an
-/// `OPEN` program opens, `ctx0` or `ctx1`; a position is a carried sponge's
-/// `absorbed` count, 1 to 8.
+/// call's program in the table by its name. `k` is the block context
+/// `HEADER` and `STATEMENT_END` open, `ctx0` or `ctx1`, which no other `OPEN`
+/// program names; a position is a carried sponge's `absorbed` count, 1 to 8.
 pub mod names {
     use super::{Sink, BASE};
 
@@ -70,60 +71,76 @@ pub mod names {
         }
     }
 
-    /// `HEADER(m)` of a `kind` statement into `ctx_k`.
+    /// `HEADER(m)` of a `kind` statement into `ctx_k`: with
+    /// [`statement_end`], the only `OPEN` programs of a context
+    /// (`docs/spec/recursion.md` §4.2).
     pub fn header(k: usize, kind_: u64, m: usize) -> String {
         format!("HEADER(ctx{k}, {m}{})", kind(kind_))
     }
 
     /// `WINDOW(n)`, the global sponge at `g`.
-    pub fn window(k: usize, n: usize, g: u8) -> String {
-        format!("WINDOW(ctx{k}, {n}, {g})")
+    pub fn window(n: usize, g: u8) -> String {
+        format!("WINDOW({n}, {g})")
     }
 
     /// `IDENTITY(f, h)`, the identity sponge at `a`.
-    pub fn identity(k: usize, f: u32, h: u32, a: u8) -> String {
-        format!("IDENTITY(ctx{k}, {f}, {h}, {a})")
+    pub fn identity(f: u32, h: u32, a: u8) -> String {
+        format!("IDENTITY({f}, {h}, {a})")
     }
 
     /// `ADMIT(m)` of a `kind` statement, the identity sponge at `a`.
-    pub fn admit(k: usize, kind_: u64, m: usize, a: u8) -> String {
-        format!("ADMIT(ctx{k}, {m}, {a}{})", kind(kind_))
+    pub fn admit(kind_: u64, m: usize, a: u8) -> String {
+        format!("ADMIT({m}, {a}{})", kind(kind_))
     }
 
     /// A piece of the input, `n` lanes, its sponge at `a`.
-    pub fn input(k: usize, n: usize, a: u8, last: bool) -> String {
-        format!("STRING(ctx{k}, input, {n}, {a}, {last})")
+    pub fn input(n: usize, a: u8, last: bool) -> String {
+        format!("STRING(input, {n}, {a}, {last})")
     }
 
     /// A child's whole input, `STRING(input, NODE)`, its sponge at `a`.
     pub fn child_input(a: u8) -> String {
-        format!("STRING(ctx0, input, NODE, {a})")
+        format!("STRING(input, NODE, {a})")
     }
 
     /// A piece of the output, `n` lanes, `io`'s sponge at `a` and `d_out`'s
-    /// at `c`.
-    pub fn output(k: usize, n: usize, a: u8, c: u8, last: bool) -> String {
-        format!("STRING(ctx{k}, output, {n}, {a}, {c}, {last})")
+    /// at `c`; the empty last piece, which absorbs nothing, at none.
+    pub fn output(n: usize, a: u8, c: u8, last: bool) -> String {
+        match (n, last) {
+            (0, true) => "STRING(output, 0, true)".into(),
+            _ => format!("STRING(output, {n}, {a}, {c}, {last})"),
+        }
     }
 
     /// `GLOBAL`, the global sponge at `g`.
-    pub fn global(k: usize, g: u8) -> String {
-        format!("GLOBAL(ctx{k}, {g})")
+    pub fn global(g: u8) -> String {
+        format!("GLOBAL({g})")
     }
 
     /// `FAMILY(f)`.
-    pub fn family(k: usize, f: u32) -> String {
-        format!("FAMILY(ctx{k}, {f})")
+    pub fn family(f: u32) -> String {
+        format!("FAMILY({f})")
     }
 
-    /// `POSITION(f, h)`, the global sponge at `g`.
-    pub fn position(k: usize, f: u32, h: u32, g: u8) -> String {
-        format!("POSITION(ctx{k}, {f}, {h}, {g})")
+    /// `COMMITMENT(ℓ)`, a memory commitment of `ℓ` lanes, the global sponge
+    /// at `g`.
+    pub fn commitment(lanes: usize, g: u8) -> String {
+        format!("COMMITMENT({lanes}, {g})")
     }
 
-    /// `STATEMENT_END`, the global sponge at `g`.
-    pub fn statement_end(k: usize, g: u8) -> String {
-        format!("STATEMENT_END(ctx{k}, {g})")
+    /// `POSITION(f, h)`, which absorbs nothing.
+    pub fn position(f: u32, h: u32) -> String {
+        format!("POSITION({f}, {h})")
+    }
+
+    /// `BOUNDARY`, the global sponge at `g`.
+    pub fn boundary(g: u8) -> String {
+        format!("BOUNDARY({g})")
+    }
+
+    /// `STATEMENT_END(k)`, which seals the context into `ctx_k`.
+    pub fn statement_end(k: usize) -> String {
+        format!("STATEMENT_END(ctx{k})")
     }
 
     /// `SHARD(f, h)`, `h = 2^v`.
@@ -656,43 +673,56 @@ fn every_piece() -> impl Iterator<Item = (usize, bool)> {
 const POSITIONS: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
 
 /// `OPEN(k, kind)`'s programs for the config `o` into `fr.ctx`, at their
-/// positions. Each message is framed by two lanes (`transcript.md` §3), so
-/// from the header's messages:
+/// positions: `HEADER(k)` and `STATEMENT_END(k)`, then the walk, whose
+/// programs name no context and are added once for both
+/// (`docs/spec/recursion.md` §4.2). Each message is framed by two lanes
+/// (`transcript.md` §3), so from the header's messages:
 ///
 /// - the identity sponge holds `2m + 9` lanes after `HEADER(m)`, each
 ///   `IDENTITY` then adds its setup commitment's `2 + lanes`, and `ADMIT`
 ///   reads it after the last;
 /// - the global sponge holds `3m + 11` after `HEADER(m)`, where every
 ///   `WINDOW` call but the last absorbs 8; then the window ids, `GLOBAL`'s
-///   20 and each `POSITION`'s memory commitment, `2 + lanes`;
+///   20 and each `COMMITMENT`'s memory commitment, `2 + lanes`;
 /// - the input's sponge holds 2 after `ADMIT`, its bulk pieces keep it
 ///   there; the output's holds 2, and `io`'s `4 +` the input's last piece's
 ///   lanes once the input ends, `2 + 148 + 2` after a child's input.
 ///
 /// A node's counts and strings are fixed, so its positions are exact; a base
 /// block's window count moves the global sponge, and its input's length
-/// `io`'s, so those programs are at every position.
+/// `io`'s, so those programs are at every position. `POSITION`, `FAMILY` and
+/// an empty last piece of the output absorb nothing, and are at none.
 fn open_programs(t: &mut Emitted, phase: &Spec, fr: &Frame, o: &Opened) -> Result<(), TableError> {
     let k = fr.ctx;
+    let ledger = fr.ledger;
     let m = o.families.len();
     let kind = o.kind;
     t.add(names::header(k, kind, m), phase, |b| {
         open::header(b, fr, kind, m);
     })?;
+    t.add(names::statement_end(k), phase, |b| {
+        open::statement_end(b, fr);
+    })?;
     let mut a = 2 * m + 9;
     for &(f, h) in &o.families {
         let c = t.circuit(f, h)?;
-        t.add(names::identity(k, f, h, position(a)), phase, |b| {
-            open::identity(b, fr, &c, position(a));
+        t.add(names::identity(f, h, position(a)), phase, |b| {
+            open::identity(b, &ledger, &c, position(a));
         })?;
         a += 2 + c.setup_lanes;
     }
-    t.add(names::admit(k, kind, m, position(a)), phase, |b| {
-        open::admit(b, fr, kind, m, position(a));
+    t.add(names::admit(kind, m, position(a)), phase, |b| {
+        open::admit(b, &ledger, kind, m, position(a));
     })?;
     for &(f, _) in &o.families {
-        t.add(names::family(k, f), phase, |b| {
-            open::family(b, fr, f);
+        t.add(names::family(f), phase, |b| {
+            open::family(b, &ledger, f);
+        })?;
+    }
+    for &(f, h) in &o.shards {
+        let c = t.circuit(f, h)?;
+        t.add(names::position(f, h), phase, |b| {
+            open::position_shard(b, &ledger, &c);
         })?;
     }
     let g0 = 3 * m + 11;
@@ -704,64 +734,69 @@ fn open_programs(t: &mut Emitted, phase: &Spec, fr: &Frame, o: &Opened) -> Resul
             let input = NODE_INPUT_BYTES.div_ceil(7);
             let a_out = position(2 + input + 2);
             t.add(names::child_input(2), phase, |b| {
-                open::child_input(b, fr, 2);
+                open::child_input(b, &ledger, 2);
             })?;
             for (n, last) in string_pieces(NODE_JOURNAL_BYTES.div_ceil(7)) {
-                t.add(names::output(k, n, a_out, out_c, last), phase, |b| {
-                    open::string_out(b, fr, n, a_out, out_c, last);
+                t.add(names::output(n, a_out, out_c, last), phase, |b| {
+                    open::string_out(b, &ledger, n, a_out, out_c, last);
                 })?;
             }
             let mut g = g0;
-            t.add(names::global(k, position(g)), phase, |b| {
-                open::global(b, fr, position(g));
+            t.add(names::global(position(g)), phase, |b| {
+                open::global(b, &ledger, position(g));
             })?;
             g += 20;
             for &(f, h, count) in statement {
-                let c = t.circuit(f, h)?;
+                let lanes = t.circuit(f, h)?.memory_lanes;
                 for _ in 0..count {
-                    t.add(names::position(k, f, h, position(g)), phase, |b| {
-                        open::position_shard(b, fr, &c, position(g));
+                    t.add(names::commitment(lanes, position(g)), phase, |b| {
+                        open::commitment(b, &ledger, lanes, position(g));
                     })?;
-                    g += 2 + c.memory_lanes;
+                    g += 2 + lanes;
                 }
             }
-            t.add(names::statement_end(k, position(g)), phase, |b| {
-                open::statement_end(b, fr, position(g));
+            t.add(names::boundary(position(g)), phase, |b| {
+                open::boundary(b, &ledger, position(g));
             })?;
         }
         // A base block's: the window ids, any strings, any counts.
         None => {
             if o.shards.iter().any(|&(f, _)| f == family::ZERO_WINDOWS) {
                 for n in 1..=WINDOWS_MAX {
-                    t.add(names::window(k, n, position(g0)), phase, |b| {
-                        open::window(b, fr, n, position(g0));
+                    t.add(names::window(n, position(g0)), phase, |b| {
+                        open::window(b, &ledger, n, position(g0));
                     })?;
                 }
             }
             for (n, last) in every_piece() {
-                t.add(names::input(k, n, 2, last), phase, |b| {
-                    open::string_in(b, fr, n, 2, last);
+                t.add(names::input(n, 2, last), phase, |b| {
+                    open::string_in(b, &ledger, n, 2, last);
                 })?;
             }
             for a in POSITIONS {
                 for (n, last) in every_piece() {
-                    t.add(names::output(k, n, a, out_c, last), phase, |b| {
-                        open::string_out(b, fr, n, a, out_c, last);
+                    t.add(names::output(n, a, out_c, last), phase, |b| {
+                        open::string_out(b, &ledger, n, a, out_c, last);
                     })?;
                 }
             }
+            let mut lengths = Vec::new();
+            for &(f, h) in &o.shards {
+                lengths.push(t.circuit(f, h)?.memory_lanes);
+            }
+            lengths.sort_unstable();
+            lengths.dedup();
             for g in POSITIONS {
-                t.add(names::global(k, g), phase, |b| {
-                    open::global(b, fr, g);
+                t.add(names::global(g), phase, |b| {
+                    open::global(b, &ledger, g);
                 })?;
-                for &(f, h) in &o.shards {
-                    let c = t.circuit(f, h)?;
-                    t.add(names::position(k, f, h, g), phase, |b| {
-                        open::position_shard(b, fr, &c, g);
+                for &lanes in &lengths {
+                    t.add(names::commitment(lanes, g), phase, |b| {
+                        open::commitment(b, &ledger, lanes, g);
                     })?;
                 }
-                t.add(names::statement_end(k, g), phase, |b| {
-                    open::statement_end(b, fr, g);
+                t.add(names::boundary(g), phase, |b| {
+                    open::boundary(b, &ledger, g);
                 })?;
             }
         }

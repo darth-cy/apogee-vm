@@ -31,7 +31,9 @@ use recursion::node::batch::{self as steps, stage};
 use recursion::node::take::{self, Take};
 use recursion::node::{self, specs, Blob, Layout, Node, Sink};
 use recursion::programs::frame::{self, native_lanes, Context, Record, BASE, NODE};
-use recursion::programs::open::{self, lanes as w, Frame, INPUT_WORDS, WORK_LANES};
+use recursion::programs::open::{
+    self, lanes as w, walk, Frame, INPUT_WORDS, WALK_LANES, WORK_LANES,
+};
 use recursion::programs::opening::Kind;
 use recursion::programs::shard::Batch;
 use recursion::{Fail, Native, Tape};
@@ -262,9 +264,9 @@ fn child_input() -> NodeInput {
     }
 }
 
-/// `OPEN(0, NODE)`'s work blob as `ADMIT(m, NODE)` leaves it for the
-/// child's input: its layer `layer`, the input's sponge begun.
-fn work(layer: u64) -> Vec<Fp> {
+/// `OPEN(0, NODE)`'s walk and work blobs as `ADMIT(m, NODE)` leaves them for
+/// the child's input: its layer `layer`, the input's sponge begun.
+fn opened(layer: u64) -> (Vec<Fp>, Vec<Fp>) {
     let mut n = Native::new(Tape::default());
     let saved = n
         .call("begin", ADVICE_ORIGIN, |b| {
@@ -275,31 +277,38 @@ fn work(layer: u64) -> Vec<Fp> {
         })
         .expect("a sponge begins");
     let mut wk = vec![Fp::ZERO; WORK_LANES];
-    wk[w::STAGE] = Fp::from_u64(open::stage::CHILD_INPUT);
     wk[w::KIND] = Fp::from_u64(NODE);
     wk[w::LAYER] = Fp::from_u64(layer);
     wk[w::LEN_IN] = Fp::from_u64(1032);
     wk[w::LEN_OUT] = Fp::from_u64(572);
-    wk[w::SP_A] = Fp::from_u64(saved.absorbed.into());
+    let mut wb = vec![Fp::ZERO; WALK_LANES];
+    wb[walk::STAGE] = Fp::from_u64(open::stage::CHILD_INPUT);
+    wb[walk::WORK..walk::WORK + RATE].copy_from_slice(&seal_of(seal::CONTEXT, &wk));
+    wb[walk::SP_A] = Fp::from_u64(saved.absorbed.into());
     for (j, v) in saved.lanes.iter().enumerate() {
-        wk[w::SP_A + 1 + j] = v.c0;
+        wb[walk::SP_A + 1 + j] = v.c0;
     }
-    wk
+    (wb, wk)
 }
 
-/// `STRING(input, NODE)` over `words` on the work blob `wk`.
-fn string_node(wk: &[Fp], words: &[Fp]) -> Result<Vec<Fp>, Fail> {
-    let r = record(phase::OPEN_0, [wk, &[]], &[]);
-    let mut data = wk.to_vec();
+/// `STRING(input, NODE)` over `words` on the blobs `(walk, work)`, the walk
+/// blob in `R.batch` (`docs/spec/recursion.md` §4.2): the two it leaves.
+fn string_node((wb, wk): &(Vec<Fp>, Vec<Fp>), words: &[Fp]) -> Result<(Vec<Fp>, Vec<Fp>), Fail> {
+    let r = Record {
+        phase: Fp::from_u64(phase::OPEN_0),
+        node: seal_of(seal::NODE, &node_lanes()),
+        ctx: [ZERO_DIGEST; 2],
+        batch: seal_of(seal::CONTEXT, wb),
+    };
+    let mut data = wb.clone();
+    data.extend_from_slice(wk);
     data.extend(node_lanes());
     data.extend_from_slice(words);
-    let at = open::position(wk, w::SP_A);
-    let fr = Frame {
-        ledger: layout().ledger,
-        ctx: 0,
-    };
-    let out = call(&r, &data, |b| open::child_input(b, &fr, at))?;
-    Ok(native_lanes(&out.blob))
+    let at = open::position(wb, walk::SP_A);
+    let ledger = layout().ledger;
+    let out = call(&r, &data, |b| open::child_input(b, &ledger, at))?;
+    let work = out.work.as_deref().expect("a body rewrites the work blob");
+    Ok((native_lanes(&out.walk), native_lanes(work)))
 }
 
 /// §4.2 item 4: a child's input, read as its words, is absorbed as
@@ -308,12 +317,17 @@ fn string_node(wk: &[Fp], words: &[Fp]) -> Result<Vec<Fp>, Fail> {
 #[test]
 fn a_childs_input_is_its_bytes_digest() {
     let bytes = child_input().to_bytes();
-    let out = string_node(&work(1), &open::run::words(&bytes, INPUT_WORDS)).expect("accepted");
+    let (wb, wk) =
+        string_node(&opened(1), &open::run::words(&bytes, INPUT_WORDS)).expect("accepted");
     assert_eq!(
-        out[w::D_IN..w::D_IN + RATE],
+        wk[w::D_IN..w::D_IN + RATE],
         string_digest(tags::PUBLIC_INPUT_STREAM, &bytes)
     );
-    assert_eq!(out[w::STAGE], Fp::from_u64(open::stage::OUTPUT));
+    assert_eq!(wb[walk::STAGE], Fp::from_u64(open::stage::OUTPUT));
+    assert_eq!(
+        wb[walk::WORK..walk::WORK + RATE],
+        seal_of(seal::CONTEXT, &wk)
+    );
 }
 
 /// §4.2 item 4, §1.4: a child's input whose layer is not the header's, is
@@ -324,26 +338,26 @@ fn a_childs_input_not_the_nodes_is_refused() {
     let words = |i: &NodeInput| open::run::words(&i.to_bytes(), INPUT_WORDS);
     let at_layer = |layer: u32| words(&NodeInput { layer, ..input() });
     assert_eq!(
-        class(string_node(&work(2), &words(&child_input()))),
+        class(string_node(&opened(2), &words(&child_input()))),
         open::CHILD_LAYER
     );
     assert_eq!(
-        class(string_node(&work(0), &at_layer(0))),
+        class(string_node(&opened(0), &at_layer(0))),
         open::CHILD_LAYER
     );
     assert_eq!(
-        class(string_node(&work(2), &at_layer(2))),
+        class(string_node(&opened(2), &at_layer(2))),
         open::CHILD_LAYER
     );
     let mut other = child_input();
     other.admitted.pop();
     assert_eq!(
-        class(string_node(&work(1), &words(&other))),
+        class(string_node(&opened(1), &words(&other))),
         open::CHILD_FAM
     );
     let mut wide = words(&child_input());
     wide[5] = Fp::from_u64(1 << 32);
-    assert_eq!(class(string_node(&work(1), &wide)), open::CHILD_INPUT);
+    assert_eq!(class(string_node(&opened(1), &wide)), open::CHILD_INPUT);
 }
 
 // ---------------------------------------------------------------------------
@@ -667,13 +681,13 @@ fn the_take_programs_are_admitted_under_their_spec() {
     ok(
         "ADMIT(NODE)",
         emit::program("ADMIT(NODE)", &spec, |b| {
-            open::admit(b, &fr, NODE, 15, 2);
+            open::admit(b, &ledger, NODE, 15, 2);
         }),
     );
     ok(
         "STRING(input, NODE)",
         emit::program("STRING(input, NODE)", &spec, |b| {
-            open::child_input(b, &fr, 2);
+            open::child_input(b, &ledger, 2);
         }),
     );
 }

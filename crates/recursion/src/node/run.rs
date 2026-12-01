@@ -58,7 +58,7 @@ use super::{
 use crate::builder::LANE_BYTES;
 use crate::native::{Fail, Native, Tape};
 use crate::programs::frame::{self, initial_node, initial_record, native_lanes, Context, Record};
-use crate::programs::open::{self, lanes as w, run::Step as OpenStep, Frame};
+use crate::programs::open::{self, run::Step as OpenStep, Frame};
 use crate::programs::opening::run::{check, lay_fold, refused, shapes, Lay};
 use crate::programs::opening::{Kind, Plan, Root};
 use crate::programs::response::{last_lanes, pieces};
@@ -258,6 +258,8 @@ fn run_with(
         node: initial_node(input.layer, &input.fam()),
         ctx: [Vec::new(), Vec::new()],
         batch: Vec::new(),
+        work: Vec::new(),
+        hand: Vec::new(),
         pending: Vec::new(),
         side: Vec::new(),
         walk: Vec::new(),
@@ -428,7 +430,13 @@ struct Runner {
     record: Record<Fp>,
     node: Vec<Fp>,
     ctx: [Vec<Fp>; 2],
+    /// The blob `R.batch` seals: the batch blob while a batch runs, the walk
+    /// blob while `OPEN` does (`docs/spec/recursion.md` §3.4).
     batch: Vec<Fp>,
+    /// `OPEN`'s work blob, which its walk blob seals, and the hand-off
+    /// `BOUNDARY` left beside it.
+    work: Vec<Fp>,
+    hand: Vec<Fp>,
     pending: Vec<Fp>,
     side: Vec<Fp>,
     /// A public window's walk blob, from its `SHARD` until its `SHARD_END`.
@@ -763,30 +771,36 @@ impl Runner {
         Ok(())
     }
 
-    /// One call of `OPEN(k)`, laid out as `open::run::Runner` lays it.
+    /// One call of `OPEN(k)`, laid out as `open::run::Runner` lays it: the
+    /// walk blob in `R.batch`'s place, `ctx_k` written by `STATEMENT_END`.
     fn open_step(&mut self, k: usize, step: &OpenStep) -> Result<(), Refusal> {
-        let mut data = self.record.lanes();
-        if !matches!(step, OpenStep::Header { .. }) {
-            data.extend_from_slice(&self.ctx[k]);
-        }
-        if matches!(step, OpenStep::Admit { .. } | OpenStep::ChildInput { .. }) {
-            data.extend_from_slice(&self.node);
-        }
-        data.extend(step.data());
-        let work = &self.ctx[k];
-        let at = |slot: usize| match work.len() {
-            open::WORK_LANES => open::position(work, slot),
-            _ => 0,
-        };
-        let [a, c, g] = [at(w::SP_A), at(w::SP_C), at(w::SP_G)];
+        let data = step.advice(
+            &self.record,
+            &self.batch,
+            &self.work,
+            &self.node,
+            &self.hand,
+        );
+        let [a, c, g] = open::run::positions(&self.batch);
         let fr = Frame {
             ledger: self.layout.ledger,
             ctx: k,
         };
         let name = step.program(k, [a, c, g]);
-        let out: frame::Out<Fp2> = self.exec(&name, &data, |b| step.run(b, &fr, [a, c, g]))?;
+        let out: open::Left<Fp2> = self.exec(&name, &data, |b| step.run(b, &fr, [a, c, g]))?;
         self.record = base_record(&out.record);
-        self.ctx[k] = native_lanes(&out.blob);
+        self.batch = native_lanes(&out.walk);
+        if let Some(work) = &out.work {
+            self.work = native_lanes(work);
+        }
+        if let Some(hand) = &out.hand {
+            self.hand = native_lanes(hand);
+        }
+        if let Some(ctx) = &out.context {
+            self.ctx[k] = native_lanes(ctx);
+            self.work.clear();
+            self.hand.clear();
+        }
         self.done(name, data)
     }
 

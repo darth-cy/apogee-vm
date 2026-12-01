@@ -21,7 +21,7 @@ use constants::transcript_tags as tags;
 use field::{Fp, Fp2};
 use recursion::programs::frame::{self, Context, BASE, BLOB, LEDGER, ORDER};
 use recursion::programs::open::run::{open, plan, recomputed_identity, Refusal, Runner, Step};
-use recursion::programs::open::{lanes, Frame};
+use recursion::programs::open::{lanes, position, walk, Frame};
 use transcript::io_digest;
 use verifier_core::{
     committed_groups, derive_global_phase, identity_digest, memory_slots, opening_shape,
@@ -564,6 +564,27 @@ fn is_position(f: u32) -> impl Fn(&Step) -> bool {
     move |s| matches!(s, Step::Position { circuit, .. } if circuit.family == f)
 }
 
+/// A shard of the statement walk, `COMMITMENT` then `POSITION`: the range of
+/// the first shard of family `f`.
+fn shard(steps: &[Step], f: u32) -> std::ops::Range<usize> {
+    let p = index(steps, is_position(f));
+    assert!(
+        matches!(steps[p - 1], Step::Commitment { .. }),
+        "a COMMITMENT before each POSITION"
+    );
+    p - 1..p + 1
+}
+
+/// Family `f`'s part of the statement walk: its `FAMILY`, then its shards.
+fn group(steps: &[Step], f: u32) -> std::ops::Range<usize> {
+    let a = index(steps, is_family(f));
+    let end = steps[a + 1..]
+        .iter()
+        .position(|s| matches!(s, Step::Family { .. } | Step::Boundary { .. }))
+        .map_or(steps.len(), |j| a + 1 + j);
+    a..end
+}
+
 /// **The statement walk is the statement's**: a family out of statement
 /// order, a count unused, a shard past a count, a family skipped, a window
 /// consumed out of order — each refused.
@@ -576,10 +597,9 @@ fn a_walk_not_the_statements_is_refused() {
     // ADD's family moved before INIT_TEARDOWN's: statement order is INIT,
     // ZERO, then ascending.
     let mut s = steps.clone();
-    let add = index(&s, is_family(ADD));
-    let group: Vec<Step> = s.drain(add..add + 3).collect();
+    let add: Vec<Step> = s.drain(group(&s, ADD)).collect();
     let init = index(&s, is_family(INIT));
-    s.splice(init..init, group);
+    s.splice(init..init, add);
     assert_eq!(
         class_of(&s),
         VerifyError::Statement("a family out of statement order in the statement walk")
@@ -587,14 +607,15 @@ fn a_walk_not_the_statements_is_refused() {
 
     // A family run twice.
     let mut s = steps.clone();
-    let jbs = index(&s, is_family(JBS));
-    let again = s[jbs..jbs + 2].to_vec();
-    s.splice(jbs + 2..jbs + 2, again);
+    let jbs = group(&s, JBS);
+    let again = s[jbs.clone()].to_vec();
+    s.splice(jbs.end..jbs.end, again);
     assert!(matches!(class_of(&s), VerifyError::Statement(_)));
 
-    // One of ADD's two shards dropped: its count is not used up.
+    // One of ADD's two shards dropped, its COMMITMENT and POSITION: its count
+    // is not used up.
     let mut s = steps.clone();
-    s.remove(index(&s, is_position(ADD)));
+    s.drain(shard(&s, ADD));
     assert_eq!(
         class_of(&s),
         VerifyError::Statement("a family's count not used up in the statement walk")
@@ -602,8 +623,9 @@ fn a_walk_not_the_statements_is_refused() {
 
     // A shard past JBS's one.
     let mut s = steps.clone();
-    let p = index(&s, is_position(JBS));
-    s.insert(p, s[p].clone());
+    let p = shard(&s, JBS);
+    let again = s[p.clone()].to_vec();
+    s.splice(p.end..p.end, again);
     assert_eq!(
         class_of(&s),
         VerifyError::Statement("a shard past its family's count")
@@ -620,10 +642,7 @@ fn a_walk_not_the_statements_is_refused() {
 
     // The last family's shards dropped: the walk covers fewer than n.
     let mut s = steps.clone();
-    while let Some(p) = s.iter().rposition(is_position(POSEIDON2)) {
-        s.remove(p);
-    }
-    s.retain(|x| !is_family(POSEIDON2)(x));
+    s.drain(group(&s, POSEIDON2));
     assert!(matches!(class_of(&s), VerifyError::Statement(_)));
 }
 
@@ -695,13 +714,19 @@ fn a_call_on_another_record_blob_or_variant_is_refused() {
     r.record.batch[0] = Fp::ONE;
     assert_eq!(r.step(header).unwrap_err().class, LEDGER);
 
-    // The work blob tampered: not the one R seals.
+    // The work blob tampered: not the one the walk blob seals.
     let mut r = Runner::new(frame(), &input());
     r.step(header).unwrap();
-    r.blob[lanes::N] = Fp::from_u64(1000);
+    r.work[lanes::N] = Fp::from_u64(1000);
     assert_eq!(r.step(&steps[1]).unwrap_err().class, BLOB);
 
-    // HEADER again: ctx_0 is open.
+    // The walk blob tampered: not the one R.batch seals.
+    let mut r = Runner::new(frame(), &input());
+    r.step(header).unwrap();
+    r.walk[walk::SP_G + 3] += Fp::ONE;
+    assert_eq!(r.step(&steps[1]).unwrap_err().class, BLOB);
+
+    // HEADER again: R.batch holds the walk blob, and the phase is OPEN_0.
     let mut r = Runner::new(frame(), &input());
     r.step(header).unwrap();
     assert_eq!(r.step(header).unwrap_err().class, ORDER);
@@ -709,7 +734,7 @@ fn a_call_on_another_record_blob_or_variant_is_refused() {
     // A walk program's other variant: the global sponge resumed elsewhere.
     let mut r = Runner::new(frame(), &input());
     r.step(header).unwrap();
-    let at = recursion::programs::open::position(&r.blob, lanes::SP_G);
+    let at = position(&r.walk, walk::SP_G);
     let wrong = [0, 0, (at % 8) + 1];
     assert_eq!(r.step_at(&steps[1], Some(wrong)).unwrap_err().class, ORDER);
 
