@@ -61,7 +61,7 @@ only at `s ∈ {0, 1}`. At any other `s` a scaled tuple is looked up instead: on
 | --- | --- | --- | --- | --- | --- |
 | `TIMESTAMP` | 0 | range | `V[range19]`: `y mod 2^19` | 1 | 19 |
 | `RANGE16` | 1 | range | `V[range16]`: `y mod 2^16` | 1 | 16 |
-| `GENERIC` | 2 | table, committed | the packed table (§9) | 3 | 0 |
+| `GENERIC` | 2 | table, committed | the packed table (§9) | 4 | 0 |
 | `DECODER` | 3 | table, committed | the family's decoded table (§10) | 7 or 6 | 0 |
 | `RX_VALUE` | 5 | table, witness | the family's own `(stamp, call, value)` columns ([rx.md](rx.md) §4.3) | 4 | 0 |
 | `RX_BINOMIAL` | 6 | table, committed | `RX_CHAL`'s binomial table ([rx.md](rx.md) §4.3) | 4 | 0 |
