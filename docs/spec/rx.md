@@ -238,6 +238,17 @@ They are what make each op mean what §2 says and a program's values functions o
 (§6.2): a program breaking one is a wrong program, which a circuit cannot see, as an instruction
 the decoder refuses is. A pairing rule 2 asks for, broken, leaves rows that do not balance instead.
 
+Within a program op `t` is at stamp `K·t`, and a distance `d` from op `t` names the op at `K·t − d`
+in `Fp` where that is an earlier op's stamp, and none elsewhere. The ports are §4.2's: an `RX_IO`
+op's lane slots and squeeze slots, and a `TABLE`'s or `CHECK`'s lane slots 0 and 1. An `OUT`
+writes a lane slot and an `IN` reads a lane or a squeeze slot, so one whose field reaches any other
+timestamp writes a port no op reads, or reads one no op writes. The op an `rd` names is an `RX_IO`
+op under `perm` or `keep`: a `CHECK`'s state is its own to read. A `PICK`'s block is its family's
+powers, 128 or 64 entries, and a `CHECK`'s its root and nonce, two. Derivation runs `rx_check` on
+an image declaring `RX_RUN`, before the program tables, and refuses with the first program's
+lowest rule broken, at the lowest rpc breaking it: `RxProgram { rpc, rule, refusal }`, the clause a
+`program::rx::RxRefusal`.
+
 ## 4. The call
 
 ### 4.1 The frame
