@@ -26,6 +26,10 @@ use trace::FrameSlice;
 use super::{ShardSource, Witness};
 use crate::Program;
 
+mod io;
+
+pub(super) use io::io;
+
 /// One shard's entries of one RX family, as a fill reads them: each entry's
 /// requesting cycle, the call's, and its carried values in its family's
 /// layout (`program::rx::carry_len`).
