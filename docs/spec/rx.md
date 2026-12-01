@@ -21,8 +21,8 @@ executor refuses the call as `DelegationFrame`.
 
 **Not here.** `SETUP_EVAL`, family 33, serves only the Groth16 wrap and waits for that pathway's
 decision. The sampler `RX_CHAL` proves, the paper's own unranking of a uniform index into the whole
-shell drawn from three lanes (§2.4), is R8 of the recursion design, which [pcs.md](pcs.md) adopts
-with Akita-R and does not yet hold (§9).
+shell drawn from three lanes (§2.4), is specified with Akita-R in [pcs.md](pcs.md) §2 (R8), and
+`pcs_verify::sample::Shell` draws it natively (§9).
 
 ## 1. The call and its families
 
@@ -717,14 +717,17 @@ hash-chain guest, one `RX_IO` op and one permutation a link: about 3,570 cells a
 
 ## 9. Dependencies
 
-- **R8.** `RX_CHAL`'s `PICK` and `CHECK` rows prove §2.4's sampler, which [pcs.md](pcs.md) does not
-  yet hold: until it does, they prove a challenge no verifier draws. The sampler is the paper's own
-  (p. 86, under Lemmas 10.1 and 10.2), so it needs no statement of its own: C6 is withdrawn.
-  [pcs.md](pcs.md) §2 gains it with Akita-R: a coordinate's member is the unranking of
-  `N mod |C_0|`, `N` from lanes 0–2 of block 0, natively a 192-bit division by a constant, one
-  permutation a coordinate where the partial Fisher–Yates shuffle takes 8 or 11; and §7.2's nonce
-  search passes over a nonce at which any coordinate's `N` reaches `K·|C_0|`. These rows cannot
-  check that shuffle: its positions are read from an array every earlier draw swapped, and RX's
-  stores are written once.
-- **`SETUP_EVAL`**, family 33, waits for the Groth16 decision, and with it the virtual table with
-  challenge parameters and the sum over halving lists that [gkr.md](gkr.md) would gain.
+- **R8.** `RX_CHAL`'s `PICK` and `CHECK` rows prove §2.4's sampler, which [pcs.md](pcs.md) §2
+  holds with Akita-R and `pcs_verify::sample::Shell` draws natively, so they prove the challenge a
+  native verifier draws, bit for bit (`crates/pcs-verify/tests/shell.rs` holds its constants to
+  §2.4's and §5.4's, and a rank to its positions' `RX_BINOMIAL` entries, §4.3). The sampler is the
+  paper's own (p. 86, under Lemmas 10.1 and 10.2), so it needs no statement of its own: C6 is
+  withdrawn. A coordinate's member is the unranking of `N mod |C_0|`, `N` from lanes 0–2 of
+  block 0, natively a 192-bit division by a constant, one permutation a coordinate where v2.0.0's
+  partial Fisher–Yates shuffle took 8 or 11; and [pcs.md](pcs.md) §7.2's nonce search passes over
+  a nonce at which any coordinate's `N` reaches `K·|C_0|`. These rows could not have checked that
+  shuffle: its positions are read from an array every earlier draw swapped, and RX's stores are
+  written once.
+- **`SETUP_EVAL`**, family 33, waits for the Groth16 decision, and with it the building of the
+  virtual table with challenge parameters and the sum over halving lists, `EqChallenges` and
+  `TreeSum`, which [gkr.md](gkr.md) §2.1 and §3 specify for it.

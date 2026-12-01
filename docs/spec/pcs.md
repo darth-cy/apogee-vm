@@ -76,7 +76,7 @@ of `[key, j, δ, 0, …]` (`sample::Stream`).
   either sign — `FAMILY_128` (`R_128`, `s = 31`, no twos, `|C_0| = 2^31·C(128, 31) = 2^129.6`) at
   the packing levels, `FAMILY_64` (`R_64`, `s = 41`, 10 twos, `|C_0| = 2^41·C(64, 41)·C(41, 10) =
   2^128.1`) at every trace level and the terminal. It is the paper's own sampler (p. 86): a uniform
-  index into the whole shell, unranked (R8):
+  index into the whole shell, unranked (R8, `sample::Shell`):
 
   ```text
   L0, L1, L2   lanes 0, 1, 2 of block 0 of the domain-2 stream keyed [root.c0, root.c1, nonce, i],
