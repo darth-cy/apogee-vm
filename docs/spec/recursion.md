@@ -748,6 +748,18 @@ response coefficient where it held about 8, and the walk about 22,500 a `k`, `RE
 4,800 and 8,200 at 64, 128 and 256 lanes and `RESPONSE_END` 1,000 to 3,000: `N20`'s about 0.95
 million, `N22`'s about 0.4 million.
 
+Item 4 is about 0.5 million of `N20`'s. `OPEN`'s walk as first built, a program at each position
+and in each context, each call loading, holding and resealing a 172-lane opening form, was about
+700 `RX_ARITH` ops a program and 0.69 million in all, where the figures above allowed it and the
+fixed programs about 0.1 million. Shared, by the programs' ops: a program of the walk blob about
+330 besides its lanes (two ops a lane an output piece or `COMMITMENT` absorbs), a body about 600
+besides its work, `BOUNDARY` about 560 and `STATEMENT_END` about 1,160; the profile's walk about
+0.15 million, the node classes' configs about 0.025 million, `N20`'s `OPEN` about 0.18 million and
+its table about 1.03 million, 98% of `2^20`, `N22`'s about 0.37 million. That margin is within the
+estimates' error and is measured at the first run; a `FAMILY` and a `POSITION` shared by the
+families the key table holds, fewer bulk sizes of the output, and a record absorbed where it lies
+at each program's entry would take out a further 0.1 million or so.
+
 **As emitted** (`recursion::table`). Each program is emitted once, under its spec and the class's
 limits (§5), so a program beyond them is a compiler error, and named by its parameters
 (`recursion::table::names`), the names the native run gives its calls. Its walk positions are those
