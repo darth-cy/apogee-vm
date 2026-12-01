@@ -134,7 +134,10 @@ fn a1_the_tiny_guest_proves_and_both_shards_verify() {
     );
 
     for (proof, opening) in proofs.iter().zip(&openings) {
-        assert_eq!(verify_shard(&setup.vk, proof, opening, &public, 0), Ok(()));
+        assert_eq!(
+            verify_shard(&setup.vk, proof, opening, &public, 0).map(|_| ()),
+            Ok(())
+        );
         let circuit = setup.vk.circuit(proof.family).expect("a circuit");
         let a = &circuit.artifact;
         assert_eq!(
@@ -161,7 +164,7 @@ fn a1_the_tiny_guest_proves_and_both_shards_verify() {
 // Statement twins
 // ---------------------------------------------------------------------------
 
-fn statement_refusal(result: Result<(), VerifyError>, what: &str) {
+fn statement_refusal<T: std::fmt::Debug>(result: Result<T, VerifyError>, what: &str) {
     assert!(
         matches!(result, Err(VerifyError::Statement(_))),
         "{what}: expected a Statement refusal, got {result:?}"
@@ -250,7 +253,7 @@ fn a_statement_root_that_is_not_its_proofs_is_refused_by_that_shard() {
         ))
     );
     assert_eq!(
-        verify_shard(&setup.vk, &proofs[1], &openings[1], &forged, 0),
+        verify_shard(&setup.vk, &proofs[1], &openings[1], &forged, 0).map(|_| ()),
         Ok(())
     );
 }
@@ -483,8 +486,13 @@ fn a6_a8_every_base_claim_is_at_one_point_and_the_schedule_holds() {
     // The verifier re-derives the one point every base claim is at.
     let public = public_inputs(&global, &proofs);
     for (proof, opening) in proofs.iter().zip(&openings) {
-        assert_eq!(reduce_shard(&setup.vk, proof, opening, &public, 0), Ok(()));
-        assert_eq!(verify_shard(&setup.vk, proof, opening, &public, 0), Ok(()));
+        let claim = reduce_shard(&setup.vk, proof, opening, &public, 0)
+            .unwrap_or_else(|e| panic!("the honest shard verifies: {e}"));
+        assert_eq!(
+            verify_shard(&setup.vk, proof, opening, &public, 0),
+            Ok(claim),
+            "verify_shard is reduce_shard, its setup claim the same"
+        );
     }
     // And `prove_shard`, the per-shard entry point, is these same steps.
     let again = prove_shard(&ctx, &archive, ADD, 0);

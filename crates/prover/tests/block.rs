@@ -160,11 +160,10 @@ fn a1_a3_a8_a9_the_two_shard_block_proves_and_verifies() {
     // default cut takes up to `MAX_BATCH_SHARDS` shards a batch, and six
     // shards of these shapes are far inside its budget. That every shard also verifies alone,
     // through `verify_shard`, is `the_cut_moves_the_openings_and_nothing_else`'s.
-    assert_eq!(
-        verify_block(&setup.vk, &block, block.statement(), 0),
-        Ok(())
-    );
+    let claims = verify_block(&setup.vk, &block, block.statement(), 0)
+        .unwrap_or_else(|e| panic!("the block verifies: {e}"));
     assert_eq!(ranges(&block), [[0, 6]], "the six shards are one batch");
+    assert_eq!(claims.len(), 1, "one batch, one setup claim held");
 
     // A family in the VmConfig with zero occurrences proves zero shards, and
     // the count reads 0 through the stable API.
@@ -188,7 +187,11 @@ fn a1_a3_a8_a9_the_two_shard_block_proves_and_verifies() {
     assert_eq!(read.shard_count(ZERO), 0);
     assert_eq!(read.shard_proofs().len(), 6);
     assert_eq!(read.reconciliation(), block.reconciliation());
-    assert_eq!(verify_block(&setup.vk, &read, read.statement(), 0), Ok(()));
+    assert_eq!(
+        verify_block(&setup.vk, &read, read.statement(), 0),
+        Ok(claims),
+        "the block read back holds the same setup claim"
+    );
 
     // The structural schema assertion: **no field of a shard's or a block's
     // public data is a boundary or successor pc**. These two
@@ -278,9 +281,12 @@ fn a1_a3_a8_a9_the_two_shard_block_proves_and_verifies() {
 #[test]
 #[ignore]
 fn a4_a6_every_block_twin_is_refused() {
+    /// `Statement(e)`, as either entry point answers it.
+    fn statement<T>(e: &'static str) -> Result<T, VerifyError> {
+        Err(VerifyError::Statement(e))
+    }
     let (setup, _, block) = proved_at(common::ALONE);
     let honest = block.statement().clone();
-    let statement = |e: &'static str| Err(VerifyError::Statement(e));
 
     // (a) A `PublicInputs` with a one-bit-different public I/O digest. The
     // block carries the statement it bound, so the mismatch is caught before
@@ -423,7 +429,10 @@ fn a_block_verifies_at_the_layer_it_was_proved_at_and_no_other() {
     let seed = Err(VerifyError::Statement(
         "the proof was made for another statement",
     ));
-    assert_eq!(verify_block(&setup.vk, &block, statement, 0), Ok(()));
+    assert_eq!(
+        verify_block(&setup.vk, &block, statement, 0).map(|_| ()),
+        Ok(())
+    );
     for layer in [1, 2, 255, constants::MAX_LAYER] {
         assert_eq!(
             verify_block(&setup.vk, &block, statement, layer),
@@ -444,11 +453,11 @@ fn a_block_verifies_at_the_layer_it_was_proved_at_and_no_other() {
             );
         }
     }
-    let above = Err(VerifyError::Statement("the layer is above 256"));
+    let above = VerifyError::Statement("the layer is above 256");
     for layer in [constants::MAX_LAYER + 1, u32::MAX] {
         assert_eq!(
             verify_block(&setup.vk, &block, statement, layer),
-            above,
+            Err(above),
             "layer {layer}"
         );
         assert_eq!(
@@ -459,14 +468,14 @@ fn a_block_verifies_at_the_layer_it_was_proved_at_and_no_other() {
                 statement,
                 layer
             ),
-            above,
+            Err(above),
             "layer {layer}"
         );
     }
 
     let at_one = common::streamed_cut_at(&setup, &common::empty_io(), common::ALONE, 1);
     assert_eq!(
-        verify_block(&setup.vk, &at_one, at_one.statement(), 1),
+        verify_block(&setup.vk, &at_one, at_one.statement(), 1).map(|_| ()),
         Ok(())
     );
     assert_eq!(
@@ -612,10 +621,8 @@ fn a5_a_block_missing_a_shard_does_not_reconcile() {
 #[ignore]
 fn a7_a_corrupted_cell_in_the_second_shard_refuses_the_block() {
     let (setup, archive, honest) = proved_at(common::ALONE);
-    assert_eq!(
-        verify_block(&setup.vk, &honest, honest.statement(), 0),
-        Ok(())
-    );
+    let claims = verify_block(&setup.vk, &honest, honest.statement(), 0)
+        .unwrap_or_else(|e| panic!("the honest block verifies: {e}"));
 
     // A witness column is not part of the statement, so tampering one leaves
     // the statement and the global state exactly where they were. The rerun's
@@ -676,10 +683,10 @@ fn a7_a_corrupted_cell_in_the_second_shard_refuses_the_block() {
         ),
         "one cell of one shard refuses the block"
     );
-    // The honest twin, unchanged, still passes.
+    // The honest twin, unchanged, still passes, with the same setup claims.
     assert_eq!(
         verify_block(&setup.vk, &honest, honest.statement(), 0),
-        Ok(())
+        Ok(claims)
     );
 }
 
@@ -764,9 +771,9 @@ fn the_cut_moves_the_openings_and_nothing_else() {
                 "per {per}"
             );
             assert_eq!(
-                verify_block(&setup.vk, &block, block.statement(), 0),
-                Ok(()),
-                "per {per}"
+                verify_block(&setup.vk, &block, block.statement(), 0).map(|c| c.len()),
+                Ok(block.openings().len()),
+                "per {per}: one setup claim a batch"
             );
             let mut archive = common::shards_archive(&setup.program);
             let plan = plan_shards(archive.cycle_profile(), &setup.program.config);
@@ -823,10 +830,14 @@ fn the_cut_moves_the_openings_and_nothing_else() {
         size(two),
         size(all)
     );
+    // Each shard alone answers with its batch's setup claim, the one the
+    // block's B7 held for the batch `[p, p + 1)`.
+    let claims = verify_block(&setup.vk, one, one.statement(), 0)
+        .unwrap_or_else(|e| panic!("the block of one shard a batch verifies: {e}"));
     for (p, shard) in one.shard_proofs().iter().enumerate() {
         assert_eq!(
             verify_shard(&setup.vk, shard, opening(one, p), one.statement(), 0),
-            Ok(()),
+            Ok(claims[p]),
             "shard {p} alone"
         );
     }
@@ -864,7 +875,7 @@ fn eager_openings_are_the_openings_at_the_end() {
             assert_eq!(ranges(&at_the_end), [[0, 1], [1, 5], [5, 6]]);
         }
         assert_eq!(
-            verify_block(&setup.vk, &at_the_end, at_the_end.statement(), 0),
+            verify_block(&setup.vk, &at_the_end, at_the_end.statement(), 0).map(|_| ()),
             Ok(()),
             "per {per}"
         );
@@ -958,7 +969,7 @@ fn a2_a_multi_family_block_proves_and_verifies() {
         assert_ne!(r.roots[1], Fp2::ZERO, "a write root is present");
     }
     assert_eq!(
-        verify_block(&setup.vk, &block, block.statement(), 0),
+        verify_block(&setup.vk, &block, block.statement(), 0).map(|_| ()),
         Ok(())
     );
 }

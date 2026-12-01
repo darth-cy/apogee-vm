@@ -173,7 +173,9 @@ pub fn prove(setup: &ProverSetup, io: &GuestIo, max_in_flight: usize) -> Result<
 ///
 /// The one block verification path: this is a two-line call into
 /// `verifier::verify_block(vk, block, block.statement(), 0)`, which is what
-/// every caller of that function in this repository already writes. It exists
+/// every caller of that function in this repository already writes, its
+/// answer on acceptance — the batches' setup claims, each already held to the
+/// key's setup there — dropped: a host acts on the block alone. It exists
 /// so that a host-side caller cannot accidentally pass a statement that is not
 /// the proof's — `verify_block`'s own check 1 refuses that with
 /// `VerifyError::Statement`, so the mistake is caught either way, but a wrapper
@@ -186,5 +188,5 @@ pub fn prove(setup: &ProverSetup, io: &GuestIo, max_in_flight: usize) -> Result<
 /// comparison and the caller writes it, exactly as the `verifier` CLI makes it
 /// a separate argument.
 pub fn verify(vk: &VerifyingKey, block: &BlockProof) -> Result<(), VerifyError> {
-    verifier::verify_block(vk, block, block.statement(), 0)
+    verifier::verify_block(vk, block, block.statement(), 0).map(|_| ())
 }

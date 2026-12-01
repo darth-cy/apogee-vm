@@ -1,17 +1,19 @@
-//! `reduce_shard`: a shard proof reduced to its column claims and the claims
-//! opened, or the proof refused. `docs/spec/proof.md` §6, steps 0 to 11, in
-//! order.
+//! `reduce_shard`: a shard proof reduced to its column claims, the claims
+//! opened and the opening's setup claim held, or the proof refused.
+//! `docs/spec/proof.md` §6, steps 0 to 12, in order.
 //!
-//! The steps are split by what each reads, in four public parts, so a block
+//! The steps are split by what each reads, in five public parts, so a block
 //! pays for everything that depends on the statement alone once instead of
 //! once per shard, and for one opening a batch instead of one a shard:
 //! [`derive_global_phase`] is steps 0 to 3 and the replay,
 //! [`verify_shard_local`] is steps 4 to 10c but the memory argument's
 //! statement half, ending in the shard's [`ColumnClaims`],
-//! [`verify_opening_batch`] is step 11 over an opening batch's claims, and
-//! [`verify_global_memory`] is the statement half — step 10b, the boundary
-//! and the cross-shard root product. `reduce_shard` is their composition over
-//! the batch of its one shard, and keeps §6's order, classes and answers.
+//! [`verify_opening_batch`] is step 11 over an opening batch's claims, ending
+//! in the batch's setup claim, unchecked, [`verify_global_memory`] is the
+//! statement half — step 10b, the boundary and the cross-shard root product —
+//! and [`check_setup_claim`] is step 12, a setup claim held to the key's
+//! setup. `reduce_shard` is their composition over the batch of its one
+//! shard, and keeps §6's order, classes and answers.
 
 use alloc::vec::Vec;
 
@@ -22,6 +24,7 @@ use field::Fp2;
 use gkr_verify::{
     boundary_factors, channel_holds, reconciles, verify, ExternalChallenges, GkrError,
 };
+use pcs_verify::SetupClaim;
 use poly::{MultilinearPoly, PolyBacking};
 use transcript::Digest;
 
@@ -376,20 +379,26 @@ pub fn verify_shard_local(
 /// Step 11 over one opening batch, `docs/spec/proof.md` §5.2 and §6: every
 /// column claim of the batch's shards, opened by `batch.opening` in the batch
 /// transcript — O1 the global digest and the range, O2 each shard's digest,
-/// O3 the opening.
+/// O3 the opening — and the batch's setup claim `(ρ*, s*)` it leaves,
+/// returned **unchecked**.
 ///
 /// `shards` and `claims` are the batch's, in statement order: `claims[i]` is
 /// [`verify_shard_local`]'s answer for `shards[i]`, at position
 /// `batch.start + i`. The opening reads per shard its commitments in layout
 /// order — `M` the statement's for its position, `W` its proof's, `S` the
 /// key's for its family — each with its column count and a group of no column
-/// left out, its point and its values (`docs/spec/pcs.md` §7).
+/// left out, its point and its values (`docs/spec/pcs.md` §7). It reads no
+/// setup coefficient: every one the opening's rows weigh is the prover's,
+/// reduced to the setup claim this returns (`docs/spec/pcs.md` §4.1, §7.3).
 ///
 /// **Not a whole verification on its own**: it opens claims, and only
-/// [`verify_shard_local`] makes them claims of a circuit that holds. `global`
-/// is [`derive_global_phase`]`(vk, public, layer)`. A batch, or a list of
-/// proofs or claims, that is not one the partition makes is refused as
-/// `Statement`; nothing a caller hands this makes it panic.
+/// [`verify_shard_local`] makes them claims of a circuit that holds; and it
+/// opens them only given the setup claim, which [`check_setup_claim`] holds to
+/// the key's setup, step 12. A caller that accepts the batch without step 12
+/// accepts rows whose setup part the prover chose. `global` is
+/// [`derive_global_phase`]`(vk, public, layer)`. A batch, or a list of proofs
+/// or claims, that is not one the partition makes is refused as `Statement`;
+/// nothing a caller hands this makes it panic.
 pub fn verify_opening_batch(
     vk: &VerifyingKey,
     global: &GlobalChallenges,
@@ -397,7 +406,7 @@ pub fn verify_opening_batch(
     shards: &[ShardProof],
     claims: &[ColumnClaims],
     batch: &OpeningBatch,
-) -> Result<(), VerifyError> {
+) -> Result<SetupClaim, VerifyError> {
     open_batch(
         vk,
         global,
@@ -419,7 +428,7 @@ fn open_batch(
     claims: &[ColumnClaims],
     [start, end]: [u32; 2],
     opening: &Opening,
-) -> Result<(), VerifyError> {
+) -> Result<SetupClaim, VerifyError> {
     let statement = VerifyError::Statement;
     // The batch is one a partition admits, and the proofs and claims are its
     // shards', in its order: refused rather than indexed by.
@@ -474,13 +483,30 @@ fn open_batch(
         });
     }
 
-    // O1, O2, then O3 in the batch transcript.
+    // O1, O2, then O3 in the batch transcript: the merge of every scan's
+    // setup claim, its last message, is what the opening leaves.
     let digests: Vec<Digest> = claims.iter().map(|c| c.digest).collect();
     let mut t = batch_transcript(global.digest, start, end, &digests);
-    let claim = pcs_verify::verify(&mut t, &opened, opening).map_err(VerifyError::Opening)?;
-    // Step 12 at once, on the batch's merged setup claim, until the block's
-    // verifier checks every batch's after the last (`docs/spec/proof.md` §6).
-    pcs_verify::check_claim(&vk.pcs.0, &claim).map_err(VerifyError::Opening)
+    pcs_verify::verify(&mut t, &opened, opening).map_err(VerifyError::Opening)
+}
+
+/// Step 12, `docs/spec/proof.md` §6: `claim` holds over the key's setup,
+/// `S̃(ρ*) = s*` over `vk.pcs`, its first `SETUP_LEN` coefficients
+/// (`docs/spec/pcs.md` §7.3), or it is refused as `Opening` — "the setup
+/// claim does not hold".
+///
+/// `claim` is one [`verify_opening_batch`] returned, the merge of every setup
+/// claim its batch's opening left. Until it holds, that opening proves
+/// nothing: each fold's setup part, and so the rows it carries, is the
+/// prover's to choose (`docs/spec/pcs.md` §4.1). It reads the key's fixed
+/// prefix and the claim alone and draws no challenge, so it runs after every
+/// other step and wherever the claim is: [`reduce_shard`] runs it last,
+/// `verifier::verify_block` once every batch has opened (B7), and a final
+/// verifier on the claim a recursion node's journal carries
+/// (`docs/spec/proof.md` §10.4, F5). `2^22` multiply-adds; nothing a claim
+/// carries makes it panic.
+pub fn check_setup_claim(vk: &VerifyingKey, claim: &SetupClaim) -> Result<(), VerifyError> {
+    pcs_verify::check_claim(&vk.pcs.0, claim).map_err(VerifyError::Opening)
 }
 
 /// The memory argument's **statement half**, `docs/spec/proof.md` §6
@@ -531,31 +557,33 @@ pub fn verify_global_memory(
 
 /// Verify `proof` and `opening`, the opening of the batch of this shard alone,
 /// `[p, p + 1)` for its position `p`, at `layer`, or refuse them with the
-/// class of the first check that fails, `docs/spec/proof.md` §6.
+/// class of the first check that fails, `docs/spec/proof.md` §6. Accepted,
+/// the answer is the batch's setup claim, which step 12 has held.
 ///
 /// The one no_std entry point for a single shard; `verifier::verify_shard` is
-/// this and nothing more. A block runs the four parts instead, with
-/// [`verify_shard_local`] per shard and [`verify_opening_batch`] per batch.
-/// `layer` is the caller's, as [`derive_global_phase`] takes it. `vk` has
-/// passed its load (`VerifyingKey::check`); nothing `proof`, `opening`,
-/// `public` or `layer` carries makes this panic.
+/// this and nothing more. A block runs the five parts instead, with
+/// [`verify_shard_local`] per shard, [`verify_opening_batch`] per batch and
+/// [`check_setup_claim`] per batch once every batch has opened. `layer` is
+/// the caller's, as [`derive_global_phase`] takes it. `vk` has passed its
+/// load (`VerifyingKey::check`), which attaches its setup; nothing `proof`,
+/// `opening`, `public` or `layer` carries makes this panic.
 pub fn reduce_shard(
     vk: &VerifyingKey,
     proof: &ShardProof,
     opening: &Opening,
     public: &PublicInputs,
     layer: u32,
-) -> Result<(), VerifyError> {
+) -> Result<SetupClaim, VerifyError> {
     let global = derive_global_phase(vk, public, layer)?;
     let claims = verify_shard_local(vk, &global, proof, public)?;
-    // 11. The batch `[p, p + 1)`.
+    // 11. The batch `[p, p + 1)`, its setup claim unchecked.
     let start = u32::try_from(claims.position)
         .ok()
         .filter(|p| *p < u32::MAX)
         .ok_or(VerifyError::Statement(
             "the shard's position is past every opening batch",
         ))?;
-    open_batch(
+    let claim = open_batch(
         vk,
         &global,
         public,
@@ -566,5 +594,9 @@ pub fn reduce_shard(
     )?;
     // Step 10b, after step 11 rather than at step 10's place: a proof that
     // fails both is refused here with step 11's class instead of 10b's.
-    verify_global_memory(vk, &global, public)
+    verify_global_memory(vk, &global, public)?;
+    // 12. The setup claim, last: a proof that fails 10b and whose claim is
+    //     false is refused at 10b.
+    check_setup_claim(vk, &claim)?;
+    Ok(claim)
 }

@@ -19,7 +19,7 @@ use constants::family;
 use emulator::GuestIo;
 use field::{Fp, Fp2};
 use prover::BatchCut;
-use verifier::{verify_block, verify_shard, BlockProof, VerifyError, VerifyingKey};
+use verifier::{verify_block, verify_shard, BlockProof, SetupClaim, VerifyError, VerifyingKey};
 use verifier_core::wire::Writer;
 
 /// Two shards a batch.
@@ -86,20 +86,31 @@ fn a_block_of_several_batches_verifies_and_binds_every_batch_field() {
         ranges(&block)
     );
     let verify = |b: &BlockProof| verify_block(&vk, b, public, 0);
-    let is_statement = |r: Result<(), VerifyError>| matches!(r, Err(VerifyError::Statement(_)));
-    let is_opening = |r: Result<(), VerifyError>| matches!(r, Err(VerifyError::Opening(_)));
+    type Answer = Result<Vec<SetupClaim>, VerifyError>;
+    let is_statement = |r: Answer| matches!(r, Err(VerifyError::Statement(_)));
+    let is_opening = |r: Answer| matches!(r, Err(VerifyError::Opening(_)));
 
     // The honest blocks verify, through their bytes too, and the other
-    // statement's is cut alike.
-    assert_eq!(verify(&block), Ok(()));
+    // statement's is cut alike: one setup claim a batch, each held.
+    let claims = verify(&block).unwrap_or_else(|e| panic!("the block verifies: {e}"));
+    assert_eq!(claims.len(), n, "one setup claim a batch");
     let bytes = block.to_bytes();
     assert_eq!(BlockProof::from_bytes(&bytes).as_ref(), Ok(&block));
-    assert_eq!(verify_block(&vk, &other, other.statement(), 0), Ok(()));
+    assert_eq!(
+        verify_block(&vk, &other, other.statement(), 0).map(|c| c.len()),
+        Ok(n)
+    );
     assert_eq!(ranges(&other), ranges(&block));
-    // A batch of one shard is what `verify_shard` opens.
-    for o in block.openings.iter().filter(|o| o.end - o.start == 1) {
-        let shard = &block.shards[o.start as usize];
-        assert_eq!(verify_shard(&vk, shard, &o.opening, public, 0), Ok(()));
+    // A batch of one shard is what `verify_shard` opens, and its answer is
+    // that batch's setup claim.
+    for (i, o) in block.openings.iter().enumerate() {
+        if o.end - o.start == 1 {
+            let shard = &block.shards[o.start as usize];
+            assert_eq!(
+                verify_shard(&vk, shard, &o.opening, public, 0),
+                Ok(claims[i])
+            );
+        }
     }
 
     // A batch's `start` or `end` moved alone: no partition, refused at B3

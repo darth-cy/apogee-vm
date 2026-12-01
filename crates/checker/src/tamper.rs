@@ -97,7 +97,7 @@ impl<'a> TamperHarness<'a> {
         let openings: Vec<OpeningBatch> = openings.into_iter().flatten().collect();
         for (p, o) in proofs.iter().zip(&openings) {
             assert_eq!(
-                verify_shard(&setup.vk, p, &o.opening, &public, 0),
+                verify_shard(&setup.vk, p, &o.opening, &public, 0).map(|_| ()),
                 Ok(()),
                 "the honest twin of shard ({}, {}) verifies",
                 p.family,
@@ -135,13 +135,14 @@ impl<'a> TamperHarness<'a> {
 
     /// Prove the statement again with `tamper` applied, and verify shard
     /// `target` of it through `verify_shard`, with its opening batch, the
-    /// shard alone: the verdict.
+    /// shard alone: the verdict, an accepted shard's setup claim — held at
+    /// step 12 — dropped.
     pub fn run(&self, tamper: &Tamper, target: (FamilyId, u32)) -> Result<(), VerifyError> {
         let shards = statement_shards(&self.setup.vk.config, &self.inputs.shard_counts);
         let at = position(&shards, target);
         let (proofs, openings, public) = self.reprove(tamper, |p| p == at);
         let opening = openings[at].as_ref().expect("the target is opened");
-        verify_shard(&self.setup.vk, &proofs[at], &opening.opening, &public, 0)
+        verify_shard(&self.setup.vk, &proofs[at], &opening.opening, &public, 0).map(|_| ())
     }
 
     /// Assert `run` refuses with `expected`'s class: its variant, whatever the
@@ -162,7 +163,8 @@ impl<'a> TamperHarness<'a> {
     }
 
     /// Prove the statement again with `tamper` applied and verify the whole
-    /// **block**: the verdict of `verifier::verify_block`.
+    /// **block**: the verdict of `verifier::verify_block`, an accepted block's
+    /// setup claims — held at B7 — dropped.
     ///
     /// What a linkage twin needs that [`run`] cannot give it. `run` verifies
     /// one shard, so a tamper whose only symptom is the cross-shard read/write
@@ -182,7 +184,7 @@ impl<'a> TamperHarness<'a> {
         block
             .shape()
             .unwrap_or_else(|e| panic!("the reassembled block is not a block: {e}"));
-        verify_block(&self.setup.vk, &block, &public, 0)
+        verify_block(&self.setup.vk, &block, &public, 0).map(|_| ())
     }
 
     /// Assert [`run_block`] refuses with `expected`'s class.

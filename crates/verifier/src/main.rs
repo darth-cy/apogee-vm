@@ -16,9 +16,10 @@
 //! (`docs/spec/proof.md` §5.1). So the one input is a `BlockProof`, which
 //! carries the whole shard set, its opening batches and the statement it
 //! binds, and `verify_block` checks it: the per-shard path, each batch's
-//! opening, and the block's structural and time-window checks
-//! (`docs/spec/proof.md` §6). A `ShardProof` file carries no opening and does
-//! not verify alone, so there is no form over loose shard proofs.
+//! opening, the block's structural and time-window checks, and last every
+//! batch's setup claim against the key's setup, which the key's load expands
+//! (`docs/spec/proof.md` §6, §7). A `ShardProof` file carries no opening and
+//! does not verify alone, so there is no form over loose shard proofs.
 //!
 //! Exit 0 when the block verifies; 1 naming the file refused and why; 2 on a
 //! usage error.
@@ -36,10 +37,12 @@ fn main() {
                 let block_proof = BlockProof::from_bytes(&read(block))
                     .unwrap_or_else(|e| fail(&format!("{block}: {e}")));
                 match verify_block(&vk, &block_proof, &public, 0) {
-                    Ok(()) => println!(
-                        "{block}: the block verifies: {} shards in {} opening batches",
+                    Ok(claims) => println!(
+                        "{block}: the block verifies: {} shards in {} opening batches, \
+                         {} setup claims held",
                         block_proof.shard_proofs().len(),
-                        block_proof.openings().len()
+                        block_proof.openings().len(),
+                        claims.len()
                     ),
                     Err(e) => fail(&format!("{block}: {e}")),
                 }

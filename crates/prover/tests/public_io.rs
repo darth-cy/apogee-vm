@@ -41,7 +41,7 @@ fn proved() -> (ProverSetup, TraceArchive, BlockProof) {
 
 fn verify(setup: &ProverSetup, block: &BlockProof) -> Result<(), VerifyError> {
     let vk = load_verifying_key(&setup.vk.to_bytes()).expect("the key loads");
-    verify_block(&vk, block, block.statement(), 0)
+    verify_block(&vk, block, block.statement(), 0).map(|_| ())
 }
 
 /// The whole architecture, end to end.

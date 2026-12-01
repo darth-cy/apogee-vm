@@ -113,7 +113,10 @@ fn a1_the_guest_proves_and_every_shard_verifies() {
     );
 
     for (proof, opening) in proofs.iter().zip(&openings) {
-        assert_eq!(verify_shard(&setup.vk, proof, opening, &public, 0), Ok(()));
+        assert_eq!(
+            verify_shard(&setup.vk, proof, opening, &public, 0).map(|_| ()),
+            Ok(())
+        );
         let circuit = setup.vk.circuit(proof.family).expect("a circuit");
         let a = &circuit.artifact;
         assert_eq!(proof.gkr.layers.len(), a.depth());

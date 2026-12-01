@@ -7,7 +7,8 @@
 //! global transcript), the shard transcript's replay, the GKR claim chain
 //! through `gkr-verify`, the LogUp root checks, the memory argument's
 //! reconciliation, the block and its opening batches, and the opening of
-//! every committed column, a batch at a time, through `pcs-verify`;
+//! every committed column, a batch at a time, through `pcs-verify`, and the
+//! setup claim each opening leaves held to the key's setup;
 //! [`reduce_shard`] runs them in order for one shard. [`node`] holds a
 //! recursion node's formats and the digests its records and lists are chained
 //! by (`docs/spec/recursion.md` §1, `docs/spec/proof.md` §10).
@@ -31,8 +32,8 @@ pub use node::{
     Record, Segment, SETUP_VARS, ZERO_DIGEST,
 };
 pub use reduce::{
-    derive_global_phase, reduce_shard, verify_global_memory, verify_opening_batch,
-    verify_shard_local, ColumnClaims, GlobalChallenges,
+    check_setup_claim, derive_global_phase, reduce_shard, verify_global_memory,
+    verify_opening_batch, verify_shard_local, ColumnClaims, GlobalChallenges,
 };
 pub use statement::{
     absorb_commitment, absorb_statement_descriptor, advice_first_window, batch_transcript,
@@ -52,4 +53,4 @@ pub use types::{
 pub use constraints::FamilyCircuit;
 pub use gkr_verify::{BoundaryFinals, GkrProof};
 pub use pcs_verify::proof::Response;
-pub use pcs_verify::{Commitment, Setup};
+pub use pcs_verify::{Commitment, Setup, SetupClaim};

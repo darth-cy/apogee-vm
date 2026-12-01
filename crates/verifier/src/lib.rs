@@ -1,5 +1,6 @@
 //! Shard and block verification: `verifier_core`'s checks, each opening
-//! batch's opening among them. `docs/spec/proof.md` §6 specifies it.
+//! batch's opening and its setup claim among them. `docs/spec/proof.md` §6
+//! specifies it.
 //!
 //! This crate is the core's thin `std` wrapper and holds nothing else of the
 //! protocol. The `verifier` binary is the CLI.
@@ -14,13 +15,13 @@
 pub mod proof_archive;
 
 use verifier_core::{
-    check_ts_windows, derive_global_phase, verify_global_memory, verify_opening_batch,
-    verify_shard_local,
+    check_setup_claim, check_ts_windows, derive_global_phase, verify_global_memory,
+    verify_opening_batch, verify_shard_local,
 };
 
 pub use verifier_core::{
-    BlockProof, BlockReconciliation, Opening, OpeningBatch, PublicInputs, ShardProof, ShardRecord,
-    VerifyError, VerifyingKey,
+    BlockProof, BlockReconciliation, Opening, OpeningBatch, PublicInputs, SetupClaim, ShardProof,
+    ShardRecord, VerifyError, VerifyingKey,
 };
 
 /// Verify one shard's proof against its statement, with `opening`, the
@@ -32,18 +33,20 @@ pub use verifier_core::{
 /// proof's, as [`verify_block`] takes it.
 ///
 /// A statement is proven when every one of its shards' proofs verifies against
-/// one `public`, every claim they leave is opened, **and** the statement's
-/// memory argument reconciles over the roots all of them establish. This runs
-/// all three for its one shard; over a whole shard set, that is
-/// [`verify_block`], which opens the claims a batch at a time and runs the
-/// third once.
+/// one `public`, every claim they leave is opened, the setup claim each
+/// opening leaves holds over the key's setup, **and** the statement's memory
+/// argument reconciles over the roots all of them establish. This runs all
+/// four for its one shard, the setup claim last (step 12), and answers with
+/// that claim; over a whole shard set, that is [`verify_block`], which opens
+/// the claims a batch at a time, runs the memory argument once and checks
+/// every batch's setup claim after the last batch has opened.
 pub fn verify_shard(
     vk: &VerifyingKey,
     proof: &ShardProof,
     opening: &Opening,
     public: &PublicInputs,
     layer: u32,
-) -> Result<(), VerifyError> {
+) -> Result<SetupClaim, VerifyError> {
     verifier_core::reduce_shard(vk, proof, opening, public, layer)
 }
 
@@ -78,8 +81,18 @@ pub fn verify_shard(
 ///    roots (step 9), its own roots held to the statement's entry for it
 ///    (step 10a), which is what puts it in check 5's product — and then the
 ///    batch's opening of every claim they leave (`verify_opening_batch`,
-///    step 11). The first batch that fails is refused, at its first failing
-///    shard or, those passing, at its opening.
+///    step 11), its setup claim kept, unchecked. The first batch that fails
+///    is refused, at its first failing shard or, those passing, at its
+///    opening;
+/// 7. once every batch has opened, every batch's setup claim, in batch order,
+///    held to the key's setup (`check_setup_claim`, step 12): `Opening`, "the
+///    setup claim does not hold". Until it holds, a batch's opening proves
+///    nothing, its folds' setup parts being the prover's to choose; so a block
+///    whose openings pass and one of whose claims is false is refused here,
+///    never accepted.
+///
+/// Accepted, the answer is the batches' setup claims in batch order, each one
+/// check 7 has held.
 ///
 /// A family in the config with zero shards this execution is valid and has no
 /// record; omitting a shard whose cycles ran is caught by check 5, because its
@@ -92,7 +105,7 @@ pub fn verify_block(
     proof: &BlockProof,
     public: &PublicInputs,
     layer: u32,
-) -> Result<(), VerifyError> {
+) -> Result<Vec<SetupClaim>, VerifyError> {
     let statement = VerifyError::Statement;
     // 1. The descriptor and the statement the block binds are the ones the
     //    verifier holds. Both are absorbed before any challenge (§2, G2–G7),
@@ -115,16 +128,25 @@ pub fn verify_block(
     //    would be the same answer recomputed `shards.len()` times.
     verify_global_memory(vk, &global, public)?;
     // 6. Every batch: its shards by the one per-shard path, in order, then
-    //    its opening. Check 3 has held every range to the shards.
+    //    its opening, whose setup claim is kept. Check 3 has held every range
+    //    to the shards.
+    let mut setup_claims = Vec::with_capacity(proof.openings.len());
     for batch in &proof.openings {
         let shards = &proof.shards[batch.start as usize..batch.end as usize];
         let claims = shards
             .iter()
             .map(|shard| verify_shard_local(vk, &global, shard, public))
             .collect::<Result<Vec<_>, _>>()?;
-        verify_opening_batch(vk, &global, public, shards, &claims, batch)?;
+        setup_claims.push(verify_opening_batch(
+            vk, &global, public, shards, &claims, batch,
+        )?);
     }
-    Ok(())
+    // 7. Every batch's setup claim, in batch order, once every batch has
+    //    opened: step 12, the last thing acceptance waits on.
+    for claim in &setup_claims {
+        check_setup_claim(vk, claim)?;
+    }
+    Ok(setup_claims)
 }
 
 /// Load a verifying key: `VerifyingKey::from_bytes`, whose load rules are
@@ -415,15 +437,15 @@ mod tests {
             statement.exit_status = status;
             statement.boundary.reg_values[9] = status.into();
             block.statement = statement.clone();
-            let refused = Err(VerifyError::NonzeroExit { status });
+            let refused = VerifyError::NonzeroExit { status };
             assert_eq!(
                 verify_block(&vk, &block, &statement, 0),
-                refused,
+                Err(refused),
                 "{status}"
             );
             assert_eq!(
                 verify_shard(&vk, &block.shards[0], &Opening::default(), &statement, 0),
-                refused,
+                Err(refused),
                 "{status}"
             );
         }
@@ -450,17 +472,17 @@ mod tests {
                 "{layer}"
             );
         }
-        let above = Err(VerifyError::Statement("the layer is above 256"));
+        let above = VerifyError::Statement("the layer is above 256");
         let opening = &block.openings[0].opening;
         for layer in [constants::MAX_LAYER + 1, 1 << 20, u32::MAX] {
             assert_eq!(
                 verify_block(&vk, &block, &statement, layer),
-                above,
+                Err(above),
                 "{layer}"
             );
             assert_eq!(
                 verify_shard(&vk, &block.shards[0], opening, &statement, layer),
-                above,
+                Err(above),
                 "{layer}"
             );
         }
@@ -468,8 +490,8 @@ mod tests {
         failed.exit_status = 101;
         failed.boundary.reg_values[9] = 101;
         block.statement = failed.clone();
-        let refused = Err(VerifyError::NonzeroExit { status: 101 });
-        assert_eq!(verify_block(&vk, &block, &failed, u32::MAX), refused);
+        let refused = VerifyError::NonzeroExit { status: 101 };
+        assert_eq!(verify_block(&vk, &block, &failed, u32::MAX), Err(refused));
         assert_eq!(
             verify_shard(
                 &vk,
@@ -478,7 +500,7 @@ mod tests {
                 &failed,
                 u32::MAX
             ),
-            refused
+            Err(refused)
         );
     }
 }

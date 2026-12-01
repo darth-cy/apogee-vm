@@ -9,9 +9,9 @@
 //! statement order, and the batches in order, which partition the shards.
 //! The openings are the one evidence a block adds to its shard proofs:
 //! `verify_block` is the shard checks of `verify_shard` over every shard,
-//! each batch's opening, and the block's own structural checks. Its
-//! public-data API is what the block verifier's time-window check and the
-//! proving suites' occupancy assertions read.
+//! each batch's opening and its setup claim, and the block's own structural
+//! checks. Its public-data API is what the block verifier's time-window check
+//! and the proving suites' occupancy assertions read.
 //!
 //! [`BlockReconciliation`] is the cross-shard record set as a named type, with
 //! a wire form of its own (`docs/spec/proof.md` §9).
