@@ -16,8 +16,8 @@ ecall, the family ids 29 to 32, the address spaces 11 and 12, the channels 5 and
 (§3.1, §4.1, and the masks' bits of §5) and the four families' rows of `delegation::TYPES`;
 `loader::load_elf` reads the section (§3.1), and `program::rx` builds the program tables and the
 binomial table (§3.2, §4.3) and lays out the masks and the carries (§5, §7). The executor runs a
-call, `Machine::rx_run` (§2, §4.1), and records its entries (§7), but for a challenge's `PICK` and
-`CHECK`, which it refuses as `DelegationFrame` until it draws §2.4's members. `RX_IO`, `RX_ARITH`
+call, `Machine::rx_run` (§2, §4.1), drawing each challenge's member as a native verifier does
+(§2.4, §9), and records its entries (§7). `RX_IO`, `RX_ARITH`
 and `RX_ROUNDS` have their circuits and fills (§5.2, §5.3, §5.5); until `RX_CHAL`'s is built, an
 image declaring `0x0518` has no identity (`NoCircuit`).
 
@@ -255,13 +255,21 @@ word 3   ZERO    0
 **The caller owes** `COUNT` below `2^20`, `ZERO` 0, and ops `rpc_0 … rpc_0 + n − 1` the circuits
 can prove: each in a table; each read written by an earlier op of the call, and each port, sum and
 output state written read once (§6.2, §6.3); `INV` of a nonzero value; `RANGE`, `SPLIT` and
-`READ` within their bounds; every `ASSERT` true; every RAM lane an op accesses word-aligned, and
-canonical where it loads one; no RAM word, the frame's included, accessed twice.
+`READ` within their bounds; every `ASSERT` true; each challenge's coordinate accepting its nonce,
+its `PICK`s, of its `CHECK`'s family, taking the member that coordinate draws position by position
+in increasing order, and its `CHECK` reading the sums they leave (§2.4, §5.4); every RAM lane an
+op accesses word-aligned, and canonical where it loads one; no RAM word, the frame's included,
+accessed twice.
 `Machine::rx_run` refuses any other call as `EmuError::DelegationFrame` and a word no load could
 read as `OutOfBounds`, and none has a witness. It reads a mask only as far as running its op
 needs: a mask outside its family's packing or kinds, or an `RX_IO` op naming two states, two
 outputs or two sources for one lane, it refuses as `DelegationFrame` too, and the rest of the
-forms (§3.3) are derivation's.
+forms (§3.3) are derivation's. A challenge's `PICK`s run before its `CHECK`, so its first `PICK`
+draws the member: the first op after that `PICK` which is not one of the challenge's later `PICK`s
+is the `CHECK` ending it, and `pcs_verify::sample::Shell` draws from that `CHECK`'s root, nonce
+and coordinate as a native verifier does (§9). Each `PICK` takes its slots' positions, signs and
+twos from the member, and the `CHECK`, permuting for itself, draws it again from the lanes it reads
+and holds its sums to it.
 The frame lies below `ADVICE_ORIGIN` ([precompiles.md](precompiles.md) §1); the lanes an op names
 may lie anywhere a load reaches, the advice included: a proof's lanes are absorbed where they lie.
 `n = 0` runs nothing. A call writes nothing into its frame: what it computes, it stores.
@@ -681,8 +689,10 @@ carries nothing else; an op's `X` is the state it reads, zeros where it reads no
 lane it reads at port `s + 8 + j` under `pin_j`, 0 elsewhere. An `RX_ARITH` op's port lanes are its
 value (`IN`) or its `a` (`OUT`), so it carries its operands and its value alone. An `RX_CHAL` op
 carries its sums in as its row holds them (a first `PICK`'s the start, `ai.last` −1, a `TABLE`'s
-zeros), its reads (a `TABLE`'s each its own value), its slots' positions, signs and twos, and its
-lanes and quotient, a `CHECK`'s and zeros elsewhere. An `RX_ROUNDS` entry carries its permuting
+zeros), its reads (a `TABLE`'s each its own value), its slots' positions, signs and twos (a
+`CHECK`'s slots 0 and 1 at positions 0 and 1, and all 0 in a slot a `PICK` leaves unused and in a
+`CHECK`'s slots 2 to 6, each of which reads its block's entry 0), and its lanes and quotient, a
+`CHECK`'s and zeros elsewhere. An `RX_ROUNDS` entry carries its permuting
 op's index, `narrow` (1 for a `CHECK`'s permutation, whose output the `CHECK` reads, pairs 0 and 1
 only) and the permutation's input `u`.
 
