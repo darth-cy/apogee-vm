@@ -1,0 +1,360 @@
+//! The frame every phase program runs in, `docs/spec/recursion.md` §3: the
+//! ledger's record `R` (§3.4), the node blob `N`, a block context `C` (§4.1),
+//! and the program's entry and exit.
+//!
+//! A phase program's op 0 loads `Σ` from `LEDGER_IN`, it reads `R` at its
+//! `dp` and holds it to `Σ` ([`enter`], L1 and L2); it reads each blob it
+//! touches beside `R`, held to the seal `R` keeps of it ([`blob`]); and its
+//! last op stores `Σ′ = seal(LEDGER, R′)` at `LEDGER_OUT`, every lane through
+//! the anchor the check returned ([`leave`], L3 to L5). `START`, `FINISH` and
+//! `FLIP` hold no record and are not written here.
+//!
+//! A call's data is laid out by the plan (§6.5) as the program reads it:
+//! `R` at `dp`, then the blobs, then the program's own lanes, which a
+//! [`Cursor`] walks.
+
+use constants::recursion::{phase, seal};
+use constants::transcript_tags as tags;
+use field::{Fp, Fp2};
+use transcript::RATE;
+use verifier_core::VerifyError;
+
+use crate::builder::{At, Builder, Class, Lane, Ledger, LANE_BYTES};
+
+/// A digest's lanes as values.
+pub type Digest<V> = [V; RATE];
+
+/// `R` is not the record `Σ` seals: a call on another record than the
+/// ledger's.
+pub const LEDGER: Class = VerifyError::Malformed("a record not the ledger's");
+/// A blob is not the one its seal in `R` names.
+pub const BLOB: Class = VerifyError::Malformed("a blob not its seal's");
+/// A program run out of order: in another phase or stage than its own, or a
+/// carried sponge resumed at another position than the one it was saved at.
+pub const ORDER: Class = VerifyError::Malformed("a program out of its order");
+
+/// A block context's kind (§4.1): a base block, verified at layer 0.
+pub const BASE: u64 = 0;
+/// A child node's block, verified at the child's layer.
+pub const NODE: u64 = 1;
+
+/// Where the ledger lies and how it seals: `LEDGER_IN` and `LEDGER_OUT`, the
+/// image's addresses (§2.2), `NODE_SEAL` and the kind `LEDGER`.
+pub fn ledger(input: u32, output: u32) -> Ledger {
+    Ledger {
+        input,
+        output,
+        tag: tags::NODE_SEAL,
+        kind: seal::LEDGER,
+    }
+}
+
+/// The ledger's record `R`, 33 lanes (§3.4): the phase, the node blob's seal,
+/// the two contexts' seals and the batch's, each 0 when none is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Record<V> {
+    pub phase: V,
+    pub node: Digest<V>,
+    pub ctx: [Digest<V>; 2],
+    pub batch: Digest<V>,
+}
+
+impl<V: Copy> Record<V> {
+    pub const LANES: usize = 1 + 4 * RATE;
+
+    /// Its lanes, in §3.4's order.
+    pub fn lanes(&self) -> Vec<V> {
+        let mut out = Vec::with_capacity(Self::LANES);
+        out.push(self.phase);
+        out.extend_from_slice(&self.node);
+        out.extend_from_slice(&self.ctx[0]);
+        out.extend_from_slice(&self.ctx[1]);
+        out.extend_from_slice(&self.batch);
+        out
+    }
+
+    /// The record of 33 lanes.
+    pub fn from_lanes(lanes: &[V]) -> Record<V> {
+        assert_eq!(lanes.len(), Self::LANES, "a record is 33 lanes");
+        let digest = |at: usize| core::array::from_fn(|j| lanes[at + j]);
+        Record {
+            phase: lanes[0],
+            node: digest(1),
+            ctx: [digest(1 + RATE), digest(1 + 2 * RATE)],
+            batch: digest(1 + 3 * RATE),
+        }
+    }
+
+    pub fn map<W>(&self, f: impl Fn(V) -> W) -> Record<W> {
+        let d = |x: &Digest<V>| x.map(&f);
+        Record {
+            phase: f(self.phase),
+            node: d(&self.node),
+            ctx: [d(&self.ctx[0]), d(&self.ctx[1])],
+            batch: d(&self.batch),
+        }
+    }
+}
+
+/// The node blob `N`, 36 lanes (§3.4): `layer`, `fam`, `items`, `claim`,
+/// `nblocks`, `blocks`, `nsegs`, `segs`. Where `fam` lies in it.
+pub const NODE_LANES: usize = 36;
+pub const NODE_FAM: usize = 1;
+
+/// `START`'s node blob for a node of `layer` admitting the digest `fam`:
+/// nothing verified, no claim.
+pub fn initial_node(layer: u32, fam: &transcript::Digest) -> Vec<Fp> {
+    let mut n = vec![Fp::ZERO; NODE_LANES];
+    n[0] = Fp::from_u64(layer.into());
+    n[NODE_FAM..NODE_FAM + RATE].copy_from_slice(fam);
+    n
+}
+
+/// `START`'s record over the node blob `node`: phase `IDLE`, no context or
+/// batch open.
+pub fn initial_record(node: &[Fp]) -> Record<Fp> {
+    Record {
+        phase: Fp::from_u64(phase::IDLE),
+        node: verifier_core::seal(seal::NODE, node),
+        ctx: [[Fp::ZERO; RATE]; 2],
+        batch: [Fp::ZERO; RATE],
+    }
+}
+
+/// A block context `C` once open, 82 lanes (§4.1): what `BATCH` and `CLOSE`
+/// read of a block. `glob`, `products` and `factors` are `Fp2` values, two
+/// lanes each; every other field is base lanes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Context<V> {
+    pub kind: V,
+    pub layer: V,
+    pub identity: Digest<V>,
+    pub io: Digest<V>,
+    /// The five memory challenges, then the global state digest.
+    pub glob: [V; 6],
+    pub n: V,
+    pub h_star: Digest<V>,
+    /// The cursor: the next position and the record chain there.
+    pub next: V,
+    pub chain: Digest<V>,
+    /// `P_read`, `P_write` over the segments taken.
+    pub products: [V; 2],
+    /// `(W_b, R_b)`, `boundary_factors`' pair.
+    pub factors: [V; 2],
+    pub d_in: Digest<V>,
+    pub d_out: Digest<V>,
+    pub seen: [V; 2],
+    /// A `NODE` context's child journal digest, 0 for `BASE`.
+    pub child: Digest<V>,
+}
+
+impl<V: Copy> Context<V> {
+    pub const LANES: usize = 82;
+
+    /// Its lanes as a seal absorbs them, in §4.1's order.
+    pub fn lanes(&self) -> Vec<Lane<V>> {
+        let base = |xs: &[V]| xs.iter().map(|&x| Lane::Base(x)).collect::<Vec<_>>();
+        let ext = |xs: &[V]| xs.iter().map(|&x| Lane::Ext(x)).collect::<Vec<_>>();
+        let mut out = base(&[self.kind, self.layer]);
+        out.extend(base(&self.identity));
+        out.extend(base(&self.io));
+        out.extend(ext(&self.glob));
+        out.push(Lane::Base(self.n));
+        out.extend(base(&self.h_star));
+        out.push(Lane::Base(self.next));
+        out.extend(base(&self.chain));
+        out.extend(ext(&self.products));
+        out.extend(ext(&self.factors));
+        out.extend(base(&self.d_in));
+        out.extend(base(&self.d_out));
+        out.extend(base(&self.seen));
+        out.extend(base(&self.child));
+        debug_assert_eq!(out.iter().map(Lane::width).sum::<usize>(), Self::LANES);
+        out
+    }
+
+    /// The context whose 82 lanes lie at `dp + at`, each read once: its
+    /// `Fp2` fields as values, its others as base values. Its seal is the
+    /// caller's to check, over [`Context::lanes`].
+    pub fn load<B: Builder<V = V>>(b: &mut B, at: u32) -> Context<V> {
+        let mut cur = Cursor(at);
+        let digest = |xs: Vec<V>| -> Digest<V> { core::array::from_fn(|j| xs[j]) };
+        let head = b.load(cur.take(2 + 2 * RATE), 2 + 2 * RATE);
+        let glob = b.load_ext(cur.take(12), 6);
+        let mid = b.load(cur.take(2 + 2 * RATE), 2 + 2 * RATE);
+        let pf = b.load_ext(cur.take(8), 4);
+        let tail = b.load(cur.take(3 * RATE + 2), 3 * RATE + 2);
+        Context {
+            kind: head[0],
+            layer: head[1],
+            identity: digest(head[2..2 + RATE].to_vec()),
+            io: digest(head[2 + RATE..].to_vec()),
+            glob: core::array::from_fn(|j| glob[j]),
+            n: mid[0],
+            h_star: digest(mid[1..1 + RATE].to_vec()),
+            next: mid[1 + RATE],
+            chain: digest(mid[2 + RATE..].to_vec()),
+            products: [pf[0], pf[1]],
+            factors: [pf[2], pf[3]],
+            d_in: digest(tail[..RATE].to_vec()),
+            d_out: digest(tail[RATE..2 * RATE].to_vec()),
+            seen: [tail[2 * RATE], tail[2 * RATE + 1]],
+            child: digest(tail[2 * RATE + 2..].to_vec()),
+        }
+    }
+}
+
+impl Context<Fp2> {
+    /// The context of 82 lanes, as the native back end holds a blob.
+    pub fn from_lanes(lanes: &[Fp]) -> Context<Fp2> {
+        assert_eq!(lanes.len(), Self::LANES, "a context is 82 lanes");
+        let base = |at: usize| Fp2::from(lanes[at]);
+        let ext = |at: usize| Fp2 {
+            c0: lanes[at],
+            c1: lanes[at + 1],
+        };
+        let digest = |at: usize| -> Digest<Fp2> { core::array::from_fn(|j| base(at + j)) };
+        // §4.1's order: kind, layer, identity, io at 0; glob at 18; n, h_star,
+        // next, chain at 30; products, factors at 48; d_in, d_out, seen,
+        // child at 56.
+        Context {
+            kind: base(0),
+            layer: base(1),
+            identity: digest(2),
+            io: digest(2 + RATE),
+            glob: core::array::from_fn(|j| ext(18 + 2 * j)),
+            n: base(30),
+            h_star: digest(31),
+            next: base(31 + RATE),
+            chain: digest(32 + RATE),
+            products: [ext(48), ext(50)],
+            factors: [ext(52), ext(54)],
+            d_in: digest(56),
+            d_out: digest(56 + RATE),
+            seen: [base(56 + 2 * RATE), base(57 + 2 * RATE)],
+            child: digest(58 + 2 * RATE),
+        }
+    }
+}
+
+/// A walk over a call's data at `dp + offset`, a lane at a time.
+#[derive(Clone, Copy, Debug)]
+pub struct Cursor(pub u32);
+
+impl Cursor {
+    /// The next `n` lanes' place, and the cursor past them.
+    pub fn take(&mut self, n: usize) -> At {
+        let at = At::Dp(self.0);
+        self.0 += LANE_BYTES * u32::try_from(n).expect("a call's data is below 2^32 bytes");
+        at
+    }
+
+    /// The byte offset of the next lane.
+    pub fn offset(&self) -> u32 {
+        self.0
+    }
+}
+
+/// What a phase program leaves: `R′`, whose seal it stored, and the blob it
+/// rewrote, whose seal `R′` keeps, as lanes. The plan lays both out for the
+/// next call; the native run reads them here.
+#[derive(Clone, Debug)]
+pub struct Out<V> {
+    pub record: Record<V>,
+    pub blob: Vec<Lane<V>>,
+}
+
+/// What [`enter`] returns: `R` and the anchor every stored lane adds (L5).
+pub struct Entered<V> {
+    pub record: Record<V>,
+    pub anchor: V,
+}
+
+/// A phase program's entry (L1, L2): op 0 loads `Σ`, then `R` is read at
+/// `dp` and held to it.
+pub fn enter<B: Builder>(b: &mut B, ledger: &Ledger) -> Entered<B::V> {
+    let sigma = b.ledger_load(ledger);
+    let lanes = b.load(At::Dp(0), Record::<B::V>::LANES);
+    let anchor = b.ledger_check(ledger, &sigma, &lanes, LEDGER);
+    Entered {
+        record: Record::from_lanes(&lanes),
+        anchor,
+    }
+}
+
+/// A phase program's exit (L3 to L5): `Σ′ = seal(LEDGER, R′)` at
+/// `LEDGER_OUT`, its last op.
+pub fn leave<B: Builder>(b: &mut B, ledger: &Ledger, record: &Record<B::V>, anchor: B::V) {
+    b.ledger_store(ledger, &record.lanes(), anchor);
+}
+
+/// The `n` base lanes at `dp + at`, held to `sealed = seal(kind, lanes)`.
+pub fn blob<B: Builder>(
+    b: &mut B,
+    at: u32,
+    n: usize,
+    kind: u64,
+    sealed: &Digest<B::V>,
+) -> Vec<B::V> {
+    let lanes = b.load(At::Dp(at), n);
+    let s = b.seal(tags::NODE_SEAL, kind, &lanes);
+    b.assert_all_eq(&s, sealed, BLOB);
+    lanes
+}
+
+/// `seal(kind, lanes)` of lanes some of which are `Fp2` values, two lanes
+/// each: one `NODE_SEAL` message of `1 + width` lanes.
+pub fn seal_lanes<B: Builder>(b: &mut B, kind: u64, lanes: &[Lane<B::V>]) -> Digest<B::V> {
+    let width: usize = lanes.iter().map(Lane::width).sum();
+    let mut all = vec![
+        Lane::Const(Fp::from_u64(tags::NODE_SEAL)),
+        Lane::Const(Fp::from_u64(1 + width as u64)),
+        Lane::Const(Fp::from_u64(kind)),
+    ];
+    all.extend_from_slice(lanes);
+    let mut sp = b.fresh();
+    b.absorb(&mut sp, &all);
+    b.digest(sp)
+}
+
+/// A chain's next link (§3.5): `χ′ = seal(kind, χ ++ entry)`.
+pub fn link<B: Builder>(
+    b: &mut B,
+    kind: u64,
+    chain: &Digest<B::V>,
+    entry: &[B::V],
+) -> Digest<B::V> {
+    let mut lanes = chain.to_vec();
+    lanes.extend_from_slice(entry);
+    b.seal(tags::NODE_SEAL, kind, &lanes)
+}
+
+/// Holds `x` the constant `c`.
+pub fn assert_is<B: Builder>(b: &mut B, x: B::V, c: u64, class: Class) {
+    let k = b.base(c);
+    b.assert_eq(x, k, class);
+}
+
+/// A digest of zero lanes: an empty chain, an absent seal.
+pub fn zeros<B: Builder>(b: &mut B) -> Digest<B::V> {
+    let z = b.zero();
+    [z; RATE]
+}
+
+/// The native back end's lanes of `lanes`: a base value's `c0`, an `Fp2`
+/// value's `c0` then `c1`, a constant as it is.
+pub fn native_lanes(lanes: &[Lane<Fp2>]) -> Vec<Fp> {
+    let mut out = Vec::with_capacity(lanes.len());
+    for lane in lanes {
+        match *lane {
+            Lane::Base(v) => {
+                assert_eq!(v.c1, Fp::ZERO, "a base lane is a base value");
+                out.push(v.c0);
+            }
+            Lane::Ext(v) => out.extend([v.c0, v.c1]),
+            Lane::Const(x) => out.push(x),
+            Lane::Ram(_) => panic!("a blob's lanes are values, not RAM"),
+        }
+    }
+    out
+}

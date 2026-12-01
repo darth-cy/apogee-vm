@@ -892,9 +892,15 @@ name = "recursion"
 version = "0.1.0"
 dependencies = [
  "constants",
+ "emulator",
  "field",
+ "gkr-verify",
+ "loader",
  "pcs-verify",
+ "program",
+ "prover",
  "test-support",
+ "trace",
  "transcript",
  "verifier-core",
 ]

@@ -19,5 +19,13 @@ transcript.workspace = true
 verifier-core.workspace = true
 
 [dev-dependencies]
-# A seeded RNG.
+# `boundary_factors`, which `OPEN`'s factors are held to.
+gkr-verify.workspace = true
+# A seeded RNG, and `guest_elf` through `crates/prover/tests/common`, whose
+# proved statement `tests/open_recorded.rs` opens.
 test-support.workspace = true
+emulator.workspace = true
+loader.workspace = true
+program.workspace = true
+prover.workspace = true
+trace.workspace = true
