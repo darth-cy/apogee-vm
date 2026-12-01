@@ -32,7 +32,8 @@ Every class runs `ADD_SUB_LUI_AUIPC` at `2^16` and its window families at `2^18`
 §5.1) — about 80,000 for the reference block, beyond `2^16` — and a menu's shapes are most of its
 table (§1.3); `N22`'s is at the cap ([rx.md](rx.md) §1), for a join of 28 `N20` children draws
 about 18,000 rows each. Each RX family's height is at or above its program table and its one
-shard's rows ([rx.md](rx.md) §3.2): §1.3 puts the tables as built above the `RX_ARITH` column.
+shard's rows ([rx.md](rx.md) §3.2): §1.3 puts the tables as built below each height, `RX_ARITH`'s
+by sharing program parts.
 
 A class's identity is one per table ([recursion.md](recursion.md) §6.4), a function of its menu. A
 **deployment's admitted list** is the identities of the classes it runs, at most 16, and every node
@@ -134,30 +135,35 @@ part of it must stay below the family's height ([rx.md](rx.md) §3.2). As the pr
 - **`RX_CHAL`** holds only openings' challenges, exactly: `258·G + 12·B` a shape (two 128-entry
   power tables and the root's two entries a `GROUP` call, two challenges of six ops a root block),
   and about 2,000 a tail (E).
-- **`RX_ARITH`** (E), with [recursion.md](recursion.md) §6.4's three sharings: `SHARD(f, h)` once a
+- **`RX_ARITH`** (E), with [recursion.md](recursion.md) §6.4's sharings: `SHARD(f, h)` once a
   `(f, h)`, about 3 ops a `Fp2` product of its GKR pass and 1,000 besides, 3,000 to 28,000 (design
   §2.3), and `SHARD_END` at its four positions, about 530 each; a shape's `ROOT` at four positions,
   its `PROFILE`, about 10,500, its `GROUP`s, about 100 each for reading the profile and 12 a root
   block, and `ROOT_END`; a tail's `FOLD`s and `TERMINAL`, which reads no response coefficient, and
-  the response's walk, about 22,500 a `k`; `OPEN`'s walk programs at their positions and the fixed
-  programs.
+  the response's walk, about 22,500 a `k`; `OPEN`'s walk, once for both contexts, its programs at
+  the positions the statement moves its sponges to and one `FAMILY` and one `POSITION` for the key
+  table's families; and the fixed programs. Every phase program reads the ledger's record where it
+  lies.
 - **`RX_IO`** (E): `SHARD`'s permutations and proof lanes, once a `(f, h)`; the walks' absorbs and
   seals; little else.
 
 | the reference deployment's table | `(f, h)` | shapes | tails | `RX_CHAL` | `RX_ARITH` (E) | `RX_IO` (E) |
 | --- | --- | --- | --- | --- | --- | --- |
-| `N20` | 31 | 3 | 3 | 131,500 | 0.95 to 1.0 million | 210,000 |
-| `N22` | 12 | 2 | 2 | 51,300 | 0.4 to 0.5 million | 80,000 |
+| `N20` | 31 | 3 | 3 | 131,500 | about 0.95 million | 210,000 |
+| `N22` | 12 | 2 | 2 | 51,300 | about 0.35 million | 80,000 |
 
 The menu sets `RX_CHAL`'s height, its shapes 95% of the table: `2^18` holds `N20`'s, as its run
 needs. With each program holding its own parts, `N20`'s `RX_ARITH` was about 3.4 million and
 `N22`'s 1.5 million, above both classes' `2^20`; the sharings take out about 1.2 million (`SHARD`'s
-positions) and 0.6 million each (the response's walk, the run profile) of `N20`'s, leaving about
-95% of `2^20`, a thin margin, and `N22`'s near half. The rest of the uncertainty is `OPEN`'s walk
-programs at their positions ([recursion.md](recursion.md) §6.4): a profile's base walks at every
-position are about 360 programs a context, and `N20` opens its profile into both. The tables' rows
-are measured at the first run (`crates/recursion/tests/table.rs`); a table at or above a height is
-a class whose image does not derive (`RxTableTooShort`).
+positions) and 0.6 million each (the response's walk, the run profile) of `N20`'s. `OPEN`'s walk,
+a program at each position and in each context, was about 720 programs a profile and 0.69 million
+of `N20`'s; shared across positions, contexts and the key table's families, its output read in
+two bulk sizes and its blob two sponges ([recursion.md](recursion.md) §6.4 item 4), it is about
+200 programs and 0.1 million. With every phase program reading the ledger's record where it lies
+(item 5), `N20`'s `RX_ARITH` is about 0.95 million, 91% of `2^20`, and `N22`'s about 0.35 million,
+a third (estimates, ±25%). The tables' rows are measured at the first run
+(`crates/recursion/tests/table.rs`); a table at or above a height is a class whose image does not
+derive (`RxTableTooShort`).
 
 ### 1.4 What a node costs
 

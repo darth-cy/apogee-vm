@@ -766,9 +766,9 @@ batch blob (§4.3) or the walk blob (§4.2), and by reading the ledger's record 
    key table entry, which `IDENTITY(f, h)` makes of its own constants; `INIT_TEARDOWN` and
    `ZERO_WINDOWS` keep a `FAMILY(f)`, and the window families, whose windows differ, a
    `POSITION(f, h)`. Each blob a walk program reads is absorbed into its seal where it lies, a lane
-   an op where loading it and sealing the values took two; and the walk blob holds two sponges,
-   not three, `G` parked in the work blob while the strings run (§4.2), so that every walk program
-   reads and reseals 17 lanes fewer.
+   an op where loading it and sealing the values took two; and the walk blob has two sponge
+   slots, not three, `G` parked in the work blob while the strings run (§4.2), so that every walk
+   program reads and reseals 17 lanes fewer.
 5. Every phase program's entry, and `FINISH`'s, absorbs `R` into the ledger's seal where it lies
    (L2), as item 4's blobs are absorbed, where it loaded `R`'s 33 lanes and sealed the values: 33
    ops fewer a program.
@@ -790,7 +790,18 @@ besides its work, `BOUNDARY` about 560 and `STATEMENT_END` about 1,160; the prof
 0.15 million, the node classes' configs about 0.025 million, `N20`'s `OPEN` about 0.18 million and
 its table about 1.03 million, 98% of `2^20`, `N22`'s about 0.37 million. That margin was within
 the estimates' error; item 4's shared `FAMILY` and `POSITION`, the output's two bulk sizes and the
-two-slot walk blob, and item 5, widen it.
+two-slot walk blob, and item 5, widen it. By the programs' ops again, in that order, of `N20`'s
+table: one `FAMILY` for the key table's families about 14,100, 22 programs fewer; one `POSITION`
+for every family but the window families about 14,700, 23 programs fewer, net of the 400 the
+entry's `v` and `ℓ_M` and the work blob's two lanes for them add; the output's two bulk sizes
+about 19,700, 32 programs fewer; the record read where it lies about 15,000, 33 ops in each of
+about 450 programs that enter the ledger; and the two-slot walk blob about 7,900, 34 ops in each
+`OPEN` program but `HEADER` and `STATEMENT_END`, which touch the walk blob once, 17. Of `N22`'s,
+which opens the node configs alone, about 4,500, 4,400, none, 6,100 and 1,600. A program of the
+walk blob is now about 260 besides its lanes and a body about 530 besides its work; the profile's
+walk about 0.1 million in about 200 programs, the node classes' configs about 0.015 million,
+`N20`'s `OPEN` about 0.11 million and its table about 0.95 million, 91% of `2^20`, and `N22`'s
+about 0.35 million (estimates, ±25%).
 
 **As emitted** (`recursion::table`). Each program is emitted once, under its spec and the class's
 limits (§5), so a program beyond them is a compiler error, and named by its parameters

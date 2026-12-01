@@ -686,8 +686,8 @@ fn a_plan_refuses_beyond_the_table_and_the_slots() {
 fn each_tables_rows_against_the_spec() {
     // (RX_IO, RX_ARITH, RX_CHAL) estimated, §6.4 and orchestration.md §1.3.
     let estimates = [
-        (Class::N20, [210_000u64, 1_030_000, 131_500]),
-        (Class::N22, [80_000, 400_000, 51_300]),
+        (Class::N20, [210_000u64, 955_000, 131_500]),
+        (Class::N22, [80_000, 353_000, 51_300]),
     ];
     // orchestration.md §1.1: a node shape's GROUP calls' RX_CHAL ops.
     let node_chal = [
