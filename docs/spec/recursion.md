@@ -339,14 +339,38 @@ and makes a segment of it ([proof.md](proof.md) §10.2):
 
 1. `BATCH_BEGIN`: from the advice, the block's `identity`, `glob`, `a`, `b` with
    `0 < b − a ≤ MAX_BATCH_SHARDS`, the chain's start `h_a`; the batch transcript's O1.
-2. `SHARD(f, h)`, one call a position `s` from `a`, in order: the program of its family and height,
-   which fixes the circuit, the shapes and S1's family. Steps 4–8 over the shard proof in the
-   advice: S1–S3, the GKR pass (O1, L1–L4 per transition), the layer-0 point `u` and values; S5's
-   digest, absorbed as the batch's O2; step 9 per channel; the roots, which are the outputs;
-   for a public window, step 10c against the string's words, its digest recorded. Then the
-   shard's record ([proof.md](proof.md) §10.1) with `d_M` and `d_S` from the advice, extending the
-   chain from `h_s`; the roots into the products; and the claim chain's link
-   `seal(LINK, [s, d_M, d_W, d_S, u, values])`, `d_W` the witness commitment's digest.
+2. `SHARD(f, h, at)`, one call a position `s` from `a`, in order: the program of its family and
+   height, which fixes the circuit, the shapes and S1's family, at the batch sponge's position `at`
+   (§3.5): O1 is 6 lanes and each O2 10, so the positions cycle through 6, 8, 2 and 4, four variants.
+   Steps 4–8 over the shard proof in the advice: step 4's window, step 5's digest against `glob`'s,
+   S1–S3, the GKR pass (O1, L1–L4 per transition), the layer-0 point `u` and values; S5's digest,
+   absorbed as the batch's O2; step 9 per channel; the roots, which are the outputs. Then the
+   shard's record ([proof.md](proof.md) §10.1), its index from the advice, its window as `POSITION`
+   computes it (a `ZERO_WINDOWS` id from the advice), `d_M` and `d_S` from the advice, extending
+   the chain from `h_s`; the roots into the products; and the claim chain's link
+   `seal(LINK, [s, d_M, d_W, d_S, u, values])`, `d_W` the witness commitment's digest. Step 10a is
+   the record's: it carries the proof's roots, and closing holds the chain to `h_star` (C3), so
+   the index, the window, `d_M` and `d_S` are held there too. A circuit naming a challenge slot no
+   shard draws is refused at its GKR pass as `Malformed`, as `verify` refuses it.
+
+   **A public window** leaves step 10c to a walk, the string's length varying: its `SHARD` keeps its
+   value column's claim `(u, v)` (`M[2]` for `PUBLIC_INPUT`, `M[1]` for `PUBLIC_OUTPUT`) in a
+   pending blob, begins the string's digest with the advice's `len`, and sets the sum to
+   `len·eq(u, 0)`. `WORDS(string, n, last)` then reads the window's words for `n` 7-byte lanes in
+   order, `n = 8·2^j` up to 256 while more remain and the last piece below 8: it holds each word
+   below `2^32`, packs them into the lanes `append_bytes` absorbs (7 words a 4 lanes), absorbs them,
+   and adds `w_i·eq(u, i)`, the weight `E_hi[i >> 6]·E_lo[i & 63]` read from the two 64-entry `eq`
+   tables of `u`'s low and high six coordinates. A last piece holds the bytes past its last lane 0;
+   it takes the digest, asserts the sum `v` (step 10c, `MemoryArgument`) and records the digest as
+   the batch's `input` or `output`. Words past the string add nothing, being 0, and the digest
+   binds the words to the string closing holds to `d_in` or `d_out` (C4): a cheating prover's
+   words are chosen after `u` but not after the statement.
+
+   While the shards run, `batch` seals the batch blob's **shard form**
+   (`recursion::programs::shard::Batch`): a stage, `a`, `b`, `s`, `identity`, `glob`, the chain
+   `h_s`, the products, the claim chain, the strings' digests seen, the pending blob's seal (0 when
+   no walk runs) and the batch sponge, its position then its 16 lanes. `ROOT` starts at `s = b`
+   with no walk pending.
 3. `ROOT`, `GROUP(f, h)`, `FOLD(level)`, `TERMINAL`: step 11 over the batch's `Opening`, as
    [pcs.md](pcs.md) §7 verifies it. `ROOT` runs the root fold's messages to the fused and setup
    sumchecks' ends; one `GROUP` call a group, in order, reads its commitments' payloads, point and
@@ -405,7 +429,7 @@ claim, from the `BATCH` of its block, is merged there.
 | --- | --- | --- | --- |
 | `IDLE` | 0 | `START`, `STATEMENT_END`, `BATCH_END`, `CLOSE` of a `BASE`, the last `TAKE_SEGMENTS` | `HEADER`, `BATCH_BEGIN`, `CLOSE`, `FINISH` |
 | `OPEN_k` | `1 + k` | `HEADER` | `WINDOW`, `IDENTITY`, `ADMIT`, `STRING`, `GLOBAL`, `FAMILY`, `POSITION`, `STATEMENT_END`, in §4.2's order, by a stage and counters in `ctx_k` |
-| `BATCH` | 3 | `BATCH_BEGIN` | `SHARD` while `s < b`; `ROOT` at `s = b`; then `GROUP`, `ROOT_END`, `FOLD`, `TERMINAL`, `MERGE`, `BATCH_END` by counters in the batch blob |
+| `BATCH` | 3 | `BATCH_BEGIN` | `SHARD` while `s < b`, a public window's followed by its `WORDS`; `ROOT` at `s = b`; then `GROUP`, `ROOT_END`, `FOLD`, `TERMINAL`, `MERGE`, `BATCH_END` by counters in the batch blob |
 | `TAKE` | 4 | `CLOSE` of a `NODE` | `TAKE`, `MERGE`, `TAKE_CLAIMS`, `TAKE_SEGMENTS` |
 
 `STATEMENT_END` returns to `IDLE` with `ctx_k` open. `HEADER(k)` needs `ctx_k` closed, `BATCH_BEGIN`
@@ -428,7 +452,8 @@ are `constants::recursion::seal`.
 | `FAMILY`, `POSITION` | `f`; `(f, h)`, position | 1 a family; 1 a shard | step 3, G6a; [proof.md](proof.md) §10.1 |
 | `STATEMENT_END` | position | 1 | G7–G9; 10b's ranges; `factors` |
 | `BATCH_BEGIN`, `BATCH_END` | sink | 1, 1 a batch | O1; [proof.md](proof.md) §10.2 |
-| `SHARD` | `(f, h)` | 1 a shard | steps 4–10a, 10c; S1–S5; O2 |
+| `SHARD` | `(f, h)`, position | 1 a shard | steps 4–10a; S1–S5; O2 |
+| `WORDS` | string, lanes a call, last | 1 a piece of a public window | 10c; `string_digest` |
 | `ROOT`, `ROOT_END` | the root's shape class | 1, 1 a batch | [pcs.md](pcs.md) §7.2's root fold |
 | `GROUP` | `(f, h)` | 1 a group | a group's terms (R8, R9) |
 | `FOLD`, `TERMINAL` | level class; terminal class | 1 a level; 1 | the tail (R10); §7.2's terminal (R5–R7) |
