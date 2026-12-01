@@ -905,7 +905,7 @@ impl ProvingContext<'_> {
         let setup = self.setup.setup_openers[self.setup.position(family)].as_ref();
         let columns: [Vec<&MultilinearPoly>; 3] =
             core::array::from_fn(|g| group(artifact, base, g));
-        let groups: Vec<(&Opener, Source)> = [memory, witness, setup]
+        let commitments: Vec<(&Opener, Source)> = [memory, witness, setup]
             .into_iter()
             .zip(&columns)
             .filter_map(|(opener, columns)| {
@@ -920,13 +920,13 @@ impl ProvingContext<'_> {
         // Layer 0 is row-wise, so its final evaluations are the base claims, one
         // per committed column in layout order (`gkr_verify::verify`).
         let values = &gkr.layers[0].final_evals;
-        let opening = pcs::open(
-            &mut transcript,
-            &self.setup.vk.pcs.0,
-            &groups,
-            &point,
+        // A batch of this one shard until the block layer opens its batches.
+        let shard = pcs::ShardOpener {
+            commitments,
+            point: &point,
             values,
-        );
+        };
+        let opening = pcs::open(&mut transcript, &self.setup.vk.pcs.0, &[shard]);
         let proof = ShardProof {
             family,
             shard_index: index,

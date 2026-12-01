@@ -1,14 +1,17 @@
 //! The opening prover: every fold, then the terminal, message for message
 //! what `pcs_verify::verify` replays. `docs/spec/pcs.md` §7.
 
+use core::ops::Range;
+
 use constants::transcript_tags::{PCS_CHALLENGE, PCS_MESSAGE};
 use field::{Fp, Fp2};
 use pcs_verify::params::{
-    Grouping, Level, Method, Schedule, Shape, Terminal as TerminalParams, D_F1, D_F2, NONCES,
+    Grouping, Level, Method, Schedule, Shape, Terminal as TerminalParams, D_F1, D_F2, GROUPING,
+    NONCES,
 };
 use pcs_verify::proof::{Fold, Proof, Stage, Tensor, Terminal};
 use pcs_verify::relation::{
-    norm_binding, open_width, relation, view, Layout, Opening, Patterns, Public, CHUNK,
+    norm_binding, open_width, relation, view, Layout, Opening, Patterns, Public, Seg, CHUNK,
 };
 use pcs_verify::ring::{digit_top, digits, embed_mul, fp, full_digits, lift, Sparse};
 use pcs_verify::sample::fold_challenges;
@@ -21,49 +24,99 @@ use rayon::prelude::*;
 use transcript::Transcript;
 
 use crate::commit::{
-    commit, full_field_digits, image_digits, inner_images, Digits, Opener, Slice, Source,
+    commit, full_field_digits_into, image_digits_into, inner_images, Digits, Opener, Slice, Source,
 };
 use crate::ntt::Crt;
 use crate::sumcheck::{prove as sumcheck, prove_packed, Table};
 
-/// Open: prove that the columns the `groups` commit — each an opener and its
-/// source columns, all of `2^point.len()` entries — take `values` at `point`,
-/// group-major, in the caller's live transcript `t`.
-pub fn open(
-    t: &mut Transcript,
-    setup: &[Fp],
-    groups: &[(&Opener, Source)],
-    point: &[Fp2],
-    values: &[Fp2],
-) -> Proof {
-    let columns: Vec<usize> = groups
-        .iter()
-        .map(|(_, s)| match s {
+/// One shard of an opening batch as the prover holds it (`docs/spec/pcs.md`
+/// §7): its nonempty column groups in layout order, each its commitment's
+/// opener and its source columns, all of `2^point.len()` entries; its point;
+/// and one value per column, group-major. A family's `S` opener is shared by
+/// every shard of the family in a batch, each at its own point.
+#[derive(Clone)]
+pub struct ShardOpener<'a> {
+    pub commitments: Vec<(&'a Opener, Source<'a>)>,
+    pub point: &'a [Fp2],
+    pub values: &'a [Fp2],
+}
+
+impl ShardOpener<'_> {
+    /// The shard's shape: its point's variable count and each column group's
+    /// column count, in layout order.
+    pub fn shape(&self) -> Shape {
+        let columns = self.commitments.iter().map(|(_, s)| match s {
             Source::Columns(cs) => cs.len(),
             Source::Digits(_) => panic!("a root group is columns"),
+        });
+        Shape {
+            num_vars: self.point.len() as u32,
+            columns: columns.collect(),
+        }
+    }
+}
+
+/// Open an opening batch: prove that every shard of `shards`, in order, takes
+/// its values at its point, under the protocol's grouping, [`GROUPING`], in
+/// the caller's live transcript `t`, which has absorbed everything that fixes
+/// the batch: every shard's commitments, point and claims.
+pub fn open(t: &mut Transcript, setup: &[Fp], shards: &[ShardOpener]) -> Proof {
+    open_grouped(t, setup, shards, GROUPING)
+}
+
+/// [`open`] under `grouping` (`docs/spec/pcs.md` §7.1).
+pub fn open_grouped(
+    t: &mut Transcript,
+    setup: &[Fp],
+    shards: &[ShardOpener],
+    grouping: Grouping,
+) -> Proof {
+    assert!(!shards.is_empty(), "an opening batch has a shard");
+    let shapes: Vec<Shape> = shards.iter().map(ShardOpener::shape).collect();
+    for (sh, shape) in shards.iter().zip(&shapes) {
+        assert_eq!(
+            sh.values.len(),
+            shape.columns.iter().sum::<usize>(),
+            "a shard has one value per column"
+        );
+    }
+    let s = Schedule::new(&shapes, grouping).expect("a table plans the batch");
+    // The root's claims, one entry a group: its shard's point, and its column
+    // groups' openers, sources and values.
+    let root: Vec<Input> = s
+        .groups
+        .iter()
+        .map(|g| {
+            let (sh, columns) = (&shards[g.shard], &shapes[g.shard].columns);
+            let from: usize = columns[..g.commitments.start].iter().sum();
+            let to = from + columns[g.commitments.clone()].iter().sum::<usize>();
+            Input {
+                commitments: &sh.commitments[g.commitments.clone()],
+                point: sh.point,
+                values: &sh.values[from..to],
+            }
         })
         .collect();
-    let shape = Shape {
-        num_vars: point.len() as u32,
-        columns,
-    };
-    let s = Schedule::new(&[shape], Grouping::Shard).expect("a table plans the opening");
-    let mut point = point.to_vec();
-    let mut values = values.to_vec();
     let mut folds = Vec::new();
+    let (mut point, mut value) = (Vec::new(), Fp2::ZERO);
     let mut owned: Option<(Opener, Vec<i8>)> = None;
     let mut last: Option<(Vec<Vec<Fp>>, Vec<i8>)> = None;
     for h in 0..s.folds() {
-        let next = {
-            let inputs: Vec<(&Opener, Source)> = match &owned {
-                None => groups.to_vec(),
-                Some((o, w)) => vec![(o, Source::Digits(w))],
-            };
-            fold(t, setup, &s, h, &inputs, &point, &values)
+        let next = match &owned {
+            None => fold(t, setup, &s, h, &root),
+            // After the root, the one witness the fold before committed.
+            Some((o, w)) => {
+                let (one, values) = ([(o, Source::Digits(w))], [value]);
+                let input = Input {
+                    commitments: &one,
+                    point: &point,
+                    values: &values,
+                };
+                fold(t, setup, &s, h, &[input])
+            }
         };
         folds.push(next.proof);
-        point = next.point;
-        values = vec![next.value];
+        (point, value) = (next.point, next.value);
         match next.successor {
             Successor::Commit(o) => owned = Some((o, next.witness)),
             Successor::Terminal(images) => last = Some((images, next.witness)),
@@ -73,6 +126,24 @@ pub fn open(
     let _ = images;
     let terminal = terminal(t, &s.terminal, &point, &w);
     Proof { folds, terminal }
+}
+
+/// One group's claims entering a fold, as the prover holds them: its
+/// commitments' openers and sources in order, its point and its values — at
+/// the root one of the batch's groups, after it the one witness.
+struct Input<'a> {
+    commitments: &'a [(&'a Opener, Source<'a>)],
+    point: &'a [Fp2],
+    values: &'a [Fp2],
+}
+
+/// One commitment a fold opens: its group, its opener and source, and its
+/// blocks in the fold's numbering.
+struct Opened<'a> {
+    group: usize,
+    opener: &'a Opener,
+    source: Source<'a>,
+    blocks: Range<usize>,
 }
 
 enum Successor {
@@ -160,69 +231,112 @@ fn put(w: &mut [i8], start: usize, digits: &[i8]) {
     w[start..start + digits.len()].copy_from_slice(digits);
 }
 
-fn fold(
-    t: &mut Transcript,
-    setup: &[Fp],
-    s: &Schedule,
-    h: usize,
-    inputs: &[(&Opener, Source)],
-    point: &[Fp2],
-    values: &[Fp2],
-) -> Next {
+/// The disjoint runs `segs` of `w`, in order, each its own mutable slice: a
+/// region's runs, one a group, filled side by side.
+fn runs(mut w: &mut [i8], segs: impl IntoIterator<Item = Seg>) -> Vec<&mut [i8]> {
+    let mut at = 0;
+    segs.into_iter()
+        .map(|s| {
+            let gap = s.start.checked_sub(at).expect("runs in order");
+            let rest = core::mem::take(&mut w);
+            let (run, rest) = rest[gap..].split_at_mut(s.len);
+            (w, at) = (rest, s.start + s.len);
+            run
+        })
+        .collect()
+}
+
+fn fold(t: &mut Transcript, setup: &[Fp], s: &Schedule, h: usize, groups: &[Input]) -> Next {
     let parts = s.parts(h);
-    let (l, group_blocks) = (parts[0].0, &parts[0].1);
+    // Every field the fold's groups share is the first's.
+    let l = parts[0].0;
     let lay = Layout::new(&parts);
-    let starts: Vec<usize> = group_blocks
+    debug_assert_eq!(groups.len(), parts.len());
+    // The fold's commitments, groups and theirs in order, each on its blocks:
+    // the fold's blocks are numbered group by group, a group's commitments in
+    // order (`docs/spec/pcs.md` §7.1).
+    let mut first = 0;
+    let opened: Vec<Opened> = groups
         .iter()
-        .scan(0, |acc, &b| {
-            let s = *acc;
-            *acc += b;
-            Some(s)
+        .zip(&parts)
+        .enumerate()
+        .flat_map(|(g, (gi, (_, blocks)))| {
+            assert_eq!(gi.commitments.len(), blocks.len(), "a group's commitments");
+            gi.commitments
+                .iter()
+                .zip(blocks)
+                .map(move |(&(o, src), &b)| (g, o, src, b))
+        })
+        .map(|(group, opener, source, b)| {
+            assert_eq!(opener.inner.len(), b, "an opener of its group's level");
+            first += b;
+            Opened {
+                group,
+                opener,
+                source,
+                blocks: first - b..first,
+            }
         })
         .collect();
+    // Each group's commitments, as a range of `opened`.
+    let mut end = 0;
+    let owns: Vec<Range<usize>> = groups
+        .iter()
+        .map(|gi| {
+            end += gi.commitments.len();
+            end - gi.commitments.len()..end
+        })
+        .collect();
+    // Block λ is block λ − first of the last commitment starting at or before it.
     let locate = |lam: usize| {
-        let g = starts
-            .iter()
-            .rposition(|&s| s <= lam)
-            .expect("block 0 is group 0's");
-        (g, lam - starts[g])
+        let c = opened.partition_point(|o| o.blocks.start <= lam) - 1;
+        (&opened[c], lam - opened[c].blocks.start)
     };
-    // 0. The tensor reduction (evaluation trace).
+    // 0. The tensor reduction (evaluation trace), whose input is one witness.
     let (tensor_proof, traced) = match l.method {
         Method::Pack => (None, None),
         Method::Trace => {
-            let Source::Digits(w) = inputs[0].1 else {
+            let Source::Digits(w) = opened[0].source else {
                 panic!("a trace level opens a witness")
             };
-            let (p, rho, theta, value) = tensor(t, w, point);
+            let (p, rho, theta, value) = tensor(t, w, groups[0].point);
             (Some(p), Some((rho, theta, value)))
         }
     };
-    // 1. The partials, their digits, the opening image and payload.
-    let (r_pack, r_pos) = match l.method {
-        Method::Pack => {
-            let g = pack_claims(l, 0, point, values, &vec![Fp2::ZERO; values.len()]);
-            (g.r_pack, g.r_pos)
+    // 1. The partials, their digits, the opening images and payloads. Each
+    // group's partials are at its own point under its own level: per group
+    // `eq` at its point's packing and position segments.
+    let eqs: Vec<(Vec<Fp2>, Vec<Fp2>)> = match &traced {
+        None => parts
+            .iter()
+            .zip(groups)
+            .map(|((g, _), gi)| {
+                let zero = vec![Fp2::ZERO; gi.values.len()];
+                let pg = pack_claims(g, 0, gi.point, gi.values, &zero);
+                (eq_table(&pg.r_pack), eq_table(&pg.r_pos))
+            })
+            .collect(),
+        Some((rho, _, _)) => {
+            let lp = (l.d_a / 2).trailing_zeros() as usize;
+            let pos = &rho[lp..lp + l.m.trailing_zeros() as usize];
+            vec![(Vec::new(), eq_table(pos))]
         }
-        Method::Trace => (Vec::new(), Vec::new()),
     };
-    let partials: Vec<Vec<Fp>> = (0..l.blocks)
+    let partials: Vec<Vec<Fp>> = (0..lay.blocks)
         .into_par_iter()
         .map(|lam| {
-            let (g, b) = locate(lam);
-            let src = &inputs[g].1;
-            match &traced {
-                None => {
-                    let eq_pos = eq_table(&r_pos);
-                    let eq_pack = eq_table(&r_pack);
-                    let mut sum = vec![Fp2::ZERO; l.d_a];
+            let (c, b) = locate(lam);
+            let (gl, (eq_pack, eq_pos)) = (parts[c.group].0, &eqs[c.group]);
+            match l.method {
+                Method::Pack => {
+                    let mut sum = vec![Fp2::ZERO; gl.d_a];
                     for (x, &e) in eq_pos.iter().enumerate() {
-                        for (o, v) in sum.iter_mut().zip(src.values(l, b * l.m + x)) {
+                        for (o, v) in sum.iter_mut().zip(c.source.values(gl, b * gl.m + x)) {
                             *o += e * v;
                         }
                     }
-                    let stride = l.stride();
-                    let e: Vec<Fp2> = (0..l.family.dim)
+                    let stride = gl.stride();
+                    let e: Vec<Fp2> = (0..gl.family.dim)
                         .map(|j| {
                             (0..stride)
                                 .fold(Fp2::ZERO, |acc, a| acc + eq_pack[a] * sum[a + stride * j])
@@ -233,12 +347,11 @@ fn fold(
                         .chain(e.iter().map(|x| x.c1))
                         .collect()
                 }
-                Some((rho, _, _)) => {
-                    let lp = (l.d_a / 2).trailing_zeros() as usize;
-                    let eq_pos = eq_table(&rho[lp..lp + l.m.trailing_zeros() as usize]);
-                    let mut e = vec![Fp::ZERO; l.d_a];
+                Method::Trace => {
+                    let mut e = vec![Fp::ZERO; gl.d_a];
                     for (x, &a) in eq_pos.iter().enumerate() {
-                        for (o, v) in e.iter_mut().zip(embed_mul(a, &src.values(l, b * l.m + x))) {
+                        let v = c.source.values(gl, b * gl.m + x);
+                        for (o, v) in e.iter_mut().zip(embed_mul(a, &v)) {
                             *o += v;
                         }
                     }
@@ -247,14 +360,19 @@ fn fold(
             }
         })
         .collect();
-    let e_digits: Vec<i8> = partials
-        .par_iter()
-        .flat_map(|e| full_field_digits(e, l.log_b))
-        .collect();
-    // Every opening slice on its own, as a commitment's outer slices are: its
-    // image of its own run of ê, its quotient and its chain. Then every
-    // payload, in order, before any challenge.
+    // The successor witness (paper (75), (76)), each run written where it
+    // lies: first `ê`, every block's partial digits in the fold's order.
+    let mut w = vec![0i8; lay.len];
     let per_block = l.d_op() * l.open_digits;
+    w[lay.e.start..lay.e.start + lay.e.len]
+        .par_chunks_mut(per_block)
+        .zip(&partials)
+        .for_each(|(out, e)| full_field_digits_into(e, l.log_b, out));
+    // Every opening slice on its own, as a commitment's outer slices are: its
+    // image of its own run of ê — the fold's blocks in order, whatever their
+    // group — its quotient and its chain. Then every payload, in order,
+    // before any challenge.
+    let e_digits = &w[lay.e.start..lay.e.start + lay.e.len];
     let opens: Vec<Slice> = lay
         .opens
         .par_iter()
@@ -267,11 +385,25 @@ fn fold(
     for p in &opening_payloads {
         t.append_scalars(PCS_MESSAGE, p);
     }
-    // 2. The scalar weights, the nonce, the challenges and the response.
+    // 2. The scalar weights over every claim of every group in order, the
+    // nonce, the challenges — one a block of the fold — and the responses.
     let opening = match &traced {
         None => {
-            let weights = batch_weights(t, values.len());
-            Opening::Pack(vec![pack_claims(l, 0, point, values, &weights)])
+            let weights = batch_weights(t, groups.iter().map(|g| g.values.len()).sum());
+            let mut claims = 0;
+            let groups = parts.iter().zip(&lay.groups).zip(groups);
+            let groups = groups.map(|(((g, _), at), gi)| {
+                let n = gi.values.len();
+                claims += n;
+                pack_claims(
+                    g,
+                    at.first,
+                    gi.point,
+                    gi.values,
+                    &weights[claims - n..claims],
+                )
+            });
+            Opening::Pack(groups.collect())
         }
         Some((rho, theta, value)) => {
             let lp = (l.d_a / 2).trailing_zeros() as usize;
@@ -285,204 +417,253 @@ fn fold(
             }
         }
     };
-    let (lo, hi) = interval(l.log_b, l.fold_digits);
-    let m_a = l.m * l.src_digits;
+    // Every group's response ring elements in order, a group's `src_digits·x
+    // + l` for block position `x` and source digit `l`, each `d_A`
+    // coefficients: one task an `x` of a group, so the groups' responses are
+    // formed side by side. `zr` is each group's elements.
+    let tasks: Vec<(usize, usize)> = parts
+        .iter()
+        .enumerate()
+        .flat_map(|(g, (gl, _))| (0..gl.m).map(move |x| (g, x)))
+        .collect();
+    let mut end = 0;
+    let zr: Vec<Range<usize>> = parts
+        .iter()
+        .map(|(gl, _)| {
+            end += gl.m * gl.src_digits;
+            end - gl.m * gl.src_digits..end
+        })
+        .collect();
+    let bounds: Vec<(i128, i128)> = parts
+        .iter()
+        .map(|(gl, _)| interval(gl.log_b, gl.fold_digits))
+        .collect();
     let snap = t.snapshot();
     let (nonce, chal, z) = (0..NONCES)
         .find_map(|nonce| {
             let mut tt = Transcript::restore(&snap);
             tt.append_scalar(PCS_MESSAGE, Fp::from_u64(nonce as u64));
-            let chal = fold_challenges(tt.challenge(PCS_CHALLENGE), nonce, l.family, l.blocks);
-            let z: Vec<Vec<i64>> = (0..l.m)
-                .into_par_iter()
-                .flat_map(|x| {
-                    let mut acc = vec![vec![0i64; l.d_a]; l.src_digits];
-                    let mut ds = Digits::new(l);
-                    for (lam, c) in chal.iter().enumerate() {
-                        let (g, b) = locate(lam);
-                        inputs[g].1.digits_into(l, b * l.m + x, &mut ds);
-                        for (lc, plane) in ds.planes() {
-                            sparse_ints(c, l.stride(), plane, &mut acc[lc]);
+            let chal = fold_challenges(tt.challenge(PCS_CHALLENGE), nonce, l.family, lay.blocks);
+            // One nonce for every group: taken only if every group's
+            // response lies in its own digits' interval, the first
+            // coefficient outside one ending the try (`docs/spec/pcs.md` §7.2).
+            let z: Vec<Vec<Vec<i64>>> = tasks
+                .par_iter()
+                .map(|&(g, x)| {
+                    let gl = parts[g].0;
+                    let mut acc = vec![vec![0i64; gl.d_a]; gl.src_digits];
+                    let mut ds = Digits::new(gl);
+                    for c in &opened[owns[g].clone()] {
+                        for (b, lam) in c.blocks.clone().enumerate() {
+                            c.source.digits_into(gl, b * gl.m + x, &mut ds);
+                            for (lc, plane) in ds.planes() {
+                                sparse_ints(&chal[lam], gl.stride(), plane, &mut acc[lc]);
+                            }
                         }
                     }
-                    acc
+                    let (lo, hi) = bounds[g];
+                    let fits = acc
+                        .iter()
+                        .flatten()
+                        .all(|&v| (lo..=hi).contains(&(v as i128)));
+                    fits.then_some(acc)
                 })
-                .collect();
-            let fits = z
-                .iter()
-                .flatten()
-                .all(|&v| (lo..=hi).contains(&(v as i128)));
-            let norm: u128 = z
-                .iter()
-                .flatten()
-                .map(|&v| (v as i128 * v as i128) as u128)
-                .sum();
-            let small = l.s_max.is_none_or(|smax| norm <= smax);
-            (fits && small).then_some((nonce, chal, z))
+                .collect::<Option<_>>()?;
+            let z: Vec<Vec<i64>> = z.into_iter().flatten().collect();
+            // On the Euclidean route, the response's squared norm too.
+            let small = parts.iter().zip(&zr).all(|((gl, _), r)| {
+                gl.s_max.is_none_or(|smax| {
+                    let sq = |&v: &i64| (v as i128 * v as i128) as u128;
+                    z[r.clone()].iter().flatten().map(sq).sum::<u128>() <= smax
+                })
+            });
+            small.then_some((nonce, chal, z))
         })
-        .expect("some nonce admits the honest response");
+        .expect("some nonce admits the honest responses");
     t.append_scalar(PCS_MESSAGE, Fp::from_u64(nonce as u64));
     let _ = t.challenge(PCS_CHALLENGE);
-    // Ring element `xp`'s digits fill `[δ_f·xp·d_A, δ_f·(xp + 1)·d_A)`.
-    let mut z_digits = vec![0i8; lay.z.len];
-    z_digits
-        .par_chunks_mut(l.fold_digits * l.d_a)
-        .zip(&z)
-        .for_each(|(out, zx)| {
-            let mut ds = vec![0i32; l.fold_digits];
-            for (k, &v) in zx.iter().enumerate() {
-                digits(v as i128, l.log_b, l.fold_digits, &mut ds);
-                for (u, &dv) in ds.iter().enumerate() {
-                    out[u * l.d_a + k] = dv as i8;
-                }
-            }
-        });
-    // 3. The quotients of every ring row (paper (111)).
-    let blocks_of = |lam: usize| {
-        let (g, b) = locate(lam);
-        &inputs[g].0.inner[b]
-    };
-    let q_fold: Vec<Fp> = match l.method {
-        Method::Pack => {
-            let dc = l.family.dim;
-            let mut q = vec![Fp2::ZERO; dc];
-            for (c, e) in chal.iter().zip(&partials) {
-                let ext: Vec<Fp2> = (0..dc)
-                    .map(|j| Fp2 {
-                        c0: e[j],
-                        c1: e[dc + j],
-                    })
-                    .collect();
-                sparse_high(c, 1, &ext, &mut q);
-            }
-            q.iter()
-                .map(|x| x.c0)
-                .chain(q.iter().map(|x| x.c1))
-                .collect()
-        }
-        Method::Trace => {
-            let d = l.d_a;
-            let mut q = vec![Fp::ZERO; d];
-            for (c, e) in chal.iter().zip(&partials) {
-                sparse_high(c, 1, e, &mut q);
-            }
-            let Opening::Trace { rho_pos, .. } = &opening else {
-                unreachable!()
-            };
-            let eq_pos = eq_table(rho_pos);
-            // −high(Σ_x a_x·z_x), a_x = c0 + c1·(X^(d/4) − X^(3d/4)).
-            for (x, zx) in z.iter().enumerate() {
-                let a = eq_pos[x];
-                for (shift, coef) in [(d / 4, a.c1), (3 * d / 4, -a.c1)] {
-                    for (j, &v) in zx.iter().enumerate() {
-                        if j + shift >= d {
-                            q[j + shift - d] -= coef * fp(v);
+    // Each group's response in its run: ring element `xp`'s digits fill
+    // `[δ_f·xp·d_A, δ_f·(xp + 1)·d_A)` of it, `δ_f` the group's.
+    let z_runs = runs(&mut w, lay.groups.iter().map(|ga| ga.z));
+    z_runs
+        .into_par_iter()
+        .zip(&parts)
+        .zip(&zr)
+        .for_each(|((run, (gl, _)), r)| {
+            run.par_chunks_mut(gl.fold_digits * gl.d_a)
+                .zip(&z[r.clone()])
+                .for_each(|(out, zx)| {
+                    let mut ds = vec![0i32; gl.fold_digits];
+                    for (k, &v) in zx.iter().enumerate() {
+                        digits(v as i128, gl.log_b, gl.fold_digits, &mut ds);
+                        for (u, &dv) in ds.iter().enumerate() {
+                            out[u * gl.d_a + k] = dv as i8;
                         }
                     }
+                });
+        });
+    // Each group's blocks' inner-image digits, in its run.
+    let t_runs = runs(&mut w, lay.groups.iter().map(|ga| ga.t));
+    t_runs
+        .into_par_iter()
+        .zip(&parts)
+        .zip(&lay.groups)
+        .for_each(|((run, (gl, _)), ga)| {
+            run.par_chunks_mut(gl.n_a * gl.d_a * l.open_digits)
+                .enumerate()
+                .for_each(|(i, out)| {
+                    let (c, b) = locate(ga.first + i);
+                    image_digits_into(l, &c.opener.inner[b], out);
+                });
+        });
+    // 3. The quotients of every ring row (paper (111)): each group's fold row
+    // and inner rows over its own blocks and response.
+    let q_fold: Vec<Vec<Fp>> = lay
+        .groups
+        .par_iter()
+        .zip(&zr)
+        .map(|(ga, r)| {
+            let blocks = ga.first..ga.first + ga.blocks;
+            match l.method {
+                Method::Pack => {
+                    let dc = l.family.dim;
+                    let mut q = vec![Fp2::ZERO; dc];
+                    for lam in blocks {
+                        let e = &partials[lam];
+                        let ext: Vec<Fp2> = (0..dc)
+                            .map(|j| Fp2 {
+                                c0: e[j],
+                                c1: e[dc + j],
+                            })
+                            .collect();
+                        sparse_high(&chal[lam], 1, &ext, &mut q);
+                    }
+                    q.iter()
+                        .map(|x| x.c0)
+                        .chain(q.iter().map(|x| x.c1))
+                        .collect()
+                }
+                Method::Trace => {
+                    let d = l.d_a;
+                    let mut q = vec![Fp::ZERO; d];
+                    for lam in blocks {
+                        sparse_high(&chal[lam], 1, &partials[lam], &mut q);
+                    }
+                    // −high(Σ_x a_x·z_x), a_x = c0 + c1·(X^(d/4) − X^(3d/4)),
+                    // `a_x` the position `eq` at ρ.
+                    for (zx, a) in z[r.clone()].iter().zip(&eqs[0].1) {
+                        for (shift, coef) in [(d / 4, a.c1), (3 * d / 4, -a.c1)] {
+                            for (j, &v) in zx.iter().enumerate() {
+                                if j + shift >= d {
+                                    q[j + shift - d] -= coef * fp(v);
+                                }
+                            }
+                        }
+                    }
+                    q
                 }
             }
-            q
-        }
-    };
-    let q_inner: Vec<Fp> = {
-        let d = l.d_a;
-        let crt = Crt::new(2 * d, false);
-        let pad = |v: &[Fp]| {
-            let mut o = v.to_vec();
-            o.resize(2 * d, Fp::ZERO);
-            o
-        };
-        let zspec: Vec<_> = (0..m_a)
-            .into_par_iter()
-            .map(|xp| {
-                let mut v: Vec<i64> = z[xp].clone();
-                v.resize(2 * d, 0);
-                crt.of_ints(&v)
-            })
-            .collect();
-        // A row's terms split across threads too: the root has one row.
-        let rows: Vec<Vec<Fp>> = (0..l.n_a)
-            .into_par_iter()
-            .map(|a| {
-                let acc = zspec
-                    .par_iter()
-                    .enumerate()
-                    .fold(
-                        || crt.zero(),
-                        |mut acc, (xp, zs)| {
-                            let a_x = crt.of_field(&pad(view(setup, m_a, d, a, xp)));
-                            crt.mul_acc(&mut acc, &a_x, zs);
-                            acc
-                        },
-                    )
-                    .reduce(
-                        || crt.zero(),
-                        |mut x, y| {
-                            crt.add(&mut x, &y);
-                            x
-                        },
-                    );
-                let high = chal
-                    .par_iter()
-                    .enumerate()
-                    .fold(
-                        || vec![Fp::ZERO; d],
-                        |mut q, (lam, c)| {
-                            sparse_high(c, l.stride(), &blocks_of(lam)[a * d..(a + 1) * d], &mut q);
-                            q
-                        },
-                    )
-                    .reduce(
-                        || vec![Fp::ZERO; d],
-                        |mut x, y| {
-                            x.iter_mut().zip(y).for_each(|(x, y)| *x += y);
-                            x
-                        },
-                    );
-                let full = crt.back(acc);
-                full[d..].iter().zip(high).map(|(&x, h)| h - x).collect()
-            })
-            .collect();
-        rows.concat()
-    };
-    // 4. The successor witness (paper (75), (76)).
-    let mut w = vec![0i8; lay.len];
-    put(&mut w, lay.z.start, &z_digits);
-    put(&mut w, lay.e.start, &e_digits);
-    let t_digits: Vec<i8> = (0..l.blocks)
-        .into_par_iter()
-        .flat_map(|lam| image_digits(l, blocks_of(lam)))
+        })
         .collect();
-    put(&mut w, lay.t.start, &t_digits);
-    put(
-        &mut w,
-        lay.q_fold.start,
-        &full_field_digits(&q_fold, l.log_b),
-    );
-    put(
-        &mut w,
-        lay.q_inner.start,
-        &full_field_digits(&q_inner, l.log_b),
-    );
-    let slices: Vec<&Slice> = inputs.iter().flat_map(|(o, _)| o.slices.iter()).collect();
+    for (run, q) in runs(&mut w, lay.groups.iter().map(|ga| ga.q_fold))
+        .into_iter()
+        .zip(&q_fold)
+    {
+        full_field_digits_into(q, l.log_b, run);
+    }
+    // A group's inner rows: A·z against Σ ι(c_λ)·t_λ over its blocks, `A` its
+    // level's view. Each response element's spectrum is formed once and
+    // multiplied into every row, the elements split across threads, so the
+    // root's one row is too; no group's spectra are kept.
+    let crt = Crt::new(2 * l.d_a, false);
+    let q_inner: Vec<Vec<Fp>> = parts
+        .par_iter()
+        .zip(&lay.groups)
+        .zip(&zr)
+        .map(|(((gl, _), ga), r)| {
+            let d = gl.d_a;
+            let m_a = gl.m * gl.src_digits;
+            let pad = |v: &[Fp]| {
+                let mut o = v.to_vec();
+                o.resize(2 * d, Fp::ZERO);
+                o
+            };
+            let zg = &z[r.clone()];
+            let acc = (0..m_a)
+                .into_par_iter()
+                .fold(
+                    || vec![crt.zero(); gl.n_a],
+                    |mut acc, xp| {
+                        let mut v = zg[xp].clone();
+                        v.resize(2 * d, 0);
+                        let zs = crt.of_ints(&v);
+                        for (a, acc) in acc.iter_mut().enumerate() {
+                            let a_x = crt.of_field(&pad(view(setup, m_a, d, a, xp)));
+                            crt.mul_acc(acc, &a_x, &zs);
+                        }
+                        acc
+                    },
+                )
+                .reduce(
+                    || vec![crt.zero(); gl.n_a],
+                    |mut x, y| {
+                        x.iter_mut().zip(&y).for_each(|(x, y)| crt.add(x, y));
+                        x
+                    },
+                );
+            acc.into_iter()
+                .enumerate()
+                .flat_map(|(a, acc)| {
+                    let high = (ga.first..ga.first + ga.blocks)
+                        .into_par_iter()
+                        .fold(
+                            || vec![Fp::ZERO; d],
+                            |mut q, lam| {
+                                let (c, b) = locate(lam);
+                                let image = &c.opener.inner[b][a * d..(a + 1) * d];
+                                sparse_high(&chal[lam], gl.stride(), image, &mut q);
+                                q
+                            },
+                        )
+                        .reduce(
+                            || vec![Fp::ZERO; d],
+                            |mut x, y| {
+                                x.iter_mut().zip(y).for_each(|(x, y)| *x += y);
+                                x
+                            },
+                        );
+                    let full = crt.back(acc);
+                    full[d..]
+                        .iter()
+                        .zip(high)
+                        .map(|(&x, h)| h - x)
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        })
+        .collect();
+    for (run, q) in runs(&mut w, lay.groups.iter().map(|ga| ga.q_inner))
+        .into_iter()
+        .zip(&q_inner)
+    {
+        full_field_digits_into(q, l.log_b, run);
+    }
+    // 4. The rest of the successor witness: every outer slice's quotients —
+    // the fold's commitments' in order, an opener's once in every group it is
+    // in — then every opening slice's, and the chains in that order.
+    let slices: Vec<&Slice> = opened.iter().flat_map(|c| &c.opener.slices).collect();
+    debug_assert_eq!(slices.len(), lay.slices.len());
     let q_outer: Vec<Fp> = slices
         .iter()
         .flat_map(|s| s.quotient.iter().copied())
         .collect();
-    put(
-        &mut w,
-        lay.q_outer.start,
-        &full_field_digits(&q_outer, l.log_b),
-    );
+    let at = |s: Seg| s.start..s.start + s.len;
+    full_field_digits_into(&q_outer, l.log_b, &mut w[at(lay.q_outer)]);
     let q_open: Vec<Fp> = opens
         .iter()
         .flat_map(|s| s.quotient.iter().copied())
         .collect();
-    put(
-        &mut w,
-        lay.q_open.start,
-        &full_field_digits(&q_open, l.log_b),
-    );
+    full_field_digits_into(&q_open, l.log_b, &mut w[at(lay.q_open)]);
     if l.compress {
         let chains: Vec<&crate::commit::Chain> = slices
             .iter()
@@ -536,6 +717,7 @@ fn fold(
     let alpha = t.challenge(PCS_CHALLENGE);
     let tau0 = challenges(t, mu);
     let tau1 = challenges(t, log2_ceil(rows));
+    // The Euclidean route's response: a trace level's, whose input is one group.
     let response: Option<Vec<i64>> = l.s_max.map(|_| z.iter().flatten().copied().collect());
     let (range_stages, norm, r_virt) = range(t, l, &w, mu, &tau0, response.as_deref());
     let eta_norm = if l.s_max.is_some() {
@@ -550,9 +732,9 @@ fn fold(
     };
     let gamma = t.challenge(PCS_CHALLENGE);
     // 7. The fused sumcheck over the relation's dense weights (paper (125)).
-    let mut payloads: Vec<Vec<Fp>> = inputs
+    let mut payloads: Vec<Vec<Fp>> = opened
         .iter()
-        .flat_map(|(o, _)| o.commitment.0.iter().cloned())
+        .flat_map(|c| c.opener.commitment.0.iter().cloned())
         .collect();
     payloads.extend(opening_payloads.iter().cloned());
     let public = Public {

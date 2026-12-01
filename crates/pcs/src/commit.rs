@@ -381,8 +381,16 @@ pub fn compress(setup: &[Fp], image: &[Fp]) -> Chain {
 /// digit-major within each 64-coefficient native block (paper (346)):
 /// `((y·k + u)·64 + c)` for coefficient `y·64 + c`.
 pub fn full_field_digits(x: &[Fp], log: u32) -> Vec<i8> {
+    let mut out = vec![0i8; x.len() * full_digits(log)];
+    full_field_digits_into(x, log, &mut out);
+    out
+}
+
+/// [`full_field_digits`] written into `out`, which is exactly as long: a
+/// fold writes each run of its witness where it lies.
+pub fn full_field_digits_into(x: &[Fp], log: u32, out: &mut [i8]) {
     let k = full_digits(log);
-    let mut out = vec![0i8; x.len() * k];
+    assert_eq!(out.len(), x.len() * k, "a run of k digits a coefficient");
     let mut ds = vec![0i32; k];
     for (i, &v) in x.iter().enumerate() {
         digits(lift(v, log, k), log, k, &mut ds);
@@ -391,7 +399,6 @@ pub fn full_field_digits(x: &[Fp], log: u32) -> Vec<i8> {
             out[(y * k + u) * D_C + c] = d as i8;
         }
     }
-    out
 }
 
 /// The inner images `t_λ = A·s_λ` of every block of `src` under `l`.
@@ -424,6 +431,11 @@ pub fn inner_images(setup: &[Fp], l: &Level, src: &Source, blocks: usize) -> Vec
 /// The inner-image digits of one block, `((a·s + y)·δ + u)·64 + k` (paper L.1).
 pub fn image_digits(l: &Level, t: &[Fp]) -> Vec<i8> {
     full_field_digits(t, l.log_b)
+}
+
+/// [`image_digits`] written into `out`.
+pub fn image_digits_into(l: &Level, t: &[Fp], out: &mut [i8]) {
+    full_field_digits_into(t, l.log_b, out)
 }
 
 /// Commit `src` under level `l`'s shape, its blocks cut into slices of

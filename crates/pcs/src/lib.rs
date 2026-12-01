@@ -8,7 +8,7 @@ mod sumcheck;
 
 pub use commit::{commit, Opener, Source};
 pub use pcs_verify::*;
-pub use prove::open;
+pub use prove::{open, open_grouped, ShardOpener};
 
 use rayon::prelude::*;
 
