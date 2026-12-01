@@ -718,7 +718,7 @@ fn a_batch_transcript_is_its_range_then_its_shards_digests() {
         c1: Fp::from_u64(70),
     };
     let shards = [lanes(1), lanes(2), lanes(3)];
-    let t = batch_transcript(digest, 5, 8, &shards);
+    let t = batch_transcript(digest, 5, 8, &shards, None);
     let mut want = vec![Absorb {
         tag: tags::OPENING_BATCH,
         n: 4,
@@ -761,7 +761,7 @@ fn the_batch_transcript_moves_with_everything_it_absorbs() {
         c1: Fp::from_u64(70),
     };
     let shards = [lanes(1), lanes(2), lanes(3)];
-    let state = |d: Fp2, a: u32, b: u32, s: &[Digest]| batch_transcript(d, a, b, s).digest();
+    let state = |d: Fp2, a: u32, b: u32, s: &[Digest]| batch_transcript(d, a, b, s, None).digest();
     let honest = state(digest, 5, 8, &shards);
     assert_eq!(
         state(digest, 5, 8, &shards),
@@ -898,6 +898,7 @@ fn an_opening_batch_not_of_its_shards_is_refused_as_statement() {
         let batch = OpeningBatch {
             start,
             end,
+            shape: None,
             opening: Opening::default(),
         };
         verify_opening_batch(&key, &global, &public, shards, claims, &batch).expect_err("refused")

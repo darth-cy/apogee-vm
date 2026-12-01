@@ -21,9 +21,10 @@ use alloc::vec::Vec;
 use constants::family;
 use field::Fp2;
 
+use crate::shape::{read_batch_shape, write_batch_shape, BatchShape, Kind};
 use crate::statement::{statement_shards, VmConfig};
-use crate::types::{read_opening, write_opening, Opening, PublicInputs, ShardProof};
-use crate::wire::{Reader, Writer};
+use crate::types::{read_opening, write_opening, Opening, PublicInputs, ShardProof, VerifyingKey};
+use crate::wire::{Read, Reader, Writer};
 
 /// The most shards one opening batch holds, `docs/spec/proof.md` §5.1: 256
 /// groups for the opening at one group a shard (`docs/spec/pcs.md` §7).
@@ -39,15 +40,67 @@ use crate::wire::{Reader, Writer};
 pub const MAX_BATCH_SHARDS: u32 = 256;
 
 /// An opening batch, `docs/spec/proof.md` §5.1: the statement positions
-/// `[start, end)` and the one opening of every column claim of their shards,
-/// made in the batch's own transcript (§5.2).
+/// `[start, end)`, the batch shape it is opened under if it has one (§5.3),
+/// and the one opening of every column claim of their shards, and of its
+/// padding shards, made in the batch's own transcript (§5.2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpeningBatch {
     /// `a`, the batch's first statement position.
     pub start: u32,
     /// `b`, one past its last.
     pub end: u32,
+    /// The shape and mask the batch is opened under: its shards at the marked
+    /// positions, a padding shard at every other, all absorbed at O2a. `None`
+    /// for a batch opened as its shards alone, `verify_shard`'s among them.
+    pub shape: Option<BatchShape>,
     pub opening: Opening,
+}
+
+/// A block's `openings` on the wire, `docs/spec/proof.md` §9: a count, then
+/// per batch `start` and `end` as `u32`s, its shape as an `opt<BatchShape>`,
+/// and its `Opening` as a length-prefixed byte string. What
+/// [`BlockProof::to_bytes`] writes, and the prover's archive with it.
+pub fn write_openings(w: &mut Writer, openings: &[OpeningBatch]) {
+    w.count(openings.len());
+    for batch in openings {
+        w.u32(batch.start);
+        w.u32(batch.end);
+        w.flag(batch.shape.is_some());
+        if let Some(shape) = &batch.shape {
+            write_batch_shape(w, shape);
+        }
+        let mut opening = Writer::new();
+        write_opening(&mut opening, &batch.opening);
+        w.bytes(&opening.bytes);
+    }
+}
+
+/// [`write_openings`]' inverse, each opening's bytes read whole by its own
+/// reader. It holds the batches to nothing: [`BlockProof::shape`] does.
+pub fn read_openings(r: &mut Reader) -> Read<Vec<OpeningBatch>> {
+    // A batch is two `u32`s, its shape's presence byte and its opening's
+    // length at least.
+    let n = r.count(4 + 4 + 1 + 4)?;
+    (0..n)
+        .map(|_| {
+            let (start, end) = (r.u32()?, r.u32()?);
+            let shape = match r.flag()? {
+                true => Some(read_batch_shape(r)?),
+                false => None,
+            };
+            // The opening is a byte string of its own: its reader must
+            // consume all of it.
+            let mut bytes = Reader::new(r.bytes()?);
+            let opening = read_opening(&mut bytes)?;
+            bytes.finish()?;
+            Ok(OpeningBatch {
+                start,
+                end,
+                shape,
+                opening,
+            })
+        })
+        .collect()
 }
 
 /// One shard's cross-shard record: what the other shards' verification reads
@@ -156,8 +209,8 @@ impl BlockProof {
     /// The wire form, `docs/spec/proof.md` §9: the `VmConfig`
     /// encoding, the `PublicInputs` encoding, then each `ShardProof`
     /// encoding, each as a length-prefixed byte string; then each opening
-    /// batch, `start` and `end` as `u32`s and its `Opening` as a
-    /// length-prefixed byte string.
+    /// batch, `start` and `end` as `u32`s, its shape if it has one and its
+    /// `Opening` as a length-prefixed byte string ([`write_openings`]).
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = Writer::new();
         w.bytes(&self.config.to_bytes());
@@ -166,14 +219,7 @@ impl BlockProof {
         for p in &self.shards {
             w.bytes(&p.to_bytes());
         }
-        w.count(self.openings.len());
-        for batch in &self.openings {
-            w.u32(batch.start);
-            w.u32(batch.end);
-            let mut opening = Writer::new();
-            write_opening(&mut opening, &batch.opening);
-            w.bytes(&opening.bytes);
-        }
+        write_openings(&mut w, &self.openings);
         w.bytes
     }
 
@@ -189,23 +235,7 @@ impl BlockProof {
         let shards = (0..n)
             .map(|_| ShardProof::from_bytes(r.bytes()?))
             .collect::<Result<Vec<_>, _>>()?;
-        // A batch is two `u32`s and its opening's length at least.
-        let n = r.count(4 + 4 + 4)?;
-        let openings = (0..n)
-            .map(|_| {
-                let (start, end) = (r.u32()?, r.u32()?);
-                // The opening is a byte string of its own: its reader must
-                // consume all of it.
-                let mut bytes = Reader::new(r.bytes()?);
-                let opening = read_opening(&mut bytes)?;
-                bytes.finish()?;
-                Ok(OpeningBatch {
-                    start,
-                    end,
-                    opening,
-                })
-            })
-            .collect::<Result<Vec<_>, &'static str>>()?;
+        let openings = read_openings(&mut r)?;
         r.finish()?;
         let block = BlockProof {
             config,
@@ -219,10 +249,13 @@ impl BlockProof {
 
     /// The structural rule every decoded block keeps: one shard count per
     /// config family, one root pair and one proof per statement shard, the
-    /// proofs naming the statement's shards in its order, and the opening
-    /// batches a partition of the shards, `docs/spec/proof.md` §1.3 and §5.1.
+    /// proofs naming the statement's shards in its order, the opening
+    /// batches a partition of the shards, and each batch's shape, where it
+    /// has one, of at most [`MAX_BATCH_SHARDS`] positions and a mask of one
+    /// bit a shard of its batch, `docs/spec/proof.md` §1.3, §5.1 and §5.3.
     /// Checked at decode and again by `verify_block`, which takes blocks
-    /// built in memory too.
+    /// built in memory too; [`BlockProof::check_shapes`] holds the shapes'
+    /// marked kinds to the shards', which takes the key.
     ///
     /// The partition: the batches run consecutively from shard 0 to the last
     /// shard, each nonempty and of at most [`MAX_BATCH_SHARDS`] shards. So no
@@ -254,10 +287,36 @@ impl BlockProof {
             if batch.end <= batch.start || batch.end - batch.start > MAX_BATCH_SHARDS {
                 return Err("an opening batch is empty or longer than MAX_BATCH_SHARDS");
             }
+            if let Some(shape) = &batch.shape {
+                shape.holds(batch.end - batch.start)?;
+            }
             next = u64::from(batch.end);
         }
         if next != self.shards.len() as u64 {
             return Err("the opening batches do not end at the last shard");
+        }
+        Ok(())
+    }
+
+    /// B3's rest, `docs/spec/proof.md` §5.3: every batch opened under a shape
+    /// is embedded in it — the kinds at its marked positions, in order, are
+    /// its shards' kinds, each its family's circuit's in `vk`
+    /// ([`Kind::of_family`]). [`BlockProof::shape`] has held the shapes'
+    /// sizes and masks and the batches to a partition; a block it refuses is
+    /// refused here too, never indexed by.
+    pub fn check_shapes(&self, vk: &VerifyingKey) -> Result<(), &'static str> {
+        for batch in &self.openings {
+            let Some(shape) = &batch.shape else { continue };
+            let shards = self
+                .shards
+                .get(batch.start as usize..batch.end as usize)
+                .ok_or("an opening batch indexes shards the block has not")?;
+            let kinds = shards
+                .iter()
+                .map(|p| Kind::of_family(vk, p.family))
+                .collect::<Option<Vec<Kind>>>()
+                .ok_or("an opening batch's proof is of no config family")?;
+            shape.embeds(&kinds)?;
         }
         Ok(())
     }

@@ -620,7 +620,7 @@ fn segment_of_batch_is_step_11_then_the_batch_s_segment() {
         outputs: vec![],
         gkr: GkrProof { layers: vec![] },
     };
-    let mut t = batch_transcript(global.digest, start, end, &[digest]);
+    let mut t = batch_transcript(global.digest, start, end, &[digest], None);
     let opening = open(
         &mut t,
         &prefix,
@@ -633,6 +633,7 @@ fn segment_of_batch_is_step_11_then_the_batch_s_segment() {
     let batch = OpeningBatch {
         start,
         end,
+        shape: None,
         opening,
     };
     let shards = core::slice::from_ref(&proof);
@@ -678,6 +679,7 @@ fn segment_of_batch_is_step_11_then_the_batch_s_segment() {
     let moved = OpeningBatch {
         start: end,
         end: end + 1,
+        shape: None,
         opening: batch.opening.clone(),
     };
     assert_eq!(

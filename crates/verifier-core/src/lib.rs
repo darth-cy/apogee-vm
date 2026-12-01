@@ -20,12 +20,14 @@ extern crate alloc;
 mod block;
 pub mod node;
 mod reduce;
+mod shape;
 mod statement;
 mod types;
 pub mod wire;
 
 pub use block::{
-    check_ts_windows, BlockProof, BlockReconciliation, OpeningBatch, ShardRecord, MAX_BATCH_SHARDS,
+    check_ts_windows, read_openings, write_openings, BlockProof, BlockReconciliation, OpeningBatch,
+    ShardRecord, MAX_BATCH_SHARDS,
 };
 pub use node::{
     blocks_chain, blocks_link, close_segments, commitment_digest, fam_digest, read_claims,
@@ -37,6 +39,7 @@ pub use reduce::{
     check_setup_claim, derive_global_phase, reduce_shard, verify_global_memory,
     verify_opening_batch, verify_shard_local, ColumnClaims, GlobalChallenges,
 };
+pub use shape::{read_batch_shape, write_batch_shape, BatchShape, Kind, Padding, Profile};
 pub use statement::{
     absorb_commitment, absorb_statement_descriptor, advice_first_window, batch_transcript,
     boundary_scalars, check_memory_windows, global_commit, identity_digest, memory_slots,

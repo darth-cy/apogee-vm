@@ -548,22 +548,37 @@ pub fn shard_transcript(
 /// Opening batch `[start, end)`'s transcript up to its opening,
 /// `docs/spec/proof.md` §5.2: a fresh sponge, O1 the global state digest and
 /// the range, then O2 each shard's digest (S5), `shards` holding the digests
-/// of positions `start` to `end − 1` in that order. The opening (O3) runs in
-/// what this returns, run alike by the prover and the verifier.
+/// of positions `start` to `end − 1` in that order, then, for a batch opened
+/// under a shape, O2a its shape and mask under `BATCH_SHAPE`
+/// ([`crate::BatchShape::lanes`]). The opening (O3) runs in what this
+/// returns, run alike by the prover and the verifier.
 ///
 /// Every commitment and claim the opening reads precedes its first challenge
-/// through these digests: a shard's digest binds its `W` commitment, its GKR
+/// through these messages: a shard's digest binds its `W` commitment, its GKR
 /// messages and so its point and values, and the global digest it was seeded
 /// with, which binds its `M` commitment and, through the identity, its
-/// family's `S` commitment. O1 binds the batch to one statement and one range,
-/// O2 each shard to its place in it.
+/// family's `S` commitment; a padding shard's commitments, point and values
+/// are constants of its kind, which O2a binds with its position. O1 binds the
+/// batch to one statement and one range, O2 each shard to its place in it,
+/// O2a its shape and padding.
 ///
-/// `start ≤ end` and `shards` holds one digest per position of the range;
-/// anything else is a caller error and panics.
-pub fn batch_transcript(digest: Fp2, start: u32, end: u32, shards: &[Digest]) -> Transcript {
+/// `start ≤ end`, `shards` holds one digest per position of the range, and a
+/// shape marks one position per shard; anything else is a caller error and
+/// panics.
+pub fn batch_transcript(
+    digest: Fp2,
+    start: u32,
+    end: u32,
+    shards: &[Digest],
+    shape: Option<&crate::BatchShape>,
+) -> Transcript {
     assert!(
         start <= end && shards.len() as u64 == u64::from(end - start),
         "batch_transcript: one shard digest per position of [start, end)"
+    );
+    assert!(
+        shape.is_none_or(|s| s.marked() == shards.len()),
+        "batch_transcript: the shape marks one position per shard"
     );
     let mut t = Transcript::new();
     t.append_scalars(
@@ -577,6 +592,9 @@ pub fn batch_transcript(digest: Fp2, start: u32, end: u32, shards: &[Digest]) ->
     );
     for d in shards {
         t.append_scalars(tags::SHARD_DIGEST, d);
+    }
+    if let Some(shape) = shape {
+        t.append_scalars(tags::BATCH_SHAPE, &shape.lanes());
     }
     t
 }

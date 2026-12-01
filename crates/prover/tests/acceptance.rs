@@ -456,7 +456,7 @@ fn a6_a8_every_base_claim_is_at_one_point_and_the_schedule_holds() {
         // global digest and the range, O2 the shard's digest, then the opening
         // and nothing else.
         let at = at as u32;
-        let (batch, log) = open_batch(&ctx, at, vec![held]);
+        let (batch, log) = open_batch(&ctx, at, None, vec![held]);
         assert_eq!([batch.start, batch.end], [at, at + 1]);
         assert_eq!(
             log[..2],

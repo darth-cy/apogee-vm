@@ -349,8 +349,9 @@ pub fn streamed_cut(setup: &ProverSetup, io: &GuestIo, cut: BatchCut) -> BlockPr
 /// 0, but the one that holds a block to the layer it was proved at
 /// (`docs/spec/proof.md` §2).
 pub fn streamed_cut_at(setup: &ProverSetup, io: &GuestIo, cut: BatchCut, layer: u32) -> BlockProof {
-    let (block, report) = prover::prove_block_streaming_batched(setup, io, IN_FLIGHT, cut, layer)
-        .expect("the block proves");
+    let (block, report) =
+        prover::prove_block_streaming_batched(setup, io, IN_FLIGHT, cut.clone(), layer)
+            .expect("the block proves");
     assert_eq!(report.cut, cut, "the report's cut is the one given");
     in_bounds(setup, &block, &report);
     block
@@ -369,10 +370,22 @@ fn in_bounds(setup: &ProverSetup, block: &BlockProof, report: &StreamingReport) 
         block.openings.len(),
         "one batch per opening"
     );
-    let ranges: Vec<[u32; 2]> = block.openings.iter().map(|o| [o.start, o.end]).collect();
+    // Each batch's range and shape, the shape the cut's menu planned it
+    // under if it had one.
+    let batches: Vec<_> = block
+        .openings
+        .iter()
+        .map(|o| ([o.start, o.end], o.shape.clone()))
+        .collect();
+    let planned = setup
+        .statement_batches(&block.statement.shard_counts, &report.cut)
+        .expect("the report's cut cuts the statement");
     assert_eq!(
-        ranges,
-        setup.statement_batches(&block.statement.shard_counts, report.cut),
+        batches,
+        planned
+            .into_iter()
+            .map(|b| (b.range, b.shape))
+            .collect::<Vec<_>>(),
         "the batches are the report's cut's"
     );
 }

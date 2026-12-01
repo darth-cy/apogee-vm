@@ -77,8 +77,8 @@ use crate::debug;
 use crate::eager::Eager;
 use crate::{
     global_commit_of, memory_commitment, open_batch, public_inputs, shard_counts, window_of,
-    BatchCut, GlobalCommitState, HeldShard, ProverError, ProverSetup, ProvingContext, ShardRows,
-    ShardSource,
+    BatchCut, GlobalCommitState, HeldShard, PlannedBatch, ProverError, ProverSetup, ProvingContext,
+    ShardRows, ShardSource,
 };
 
 /// What a streaming run measured about itself.
@@ -88,7 +88,7 @@ use crate::{
 /// and the executor's time is a **part** of it and not a slice beside it: the
 /// guest is stepped by whichever worker needs the next shard while the others
 /// work on theirs, so the two overlap (`docs/spec/streaming.md` §5).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StreamingReport {
     /// The execution's cycle count.
     pub cycles: u64,
@@ -159,7 +159,9 @@ pub struct BatchReady {
     /// The batch's shard proofs, statement positions `opening.start` to
     /// `opening.end`, in order.
     pub shards: Vec<ShardProof>,
-    /// Its opening: its range and the one Akita proof of its shards' claims.
+    /// Its opening: its range, the shape and mask it is opened under if the
+    /// cut had a menu (`docs/spec/proof.md` §5.3), and the one Akita proof of
+    /// its shards' claims and its padding shards'.
     pub opening: OpeningBatch,
     /// `glob`: the five memory challenges and the global state digest every
     /// shard of the block and its opening were proved under
@@ -377,17 +379,18 @@ fn stream<'h>(
         .then(|| setup.derive_cut(counts, max_in_flight))
         .transpose()?;
     let cut = given
-        .or(derived.map(|d| d.cut))
+        .or(derived.as_ref().map(|d| d.cut.clone()))
         .expect("a cut is given or derived");
-    report.cut = cut;
-    let batches = setup.statement_batches(counts, cut);
+    report.cut = cut.clone();
+    // Under a menu no shape fits, refused here: after pass 1, before pass 2.
+    let batches = setup.statement_batches(counts, &cut)?;
     dlog!(
         Phase,
         "apogee stream   cut per={} budget={} batches={} by={}",
         cut.per,
         cut.budget,
         batches.len(),
-        match derived {
+        match &derived {
             None => "given".to_string(),
             Some(d) => format!(
                 "{}{} memory={} cores={} window={}",
@@ -407,7 +410,7 @@ fn stream<'h>(
     // `glob` and the key.
     let events = on_batch.map(|on_batch| Events {
         on_batch,
-        starts: batches.iter().map(|&[start, _]| start).collect(),
+        starts: batches.iter().map(|b| b.range[0]).collect(),
         glob: GlobalChallenges {
             memory: global.memory_challenges,
             digest: global.digest,
@@ -647,7 +650,7 @@ fn pass2(
     global: &GlobalCommitState,
     pass1: &StreamedExecution,
     max_in_flight: usize,
-    batches: Vec<[u32; 2]>,
+    batches: Vec<PlannedBatch>,
     events: Option<&Events<'_>>,
     report: &mut StreamingReport,
 ) -> Result<(Vec<ShardProof>, Vec<OpeningBatch>), ProverError> {
@@ -667,10 +670,15 @@ fn pass2(
     // through, handing the batch to the caller's hook, if there is one,
     // before the next opening may begin.
     let eager: Eager<(ShardProof, HeldShard), (Vec<ShardProof>, OpeningBatch)> =
-        Eager::new(batches, order.len());
+        Eager::new(PlannedBatch::ranges(&batches), order.len());
     let open = |start: u32, shards: Vec<(ShardProof, HeldShard)>| {
         let (proofs, held): (Vec<ShardProof>, Vec<HeldShard>) = shards.into_iter().unzip();
-        let opening = open_batch(&ctx, start, held).0;
+        // The shape the cut planned the batch under, if any.
+        let shape = batches
+            .iter()
+            .find(|b| b.range[0] == start)
+            .and_then(|b| b.shape.clone());
+        let opening = open_batch(&ctx, start, shape, held).0;
         if let Some(events) = events {
             events.raise(&proofs, &opening);
         }

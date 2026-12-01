@@ -195,6 +195,7 @@ pub fn batch(start: u32, end: u32) -> OpeningBatch {
     OpeningBatch {
         start,
         end,
+        shape: None,
         opening: Default::default(),
     }
 }

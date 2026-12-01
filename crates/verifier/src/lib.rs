@@ -71,7 +71,11 @@ pub fn verify_shard(
 /// 3. **shard-set exactness**: the proofs are the statement's shards, each
 ///    once, no gap and no extra, in statement order; and the opening batches
 ///    partition them, consecutive from the first shard to the last, each of
-///    1 to `MAX_BATCH_SHARDS` shards (`BlockProof::shape`);
+///    1 to `MAX_BATCH_SHARDS` shards (`BlockProof::shape`); and a batch
+///    opened under a batch shape is embedded in it: at most
+///    `MAX_BATCH_SHARDS` positions, one mask bit set a shard, and each marked
+///    position's kind its shard's (`BlockProof::check_shapes`,
+///    `docs/spec/proof.md` §5.3);
 /// 4. the time windows: ordered and disjoint within each cycle-owning family
 ///    (`check_ts_windows`);
 /// 5. the memory argument's statement half **once** — the boundary, and the
@@ -82,8 +86,9 @@ pub fn verify_shard(
 ///    `verify_shard_local`, in statement order — its circuit, its channels'
 ///    roots (step 9), its own roots held to the statement's entry for it
 ///    (step 10a), which is what puts it in check 5's product — and then the
-///    batch's opening of every claim they leave (`verify_opening_batch`,
-///    step 11), its setup claim kept, unchecked. The first batch that fails
+///    batch's opening of every claim they leave, and under a shape of its
+///    padding shards' (`verify_opening_batch`, step 11), its setup claim
+///    kept, unchecked. The first batch that fails
 ///    is refused, at its first failing shard or, those passing, at its
 ///    opening;
 /// 7. once every batch has opened, every batch's setup claim, in batch order,
@@ -121,8 +126,11 @@ pub fn verify_block(
     // 2. The statement and the layer, and the global transcript at that layer
     //    once for every shard.
     let global = derive_global_phase(vk, public, layer)?;
-    // 3. Shard-set exactness, and the batches' partition.
+    // 3. Shard-set exactness, the batches' partition, and each batch's shape:
+    //    its size and mask, then its marked kinds its shards', by the key's
+    //    circuits (`docs/spec/proof.md` §5.3).
     proof.shape().map_err(statement)?;
+    proof.check_shapes(vk).map_err(statement)?;
     // 4. The time windows.
     check_ts_windows(&proof.reconciliation().records).map_err(statement)?;
     // 5. The memory argument's statement half, once for the whole block. Its
@@ -324,6 +332,7 @@ mod tests {
             .map(|&[start, end]| OpeningBatch {
                 start,
                 end,
+                shape: None,
                 opening: Opening::default(),
             })
             .collect()

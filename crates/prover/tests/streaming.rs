@@ -54,7 +54,7 @@ use common::{empty_io, setup};
 use emulator::GuestIo;
 use prover::{
     prove_block_streaming, prove_block_streaming_batched, prove_block_streaming_events,
-    root_successor, BatchCut, BatchReady, ProverSetup, StreamingReport,
+    root_successor, BatchCut, BatchReady, PlannedBatch, ProverSetup, StreamingReport,
 };
 use verifier_core::{BlockProof, MAX_BATCH_SHARDS};
 
@@ -81,8 +81,10 @@ fn same_at_one_and_eight(
     io: &GuestIo,
     cut: BatchCut,
 ) -> (BlockProof, StreamingReport) {
-    let (one, r1) = prove_block_streaming_batched(setup, io, 1, cut, 0).expect("one at a time");
-    let (eight, r8) = prove_block_streaming_batched(setup, io, 8, cut, 0).expect("eight at a time");
+    let (one, r1) =
+        prove_block_streaming_batched(setup, io, 1, cut.clone(), 0).expect("one at a time");
+    let (eight, r8) =
+        prove_block_streaming_batched(setup, io, 8, cut.clone(), 0).expect("eight at a time");
     assert_eq!(
         one.to_bytes(),
         eight.to_bytes(),
@@ -171,20 +173,18 @@ fn a3_a_block_cut_by_the_budget_verifies() {
     let counts = prover::statement_inputs(&setup, &archive)
         .expect("the statement")
         .shard_counts;
-    let shapes = setup.statement_shapes(&counts);
-    let budget = root_successor(&shapes[2..]).expect("the two windows plan");
+    let kinds = setup.statement_kinds(&counts);
+    let budget = root_successor(&kinds[2..]).expect("the two windows plan");
     let cut = BatchCut {
         per: MAX_BATCH_SHARDS,
         budget,
+        menu: None,
     };
-    assert_eq!(
-        setup.statement_batches(&counts, BatchCut::DEFAULT),
-        [[0, 4]]
-    );
-    assert_eq!(
-        setup.statement_batches(&counts, cut),
-        [[0, 1], [1, 2], [2, 4]]
-    );
+    let cut_of = |cut: &BatchCut| {
+        PlannedBatch::ranges(&setup.statement_batches(&counts, cut).expect("no menu"))
+    };
+    assert_eq!(cut_of(&BatchCut::DEFAULT), [[0, 4]]);
+    assert_eq!(cut_of(&cut), [[0, 1], [1, 2], [2, 4]]);
 
     let (block, report) =
         prove_block_streaming_batched(&setup, &empty_io(), common::IN_FLIGHT, cut, 0)
@@ -213,9 +213,13 @@ fn a4_the_default_path_takes_the_machines_cut() {
     assert_eq!(report.cut, cut, "the report names the machine's cut");
     assert_eq!(
         ranges(&block),
-        setup.statement_batches(block.shard_counts(), cut)
+        PlannedBatch::ranges(
+            &setup
+                .statement_batches(block.shard_counts(), &cut)
+                .expect("no menu")
+        )
     );
-    let (given, _) = prove_block_streaming_batched(&setup, &io, common::IN_FLIGHT, cut, 0)
+    let (given, _) = prove_block_streaming_batched(&setup, &io, common::IN_FLIGHT, cut.clone(), 0)
         .expect("the block proves under the cut given");
     assert!(
         given.to_bytes() == block.to_bytes(),
@@ -307,7 +311,7 @@ fn with_events(
         setup,
         io,
         max_in_flight,
-        cut,
+        cut.clone(),
         |ready| events.push(ready),
         layer,
     )
@@ -389,7 +393,7 @@ fn e3_one_event_a_batch_in_opening_order() {
         per: 2,
         ..BatchCut::DEFAULT
     };
-    let (block, events) = with_events(&setup, &io, common::IN_FLIGHT, two, 0);
+    let (block, events) = with_events(&setup, &io, common::IN_FLIGHT, two.clone(), 0);
     assert_eq!(ranges(&block), [[0, 1], [1, 3], [3, 5], [5, 6]]);
     events_are_the_blocks(&setup, &block, &events, 0);
     let (batched, _) = prove_block_streaming_batched(&setup, &io, common::IN_FLIGHT, two, 0)

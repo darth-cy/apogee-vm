@@ -338,7 +338,7 @@ fn prove_all(
         proofs.push(proof);
         // The shard's columns go here, opened or not, before the next shard's
         // are built.
-        openings.push(opened(at).then(|| open_batch(&ctx, at as u32, vec![held]).0));
+        openings.push(opened(at).then(|| open_batch(&ctx, at as u32, None, vec![held]).0));
     }
     let public = public_inputs(&global, &proofs);
     (global, proofs, openings, public)

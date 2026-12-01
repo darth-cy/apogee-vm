@@ -29,6 +29,7 @@ use poly::{MultilinearPoly, PolyBacking};
 use transcript::Digest;
 
 use crate::block::{OpeningBatch, MAX_BATCH_SHARDS};
+use crate::shape::{BatchShape, Kind, Padding};
 use crate::statement::{
     batch_transcript, check_memory_windows, global_commit, public_io_words, shard_challenges,
     shard_transcript, statement_shards,
@@ -379,8 +380,15 @@ pub fn verify_shard_local(
 /// Step 11 over one opening batch, `docs/spec/proof.md` §5.2 and §6: every
 /// column claim of the batch's shards, opened by `batch.opening` in the batch
 /// transcript — O1 the global digest and the range, O2 each shard's digest,
-/// O3 the opening — and the batch's setup claim `(ρ*, s*)` it leaves,
-/// returned **unchecked**.
+/// O2a its shape and mask if it has one, O3 the opening — and the batch's
+/// setup claim `(ρ*, s*)` it leaves, returned **unchecked**.
+///
+/// Under a shape (§5.3) the opening runs over the shape's positions in
+/// order, each marked one the batch's next shard and every other a padding
+/// shard of its kind ([`Padding`]); the shape must embed the batch, its
+/// marked kinds its shards' by the key's circuits, or it is refused as
+/// `Statement`, as B3 refuses it, and a shape whose kinds the planner does not
+/// plan is refused as `Opening`, as the opening of such a batch is.
 ///
 /// `shards` and `claims` are the batch's, in statement order: `claims[i]` is
 /// [`verify_shard_local`]'s answer for `shards[i]`, at position
@@ -414,12 +422,14 @@ pub fn verify_opening_batch(
         shards,
         claims,
         [batch.start, batch.end],
+        batch.shape.as_ref(),
         &batch.opening,
     )
 }
 
-/// [`verify_opening_batch`] over a range and an opening it borrows, so that
-/// [`reduce_shard`] opens its one shard without a batch of its own.
+/// [`verify_opening_batch`] over a range, a shape and an opening it borrows,
+/// so that [`reduce_shard`] opens its one shard without a batch of its own.
+#[allow(clippy::too_many_arguments)]
 fn open_batch(
     vk: &VerifyingKey,
     global: &GlobalChallenges,
@@ -427,6 +437,7 @@ fn open_batch(
     shards: &[ShardProof],
     claims: &[ColumnClaims],
     [start, end]: [u32; 2],
+    shape: Option<&BatchShape>,
     opening: &Opening,
 ) -> Result<SetupClaim, VerifyError> {
     let statement = VerifyError::Statement;
@@ -454,9 +465,10 @@ fn open_batch(
     }
 
     // Per shard, its nonempty groups in layout order `M`, `W`, `S`, each with
-    // its column count; its point and its values.
+    // its column count; its point and its values; and its kind.
     let config = &vk.config;
     let mut opened = Vec::with_capacity(len);
+    let mut kinds = Vec::with_capacity(len);
     for (proof, c) in shards.iter().zip(claims) {
         let family_index = config
             .families
@@ -472,6 +484,7 @@ fn open_batch(
             "the statement has not one memory commitment per shard",
         ))?;
         let commitments = [memory, &proof.witness_commitment, setup];
+        kinds.push(Kind::of(&circuit.artifact));
         opened.push(pcs_verify::Shard {
             commitments: commitments
                 .into_iter()
@@ -483,11 +496,33 @@ fn open_batch(
         });
     }
 
-    // O1, O2, then O3 in the batch transcript: the merge of every scan's
-    // setup claim, its last message, is what the opening leaves.
+    // O1, O2, O2a under a shape, then O3 in the batch transcript: the merge
+    // of every scan's setup claim, its last message, is what the opening
+    // leaves.
     let digests: Vec<Digest> = claims.iter().map(|c| c.digest).collect();
-    let mut t = batch_transcript(global.digest, start, end, &digests);
-    pcs_verify::verify(&mut t, &opened, opening).map_err(VerifyError::Opening)
+    let Some(shape) = shape else {
+        let mut t = batch_transcript(global.digest, start, end, &digests, None);
+        return pcs_verify::verify(&mut t, &opened, opening).map_err(VerifyError::Opening);
+    };
+    // B3's check of the shape, again, for a caller that hands this a batch no
+    // block check has seen: it embeds the batch.
+    shape.embeds(&kinds).map_err(statement)?;
+    // Every position in the shape's order, each marked one the next shard and
+    // every other its kind's padding shard, formed only once the planner
+    // plans the shape's kinds.
+    let padding = Padding::new(shape).ok_or(VerifyError::Opening("no table plans the batch"))?;
+    let mut marked = opened.into_iter();
+    let positions: Vec<pcs_verify::Shard> = shape
+        .kinds
+        .iter()
+        .zip(&shape.mask)
+        .map(|(kind, &m)| match m {
+            true => marked.next().expect("the shape marks one position a shard"),
+            false => padding.shard(kind),
+        })
+        .collect();
+    let mut t = batch_transcript(global.digest, start, end, &digests, Some(shape));
+    pcs_verify::verify(&mut t, &positions, opening).map_err(VerifyError::Opening)
 }
 
 /// Step 12, `docs/spec/proof.md` §6: `claim` holds over the key's setup,
@@ -612,6 +647,7 @@ pub fn reduce_shard(
         core::slice::from_ref(proof),
         core::slice::from_ref(&claims),
         [start, start + 1],
+        None,
         opening,
     )?;
     // Step 10b, after step 11 rather than at step 10's place: a proof that

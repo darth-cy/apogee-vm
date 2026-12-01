@@ -11,8 +11,8 @@ use trace::{plan_shards, Phase, PhaseTiming, ShardPlan, TraceArchive};
 use transcript::{Transcript, TranscriptSnapshot};
 use verifier_core::wire::{Read, Reader, Writer};
 use verifier_core::{
-    read_commitment, read_gkr, read_opening, statement_shards, write_commitment, write_gkr,
-    write_opening, BlockProof, OpeningBatch, PublicInputs, ShardProof,
+    read_commitment, read_gkr, statement_shards, write_commitment, write_gkr, BlockProof,
+    OpeningBatch, PublicInputs, ShardProof,
 };
 
 #[cfg(feature = "debug-info")]
@@ -20,7 +20,7 @@ use crate::debug;
 use crate::eager::Eager;
 use crate::{
     commitment_of, global_commit_phase, open_batch, public_inputs, shard_columns, statement_inputs,
-    BatchCut, GlobalCommitState, ProverError, ProverSetup, ProvingContext, ShardGkr,
+    BatchCut, GlobalCommitState, PlannedBatch, ProverError, ProverSetup, ProvingContext, ShardGkr,
 };
 
 /// A transcript snapshot's fixed size under `postcard`, its wire form
@@ -142,36 +142,17 @@ fn decode_proofs(r: &mut Reader) -> Read<Vec<ShardProof>> {
 }
 
 /// Every opening batch, in order, as `BlockProof::to_bytes` writes its
-/// `openings`: the count, then per batch `start` and `end` as `u32`s and the
-/// opening as a length-prefixed byte string.
+/// `openings` (`verifier_core::write_openings`): the count, then per batch
+/// `start` and `end` as `u32`s, its shape if it has one, and the opening as a
+/// length-prefixed byte string.
 fn encode_openings(w: &mut Writer, openings: &[OpeningBatch]) {
-    w.count(openings.len());
-    for batch in openings {
-        w.u32(batch.start);
-        w.u32(batch.end);
-        let mut opening = Writer::new();
-        write_opening(&mut opening, &batch.opening);
-        w.bytes(&opening.bytes);
-    }
+    verifier_core::write_openings(w, openings);
 }
 
 /// [`encode_openings`]' inverse, an opening's bytes read whole by its own
 /// reader, as `BlockProof::from_bytes` reads them.
 fn decode_openings(r: &mut Reader) -> Read<Vec<OpeningBatch>> {
-    let n = r.count(4 + 4 + 4)?;
-    (0..n)
-        .map(|_| {
-            let (start, end) = (r.u32()?, r.u32()?);
-            let mut bytes = Reader::new(r.bytes()?);
-            let opening = read_opening(&mut bytes)?;
-            bytes.finish()?;
-            Ok(OpeningBatch {
-                start,
-                end,
-                opening,
-            })
-        })
-        .collect()
+    verifier_core::read_openings(r)
 }
 
 /// `PostOpening`: every shard's proof, then every opening batch.
@@ -330,7 +311,15 @@ pub fn advance(
     let eagerly = until >= Phase::PostOpening
         && archive.content(Phase::PostGkr).is_none()
         && archive.content(Phase::PostOpening).is_none();
-    let cut_batches = || setup.statement_batches(&ctx.global.statement.shard_counts, cut);
+    // The cut, planned once the statement is known and before any shard is
+    // proved: under a menu no shape fits, refused here.
+    let planned = setup.statement_batches(&ctx.global.statement.shard_counts, &cut)?;
+    let shape_at = |start: u32| {
+        planned
+            .iter()
+            .find(|b| b.range[0] == start)
+            .and_then(|b| b.shape.clone())
+    };
     // A batch's opening over shards whose GKR passes are done: each shard's
     // columns rebuilt from the archive and its `M` and `W` commitments'
     // openers recomputed from them, in parallel; its proof its GKR pass's;
@@ -347,7 +336,7 @@ pub fn advance(
                 .collect(),
         )?;
         let (proofs, held): (Vec<ShardProof>, Vec<_>) = proved.into_iter().unzip();
-        Ok((proofs, open_batch(&ctx, start, held).0))
+        Ok((proofs, open_batch(&ctx, start, shape_at(start), held).0))
     };
     let mut opened_early: Option<(Vec<ShardProof>, Vec<OpeningBatch>, Instant)> = None;
     let gkrs = match archive.content(Phase::PostGkr) {
@@ -377,7 +366,8 @@ pub fn advance(
                 // shard is placed, since the opening that takes the shard
                 // consumes it. Nothing is held between the two but the GKR
                 // pass's output: the opening rebuilds the columns.
-                let batches: Eager<ShardGkr, Opened> = Eager::new(cut_batches(), shards.len());
+                let batches: Eager<ShardGkr, Opened> =
+                    Eager::new(PlannedBatch::ranges(&planned), shards.len());
                 let open_here = |start: u32, gkrs: Vec<ShardGkr>| open(read_only, start, gkrs);
                 let entries = first_error(
                     shards
@@ -451,7 +441,7 @@ pub fn advance(
                     let mut gkrs = gkrs.into_iter();
                     let mut proofs = Vec::with_capacity(shards.len());
                     let mut openings = Vec::new();
-                    for [start, end] in cut_batches() {
+                    for &[start, end] in &PlannedBatch::ranges(&planned) {
                         let batch: Vec<ShardGkr> =
                             gkrs.by_ref().take((end - start) as usize).collect();
                         let (batch_proofs, opening) = open(read_only, start, batch)?;
@@ -615,6 +605,7 @@ mod tests {
             .map(|[start, end]| OpeningBatch {
                 start,
                 end,
+                shape: None,
                 opening: verifier_core::Opening::default(),
             })
             .to_vec()

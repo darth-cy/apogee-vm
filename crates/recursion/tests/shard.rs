@@ -351,7 +351,7 @@ fn an_honest_shard_is_verify_shard_locals_claims() {
     assert_eq!(batch.s, Fp2::from(Fp::ONE));
     assert_eq!(batch.strings, [[Fp2::ZERO; 9]; 2], "no string");
 
-    let t = batch_transcript(glob.digest, 0, 1, &[claims.digest]);
+    let t = batch_transcript(glob.digest, 0, 1, &[claims.digest], None);
     let sponge = batch.sponge;
     let got = native(|b| {
         let sp = b.restore(&Saved {

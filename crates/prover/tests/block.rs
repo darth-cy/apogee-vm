@@ -24,7 +24,7 @@ use constants::family;
 use field::{Fp, Fp2};
 use prover::{
     advance, global_commit_phase, open_batch, prove_block, prove_shard_columns, public_inputs,
-    shard_columns, statement_inputs, BatchCut, ProverSetup, ProvingContext,
+    shard_columns, statement_inputs, BatchCut, PlannedBatch, ProverSetup, ProvingContext,
 };
 use trace::{plan_shards, Phase, TraceArchive};
 use verifier::{verify_block, verify_shard};
@@ -65,6 +65,15 @@ fn ranges(block: &BlockProof) -> Vec<[u32; 2]> {
     block.openings().iter().map(|o| [o.start, o.end]).collect()
 }
 
+/// The ranges `cut` cuts a statement of shard counts `counts` into.
+fn planned(setup: &ProverSetup, counts: &[u32], cut: &BatchCut) -> Vec<[u32; 2]> {
+    PlannedBatch::ranges(
+        &setup
+            .statement_batches(counts, cut)
+            .expect("the cut cuts the statement"),
+    )
+}
+
 /// Where shard `p`'s opening is in `block`: the batch `[p, p + 1)`, the shard
 /// alone, which is what `verify_shard` takes with the shard
 /// (`docs/spec/proof.md` §5.1).
@@ -94,7 +103,7 @@ fn prove_alone(
     let columns = shard_columns(ctx.setup, archive, family, index, &statement.windows)
         .expect("the shard's columns");
     let (proof, held, _) = prove_shard_columns(ctx, family, index, columns);
-    (proof, open_batch(ctx, at as u32, vec![held]).0)
+    (proof, open_batch(ctx, at as u32, None, vec![held]).0)
 }
 
 /// One execution split across two shards of one family proves to a
@@ -674,7 +683,7 @@ fn a7_a_corrupted_cell_in_the_second_shard_refuses_the_block() {
     // prover of the tampered columns makes them.
     let batch = alone(&twin, position);
     twin.shards[position] = tampered;
-    twin.openings[batch] = open_batch(&ctx, position as u32, vec![held]).0;
+    twin.openings[batch] = open_batch(&ctx, position as u32, None, vec![held]).0;
     let statement = twin.statement().clone();
     assert!(
         matches!(
@@ -764,10 +773,10 @@ fn the_cut_moves_the_openings_and_nothing_else() {
                 per,
                 ..BatchCut::DEFAULT
             };
-            let block = common::streamed_cut(&setup, &io, cut);
+            let block = common::streamed_cut(&setup, &io, cut.clone());
             assert_eq!(
                 ranges(&block),
-                setup.statement_batches(block.shard_counts(), cut),
+                planned(&setup, block.shard_counts(), &cut),
                 "per {per}"
             );
             assert_eq!(
@@ -777,7 +786,7 @@ fn the_cut_moves_the_openings_and_nothing_else() {
             );
             let mut archive = common::shards_archive(&setup.program);
             let plan = plan_shards(archive.cycle_profile(), &setup.program.config);
-            let archived = prove_block(&setup, &mut archive, &plan, cut, 0)
+            let archived = prove_block(&setup, &mut archive, &plan, cut.clone(), 0)
                 .expect("the archived block proves");
             assert!(
                 archived.to_bytes() == block.to_bytes(),
@@ -789,12 +798,12 @@ fn the_cut_moves_the_openings_and_nothing_else() {
             if per == 2 {
                 for until in [Phase::PostGkr, Phase::PostOpening] {
                     let mut first = common::shards_archive(&setup.program);
-                    advance(&setup, &mut first, until, cut, 0).expect("the phases prove");
+                    advance(&setup, &mut first, until, cut.clone(), 0).expect("the phases prove");
                     let mut bytes = Vec::new();
                     first.export(&mut bytes).expect("exporting into memory");
                     let mut back = TraceArchive::import(&bytes[..]).expect("the archive imports");
-                    let resumed =
-                        prove_block(&setup, &mut back, &plan, cut, 0).expect("the block resumes");
+                    let resumed = prove_block(&setup, &mut back, &plan, cut.clone(), 0)
+                        .expect("the block resumes");
                     assert!(
                         resumed.to_bytes() == block.to_bytes(),
                         "per {per}: resumed after {until:?}, the block is not the streamed one"
@@ -865,10 +874,11 @@ fn eager_openings_are_the_openings_at_the_end() {
             per,
             ..BatchCut::DEFAULT
         };
-        let at_the_end = opened_at_the_end(&setup, &common::shards_archive(&setup.program), cut);
+        let at_the_end =
+            opened_at_the_end(&setup, &common::shards_archive(&setup.program), cut.clone());
         assert_eq!(
             ranges(&at_the_end),
-            setup.statement_batches(at_the_end.shard_counts(), cut),
+            planned(&setup, at_the_end.shard_counts(), &cut),
             "per {per}"
         );
         if per == 4 {
@@ -879,15 +889,15 @@ fn eager_openings_are_the_openings_at_the_end() {
             Ok(()),
             "per {per}"
         );
-        let streamed = common::streamed_cut(&setup, &io, cut);
+        let streamed = common::streamed_cut(&setup, &io, cut.clone());
         assert!(
             streamed.to_bytes() == at_the_end.to_bytes(),
             "per {per}: the streamed block's eager openings are not the openings at the end"
         );
         let mut archive = common::shards_archive(&setup.program);
         let plan = plan_shards(archive.cycle_profile(), &setup.program.config);
-        let archived =
-            prove_block(&setup, &mut archive, &plan, cut, 0).expect("the archived block proves");
+        let archived = prove_block(&setup, &mut archive, &plan, cut.clone(), 0)
+            .expect("the archived block proves");
         assert!(
             archived.to_bytes() == at_the_end.to_bytes(),
             "per {per}: the archived block's eager openings are not the openings at the end"
@@ -917,11 +927,13 @@ fn opened_at_the_end(setup: &ProverSetup, archive: &TraceArchive, cut: BatchCut)
             .unzip();
     let mut held = held.into_iter();
     let openings = setup
-        .statement_batches(&inputs.shard_counts, cut)
+        .statement_batches(&inputs.shard_counts, &cut)
+        .expect("the cut cuts the statement")
         .into_iter()
-        .map(|[start, end]| {
+        .map(|planned| {
+            let [start, end] = planned.range;
             let batch = held.by_ref().take((end - start) as usize).collect();
-            open_batch(&ctx, start, batch).0
+            open_batch(&ctx, start, planned.shape, batch).0
         })
         .collect();
     BlockProof {

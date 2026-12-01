@@ -92,9 +92,11 @@ mod streaming;
 use constants::family;
 use constants::transcript_tags as tags;
 use constraints::PolyAddress;
-use field::Fp2;
+use field::{Fp, Fp2};
 use gkr::{forward, prove, BaseLayer};
 use loader::ProgramImage;
+use pcs::commit::{Chain, Slice};
+use pcs::params::{Level, D_C, D_F1, D_F2, Q_BITS};
 use pcs::relation::Layout;
 use pcs::{Commitment, Opener, Schedule, Shape, Source};
 use poly::{MultilinearPoly, PolyBacking};
@@ -107,9 +109,9 @@ use trace::{
 use transcript::{Digest, Transcript, TranscriptEvent, TranscriptSnapshot};
 use verifier_core::{
     advice_first_window, batch_transcript, committed_groups, global_commit, identity_digest,
-    opening_shape, shard_challenges, shard_transcript, statement_shards, window_height,
-    BoundaryFinals, FamilyCircuit, GkrProof, OpeningBatch, PublicInputs, ShardProof, VerifyingKey,
-    VmConfig, MAX_BATCH_SHARDS, TRIVIAL_TS_WINDOW,
+    opening_shape, shard_challenges, shard_transcript, statement_shards, window_height, BatchShape,
+    BoundaryFinals, FamilyCircuit, GkrProof, Kind, OpeningBatch, PublicInputs, ShardProof,
+    VerifyingKey, VmConfig, MAX_BATCH_SHARDS, TRIVIAL_TS_WINDOW,
 };
 
 pub use fill::{family_fill, Fill, ShardRows, ShardSource};
@@ -143,6 +145,12 @@ pub enum ProverError {
     /// (`docs/spec/proof.md` §2, §6 step 1), so the prover refuses before any
     /// work.
     Layer { layer: u32 },
+    /// The cut carries a menu of batch shapes and none of those within its
+    /// `per` and `budget` embeds the shard at statement position `position`,
+    /// of kind `kind`, where a batch starts (`docs/spec/streaming.md` §2):
+    /// this machine cannot prove the block for that menu. Refused after pass
+    /// 1, before any shard is proved.
+    Menu { position: u32, kind: Kind },
 }
 
 impl std::fmt::Display for ProverError {
@@ -167,6 +175,12 @@ impl std::fmt::Display for ProverError {
                 f,
                 "the layer {layer} is above {}: no proof is made at it",
                 constants::MAX_LAYER
+            ),
+            ProverError::Menu { position, kind } => write!(
+                f,
+                "no batch shape of the cut's menu within its per and budget embeds the shard at \
+                 statement position {position}, of kind {kind:?}: this machine cannot prove the \
+                 block for that menu"
             ),
         }
     }
@@ -352,7 +366,7 @@ impl ProverSetup {
 
     /// The shape of each shard of a statement of shard counts `counts`, in
     /// statement order (`docs/spec/pcs.md` §5): its family's circuit's height
-    /// and nonempty column groups. What [`opening_batches`] cuts.
+    /// and nonempty column groups.
     pub fn statement_shapes(&self, counts: &[u32]) -> Vec<Shape> {
         let shapes: Vec<Shape> = self
             .families
@@ -363,6 +377,27 @@ impl ProverSetup {
             .iter()
             .map(|&(family, _)| shapes[self.position(family)].clone())
             .collect()
+    }
+
+    /// The kind of each shard of a statement of shard counts `counts`, in
+    /// statement order (`docs/spec/proof.md` §5.3): its family's circuit's
+    /// height and `M`, `W` and `S` column counts. What [`opening_batches`]
+    /// cuts, and, at a profile's counts, the profile's shape.
+    pub fn statement_kinds(&self, counts: &[u32]) -> Vec<Kind> {
+        let kinds: Vec<Kind> = self
+            .families
+            .iter()
+            .map(|f| Kind::of(&f.circuit.artifact))
+            .collect();
+        statement_shards(&self.vk.config, counts)
+            .iter()
+            .map(|&(family, _)| kinds[self.position(family)])
+            .collect()
+    }
+
+    /// A shard of `family`'s kind.
+    fn kind(&self, family: FamilyId) -> Kind {
+        Kind::of(&self.registration(family).circuit.artifact)
     }
 }
 
@@ -1121,18 +1156,26 @@ const _: () = assert!(CUT_PER_FLOOR <= MAX_BATCH_SHARDS);
 /// How the prover cuts a statement's shards into opening batches
 /// ([`opening_batches`]). Prover policy, not protocol: the verifier reads the
 /// cut from the block and holds it only to a partition of batches of at most
-/// [`MAX_BATCH_SHARDS`] shards (`docs/spec/proof.md` §5.1), so any cut makes
-/// a block it accepts. A proof takes its machine's
-/// ([`ProverSetup::machine_cut`]), so the partition depends on the machine.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// [`MAX_BATCH_SHARDS`] shards (`docs/spec/proof.md` §5.1), each embedded in
+/// the shape it names if it names one (§5.3), so any cut makes a block it
+/// accepts. A proof takes its machine's ([`ProverSetup::machine_cut`]), so
+/// the partition depends on the machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BatchCut {
     /// The most shards a batch holds, 1 to [`MAX_BATCH_SHARDS`]. A smaller one
     /// than the machine's cuts a small statement into several batches, which
     /// is what the tests ask it for.
     pub per: u32,
     /// The most entries a batch's root successor class may hold: the `2^μ`
-    /// the prover allocates for it ([`root_successor`]).
+    /// the prover allocates for it ([`root_successor`]). Under a menu, a
+    /// shape's class, every position's.
     pub budget: usize,
+    /// The batch shapes a block bound for recursion is cut by, in order
+    /// (`docs/spec/streaming.md` §2, "The cut for recursion"): each batch is
+    /// opened under one, padded where the shape has positions its shards do
+    /// not fill. `None` opens every batch under no shape; a menu of no shape
+    /// admits no statement but one of no shard.
+    pub menu: Option<Vec<Vec<Kind>>>,
 }
 
 impl BatchCut {
@@ -1141,35 +1184,59 @@ impl BatchCut {
     pub const DEFAULT: BatchCut = BatchCut {
         per: MAX_BATCH_SHARDS,
         budget: DEFAULT_BATCH_BUDGET,
+        menu: None,
     };
 
-    /// A recursion node's cut (`docs/spec/orchestration.md` §1): the ceiling
-    /// and no budget, so a statement of at most [`MAX_BATCH_SHARDS`] shards
-    /// that the planner plans is one batch, its leading window shards not
-    /// split off ([`opening_batches`]). A parent verifies a child as one
-    /// batch; a machine that cannot hold that batch's opening does not prove
-    /// the class.
+    /// The ceiling and no budget, under no menu, so a statement of at most
+    /// [`MAX_BATCH_SHARDS`] shards that the planner plans is one batch, its
+    /// leading window shards not split off ([`opening_batches`]).
+    /// [`BatchCut::for_node`] is it under a node's shape.
     pub const WHOLE: BatchCut = BatchCut {
         per: MAX_BATCH_SHARDS,
         budget: usize::MAX,
+        menu: None,
     };
 
     /// The cut of a block bound for recursion (`docs/spec/orchestration.md`
-    /// §4): `machine`, the machine's cut, with `per` lowered to `shards`, the
-    /// most a leaf of the class verifies in one batch, which
-    /// `recursion::cost` gives; never raised, and the budget kept. Each batch
-    /// is then one leaf's segment.
+    /// §4, `docs/spec/streaming.md` §2): `machine`, the machine's cut, under
+    /// the menu `shapes`, the shapes of the profiles of the block's config
+    /// (`verifier_core::Profile::shape`), each once, by ascending root class
+    /// and otherwise in the order given. Each batch is then a run of at most
+    /// `machine.per` shards a shape embeds, the shape's class within
+    /// `machine.budget`, opened under it; its leaf is of the class whose menu
+    /// holds that shape. A shape the planner does not plan is last, and no
+    /// batch is cut by it.
     ///
     /// `machine` is [`ProverSetup::machine_cut`] of the statement, or, before
     /// pass 1 has fixed it, [`BatchCut::for_machine`] over a window that
-    /// bounds the statement's ([`ProverSetup::window_bytes`]). A leaf
-    /// verifies at least one shard: `shards` 0 is a caller's error, and a
-    /// panic.
-    pub fn for_leaf(shards: u32, machine: BatchCut) -> BatchCut {
-        assert!(shards >= 1, "a leaf verifies at least one shard a batch");
+    /// bounds the statement's ([`ProverSetup::window_bytes`]); its menu, if it
+    /// has one, is replaced. No shape fits a block of a config no profile
+    /// names: under `shapes` empty, a block of a shard is refused,
+    /// [`ProverError::Menu`].
+    pub fn for_leaf(shapes: Vec<Vec<Kind>>, machine: BatchCut) -> BatchCut {
+        let mut menu: Vec<Vec<Kind>> = Vec::with_capacity(shapes.len());
+        for shape in shapes {
+            if !menu.contains(&shape) {
+                menu.push(shape);
+            }
+        }
+        menu.sort_by_cached_key(|shape| root_successor(shape).unwrap_or(usize::MAX));
         BatchCut {
-            per: machine.per.min(shards),
+            menu: Some(menu),
             ..machine
+        }
+    }
+
+    /// A recursion node's own cut (`docs/spec/orchestration.md` §1.1):
+    /// [`BatchCut::WHOLE`] under the menu `[shape]`, the node's class's shape
+    /// `𝔫(c)`. Its statement is that shape exactly, so it is one batch, every
+    /// position marked, its leading window shards not split off: a parent
+    /// verifies a child as one batch. A machine that cannot hold that batch's
+    /// opening does not prove the class.
+    pub fn for_node(shape: Vec<Kind>) -> BatchCut {
+        BatchCut {
+            menu: Some(vec![shape]),
+            ..BatchCut::WHOLE
         }
     }
 
@@ -1200,13 +1267,18 @@ impl BatchCut {
             .unwrap_or(u32::MAX)
             .saturating_mul(CUT_SHARDS_PER_CORE)
             .clamp(CUT_PER_FLOOR, MAX_BATCH_SHARDS);
-        BatchCut { per, budget }
+        BatchCut {
+            per,
+            budget,
+            menu: None,
+        }
     }
 
     /// This cut with what `spec` names replaced: `per=<shards>`, 1 to
     /// [`MAX_BATCH_SHARDS`], and `budget=<entries>`, separated by a comma,
     /// either alone, digits optionally grouped by `_`. [`BATCH_CUT_VAR`]'s
-    /// form; anything else is refused, naming what does not parse.
+    /// form; anything else is refused, naming what does not parse. The menu,
+    /// if the cut has one, is kept.
     pub fn overridden(self, spec: &str) -> Result<BatchCut, String> {
         let mut cut = self;
         if spec.trim().is_empty() {
@@ -1262,7 +1334,7 @@ pub(crate) fn cut_override() -> Result<Option<String>, ProverError> {
 }
 
 /// A cut as a proof derived it, with what it was derived from, for the log.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DerivedCut {
     pub(crate) cut: BatchCut,
     /// The machine's memory, `None` where it does not read and the cut is
@@ -1420,21 +1492,44 @@ impl ProverSetup {
 
     /// The opening batches of a statement of shard counts `counts` under
     /// `cut` (`docs/spec/streaming.md` §2): [`opening_batches`] over its
-    /// shapes ([`ProverSetup::statement_shapes`]), its leading window shards
+    /// kinds ([`ProverSetup::statement_kinds`]), its leading window shards
     /// `INIT_TEARDOWN`'s and `ZERO_WINDOWS`'. How every proving path cuts a
-    /// statement.
-    pub fn statement_batches(&self, counts: &[u32], cut: BatchCut) -> Vec<[u32; 2]> {
+    /// statement, after pass 1 and before any shard is proved; under a menu
+    /// no shape fits, [`ProverError::Menu`].
+    pub fn statement_batches(
+        &self,
+        counts: &[u32],
+        cut: &BatchCut,
+    ) -> Result<Vec<PlannedBatch>, ProverError> {
         let lead = statement_shards(&self.vk.config, counts)
             .iter()
             .take_while(|&&(f, _)| f == family::INIT_TEARDOWN || f == family::ZERO_WINDOWS)
             .count();
-        opening_batches(&self.statement_shapes(counts), lead, cut)
+        opening_batches(&self.statement_kinds(counts), lead, cut)
     }
 }
 
-/// The opening batches of a statement whose shards, in statement order, have
-/// `shapes`, its first `lead` shards its **leading window shards**
-/// (`docs/spec/streaming.md` §2, `docs/spec/proof.md` §5.1).
+/// One opening batch as a cut plans it (`docs/spec/streaming.md` §2): its
+/// statement positions `[a, b)`, and under a menu the shape it is opened
+/// under with its mask, the leftmost embedding of its shards.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlannedBatch {
+    pub range: [u32; 2],
+    pub shape: Option<BatchShape>,
+}
+
+impl PlannedBatch {
+    /// The batches' ranges, in order.
+    pub fn ranges(batches: &[PlannedBatch]) -> Vec<[u32; 2]> {
+        batches.iter().map(|b| b.range).collect()
+    }
+}
+
+/// The opening batches of a statement whose shards, in statement order, are
+/// of `kinds`, its first `lead` shards its **leading window shards**
+/// (`docs/spec/streaming.md` §2, `docs/spec/proof.md` §5.1). A cut with a
+/// menu cuts by it ([`menu_batches`]), and refuses a statement no shape fits;
+/// any other cuts as follows, every batch under no shape.
 ///
 /// A statement of at most `cut.per` shards whose [`root_successor`], the
 /// class, is at most `cut.budget` entries is one batch. Any other is cut in
@@ -1459,39 +1554,52 @@ impl ProverSetup {
 /// does not end it: a longer one may still plan, and the batch is the longest
 /// prefix that does.
 ///
-/// A function of the shapes, which the statement fixes, and of `lead`, so
-/// the block does not depend on the schedule that proved it
+/// A function of the kinds, which the statement fixes, of `lead` and of the
+/// cut, so the block does not depend on the schedule that proved it
 /// (`docs/spec/streaming.md` §5). [`ProverSetup::statement_batches`] gives a
 /// statement's.
-pub fn opening_batches(shapes: &[Shape], lead: usize, cut: BatchCut) -> Vec<[u32; 2]> {
+pub fn opening_batches(
+    kinds: &[Kind],
+    lead: usize,
+    cut: &BatchCut,
+) -> Result<Vec<PlannedBatch>, ProverError> {
     assert!(
         (1..=MAX_BATCH_SHARDS).contains(&cut.per),
         "an opening batch holds 1 to MAX_BATCH_SHARDS shards, not {}",
         cut.per
     );
-    let n = u32::try_from(shapes.len()).expect("a statement's shard count is a u32");
+    let n = u32::try_from(kinds.len()).expect("a statement's shard count is a u32");
     let lead = u32::try_from(lead)
         .ok()
         .filter(|&lead| lead <= n)
         .expect("the leading window shards are the statement's");
-    let whole = n <= cut.per && root_successor(shapes).is_some_and(|len| len <= cut.budget);
-    if n == 1 || whole {
-        return vec![[0, n]];
+    if let Some(menu) = &cut.menu {
+        return menu_batches(kinds, menu, cut);
     }
-    let mut batches = greedy(shapes, 0, lead, cut);
-    batches.extend(greedy(shapes, lead, n, cut));
-    batches
+    let shapes: Vec<Shape> = kinds.iter().map(Kind::shape).collect();
+    let whole = n <= cut.per && class(&shapes).is_some_and(|len| len <= cut.budget);
+    let ranges = if n == 1 || whole {
+        vec![[0, n]]
+    } else {
+        let mut ranges = greedy(&shapes, 0, lead, cut);
+        ranges.extend(greedy(&shapes, lead, n, cut));
+        ranges
+    };
+    Ok(ranges
+        .into_iter()
+        .map(|range| PlannedBatch { range, shape: None })
+        .collect())
 }
 
 /// Shards `[from, to)` of `shapes` cut greedily under `cut`, as
 /// [`opening_batches`] cuts each of its runs.
-fn greedy(shapes: &[Shape], from: u32, to: u32, cut: BatchCut) -> Vec<[u32; 2]> {
+fn greedy(shapes: &[Shape], from: u32, to: u32, cut: &BatchCut) -> Vec<[u32; 2]> {
     let mut batches = Vec::new();
     let mut a = from;
     while a < to {
         let mut b = a + 1;
         for end in a + 2..=to.min(a.saturating_add(cut.per)) {
-            match root_successor(&shapes[a as usize..end as usize]) {
+            match class(&shapes[a as usize..end as usize]) {
                 Some(len) if len <= cut.budget => b = end,
                 Some(_) => break,
                 None => {}
@@ -1503,24 +1611,103 @@ fn greedy(shapes: &[Shape], from: u32, to: u32, cut: BatchCut) -> Vec<[u32; 2]> 
     batches
 }
 
-/// The entries of the root successor of a batch of shards of `shapes`: its
+/// The cut for recursion (`docs/spec/streaming.md` §2): from position 0, each
+/// batch `[a, b)` is the longest run of at most `cut.per` shards that a shape
+/// of `menu` embeds, among the shapes of at most [`MAX_BATCH_SHARDS`]
+/// positions whose class, the root successor of all their positions, is
+/// within `cut.budget`; it is opened under the first such shape in the menu's
+/// order, its mask the leftmost embedding. A statement whose next shard no
+/// such shape embeds is refused, [`ProverError::Menu`]. A statement one shape
+/// embeds whole is one batch, its leading window shards not split off: under
+/// a menu the menu says where a batch ends.
+fn menu_batches(
+    kinds: &[Kind],
+    menu: &[Vec<Kind>],
+    cut: &BatchCut,
+) -> Result<Vec<PlannedBatch>, ProverError> {
+    let fits: Vec<&Vec<Kind>> = menu
+        .iter()
+        .filter(|shape| {
+            shape.len() <= MAX_BATCH_SHARDS as usize
+                && root_successor(shape).is_some_and(|len| len <= cut.budget)
+        })
+        .collect();
+    let mut batches = Vec::new();
+    let mut a = 0;
+    while a < kinds.len() {
+        let run = &kinds[a..kinds.len().min(a + cut.per as usize)];
+        // The longest embedding among the shapes, the first shape on a tie.
+        let mut best: Option<(&Vec<Kind>, Vec<usize>)> = None;
+        for &shape in &fits {
+            let at = embedding(shape, run);
+            if at.len() > best.as_ref().map_or(0, |(_, b)| b.len()) {
+                best = Some((shape, at));
+            }
+        }
+        let (shape, at) = best.ok_or(ProverError::Menu {
+            position: a as u32,
+            kind: kinds[a],
+        })?;
+        let mut mask = vec![false; shape.len()];
+        at.iter().for_each(|&g| mask[g] = true);
+        let b = a + at.len();
+        batches.push(PlannedBatch {
+            range: [a as u32, b as u32],
+            shape: Some(BatchShape {
+                kinds: shape.clone(),
+                mask,
+            }),
+        });
+        a = b;
+    }
+    Ok(batches)
+}
+
+/// The leftmost embedding of the longest prefix of `run` in `shape`: each
+/// shard at the first position of its kind past the last shard's, until one
+/// has none. The positions, ascending; greedy is the longest, since a later
+/// position never leaves more room than an earlier one.
+fn embedding(shape: &[Kind], run: &[Kind]) -> Vec<usize> {
+    let mut at = Vec::with_capacity(run.len());
+    let mut next = 0;
+    for kind in run {
+        match shape[next..].iter().position(|k| k == kind) {
+            Some(p) => {
+                at.push(next + p);
+                next += p + 1;
+            }
+            None => break,
+        }
+    }
+    at
+}
+
+/// The entries of the root successor of a batch of shards of `kinds`: its
 /// **class**, `2^μ`, the witness its root fold commits and level 1's input,
 /// its layout's end padded to a power of two (`docs/spec/pcs.md` §4, §5).
 /// What the prover allocates for the batch's root fold, and so what the
 /// cut's budget is compared with (`docs/spec/streaming.md` §2); `None` if
-/// the planner refuses the batch.
+/// the planner refuses the batch. A batch under a shape is of the class of
+/// all the shape's positions, padding included.
 ///
 /// It grows with a batch's shards in steps and never falls: a shard more may
 /// leave it in its class.
-pub fn root_successor(shapes: &[Shape]) -> Option<usize> {
+pub fn root_successor(kinds: &[Kind]) -> Option<usize> {
+    let shapes: Vec<Shape> = kinds.iter().map(Kind::shape).collect();
+    class(&shapes)
+}
+
+/// [`root_successor`] over shards' shapes.
+fn class(shapes: &[Shape]) -> Option<usize> {
     let s = Schedule::new(shapes, pcs::GROUPING)?;
     Some(Layout::new(&s.parts(0)).class())
 }
 
 /// Open batch `[start, start + shards.len())`, `docs/spec/proof.md` §5.2: a
 /// fresh sponge absorbs the global state digest and the range (O1), then each
-/// shard's digest (O2), and one Akita proof opens every claim of the batch's
-/// shards in it (O3, `docs/spec/pcs.md` §7). Returns the batch and its
+/// shard's digest (O2), then under a shape its shape and mask (O2a), and one
+/// Akita proof opens every claim of the batch's shards in it, and of its
+/// padding shards (O3, `docs/spec/pcs.md` §7). Returns the batch and its
 /// transcript's event log.
 ///
 /// `shards` are the statement's at those positions, in order: each gives its
@@ -1530,9 +1717,17 @@ pub fn root_successor(shapes: &[Shape]) -> Option<usize> {
 /// batch's columns are dropped with its opening. The prover checks nothing
 /// about the claims: a shard whose columns are not its commitments' makes an
 /// opening the verifier refuses.
+///
+/// Under `shape` (`docs/spec/proof.md` §5.3) the opening runs over the
+/// shape's positions in order, each marked one the next shard and every other
+/// a padding shard of its kind: its zero openers ([`zero_opener`]) over one
+/// shared zero column, its point `0^v` and its values 0, formed with no
+/// product. The shape must embed the shards, as the cut that planned it
+/// makes it; any other is a caller's error and panics.
 pub fn open_batch(
     ctx: &ProvingContext,
     start: u32,
+    shape: Option<BatchShape>,
     shards: Vec<HeldShard>,
 ) -> (OpeningBatch, Vec<TranscriptEvent>) {
     let end = u32::try_from(shards.len())
@@ -1547,15 +1742,22 @@ pub fn open_batch(
             .is_some_and(|range| range.iter().zip(&shards).all(|(at, s)| *at == s.shard())),
         "open_batch: the shards are not the statement's at [{start}, {end})"
     );
+    if let Some(shape) = &shape {
+        let kinds: Vec<Kind> = shards.iter().map(|s| ctx.setup.kind(s.family)).collect();
+        if let Err(e) = shape.embeds(&kinds) {
+            panic!("open_batch: the shape does not embed [{start}, {end}): {e}");
+        }
+    }
     dlog!(
         Phase,
-        "apogee open     [{start}, {end}) begin shards={}",
-        shards.len()
+        "apogee open     [{start}, {end}) begin shards={} padding={}",
+        shards.len(),
+        shape.as_ref().map_or(0, |s| s.len() - s.marked())
     );
     #[cfg(feature = "debug-info")]
     let clock = debug::Clock::start();
     let digests: Vec<Digest> = shards.iter().map(|s| s.digest).collect();
-    let mut t = batch_transcript(ctx.global.digest, start, end, &digests);
+    let mut t = batch_transcript(ctx.global.digest, start, end, &digests, shape.as_ref());
     let columns: Vec<[Vec<&MultilinearPoly>; 3]> = shards
         .iter()
         .map(|s| {
@@ -1587,10 +1789,28 @@ pub fn open_batch(
             }
         })
         .collect();
-    let opening = pcs::open(&mut t, &ctx.setup.vk.pcs.0, &openers);
+    let opening = match &shape {
+        Some(shape) => {
+            let padding = PaddingOpeners::new(shape);
+            let sources = padding.sources();
+            let mut marked = openers.into_iter();
+            let positions: Vec<pcs::ShardOpener> = shape
+                .kinds
+                .iter()
+                .zip(&shape.mask)
+                .map(|(kind, &m)| match m {
+                    true => marked.next().expect("the shape marks one position a shard"),
+                    false => padding.shard(&sources, kind),
+                })
+                .collect();
+            pcs::open(&mut t, &ctx.setup.vk.pcs.0, &positions)
+        }
+        None => pcs::open(&mut t, &ctx.setup.vk.pcs.0, &openers),
+    };
     let batch = OpeningBatch {
         start,
         end,
+        shape,
         opening,
     };
     dlog!(
@@ -1604,6 +1824,128 @@ pub fn open_batch(
         clock.ms()
     );
     (batch, t.event_log().to_vec())
+}
+
+/// A shape's padding shards as the opening prover takes them
+/// (`docs/spec/proof.md` §5.3): per distinct padding kind, an opener of
+/// zero columns a nonempty group and the group's columns, every one the same
+/// zero column of its height ([`PaddingOpeners::sources`]), and zeros for
+/// every point and every value.
+struct PaddingOpeners {
+    /// One zero column per padding height `v`, `2^v` zero bits.
+    columns: Vec<(u32, MultilinearPoly)>,
+    /// Each distinct padding kind and its groups' zero openers, in layout
+    /// order, with their column counts.
+    kinds: Vec<(Kind, Vec<(Opener, usize)>)>,
+    zeros: Vec<Fp2>,
+}
+
+impl PaddingOpeners {
+    fn new(shape: &BatchShape) -> PaddingOpeners {
+        let mut columns: Vec<(u32, MultilinearPoly)> = Vec::new();
+        let mut kinds: Vec<(Kind, Vec<(Opener, usize)>)> = Vec::new();
+        let mut zeros = 0;
+        for kind in shape.padding() {
+            if kinds.iter().any(|(k, _)| k == kind) {
+                continue;
+            }
+            let v = kind.num_vars;
+            if !columns.iter().any(|(at, _)| *at == v) {
+                let rows = 1usize << v;
+                let zero = PolyBacking::U1(vec![0; rows.div_ceil(64)], rows);
+                columns.push((v, MultilinearPoly::new(zero)));
+            }
+            let root = kind
+                .shape()
+                .root()
+                .expect("a menu shape's kinds have root levels");
+            let openers = kind
+                .columns
+                .iter()
+                .filter(|&&c| c > 0)
+                .map(|&c| (zero_opener(&root, v, c), c))
+                .collect();
+            zeros = zeros.max(v as usize).max(kind.width());
+            kinds.push((*kind, openers));
+        }
+        PaddingOpeners {
+            columns,
+            kinds,
+            zeros: vec![Fp2::ZERO; zeros],
+        }
+    }
+
+    /// Each padding kind's groups' columns, as [`PaddingOpeners::new`] lists
+    /// the kinds: a group of `c` columns is `c` references to its height's
+    /// zero column.
+    fn sources(&self) -> Vec<Vec<Vec<&MultilinearPoly>>> {
+        self.kinds
+            .iter()
+            .map(|(kind, openers)| {
+                let (_, column) = self
+                    .columns
+                    .iter()
+                    .find(|(v, _)| *v == kind.num_vars)
+                    .expect("a zero column of the kind's height");
+                openers.iter().map(|(_, c)| vec![column; *c]).collect()
+            })
+            .collect()
+    }
+
+    /// The padding shard of `kind`, an unmarked kind of the shape, its
+    /// columns from `sources`, [`PaddingOpeners::sources`]' of this.
+    fn shard<'a>(
+        &'a self,
+        sources: &'a [Vec<Vec<&'a MultilinearPoly>>],
+        kind: &Kind,
+    ) -> pcs::ShardOpener<'a> {
+        let at = self
+            .kinds
+            .iter()
+            .position(|(k, _)| k == kind)
+            .expect("a padding kind of the shape");
+        let commitments = self.kinds[at]
+            .1
+            .iter()
+            .zip(&sources[at])
+            .map(|((opener, _), columns)| (opener, Source::Columns(columns)))
+            .collect();
+        pcs::ShardOpener {
+            commitments,
+            point: &self.zeros[..kind.num_vars as usize],
+            values: &self.zeros[..kind.width()],
+        }
+    }
+}
+
+/// The opener of a commitment to `columns` zero columns of `2^num_vars` rows
+/// under the root level `root`, formed with no product
+/// (`docs/spec/proof.md` §5.3): what `pcs::commit` makes of them, for a
+/// zero source's digits are zero, so are its inner images `A·0`, its outer
+/// images and their quotients, each compression chain's digits, quotients
+/// and payload — `−0`'s binary digits being zero — and so every payload of
+/// the commitment. One inner image a block, one slice an outer slice, at the
+/// lengths `pcs::commit` gives them.
+fn zero_opener(root: &Level, num_vars: u32, columns: usize) -> Opener {
+    let blocks = (columns << num_vars).div_ceil(root.block_len());
+    let slices = blocks.div_ceil(root.slice_blocks);
+    let image = root.n_b * D_C;
+    let slice = Slice {
+        image: vec![Fp::ZERO; image],
+        quotient: vec![Fp::ZERO; image],
+        chain: root.compress.then(|| Chain {
+            bits1: vec![0; image * Q_BITS],
+            q1: vec![Fp::ZERO; D_F1],
+            bits2: vec![0; D_F1 * Q_BITS],
+            q2: vec![Fp::ZERO; D_F2],
+            payload: vec![Fp::ZERO; D_F2],
+        }),
+    };
+    Opener {
+        commitment: Commitment(vec![slice.payload(); slices]),
+        inner: vec![vec![Fp::ZERO; root.n_a * root.d_a]; blocks],
+        slices: vec![slice; slices],
+    }
 }
 
 /// The point every base claim of `proof` sits at, and the transcript's state
@@ -1681,18 +2023,18 @@ pub fn prove_shard_columns(
 mod tests {
     use super::*;
 
-    /// Family `f`'s shard shape at `2^vars` rows.
-    fn shape(f: FamilyId, vars: u32) -> Shape {
-        opening_shape(
+    /// Family `f`'s shard kind at `2^vars` rows.
+    fn shape(f: FamilyId, vars: u32) -> Kind {
+        Kind::of(
             &constraints::family_circuit(f, vars)
                 .expect("a menu shape")
                 .artifact,
         )
     }
 
-    /// A shape whose `2·MAX_BATCH_SHARDS` shards stay far inside the default
+    /// A kind whose `2·MAX_BATCH_SHARDS` shards stay far inside the default
     /// budget.
-    fn small() -> Shape {
+    fn small() -> Kind {
         shape(family::PUBLIC_INPUT, 12)
     }
 
@@ -1701,6 +2043,14 @@ mod tests {
             per,
             ..BatchCut::DEFAULT
         }
+    }
+
+    /// The ranges `cut`, a cut with no menu, cuts `kinds` into, every batch
+    /// under no shape.
+    fn ranges(kinds: &[Kind], lead: usize, cut: BatchCut) -> Vec<[u32; 2]> {
+        let batches = opening_batches(kinds, lead, &cut).expect("a cut with no menu cuts");
+        assert!(batches.iter().all(|b| b.shape.is_none()), "no shape");
+        PlannedBatch::ranges(&batches)
     }
 
     /// `batches` is a partition `BlockProof::shape` admits of `n` shards
@@ -1730,7 +2080,7 @@ mod tests {
         let max = MAX_BATCH_SHARDS as usize;
         for per in [1, 64, MAX_BATCH_SHARDS] {
             for n in [0usize, 1, 64, 65, max, max + 1, 2 * max + 2] {
-                let batches = opening_batches(&vec![small(); n], 0, cut(per));
+                let batches = ranges(&vec![small(); n], 0, cut(per));
                 assert_partition(&batches, n, per);
                 assert_eq!(batches.len(), n.div_ceil(per as usize), "{n} at {per}");
                 for (i, &[a, b]) in batches.iter().enumerate() {
@@ -1740,11 +2090,11 @@ mod tests {
         }
         let m = MAX_BATCH_SHARDS;
         assert_eq!(
-            opening_batches(&vec![small(); 2 * max + 2], 0, BatchCut::DEFAULT),
+            ranges(&vec![small(); 2 * max + 2], 0, BatchCut::DEFAULT),
             [[0, m], [m, 2 * m], [2 * m, 2 * m + 2]]
         );
         assert_eq!(
-            opening_batches(&vec![small(); 3], 0, cut(1)),
+            ranges(&[small(); 3], 0, cut(1)),
             [[0, 1], [1, 2], [2, 3]]
         );
     }
@@ -1752,7 +2102,7 @@ mod tests {
     /// A statement of `zero` `ZERO_WINDOWS` shards after its `INIT_TEARDOWN`
     /// one, and then `rest` small ones: its first `1 + zero` shards are its
     /// leading window shards.
-    fn led(zero: usize, rest: usize) -> Vec<Shape> {
+    fn led(zero: usize, rest: usize) -> Vec<Kind> {
         let window = |f| shape(f, 16);
         core::iter::once(window(family::INIT_TEARDOWN))
             .chain(vec![window(family::ZERO_WINDOWS); zero])
@@ -1774,39 +2124,30 @@ mod tests {
         let n = shapes.len();
         assert_eq!(n, 44);
         // Whole: one batch, under the default cut and at 44 a batch.
-        assert_eq!(opening_batches(&shapes, 4, BatchCut::DEFAULT), [[0, 44]]);
-        assert_eq!(opening_batches(&shapes, 4, cut(44)), [[0, 44]]);
+        assert_eq!(ranges(&shapes, 4, BatchCut::DEFAULT), [[0, 44]]);
+        assert_eq!(ranges(&shapes, 4, cut(44)), [[0, 44]]);
         // At 16 a batch, the four leading windows a batch alone, then 16, 16
         // and 8: one batch more than the cut that ignores them.
         assert_eq!(
-            opening_batches(&shapes, 4, cut(16)),
+            ranges(&shapes, 4, cut(16)),
             [[0, 4], [4, 20], [20, 36], [36, 44]]
         );
-        assert_eq!(
-            opening_batches(&shapes, 0, cut(16)),
-            [[0, 16], [16, 32], [32, 44]]
-        );
+        assert_eq!(ranges(&shapes, 0, cut(16)), [[0, 16], [16, 32], [32, 44]]);
         // A batch already ends at the lead: nothing moves.
-        assert_eq!(
-            opening_batches(&shapes, 4, cut(4)),
-            opening_batches(&shapes, 0, cut(4))
-        );
+        assert_eq!(ranges(&shapes, 4, cut(4)), ranges(&shapes, 0, cut(4)));
         // More leading windows than a batch holds: they are cut among
         // themselves, and the rest starts a batch of its own.
-        assert_eq!(
-            opening_batches(&shapes, 4, cut(3))[..3],
-            [[0, 3], [3, 4], [4, 7]]
-        );
+        assert_eq!(ranges(&shapes, 4, cut(3))[..3], [[0, 3], [3, 4], [4, 7]]);
         // `INIT_TEARDOWN` alone leads a statement with no `ZERO_WINDOWS`
         // shard.
         assert_eq!(
-            opening_batches(&led(0, 10), 1, cut(4)),
+            ranges(&led(0, 10), 1, cut(4)),
             [[0, 1], [1, 5], [5, 9], [9, 11]]
         );
         for per in [1, 2, 3, 5, 16, 43] {
-            let without = opening_batches(&shapes, 0, cut(per));
+            let without = ranges(&shapes, 0, cut(per));
             for lead in [0, 1, 4, 5, 20, 43, 44] {
-                let with = opening_batches(&shapes, lead, cut(per));
+                let with = ranges(&shapes, lead, cut(per));
                 assert_partition(&with, n, per);
                 assert!(
                     with.len() <= without.len() + 1,
@@ -1852,17 +2193,18 @@ mod tests {
         let at = |budget| BatchCut {
             per: MAX_BATCH_SHARDS,
             budget,
+            menu: None,
         };
         let runs: Vec<[u32; 2]> = (0..n)
             .step_by(k)
             .map(|a| [a as u32, (a + k).min(n) as u32])
             .collect();
-        assert_eq!(opening_batches(&shapes, 0, at(budget)), runs);
+        assert_eq!(ranges(&shapes, 0, at(budget)), runs);
         let alone: Vec<[u32; 2]> = (0..12).map(|a| [a, a + 1]).collect();
-        assert_eq!(opening_batches(&shapes[..12], 0, at(0)), alone);
+        assert_eq!(ranges(&shapes[..12], 0, at(0)), alone);
         // A mixed list: each batch is the longest prefix from its first shard
         // within the budget.
-        let mixed: Vec<Shape> = (0..24)
+        let mixed: Vec<Kind> = (0..24)
             .map(|i| match i % 3 {
                 0 => shape(family::ADD_SUB_LUI_AUIPC, 20),
                 1 => shape(family::INIT_TEARDOWN, 16),
@@ -1870,7 +2212,7 @@ mod tests {
             })
             .collect();
         let budget = root_successor(&mixed[..7]).expect("seven shards plan");
-        let batches = opening_batches(&mixed, 0, at(budget));
+        let batches = ranges(&mixed, 0, at(budget));
         assert_partition(&batches, mixed.len(), MAX_BATCH_SHARDS);
         let first = (7..=mixed.len())
             .take_while(|&end| root_successor(&mixed[..end]).unwrap() <= budget)
@@ -1898,9 +2240,9 @@ mod tests {
     /// (`docs/spec/proof.md` §1.2), its [`REFERENCE_LEAD`] leading window
     /// shards first: the measured Amazon run of 2026-11-22
     /// (`crates/verifier-core`'s `tests/plan.rs`, which lists them by family).
-    fn reference() -> Vec<Shape> {
+    fn reference() -> Vec<Kind> {
         use family as x;
-        let reference: Vec<Shape> = [
+        let reference: Vec<Kind> = [
             (x::INIT_TEARDOWN, 16, 1),
             (x::ZERO_WINDOWS, 16, 6),
             (x::ADD_SUB_LUI_AUIPC, 22, 1),
@@ -1938,7 +2280,7 @@ mod tests {
     fn the_default_budget_cuts_what_its_tables_do_not_hold() {
         let wide = vec![shape(family::POSEIDON2, 20); MAX_BATCH_SHARDS as usize];
         assert!(root_successor(&wide).expect("a ceiling batch plans") > DEFAULT_BATCH_BUDGET);
-        let batches = opening_batches(&wide, 0, BatchCut::DEFAULT);
+        let batches = ranges(&wide, 0, BatchCut::DEFAULT);
         assert_partition(&batches, wide.len(), MAX_BATCH_SHARDS);
         assert!(batches.len() > 1, "{batches:?}");
         for [a, b] in batches {
@@ -1946,7 +2288,7 @@ mod tests {
             assert!(len <= DEFAULT_BATCH_BUDGET, "[{a}, {b}): {len}");
         }
         assert_eq!(
-            opening_batches(&reference(), REFERENCE_LEAD, BatchCut::DEFAULT),
+            ranges(&reference(), REFERENCE_LEAD, BatchCut::DEFAULT),
             [[0, 43]]
         );
     }
@@ -1966,7 +2308,8 @@ mod tests {
             BatchCut::for_machine(48 * GIB, 18, 26 * GIB),
             BatchCut {
                 per: 72,
-                budget: 1 << 29
+                budget: 1 << 29,
+                menu: None,
             }
         );
         // A production server: 1 TiB, 64 cores, 128 GiB in flight.
@@ -1974,7 +2317,8 @@ mod tests {
             BatchCut::for_machine(1024 * GIB, 64, 128 * GIB),
             BatchCut {
                 per: MAX_BATCH_SHARDS,
-                budget: (768 * GIB / 32) as usize
+                budget: (768 * GIB / 32) as usize,
+                menu: None,
             }
         );
         // A window past the memory, and two cores: both floors.
@@ -1982,7 +2326,8 @@ mod tests {
             BatchCut::for_machine(8 * GIB, 2, 16 * GIB),
             BatchCut {
                 per: CUT_PER_FLOOR,
-                budget: CUT_BUDGET_FLOOR
+                budget: CUT_BUDGET_FLOOR,
+                menu: None,
             }
         );
         assert_eq!(BatchCut::for_machine(0, 0, 0).per, CUT_PER_FLOOR);
@@ -2032,13 +2377,14 @@ mod tests {
             cut,
             BatchCut {
                 per: 72,
-                budget: 1 << 29
+                budget: 1 << 29,
+                menu: None,
             }
         );
         let shapes = reference();
         let class = root_successor(&shapes).expect("the reference block plans");
         assert!(class <= DEFAULT_BATCH_BUDGET, "class {class}");
-        let batches = opening_batches(&shapes, REFERENCE_LEAD, cut);
+        let batches = ranges(&shapes, REFERENCE_LEAD, cut.clone());
         assert_partition(&batches, shapes.len(), cut.per);
         if class <= cut.budget {
             assert_eq!(batches, [[0, 43]]);
@@ -2067,7 +2413,7 @@ mod tests {
         const ON_THE_MEASURING_MACHINE: &[[u32; 2]] = &[[0, 43]];
         assert_eq!(root_successor(&reference()), Some(CLASS));
         assert_eq!(
-            opening_batches(
+            ranges(
                 &reference(),
                 REFERENCE_LEAD,
                 BatchCut::for_machine(48 * GIB, 18, 26 * GIB)
@@ -2087,57 +2433,225 @@ mod tests {
         assert_eq!(BatchCut::WHOLE.per, MAX_BATCH_SHARDS);
         assert_eq!(BatchCut::WHOLE.budget, usize::MAX);
         assert_eq!(
-            opening_batches(&reference(), REFERENCE_LEAD, BatchCut::WHOLE),
+            ranges(&reference(), REFERENCE_LEAD, BatchCut::WHOLE),
             [[0, 43]]
         );
         let m = MAX_BATCH_SHARDS as usize;
         assert_eq!(
-            opening_batches(&led(3, m - 4), 4, BatchCut::WHOLE),
+            ranges(&led(3, m - 4), 4, BatchCut::WHOLE),
             [[0, MAX_BATCH_SHARDS]]
         );
         assert_eq!(
-            opening_batches(&led(3, m - 3), 4, BatchCut::WHOLE),
+            ranges(&led(3, m - 3), 4, BatchCut::WHOLE),
             [[0, 4], [4, MAX_BATCH_SHARDS + 1]]
         );
         // A batch past the default's budget, which that cut splits.
         let wide = vec![shape(family::POSEIDON2, 20); m];
         assert!(root_successor(&wide).expect("a ceiling batch plans") > DEFAULT_BATCH_BUDGET);
-        assert_eq!(
-            opening_batches(&wide, 0, BatchCut::WHOLE),
-            [[0, MAX_BATCH_SHARDS]]
-        );
+        assert_eq!(ranges(&wide, 0, BatchCut::WHOLE), [[0, MAX_BATCH_SHARDS]]);
     }
 
-    /// **`for_leaf` lowers the machine's `per` to a leaf's shards and changes
-    /// nothing else** (`docs/spec/orchestration.md` §4): never raised past
-    /// the machine's, the budget kept, every batch at most the leaf's.
+    /// The cut `cut`, a cut with a menu, makes of `kinds`, each batch's
+    /// range and shape, every batch embedded in its shape, a shape of the
+    /// menu, and the batches a partition of at most `cut.per` shards each.
+    fn under_menu(kinds: &[Kind], cut: &BatchCut) -> Vec<([u32; 2], BatchShape)> {
+        let menu = cut.menu.as_ref().expect("a cut with a menu");
+        let batches = opening_batches(kinds, 0, cut).expect("a shape fits every run");
+        assert_partition(&PlannedBatch::ranges(&batches), kinds.len(), cut.per);
+        batches
+            .into_iter()
+            .map(|b| {
+                let shape = b.shape.expect("under a menu, every batch has a shape");
+                let [a, end] = b.range;
+                assert!(menu.contains(&shape.kinds), "[{a}, {end}): a menu shape");
+                assert_eq!(shape.embeds(&kinds[a as usize..end as usize]), Ok(()));
+                (b.range, shape)
+            })
+            .collect()
+    }
+
+    /// Three kinds no two alike: `PUBLIC_INPUT` at `2^12`, `INIT_TEARDOWN`
+    /// and the driver `ADD_SUB_LUI_AUIPC` at `2^16`.
+    fn three() -> [Kind; 3] {
+        let k = [
+            small(),
+            shape(family::INIT_TEARDOWN, 16),
+            shape(family::ADD_SUB_LUI_AUIPC, 16),
+        ];
+        assert!(k[0] != k[1] && k[1] != k[2] && k[0] != k[2], "{k:?}");
+        k
+    }
+
+    /// **`for_leaf` is the machine's cut under the profiles' shapes**, each
+    /// once, by ascending root class, and **`for_node` is `WHOLE` under the
+    /// node's one shape** (`docs/spec/orchestration.md` §1.1, §4); neither
+    /// moves `per` or the budget it is given, and the override keeps a menu.
     #[test]
-    fn for_leaf_lowers_per_to_the_leafs_shards() {
+    fn for_leaf_and_for_node_carry_a_menu() {
+        let [a, b, _] = three();
         let machine = BatchCut::for_machine(48 * GIB, 18, 26 * GIB);
+        let leaf = BatchCut::for_leaf(vec![reference(), vec![a, b], reference()], machine.clone());
         assert_eq!(
-            BatchCut::for_leaf(16, machine),
+            leaf,
             BatchCut {
-                per: 16,
-                budget: machine.budget
+                menu: Some(vec![vec![a, b], reference()]),
+                ..machine.clone()
             }
         );
-        assert_eq!(BatchCut::for_leaf(1, machine).per, 1);
-        assert_eq!(BatchCut::for_leaf(machine.per, machine), machine);
-        assert_eq!(BatchCut::for_leaf(u32::MAX, machine), machine);
-        assert_eq!(BatchCut::for_leaf(100, BatchCut::WHOLE).per, 100);
-        // The reference block for a leaf of 16 shards: its leading windows,
-        // then 16, 16 and 4.
-        let cut = BatchCut::for_leaf(16, BatchCut::DEFAULT);
-        let batches = opening_batches(&reference(), REFERENCE_LEAD, cut);
-        assert_partition(&batches, 43, 16);
-        assert_eq!(batches, [[0, 7], [7, 23], [23, 39], [39, 43]]);
+        assert_eq!(
+            BatchCut::for_node(vec![a, b]),
+            BatchCut {
+                per: MAX_BATCH_SHARDS,
+                budget: usize::MAX,
+                menu: Some(vec![vec![a, b]]),
+            }
+        );
+        assert_eq!(
+            leaf.clone().overridden("per=8").map(|c| (c.per, c.menu)),
+            Ok((8, leaf.menu.clone()))
+        );
+        assert_eq!(
+            BatchCut::for_leaf(Vec::new(), machine).menu,
+            Some(Vec::new())
+        );
     }
 
-    /// A leaf verifies at least one shard.
+    /// **The cut for recursion** (`docs/spec/streaming.md` §2): each batch is
+    /// the longest run a shape of the menu embeds, opened under the first
+    /// shape that embeds that much, its mask the leftmost embedding; `per`
+    /// bounds the shards a batch and not its positions.
     #[test]
-    #[should_panic(expected = "a leaf verifies at least one shard")]
-    fn a_leaf_of_no_shard_is_refused() {
-        BatchCut::for_leaf(0, BatchCut::DEFAULT);
+    fn the_menu_cut_is_the_longest_run_under_the_first_shape() {
+        let [a, b, c] = three();
+        let menu = vec![vec![a, b], vec![a, b, c], vec![a, c]];
+        let cut = BatchCut::for_leaf(menu.clone(), BatchCut::DEFAULT);
+        assert_eq!(cut.menu.as_ref().map(Vec::len), Some(3));
+        let at = |kinds: &[Kind], mask: &[bool]| BatchShape {
+            kinds: kinds.to_vec(),
+            mask: mask.to_vec(),
+        };
+        // `[a, b, c]` embeds three; then `[a, c]` is embedded by the second
+        // and third shapes alike, and the second, the first on the menu of
+        // the two, takes it with `b` padded.
+        let batches = under_menu(&[a, b, c, a, c], &cut);
+        let abc = cut
+            .menu
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|s| s.len() == 3)
+            .unwrap()
+            .clone();
+        assert_eq!(
+            batches,
+            [
+                ([0, 3], at(&abc, &[true, true, true])),
+                ([3, 5], at(&abc, &[true, false, true])),
+            ]
+        );
+        // At two shards a batch: the run stops at `per`, the shape does not.
+        let two = BatchCut {
+            per: 2,
+            ..cut.clone()
+        };
+        assert_eq!(
+            under_menu(&[a, b, c], &two),
+            [
+                ([0, 2], at(&abc, &[true, true, false])),
+                ([2, 3], at(&abc, &[false, false, true])),
+            ]
+        );
+        // The leading window shards are not split off: the menu ends batches.
+        let windows = [shape(family::INIT_TEARDOWN, 16), small()];
+        let led = BatchCut::for_leaf(vec![windows.to_vec()], BatchCut::DEFAULT);
+        assert_eq!(
+            opening_batches(&windows, 1, &led).map(|b| PlannedBatch::ranges(&b)),
+            Ok(vec![[0, 2]])
+        );
+        // No shard, no batch, whatever the menu.
+        assert_eq!(opening_batches(&[], 0, &cut), Ok(Vec::new()));
+    }
+
+    /// **A statement no shape fits is refused**, `ProverError::Menu`, naming
+    /// the position a batch could not start at and its kind: a kind on no
+    /// shape, an empty menu, and a budget no shape's class is within.
+    #[test]
+    fn a_statement_no_shape_fits_is_refused() {
+        let [a, b, c] = three();
+        let cut = BatchCut::for_leaf(vec![vec![a, b]], BatchCut::DEFAULT);
+        assert_eq!(
+            opening_batches(&[a, b, c], 0, &cut),
+            Err(ProverError::Menu {
+                position: 2,
+                kind: c
+            })
+        );
+        let none = BatchCut::for_leaf(Vec::new(), BatchCut::DEFAULT);
+        assert_eq!(
+            opening_batches(&[a], 0, &none),
+            Err(ProverError::Menu {
+                position: 0,
+                kind: a
+            })
+        );
+        let class = root_successor(&[a, b]).expect("two shards plan");
+        let tight = BatchCut::for_leaf(
+            vec![vec![a, b]],
+            BatchCut {
+                budget: class - 1,
+                ..BatchCut::DEFAULT
+            },
+        );
+        assert_eq!(
+            opening_batches(&[a], 0, &tight),
+            Err(ProverError::Menu {
+                position: 0,
+                kind: a
+            })
+        );
+    }
+
+    /// **The reference block under its menu** (`docs/spec/orchestration.md`
+    /// §1.2): its own statement is one batch, every position marked; five
+    /// `ZERO_WINDOWS` shards in place of six, or three `FALCON_DECODE` in
+    /// place of four, one batch with one position padded, of that kind; two
+    /// `ADD_SUB_LUI_AUIPC` shards two batches, `[0, 8)` padded at 35 of its
+    /// 43 positions and `[8, 44)` at 7. The profile's shape is the list the
+    /// cut tests use, and the default budget holds its class.
+    #[test]
+    fn the_reference_block_under_its_menu() {
+        let reference = reference();
+        assert_eq!(
+            verifier_core::Profile::reference().shape(),
+            Some(reference.clone())
+        );
+        let cut = BatchCut::for_leaf(vec![reference.clone()], BatchCut::DEFAULT);
+        assert_eq!(
+            under_menu(&reference, &cut),
+            [([0, 43], BatchShape::whole(reference.clone()))]
+        );
+        let zero = shape(family::ZERO_WINDOWS, 16);
+        let decode = shape(family::FALCON_DECODE, 16);
+        for (dropped, kind) in [(6, zero), (39, decode)] {
+            assert_eq!(reference[dropped], kind);
+            let mut fewer = reference.clone();
+            fewer.remove(dropped);
+            let batches = under_menu(&fewer, &cut);
+            assert_eq!(batches.len(), 1, "{kind:?}");
+            let (range, shape) = &batches[0];
+            assert_eq!(*range, [0, 42]);
+            assert_eq!(shape.padding().collect::<Vec<_>>(), [&kind]);
+        }
+        let mut two = reference.clone();
+        two.insert(8, reference[7]);
+        let batches = under_menu(&two, &cut);
+        assert_eq!(
+            batches
+                .iter()
+                .map(|(range, shape)| (*range, shape.len() - shape.marked()))
+                .collect::<Vec<_>>(),
+            [([0, 8], 35), ([8, 44], 7)]
+        );
     }
 
     /// `APOGEE_BATCH_CUT`'s form replaces what it names and nothing else, and
@@ -2147,27 +2661,33 @@ mod tests {
         let machine = BatchCut {
             per: 100,
             budget: 5 << 30,
+            menu: None,
         };
         assert_eq!(
-            machine.overridden("per=128,budget=1_073_741_824"),
+            machine.clone().overridden("per=128,budget=1_073_741_824"),
             Ok(BatchCut {
                 per: 128,
-                budget: 1 << 30
+                budget: 1 << 30,
+                menu: None,
             })
         );
         assert_eq!(
-            machine.overridden("per=8"),
-            Ok(BatchCut { per: 8, ..machine })
+            machine.clone().overridden("per=8"),
+            Ok(BatchCut {
+                per: 8,
+                ..machine.clone()
+            })
         );
         assert_eq!(
-            machine.overridden(" budget = 4096 "),
+            machine.clone().overridden(" budget = 4096 "),
             Ok(BatchCut {
                 budget: 4096,
-                ..machine
+                ..machine.clone()
             })
         );
         assert_eq!(
             machine
+                .clone()
                 .overridden(&format!("per={MAX_BATCH_SHARDS}"))
                 .map(|c| c.per),
             Ok(MAX_BATCH_SHARDS)
@@ -2185,10 +2705,10 @@ mod tests {
             "per=4;budget=5",
             "per=8,",
         ] {
-            assert!(machine.overridden(bad).is_err(), "{bad:?}");
+            assert!(machine.clone().overridden(bad).is_err(), "{bad:?}");
         }
         let past = format!("per={}", MAX_BATCH_SHARDS + 1);
-        assert!(machine.overridden(&past).is_err(), "{past}");
+        assert!(machine.clone().overridden(&past).is_err(), "{past}");
     }
 
     /// The probe's readings, from the files' own forms, and the window's
@@ -2218,13 +2738,13 @@ mod tests {
     #[test]
     #[should_panic(expected = "1 to MAX_BATCH_SHARDS shards, not 257")]
     fn a_batch_past_max_batch_shards_is_refused() {
-        opening_batches(&[small()], 0, cut(MAX_BATCH_SHARDS + 1));
+        let _ = opening_batches(&[small()], 0, &cut(MAX_BATCH_SHARDS + 1));
     }
 
     /// No batch is empty.
     #[test]
     #[should_panic(expected = "1 to MAX_BATCH_SHARDS shards, not 0")]
     fn a_batch_of_no_shard_is_refused() {
-        opening_batches(&[small()], 0, cut(0));
+        let _ = opening_batches(&[small()], 0, &cut(0));
     }
 }

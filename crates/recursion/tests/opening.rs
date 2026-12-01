@@ -711,7 +711,7 @@ fn o1_is_the_batch_transcripts_first_message() {
     let mut rng = Rng(9);
     let digest = rng.fp2();
     let (a, end) = (17u32, 60u32);
-    let mut t = verifier_core::batch_transcript(digest, a, end, &[]);
+    let mut t = verifier_core::batch_transcript(digest, a, end, &[], None);
     let want = t.challenge(constants::transcript_tags::PCS_CHALLENGE);
     let mut b = Native::new(Tape::default());
     let mut sp = b.fresh();
