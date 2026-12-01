@@ -21,7 +21,21 @@
 //! identity of both products and under no obligation. Every enforcing gate is
 //! zero on the all-zero row, and every artifact keeps [`MAX_COMMITTED`] and
 //! [`MAX_OBLIGATIONS`].
+//!
+//! The table channels are RX's (`docs/spec/rx.md` §4.3), one for each it has
+//! a lookup on, after `RANGE16` and ascending by id:
+//!
+//! ```text
+//! DECODER      MinusOne   the program table, S[0 .. k): table_<field>, the key first
+//! RX_VALUE     NoOffset   four of the family's own M columns (stamp, call, v.c0, v.c1),
+//!                         a witness table the prover writes
+//! RX_BINOMIAL  NoOffset   the binomial table, the next S columns: BINOMIAL_TABLE
+//! ```
+//!
+//! Each table lookup is under `live` or under a boolean column the gates hold
+//! to zero wherever `live` is, which [`Builder::artifact`] checks.
 
+use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
@@ -33,6 +47,7 @@ use constants::{
 use field::Fp;
 
 use crate::family::{Expr, T16};
+use crate::laws::{normal_form, Symbol};
 use crate::lookup::ChannelSpec;
 use crate::{CircuitArtifact, Coeff, GateDef, LookupExpr, PolyAddress, VirtualKind};
 
@@ -42,6 +57,19 @@ pub const MAX_COMMITTED: usize = 372;
 /// The most obligations a channel takes a row: with its table's fraction, 256
 /// leaves, the next being 512.
 pub const MAX_OBLIGATIONS: usize = 255;
+
+/// The channels a delegation circuit may carry, in the order it carries them:
+/// ascending by id (`docs/spec/precompiles.md` §1).
+const CHANNELS: [u32; 4] = [
+    lookup_channel::RANGE16,
+    lookup_channel::DECODER,
+    lookup_channel::RX_VALUE,
+    lookup_channel::RX_BINOMIAL,
+];
+
+/// `RX_BINOMIAL`'s table, `(key, b0, b1, b2)`: the setup columns after the
+/// program table's, `RX_CHAL`'s `S[6 .. 10)` (`docs/spec/rx.md` §4.3).
+pub const BINOMIAL_TABLE: [&str; 4] = ["binomial_key", "binomial_b0", "binomial_b1", "binomial_b2"];
 
 /// One part of a memory tuple, `docs/spec/memory.md` §1: the sum of `columns`,
 /// each weighted 1, plus the integer `plus`. A coefficient is one literal or
@@ -121,6 +149,11 @@ pub struct Builder {
     scaled: Vec<PolyAddress>,
     reads: Vec<(String, GateDef)>,
     writes: Vec<(String, GateDef)>,
+    /// The program table's setup columns, `table_<field>` in tuple order:
+    /// `DECODER`'s table, from `S[0]`. Empty without a `DECODER` lookup.
+    program: Vec<String>,
+    /// `RX_VALUE`'s witness table: four of the family's own `M` columns.
+    values: Option<[PolyAddress; 4]>,
     /// `M[0]`, boolean: a live row.
     pub live: PolyAddress,
 }
@@ -137,6 +170,8 @@ impl Builder {
             scaled: Vec::new(),
             reads: Vec::new(),
             writes: Vec::new(),
+            program: Vec::new(),
+            values: None,
             live: PolyAddress::Memory(0),
         };
         let live = b.mcol("live");
@@ -146,7 +181,12 @@ impl Builder {
 
     fn named(&self, name: &str) {
         assert!(
-            !self.memory.iter().chain(&self.witness).any(|n| n == name),
+            !self
+                .memory
+                .iter()
+                .chain(&self.witness)
+                .chain(&self.program)
+                .any(|n| n == name),
             "family {}: a second column named `{name}`",
             self.family
         );
@@ -197,6 +237,98 @@ impl Builder {
             selector: self.live,
             tuple: vec![e.gate()],
         });
+    }
+
+    /// The `DECODER` lookup under `live`, as [`Builder::decoder_under`].
+    pub fn decoder(&mut self, fields: &[(&str, PolyAddress)]) {
+        let live = self.live;
+        self.decoder_under(live, fields);
+    }
+
+    /// The `DECODER` lookup, `decode_row`, under `mask`: `live` or a boolean
+    /// column zero wherever `live` is (`docs/spec/rx.md` §5.1). `fields` names
+    /// the family's program table, its first setup columns `table_<field>` in
+    /// tuple order, and gives the row's column for each, the key, its rpc,
+    /// first. `MinusOne` gating: a row `mask` leaves out looks up the `−1` row
+    /// every program table keeps below its ops (§3.2 there). One a family.
+    pub fn decoder_under(&mut self, mask: PolyAddress, fields: &[(&str, PolyAddress)]) {
+        assert!(
+            self.program.is_empty(),
+            "family {}: a second DECODER lookup, and a family has one program table",
+            self.family
+        );
+        assert!(
+            (1..=lookup_channel::MAX_TUPLE).contains(&fields.len()),
+            "family {}: a program table of {} fields, not 1 to {}",
+            self.family,
+            fields.len(),
+            lookup_channel::MAX_TUPLE
+        );
+        for (field, _) in fields {
+            let name = format!("table_{field}");
+            self.named(&name);
+            self.program.push(name);
+        }
+        let tuple = fields.iter().map(|(_, x)| Expr::from(*x).gate()).collect();
+        self.table_lookup(lookup_channel::DECODER, mask, "decode_row", tuple);
+    }
+
+    /// `RX_VALUE`'s table: four of the family's own `M` columns
+    /// `(stamp, call, v.c0, v.c1)`, one entry a row, a **witness table** the
+    /// prover writes, sound by its family's one live row a key and not by
+    /// identity (`docs/spec/rx.md` §4.3, §6.2). Once a family, beside at least
+    /// one [`Builder::value`] lookup.
+    pub fn value_table(&mut self, entry: [PolyAddress; 4]) {
+        assert!(
+            self.values.is_none(),
+            "family {}: a second RX_VALUE table",
+            self.family
+        );
+        assert!(
+            entry.iter().all(|x| matches!(x, PolyAddress::Memory(_))),
+            "family {}: RX_VALUE's table is the family's own M columns, not {entry:?}",
+            self.family
+        );
+        self.values = Some(entry);
+    }
+
+    /// An `RX_VALUE` lookup under `live`, as [`Builder::value_under`].
+    pub fn value(&mut self, name: &str, tuple: [Expr; 4]) {
+        let live = self.live;
+        self.value_under(live, name, tuple);
+    }
+
+    /// An `RX_VALUE` lookup under `mask`: `tuple`, `(key, call, c0, c1)`, is
+    /// an entry of the family's [`Builder::value_table`]. `NoOffset` gating: a
+    /// row `mask` leaves out looks up `(0, 0, 0, 0)`, a padding row's own entry.
+    /// Only position 0 may weight its columns or carry a constant
+    /// (`docs/spec/lookup.md` §5).
+    pub fn value_under(&mut self, mask: PolyAddress, name: &str, tuple: [Expr; 4]) {
+        let tuple = tuple.into_iter().map(Expr::gate).collect();
+        self.table_lookup(lookup_channel::RX_VALUE, mask, name, tuple);
+    }
+
+    /// An `RX_BINOMIAL` lookup under `mask`: `tuple`, `(key, b0, b1, b2)`, is a
+    /// row of the binomial table, the setup columns [`BINOMIAL_TABLE`] after
+    /// the program table's. `NoOffset` gating: a row `mask` leaves out looks up
+    /// the table's all-zero row 0 (`docs/spec/rx.md` §4.3). Only position 0
+    /// may weight its columns or carry a constant.
+    pub fn binomial_under(&mut self, mask: PolyAddress, name: &str, tuple: [Expr; 4]) {
+        let tuple = tuple.into_iter().map(Expr::gate).collect();
+        self.table_lookup(lookup_channel::RX_BINOMIAL, mask, name, tuple);
+    }
+
+    fn table_lookup(&mut self, channel: u32, mask: PolyAddress, name: &str, tuple: Vec<GateDef>) {
+        self.lookups.push(LookupExpr {
+            name: name.to_string(),
+            channel,
+            selector: mask,
+            tuple,
+        });
+    }
+
+    fn uses(&self, channel: u32) -> bool {
+        self.lookups.iter().any(|l| l.channel == channel)
     }
 
     /// `value` is a word: a new column `<name>_h16`, its high halfword, and
@@ -267,31 +399,78 @@ impl Builder {
         side.push((name.to_string(), masked_leaf(mask, space, parts)));
     }
 
-    /// The family's one channel, `RANGE16`, if it has an obligation: its table
-    /// `V[range16]` and its multiplicity the last `W` column.
+    /// The family's channels: one for each of `RANGE16`, `DECODER`,
+    /// `RX_VALUE` and `RX_BINOMIAL` it has a lookup on, in that order, which
+    /// is ascending by id (`docs/spec/precompiles.md` §1). `RANGE16`'s table is
+    /// `V[range16]`; `DECODER`'s the program table, `S[0 .. k)`; `RX_VALUE`'s
+    /// the `M` columns [`Builder::value_table`] names; `RX_BINOMIAL`'s the
+    /// four setup columns after the program table's. The multiplicities are the
+    /// `W` columns after every column the family names, in channel order.
+    ///
+    /// Panics on an `RX_VALUE` lookup without a table, and on a table no
+    /// lookup reads.
     pub fn channels(&self) -> Vec<ChannelSpec> {
-        match self.lookups.is_empty() {
-            true => Vec::new(),
-            false => vec![ChannelSpec {
-                channel: lookup_channel::RANGE16,
-                table: vec![PolyAddress::Virtual(VirtualKind::Range16)],
-                multiplicity: PolyAddress::Witness(self.witness.len() as u32),
-            }],
-        }
+        let first = self.witness.len() as u32;
+        let program = self.program.len() as u32;
+        assert!(
+            self.values.is_some() == self.uses(lookup_channel::RX_VALUE),
+            "family {}: an RX_VALUE table and its lookups come together",
+            self.family
+        );
+        CHANNELS
+            .iter()
+            .filter(|c| self.uses(**c))
+            .enumerate()
+            .map(|(i, &channel)| ChannelSpec {
+                channel,
+                table: match channel {
+                    lookup_channel::RANGE16 => vec![PolyAddress::Virtual(VirtualKind::Range16)],
+                    lookup_channel::DECODER => (0..program).map(PolyAddress::Setup).collect(),
+                    lookup_channel::RX_VALUE => self.values.expect("checked above").to_vec(),
+                    _ => (program..program + BINOMIAL_TABLE.len() as u32)
+                        .map(PolyAddress::Setup)
+                        .collect(),
+                },
+                multiplicity: PolyAddress::Witness(first + i as u32),
+            })
+            .collect()
     }
 
     /// The circuit over `2^trace_vars` rows: the two product trees, each side
-    /// padded to one power of two with leaves that are literally 1, and the
-    /// `RANGE16` tree where there is an obligation. Panics on every refusal of
-    /// the assembly, on a copower chunk with no direct bound, and on a circuit
-    /// over a budget, [`MAX_COMMITTED`] or [`MAX_OBLIGATIONS`]: a bound only a
-    /// comment states is not a bound.
+    /// padded to one power of two with leaves that are literally 1, and one
+    /// fraction tree a channel ([`Builder::channels`]). Panics on every refusal
+    /// of the assembly, on a copower chunk with no direct bound, on a lookup
+    /// whose selector the gates do not hold to zero wherever `live` is, and on
+    /// a circuit over a budget, [`MAX_COMMITTED`] or [`MAX_OBLIGATIONS`]: a
+    /// bound only a comment states is not a bound.
     pub fn artifact(mut self, trace_vars: u32) -> CircuitArtifact {
         let channels = self.channels();
+        // A padding row is inert: it looks up each table's neutral tuple and
+        // nothing else, which needs every selector 0 wherever `live` is
+        // (`docs/spec/precompiles.md` §1). A range obligation is under `live`
+        // itself.
+        let dead = zero_where_live_is(self.live, &self.gates);
+        for l in &self.lookups {
+            assert!(
+                dead.contains(&l.selector),
+                "family {}: lookup `{}` is under {}, which no gate holds to 0 where `live` is; a \
+                 lookup is under `live` or a boolean column zero wherever `live` is",
+                self.family,
+                l.name,
+                l.selector
+            );
+        }
         let mut virtuals = Vec::new();
-        if !channels.is_empty() {
-            self.witness.push("mult_range16".to_string());
+        for spec in &channels {
+            let name = lookup_channel::NAMES[spec.channel as usize];
+            self.witness.push(format!("mult_{name}"));
+        }
+        if self.uses(lookup_channel::RANGE16) {
             virtuals.push((VirtualKind::Range16, "range16".to_string()));
+        }
+        let mut setup = core::mem::take(&mut self.program);
+        if self.uses(lookup_channel::RX_BINOMIAL) {
+            setup.extend(BINOMIAL_TABLE.iter().map(|n| n.to_string()));
         }
         let side = self.reads.len().max(self.writes.len()).next_power_of_two();
         for (leaves, name) in [(&mut self.reads, "read"), (&mut self.writes, "write")] {
@@ -307,7 +486,7 @@ impl Builder {
         }
         let a = crate::memory::assemble(
             trace_vars,
-            [self.memory, self.witness, Vec::new()],
+            [self.memory, self.witness, setup],
             virtuals,
             [self.reads, self.writes],
             self.gates,
@@ -340,6 +519,59 @@ impl Builder {
             panic!("family {}: {e}", self.family);
         }
         a
+    }
+}
+
+/// The columns `gates` hold to 0 on every row where `live` is 0: `live`
+/// itself, then, to a fixpoint, every column a gate leaves alone once each
+/// column found so far is 0, as
+///
+/// ```text
+/// c·x, c ≠ 0                     x − x·live, op − live + frame (frame found)
+/// Σ_b c_b·x_b, each x_b boolean,  a packed mask's bits, mask − Σ_b 2^b·bit_b
+///   every c_b (or every −c_b)     (mask found): the sum is then an integer in
+///   a positive integer, Σ < p     [0, p) that is 0 only where every bit is
+/// ```
+///
+/// Read off normalized expansions, so a gate's spelling does not matter.
+/// Conservative: a column it does not find may be zero there for a reason it
+/// does not read, and is refused all the same.
+fn zero_where_live_is(live: PolyAddress, gates: &[(String, GateDef)]) -> BTreeSet<PolyAddress> {
+    let forms: Vec<_> = gates.iter().map(|(_, g)| normal_form(g)).collect();
+    let boolean = |x: PolyAddress| forms.contains(&normal_form(&(x - x * x).gate()));
+    let mut dead = BTreeSet::from([live]);
+    loop {
+        let found = dead.len();
+        for form in &forms {
+            // The gate where every column found so far is 0: what is left
+            // must be linear in columns, with no constant or challenge.
+            let mut left: Vec<(PolyAddress, Fp)> = Vec::new();
+            let mut linear = true;
+            for (monomial, c) in form {
+                let vanishes = monomial
+                    .iter()
+                    .any(|s| matches!(s, Symbol::Column(x) if dead.contains(x)));
+                match monomial.as_slice() {
+                    _ if vanishes => {}
+                    [Symbol::Column(x)] => left.push((*x, *c)),
+                    _ => linear = false,
+                }
+            }
+            let bits = || {
+                let below_p = |sign: Fp| {
+                    let total: u128 = left.iter().map(|(_, c)| (sign * *c).to_u64() as u128).sum();
+                    total < field::A64_C5 as u128
+                };
+                left.iter().all(|(x, _)| boolean(*x))
+                    && (below_p(Fp::ONE) || below_p(Fp::MINUS_ONE))
+            };
+            if linear && (left.len() == 1 || (left.len() > 1 && bits())) {
+                dead.extend(left.iter().map(|(x, _)| *x));
+            }
+        }
+        if dead.len() == found {
+            return dead;
+        }
     }
 }
 

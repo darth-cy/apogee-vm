@@ -207,11 +207,15 @@ fn one_expression_bounded_in_two_range_channels_is_discharged_once_in_each() {
             selector: w(FLAG),
             tuple: vec![column(w(VALUE))],
         });
-        e.channels.push(ChannelSpec {
-            channel: lookup_channel::RANGE16,
-            table: vec![PolyAddress::Virtual(VirtualKind::Range16)],
-            multiplicity: w(MULT_GENERIC + 1),
-        });
+        // Between `timestamp` and `generic`: a circuit's channels ascend by id.
+        e.channels.insert(
+            1,
+            ChannelSpec {
+                channel: lookup_channel::RANGE16,
+                table: vec![PolyAddress::Virtual(VirtualKind::Range16)],
+                multiplicity: w(MULT_GENERIC + 1),
+            },
+        );
     });
     // The construction itself runs the rule, so reaching this line is the
     // assertion; what it is an assertion *about* is the collision below.
@@ -537,11 +541,14 @@ fn a_channel_with_no_lookup_is_refused() {
         e.witness.push("mult_range16".to_string());
         e.virtuals
             .push((VirtualKind::Range16, "range16".to_string()));
-        e.channels.push(ChannelSpec {
-            channel: lookup_channel::RANGE16,
-            table: vec![PolyAddress::Virtual(VirtualKind::Range16)],
-            multiplicity: w(MULT_GENERIC + 1),
-        });
+        e.channels.insert(
+            1,
+            ChannelSpec {
+                channel: lookup_channel::RANGE16,
+                table: vec![PolyAddress::Virtual(VirtualKind::Range16)],
+                multiplicity: w(MULT_GENERIC + 1),
+            },
+        );
     });
 }
 
@@ -581,6 +588,108 @@ fn a_lookup_narrower_than_its_channels_table_is_refused() {
     build(VARS, |e| {
         e.lookups[1].tuple.pop();
     });
+}
+
+/// A circuit's channels ascend strictly by id: their order is the root pairs'
+/// and the multiplicities', one order for every circuit, and a channel named
+/// twice would be two trees over one table (`docs/spec/lookup.md` §11).
+#[test]
+#[should_panic(
+    expected = "channel 0 follows channel 2, and a circuit's channels ascend strictly by id"
+)]
+fn channels_out_of_id_order_are_refused() {
+    build(VARS, |e| e.channels.swap(0, 1));
+}
+
+#[test]
+#[should_panic(
+    expected = "channel 2 follows channel 2, and a circuit's channels ascend strictly by id"
+)]
+fn a_channel_declared_twice_is_refused() {
+    build(VARS, |e| {
+        let again = e.channels[1].clone();
+        e.channels.push(again);
+    });
+}
+
+/// A committed table is setup columns, which identity binds. Over the
+/// family's own `W` or `M` columns it would be a table the prover writes, which
+/// only `RX_VALUE`'s argument makes sound (`docs/spec/rx.md` §6.2).
+#[test]
+#[should_panic(
+    expected = "channel `generic`: its table reads W[10], and this channel's table is S columns"
+)]
+fn a_committed_table_over_witness_columns_is_refused() {
+    build(VARS, |e| e.channels[1].table = vec![w(GEN_A), w(GEN_B)]);
+}
+
+#[test]
+#[should_panic(
+    expected = "channel `generic`: its table reads M[1], and this channel's table is S columns"
+)]
+fn a_committed_table_over_memory_columns_is_refused() {
+    build(VARS, |e| {
+        e.channels[1].table = vec![PolyAddress::Memory(1), PolyAddress::Memory(2)];
+    });
+}
+
+/// The minimal family spec with an `RX_VALUE` channel after its two: four of
+/// the family's own `M` columns its witness table `(stamp, call, v0, v1)`, one
+/// lookup reading its own entry under `flag`, and the channel's table
+/// `table(entry)`.
+fn with_values(table: fn([PolyAddress; 4]) -> Vec<PolyAddress>) -> CircuitArtifact {
+    let first = build(VARS, |_| {}).memory.len() as u32;
+    let entry: [PolyAddress; 4] = std::array::from_fn(|k| PolyAddress::Memory(first + k as u32));
+    let mut e = family_spec(|_| {});
+    e.memory = ["stamp", "call", "v0", "v1"].map(String::from).to_vec();
+    e.witness.push("mult_rx_value".to_string());
+    e.lookups.push(LookupExpr {
+        name: "read_value".to_string(),
+        channel: lookup_channel::RX_VALUE,
+        selector: w(FLAG),
+        tuple: entry.iter().map(|x| column(*x)).collect(),
+    });
+    e.channels.push(ChannelSpec {
+        channel: lookup_channel::RX_VALUE,
+        table: table(entry),
+        multiplicity: w(MULT_GENERIC + 1),
+    });
+    frame_with_channels_artifact(frame_queries(FAMILY), VARS, e)
+}
+
+/// `RX_VALUE`'s table is the one a prover writes: four of the family's own
+/// `M` columns, committed in the global phase before the shard's `g` and `β`
+/// (`docs/spec/lookup.md` §2, §3).
+#[test]
+fn rx_values_table_is_the_familys_own_memory_columns() {
+    let a = with_values(|entry| entry.to_vec());
+    assert_eq!(a.validate(), Ok(()));
+    assert_eq!(check_discharge(&a, &[]), Ok(()));
+    let read = a.lookups.last().expect("the RX_VALUE lookup");
+    let GateDef::Quadratic { constant, .. } = row_denominator(read) else {
+        panic!("a lookup's denominator is one Quadratic");
+    };
+    assert_eq!(
+        constant,
+        Coeff::Challenge(challenge_slot::LOOKUP_G),
+        "NoOffset"
+    );
+}
+
+#[test]
+#[should_panic(
+    expected = "channel `rx_value`: its table reads S[0], and this channel's table is M columns"
+)]
+fn rx_values_table_over_setup_columns_is_refused() {
+    with_values(|_| (0..4).map(PolyAddress::Setup).collect());
+}
+
+#[test]
+#[should_panic(
+    expected = "channel `rx_value`: its table reads W[10], and this channel's table is M columns"
+)]
+fn rx_values_table_over_witness_columns_is_refused() {
+    with_values(|_| vec![w(GEN_A), w(GEN_B), w(GEN_A), w(GEN_B)]);
 }
 
 /// A tuple position above 0 weights its columns by 1 and carries no constant:

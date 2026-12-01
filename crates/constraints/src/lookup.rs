@@ -56,7 +56,8 @@ pub struct ChannelSpec {
     pub channel: u32,
     /// The table's columns, one per tuple position and in the same order every
     /// lookup expression of the channel uses: a range channel's one virtual
-    /// table, or a table channel's `S` columns.
+    /// table, a table channel's `S` columns, or `RX_VALUE`'s, four of the
+    /// family's own `M` columns, a witness table (`docs/spec/lookup.md` §3).
     pub table: Vec<PolyAddress>,
     /// `W[i]`: the channel's one multiplicity column, last in the witness
     /// subtree.
@@ -69,7 +70,10 @@ enum Gating {
     /// `flag·expr`, the neutral tuple being the all-zero one, because that
     /// tuple is a **real entry** of the channel's table and so needs no offset
     /// reserving it. A range table's row 0 is the value 0: "0 is in range" is
-    /// what a switched-off row claims, and it is true.
+    /// what a switched-off row claims, and it is true. RX's two: the binomial
+    /// table's row 0 is all zero and no key is 0, and a padding row's
+    /// `RX_VALUE` entry is all zero while no live key's `call` is 0
+    /// (`docs/spec/rx.md` §4.3, §6.2).
     NoOffset,
     /// `flag·(key + 1)` on column 0 and `flag·v_j` on the rest, the neutral
     /// tuple being the all-zero `ZeroEntry` row. The `+ 1` is what keeps a real
@@ -86,7 +90,10 @@ enum Gating {
 
 fn gating(channel: u32) -> Gating {
     match channel {
-        lookup_channel::TIMESTAMP | lookup_channel::RANGE16 => Gating::NoOffset,
+        lookup_channel::TIMESTAMP
+        | lookup_channel::RANGE16
+        | lookup_channel::RX_VALUE
+        | lookup_channel::RX_BINOMIAL => Gating::NoOffset,
         lookup_channel::GENERIC => Gating::ZeroEntry,
         lookup_channel::DECODER => Gating::MinusOne,
         other => panic!("channel {other} is not in constants::lookup_channel"),
@@ -257,18 +264,29 @@ fn channel_tree(spec: &ChannelSpec, lookups: &[&LookupExpr]) -> Tree {
 /// `lookups`. Each channel's lookups are taken in artifact order, so a lookup's
 /// position in its channel's leaf level is where the artifact lists it.
 ///
-/// Panics unless every spec names a channel of `constants::lookup_channel`, not
-/// a retired one, and has at least one lookup, every lookup of a channel
-/// has the channel's tuple width, the channel's multiplicity is a **witness**
-/// column, a range channel's table is the virtual kind its bound names, and
-/// `bits <= trace_vars` for a range channel — a table of `2^trace_vars` rows
-/// holds at most that many values, so a narrower circuit cannot carry a wider
-/// range (`docs/spec/lookup.md` §3).
+/// Panics unless the specs' channels ascend strictly by id, and every spec
+/// names a channel of `constants::lookup_channel`, not a retired one, and has
+/// at least one lookup, every lookup of a channel has the channel's tuple
+/// width, the channel's multiplicity is a **witness** column, a range
+/// channel's table is the virtual kind its bound names, a table channel's is
+/// setup columns but `RX_VALUE`'s, which is memory columns, and `bits <=
+/// trace_vars` for a range channel — a table of `2^trace_vars` rows holds at
+/// most that many values, so a narrower circuit cannot carry a wider range
+/// (`docs/spec/lookup.md` §3, §11).
 pub(crate) fn channel_trees(
     lookups: &[LookupExpr],
     specs: &[ChannelSpec],
     trace_vars: u32,
 ) -> Vec<Tree> {
+    // The channels' order is the root pairs' and the multiplicities', so one
+    // order for every circuit, ascending by id, which also names each channel
+    // once (`docs/spec/lookup.md` §6, §11).
+    if let Some(pair) = specs.windows(2).find(|p| p[0].channel >= p[1].channel) {
+        panic!(
+            "channel {} follows channel {}, and a circuit's channels ascend strictly by id",
+            pair[1].channel, pair[0].channel
+        );
+    }
     let mut trees = Vec::new();
     for spec in specs {
         let channel = spec.channel;
@@ -316,6 +334,24 @@ pub(crate) fn channel_trees(
                 "channel `{name}`: a {bits}-bit range table needs {bits} variables, and this \
                  circuit has {trace_vars}"
             );
+        } else {
+            // A committed table is setup columns, which identity binds; only
+            // `RX_VALUE`'s is the family's own `M` columns, committed in the
+            // global phase. A table the prover writes answers a lookup only as
+            // its family's own argument lets it, which `RX_VALUE`'s does
+            // (`docs/spec/rx.md` §6.2) and no other channel's would.
+            let witness = channel == lookup_channel::RX_VALUE;
+            let fits = |t: &&PolyAddress| match witness {
+                true => matches!(t, PolyAddress::Memory(_)),
+                false => matches!(t, PolyAddress::Setup(_)),
+            };
+            if let Some(t) = spec.table.iter().find(|t| !fits(t)) {
+                let kind = if witness { "M" } else { "S" };
+                panic!(
+                    "channel `{name}`: its table reads {t}, and this channel's table is {kind} \
+                     columns"
+                );
+            }
         }
         let mine: Vec<&LookupExpr> = lookups.iter().filter(|l| l.channel == channel).collect();
         assert!(
@@ -353,8 +389,9 @@ pub fn range_table(channel: u32) -> Option<VirtualKind> {
 /// `n` variables holds `[0, 2^min(bits, n))`, so below `bits` variables it is a
 /// narrower range than the channel declares, and `channel_trees` refuses it.
 ///
-/// A table channel's is 0: its table is a setup column of the circuit's own
-/// height, whatever that height is.
+/// A table channel's is 0: its table is setup columns, or `RX_VALUE`'s the
+/// family's own `M` columns, of the circuit's own height, whatever that height
+/// is.
 pub fn table_vars(channel: u32) -> u32 {
     if lookup_channel::IS_RANGE[channel as usize] {
         lookup_channel::BITS[channel as usize]
