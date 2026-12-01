@@ -1012,3 +1012,7 @@ extern "C" fn __apogee_main_then_destructors() -> i32 {
     }
     status
 }
+
+// RX, the recursion coprocessor: its call, `RX_RUN`'s declaration record
+// beside it, and the programs' encoders. Last, so that no line above moves.
+pub mod rx;

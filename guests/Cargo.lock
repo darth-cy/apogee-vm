@@ -141,6 +141,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rx-chain"
+version = "0.1.0"
+dependencies = [
+ "guest-sdk",
+]
+
+[[package]]
+name = "rx-ops"
+version = "0.1.0"
+dependencies = [
+ "guest-sdk",
+]
+
+[[package]]
 name = "serde"
 version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
