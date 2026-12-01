@@ -13,8 +13,8 @@ compiler (§6). Segments and closing, the records nodes pass between them, are [
 41 ([transcript.md](transcript.md) §4), and its formats and digests `verifier_core::node`; of
 `crates/recursion` (§6), the builder, its back ends, the programs and the node's run, segments,
 children, closings and the batch shapes' padding (§5.1) among them, are built, and so are the
-classes and their menus (`recursion::class`), a class's table (§6.4), its image (§2) and the plan
-(§6.5).
+classes and their menus (`recursion::class`), a class's table (§6.4), its image (§2), the plan
+(§6.5) and a node's proof over it (`recursion::prove`, [orchestration.md](orchestration.md) §2.1).
 
 A node of layer `ℓ` verifies only proofs of lower layers, its own proof is made at `ℓ`
 ([proof.md](proof.md) §2), and the pathway that ends at a top node is post-quantum: its final
@@ -157,13 +157,19 @@ instructions, two `ADD_SUB_LUI_AUIPC` rows and its frame row. There is no `crt0`
 ### 2.4 Advice
 
 ```text
-word 0              the advice's byte length, this word included (public-values.md §6)
-frame list          (K − 2) × 16 bytes: each prover slot's PROG, COUNT, DATA, 0; START's data
+word 0              the payload's byte length, which the executor writes (public-values.md §3, §6)
+frame list          the payload's first (K − 2) × 16 bytes, from ADVICE_ORIGIN + 4: each prover
+                    slot's PROG, COUNT, DATA, 0; START's data
 FINISH's data       R, the node blob and the running claim, at the pointer slot K − 1's frame fixes
 call data           after it: what each call reads at its data pointer, laid out by the plan
                     (§6.5) in call order: a ledger record and the blobs it touches (§3.4), proof
                     bytes, hints
 ```
+
+The plan's advice is the **payload**, word 0 excluded, as the host hands it to the executor
+(`GuestIo::advice`): payload byte `i` lies at `ADVICE_ORIGIN + 4 + i`, and no program reads word 0.
+The host pads it with zeros to exactly the class's `k` windows ([orchestration.md](orchestration.md)
+§1.1): a payload of `4(k·h − 1)` bytes, which with its length word fills `k·h` words.
 
 Nothing in the advice is trusted. A call reads it at `dp + c` ([rx.md](rx.md) §2.3); what it reads
 is either absorbed into a transcript that checks it, as a verifier absorbs a proof, or held to a
@@ -772,14 +778,18 @@ lanes when the input ends, `2 + 148 + 2` after a child's. So `HEADER`, `WINDOW`,
 counts and strings the class fixes, at its one; a base block's `GLOBAL`, `COMMITMENT`, `BOUNDARY`
 and output pieces are at all eight, its window count and its input's length moving them, and an
 empty last piece of the output at none. A node class's config opens into `ctx0`, a profile's into
-`ctx0` and `ctx1`, with one walk (§4.2): a class closes from segments the blocks of its own
-profiles, and `HEADER(1)`, `STATEMENT_END(1)`, `BATCH_END(1)`, `CLOSE(1)` and `TAKE_SEGMENTS` into
-`ctx1` are in the tables of classes with a profile. `FOLD` and `TERMINAL` are at position 4 alone,
-where `ROOT` and each fold leave the batch sponge; the response's walk is at the pieces its tail
-takes. For one profile the base walk is 14 input pieces, at position 2; 105 output pieces, six
-bulk sizes and seven last ones at each position and the empty one; eight `GLOBAL`s and
-`BOUNDARY`s; eight `COMMITMENT`s for each length its `(f, h)`'s memory commitments have, seven in
-the reference profile; and an `IDENTITY`, a `FAMILY` and a `POSITION` a family: about 270
+`ctx0` and `ctx1`, with one walk (§4.2), each config whole: `HEADER(m)` counts its every family and
+the walk takes each one's `IDENTITY` and `FAMILY`, so a profile names every family of its config,
+one of no shard at count 0 ([orchestration.md](orchestration.md) §1.2) — a family it left out would
+move every position after it — and `SHARD` and `POSITION` are its counted families'. A class closes
+from segments the blocks of its own profiles, and `HEADER(1)`, `STATEMENT_END(1)`, `BATCH_END(1)`,
+`CLOSE(1)` and `TAKE_SEGMENTS` into `ctx1` are in the tables of classes with a profile. `FOLD` and
+`TERMINAL` are at position 4 alone, where `ROOT` and each fold leave the batch sponge; the
+response's walk is at the pieces its tail takes. For one profile the base walk is 14 input pieces,
+at position 2; 105 output pieces, six bulk sizes and seven last ones at each position and the empty
+one; eight `GLOBAL`s and `BOUNDARY`s; eight `COMMITMENT`s for each length its `(f, h)`'s memory
+commitments have, seven in the reference profile; and an `IDENTITY` and a `FAMILY` a family, a
+`POSITION` a counted one: about 270
 programs in all, where one program at each position and in each context made about 720. The
 table's rows against the heights are
 measured at the first run (`crates/recursion/tests/table.rs`); until then the estimates above
@@ -791,17 +801,18 @@ stand, and a table at or above a height is a class whose image does not derive (
 the native back end in the class's layout and lays out what each call reads: the frame list, slot
 `j` the run's `j`-th call after `START` — its program's rpc and op count in the table, found by the
 name the run gave it, and its data pointer — with `COUNT = 0` in every slot past the last call and
-a `FLIP` after every phase call, whose `DATA` is 0, as it reads none; and the advice (§2.4): the
-length word, the frame list, `FINISH`'s data at the pointer the image fixes, then each phase
-call's, in call order: its record and blobs, proof bytes and hints (the merges' rounds, the walks'
-entries, the masks). A batch's `ROOT`, `GROUP` and `ROOT_END` are those of the shape its
-`OpeningBatch` names, and §6.4's shared parts run as calls of their own. Before any VM runs, it
-refuses a batch under no shape or one off the menu, `Refusal::Menu` (§5.1), and items beyond the
-class's capacity ([orchestration.md](orchestration.md) §1.1), `PlanError::Capacity`: more calls
-than the `K − 2` prover slots, advice beyond the class's `k` windows, or rows beyond one shard of
-an RX family, every slot's frame row among `RX_IO`'s. The host proves the node over that advice
-([orchestration.md](orchestration.md) §2); the executor computes RX's own hints (`INV`, `SPLIT`,
-positions) itself ([rx.md](rx.md) §4.1).
+a `FLIP` after every phase call, whose `DATA` is 0, as it reads none; and the advice's payload
+(§2.4), its length word the executor's: the frame list, `FINISH`'s data at the pointer the image
+fixes, then each phase call's, in call order: its record and blobs, proof bytes and hints (the
+merges' rounds, the walks' entries, the masks). A batch's `ROOT`, `GROUP` and `ROOT_END` are those
+of the shape its `OpeningBatch` names, and §6.4's shared parts run as calls of their own. Before any
+VM runs, it refuses a batch under no shape or one off the menu, `Refusal::Menu` (§5.1), and items
+beyond the class's capacity ([orchestration.md](orchestration.md) §1.1), `PlanError::Capacity`:
+more calls than the `K − 2` prover slots, a payload beyond the class's `k` windows, `4(k·h − 1)`
+bytes, or rows beyond one shard of an RX family, every slot's frame row among `RX_IO`'s. The host
+pads that payload to the `k` windows and proves the node over it ([orchestration.md](orchestration.md)
+§2.1, `recursion::prove_node`); the executor computes RX's own hints (`INV`, `SPLIT`, positions)
+itself ([rx.md](rx.md) §4.1).
 
 ### 6.6 What holds the programs to `verifier_core`
 

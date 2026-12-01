@@ -9,8 +9,9 @@ already open as soon as they close, is [streaming.md](streaming.md). The prover'
 (§2, §4: `prove_block_streaming_events`, `BatchCut::WHOLE`, `BatchCut::for_leaf`), and so are the
 batch shapes they cut by ([proof.md](proof.md) §5.3), the classes and their menus (§1, §1.2:
 `recursion::class`), a class's table, image and plan ([recursion.md](recursion.md) §2, §6.4,
-§6.5), a node's cost (§1.4: `recursion::cost`) and the deployment (§1.5: `tree::Deployment`); the
-rest of `crates/tree`, the jobs and the scheduler (§2.1, §3, §4), is to come.
+§6.5), a node's cost (§1.4: `recursion::cost`), a node's proof (§2.1: `recursion::prove`) and the
+deployment (§1.5: `tree::Deployment`); the rest of `crates/tree`, the jobs and the scheduler (§2.1,
+§3, §4), is to come.
 
 ## 1. Node classes
 
@@ -58,7 +59,8 @@ ZERO_WINDOWS                                 none: a node touches no stack and n
 ```
 
 The host pads the advice to exactly `k` windows, `k·h` words with the length word first
-([public-values.md](public-values.md) §6), so `ADVICE_WINDOWS` counts `k` whatever the node reads;
+([public-values.md](public-values.md) §6; `recursion::prove::io`, a payload of `4(k·h − 1)`
+bytes), so `ADVICE_WINDOWS` counts `k` whatever the node reads;
 `INIT_TEARDOWN` and the public pair count 1 in every statement, and the driver fits one shard. A
 node whose run would need a second shard of an RX family, or more advice, is not of the class:
 `recursion::plan` refuses its items as beyond the capacity. So a class has one statement shape,
@@ -82,9 +84,13 @@ there (§4).
 A class verifies the batches of the shapes on its **menu** ([recursion.md](recursion.md) §5.1). A
 deployment names its classes and, for each app config it serves, one or more **profiles**: the
 config and a count for each of its families, 1 for `INIT_TEARDOWN`, `PUBLIC_INPUT` and
-`PUBLIC_OUTPUT` and any count for the rest, a family at 0 left out. A profile's **shape** is its
-statement order at those counts ([proof.md](proof.md) §1.2), each position the kind of its family at
-the config's height. Its **leaf class** is the smallest class whose capacity holds a leaf of one
+`PUBLIC_OUTPUT` and any count for the rest, a family of no shard at 0. A family at 0 has no
+position, but it stays: a block's `OPEN` walks every family of its config, so a class's table opens
+each of a profile's families, and a profile that left one out would name another config, whose
+programs no block of this one reaches ([recursion.md](recursion.md) §6.4;
+`verifier_core::Profile::of`). A profile's **shape** is its statement order at those counts
+([proof.md](proof.md) §1.2), each position the kind of its family at the config's height. Its
+**leaf class** is the smallest class whose capacity holds a leaf of one
 batch under that shape, every position marked: the deployment names it (§1.5), and
 `recursion::cost` of such a leaf, at the class's table with the profile on its menu, shows that the
 class holds it and the class below does not. The menu of class `c` is, in order, each shape once:
@@ -245,19 +251,26 @@ so its calls come one at a time; it hands the batch over and returns.
 
 ### 2.1 A node job
 
-`tree::prove_node(class, layer, items)`:
+`tree::prove_node(class, layer, items)`, of `recursion::prove`'s parts:
 
 1. `recursion::plan(table, input, items)`, the class's table at its menu, runs the node natively and
    lays out the frames and the advice ([recursion.md](recursion.md) §6.5); a refusal there is the
    items' `VerifyError`, or a batch off the class's menu or items beyond its capacity, and no VM
    runs;
-2. the node's image and key, `tree::NodeSetup`, built once a class;
-3. `prove_block_streaming_batched` over that setup and `GuestIo { input: NodeInput, advice }`,
-   the advice padded to the class's `k` windows, under `BatchCut::for_node(𝔫(class))` (§1.1), at
-   `layer`;
-4. the `NodeProof`: the block, its `PublicInputs`, and its `NodeLists` ([proof.md](proof.md) §10.5).
+2. the node's image and key, `recursion::NodeSetup`: the table, its image read and derived at the
+   class's heights, the derived config held to the R-profile, and the prover's setup, built once a
+   class;
+3. `prove_block_streaming_batched` over that setup and `GuestIo { input: NodeInput, advice }`
+   (`recursion::prove::io`), the plan's advice padded to the class's `k` windows, under
+   `BatchCut::for_node(𝔫(class))` (§1.1), at `layer`;
+4. the `NodeProof`: the block, its `PublicInputs`, and its `NodeLists` ([proof.md](proof.md) §10.5),
+   with the journal read back from the statement's output, which is the native run's or the job
+   fails.
 
-A leaf's layer is 1, a join's one more than its highest child's, at most 255.
+`recursion::prove_node(setup, input, items)` is steps 1, 3 and 4. `recursion::prove_leaf(setup,
+admitted, items)` is a leaf's: the node at layer 1, then `verify_block` of its proof at layer 1,
+which holds its own opening's setup claims. A leaf's layer is 1, a join's one more than its highest
+child's, at most 255.
 
 ## 3. The job graph
 
