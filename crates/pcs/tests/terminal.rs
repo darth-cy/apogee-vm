@@ -7,9 +7,11 @@
 //! false quotient with every later message refitted is refused by its own
 //! row; `α_T` follows the last quotient coefficient; a lane at `2^63`, a
 //! field `2Z + 1` and a nonzero tail are refused; the response's two
-//! encodings are one proof; and `ω̃_T` is its dense table's extension, which
-//! scans (159)'s `A_term` part. Light: a few thousand coefficients, and the
-//! scan's 22 rounds over them.
+//! encodings are one proof; `ω̃_T` is its dense table's extension, which
+//! scans (159)'s `A_term` part; and `ζ` follows `s_T`, which a zero response
+//! leaves free of its scan. Light: a few thousand coefficients, and the
+//! scan's 22 rounds over them; the last test's merge runs over the setup's
+//! `2^22`-entry cube.
 
 use constants::transcript_tags::{PCS_CHALLENGE, PCS_MESSAGE};
 use field::{Fp, Fp2};
@@ -17,12 +19,13 @@ use pcs::params::{euclid_cap, lanes, Terminal as Params, FAMILY_64};
 use pcs::proof::{Profile, Response, Terminal};
 use pcs::relation::view;
 use pcs::ring::{eval, fp, powers};
+use pcs::setup::merge as prove_merge;
 use pcs::verify::{
     absorb_round, challenges, eq_at, isqrt, log2_ceil, pack_lanes, recode, response,
     terminal_weight, terminal_weight_at, unpack_lanes, Error,
 };
 use pcs::{setup_eval, SetupClaim, SETUP_VARS};
-use pcs_verify::setup::extension;
+use pcs_verify::setup::{extension, merge};
 use poly::eq_table;
 use transcript::{Transcript, TranscriptEvent};
 
@@ -420,4 +423,49 @@ fn the_terminal_weight_factors_and_scans_the_a_term_part() {
             .fold(Fp2::ZERO, |a, (&s, &o)| a + o * s);
         assert_eq!(scanned, direct, "m {m}, n_A {n_a}");
     }
+}
+
+/// **`ζ` follows `s_T`, which a zero response leaves free of its scan**
+/// (`docs/spec/pcs.md` §7.3, item 1; the review packet's §5d item 2). `ω_T`
+/// is linear in `z`: at `z = 0` the honest scan's `σ_T` and every round are
+/// 0 and its close, `0 = s_T·ω̃_T(ρ_T)`, holds whatever `s_T`, so `s_T + 1`
+/// passes the terminal, which returns the false claim. Only the merge holds
+/// it, and only because `s_T` is absorbed before `ζ`: the next challenge, the
+/// verifier's `ζ`, is the prover's after the honest `s_T` and another after
+/// `s_T + 1`; and the merge of the false claim, made honestly over the setup
+/// at the `ζ` drawn after it, is refused at its close.
+#[test]
+fn zeta_follows_s_t_which_a_zero_response_leaves_free() {
+    let mut c = case(12, 2, 3, 2);
+    c.w.fill(0);
+    c.value = Fp2::ZERO;
+    c.images = pcs::terminal_images(&c.setup, &c.tm, &c.w);
+    let (p, claim, mut pt) = prove(&c);
+    assert_eq!(p.setup.sigma, Fp2::ZERO, "σ_T");
+    assert!(
+        p.setup.rounds.iter().flatten().all(|&x| x == Fp2::ZERO),
+        "every round of the scan is 0"
+    );
+    let (got, mut honest) = check(&c, &p);
+    assert_eq!(got, Ok(claim));
+    assert_eq!(setup_eval(&c.setup, &claim.rho), claim.s, "a true claim");
+
+    let mut q = p.clone();
+    q.setup.s += Fp2::ONE;
+    let (got, mut moved) = check(&c, &q);
+    let false_claim = got.expect("a zero response's scan holds whatever s_T");
+    assert_eq!(false_claim.rho, claim.rho, "s_T follows the scan's rounds");
+    assert_eq!(false_claim.s, claim.s + Fp2::ONE);
+    assert_ne!(setup_eval(&c.setup, &false_claim.rho), false_claim.s);
+
+    let zeta = honest.challenge(PCS_CHALLENGE);
+    assert_eq!(pt.challenge(PCS_CHALLENGE), zeta, "the prover's ζ");
+    assert_ne!(moved.challenge(PCS_CHALLENGE), zeta, "ζ moves with s_T");
+
+    let claims = [false_claim];
+    let (made, _) = prove_merge(&mut check(&c, &q).1, &c.setup, &claims);
+    assert_eq!(
+        merge(&mut check(&c, &q).1, &claims, &made),
+        Err("the merge does not close")
+    );
 }

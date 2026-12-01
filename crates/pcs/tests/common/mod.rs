@@ -156,6 +156,39 @@ pub fn case(seed: u64, n: u32, groups: &[usize]) -> Case {
     }
 }
 
+/// [`case`]'s shard with every column zero, at a random point: every value
+/// is 0, and so is every witness the opening folds, every fold's claim `v`
+/// and the terminal's response `z`.
+pub fn zero_case(seed: u64, n: u32, groups: &[usize]) -> Case {
+    let mut rng = test_support::Rng::new(seed);
+    let (schedule, root) = schedule(n, groups);
+    let setup = setup_prefix(setup_need(&schedule));
+    let cols: Vec<Vec<MultilinearPoly>> = groups
+        .iter()
+        .map(|&g| {
+            (0..g)
+                .map(|_| MultilinearPoly::new(PolyBacking::Fp(vec![Fp::ZERO; 1 << n])))
+                .collect()
+        })
+        .collect();
+    let openers = cols
+        .iter()
+        .map(|g| {
+            let refs: Vec<&MultilinearPoly> = g.iter().collect();
+            commit(&setup, &root, &Source::Columns(&refs))
+        })
+        .collect();
+    let point: Vec<Fp2> = (0..n).map(|_| fp2(&mut rng)).collect();
+    let values = vec![Fp2::ZERO; groups.iter().sum()];
+    Case {
+        setup,
+        groups: cols,
+        openers,
+        point,
+        values,
+    }
+}
+
 /// The case's opening, a batch of its one shard, in `t`.
 pub fn prove(c: &Case, t: &mut Transcript) -> pcs::Proof {
     let refs: Vec<Vec<&MultilinearPoly>> = c.groups.iter().map(|g| g.iter().collect()).collect();
