@@ -24,11 +24,11 @@
 //! [`Emit::finish`] closes what the program left open, each sponge's last
 //! state read by an op that does nothing else, and refuses as a compiler
 //! error ([`EmitError`]) a program [`check`] refuses: more ops than its
-//! [`Limits`]; rx.md §3.3, by `program::rx_check`; a RAM word touched twice;
-//! a challenge's `PICK`s reading two power blocks; and the ledger's rules
-//! L3–L5 (recursion.md §3.2) over the [`Stores`] its [`Spec`] allows. The
-//! first store closes every sponge, so that nothing but stores follows it
-//! (L4).
+//! [`Limits`]; rx.md §3.3, by `program::rx_check`, a challenge's `PICK`s
+//! reading two power blocks among it (rule 3); a RAM word touched twice;
+//! and the ledger's rules L3–L5 (recursion.md §3.2) over the [`Stores`] its
+//! [`Spec`] allows. The first store closes every sponge, so that nothing but
+//! stores follows it (L4).
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -226,13 +226,12 @@ pub enum EmitError {
         max: u64,
     },
     /// `docs/spec/rx.md` §3.3: `program::rx_check`'s refusal, its `rpc` the
-    /// op's index.
+    /// op's index; a `PICK` reading another power block than its
+    /// challenge's first among them (rule 3, `RxRefusal::PickBlocks`).
     Rx(ProgramError),
     /// A RAM word touched twice: `offset` its address, less `dp` unless
     /// `abs` (rx.md §2.5). No call could run the program.
     TouchedTwice { op: usize, abs: bool, offset: u64 },
-    /// A `PICK` reading another power block than its challenge's first.
-    PickBlocks { op: usize },
     /// L4: an op after the first store that is neither a store nor an
     /// `OUT` feeding one, or a store op doing more than storing.
     StoreNotLast { op: usize },
@@ -261,7 +260,6 @@ impl fmt::Display for EmitError {
                 let base = if *abs { "" } else { "dp + " };
                 write!(f, "op {op} touches the word at {base}{offset:#x} again")
             }
-            PickBlocks { op } => write!(f, "op {op}: a challenge's PICKs read two power blocks"),
             StoreNotLast { op } => write!(f, "op {op} follows the program's first store (L4)"),
             NotOneStore { op } => {
                 write!(f, "op {op}: a phase program stores one op, its last (L4)")
@@ -1378,10 +1376,10 @@ impl Builder for Emit {
 
 /// Holds one program's records to what the compiler refuses
 /// (`docs/spec/recursion.md` §6.3): its [`Limits`]; `docs/spec/rx.md` §3.3
-/// (`program::rx_check`); no RAM word touched twice; each challenge's
-/// `PICK`s over one power block; L3–L5 over `spec`'s [`Stores`]; and L2, op
-/// 0 the load `spec.op0` names. Its counts, or the first refusal in that
-/// order.
+/// (`program::rx_check`), each challenge's `PICK`s over one power block
+/// among it; no RAM word touched twice; L3–L5 over `spec`'s [`Stores`]; and
+/// L2, op 0 the load `spec.op0` names. Its counts, or the first refusal in
+/// that order.
 ///
 /// The records must be ones `loader::is_rx_record` admits.
 pub fn check(records: &[RxRecord], spec: &Spec) -> Result<Counts, EmitError> {
@@ -1390,7 +1388,6 @@ pub fn check(records: &[RxRecord], spec: &Spec) -> Result<Counts, EmitError> {
     program::rx_check(&image(records)).map_err(EmitError::Rx)?;
     let ops: Vec<RxOp> = records.iter().map(RxOp::decode).collect();
     touches(&ops)?;
-    picks(&ops)?;
     stores(&ops, &spec.stores)?;
     op0(&ops, spec.op0)?;
     Ok(counts)
@@ -1458,25 +1455,6 @@ fn touches(ops: &[RxOp]) -> Result<(), EmitError> {
                     return Err(EmitError::TouchedTwice { op: t, abs, offset });
                 }
             }
-        }
-    }
-    Ok(())
-}
-
-/// Every `PICK` of a challenge reads the power block its first reads.
-fn picks(ops: &[RxOp]) -> Result<(), EmitError> {
-    let mut block = None;
-    for (t, op) in ops.iter().enumerate() {
-        let RxOp::Chal(c) = op else { continue };
-        let mask = ChalMask::unpack(c.mask).expect("rx_check holds an RX_CHAL op's packing");
-        if !mask.pick {
-            continue;
-        }
-        let at = reach(t, c.d, 0);
-        if mask.first {
-            block = Some(at);
-        } else if block != Some(at) {
-            return Err(EmitError::PickBlocks { op: t });
         }
     }
     Ok(())

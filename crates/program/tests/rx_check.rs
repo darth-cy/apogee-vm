@@ -1357,6 +1357,17 @@ fn each_challenge_is_its_sequence() {
     use RxRefusal::*;
     let c = challenges(false, 1);
     let c64 = challenges(true, 1);
+    // A FAMILY_64 challenge after the FAMILY_128 one, over the last 64 of
+    // its powers, a block of its own: each challenge's PICKs read one block.
+    let at = c.ops.len() as u64;
+    let own = c.powers + 64;
+    let mut two = c.ops.clone();
+    for r in 0..6 {
+        two.push(pick(true, r, back(at + r - own)));
+    }
+    let chk64 = two.len() as u64;
+    two.push(check_op(true, back(chk64 - c.root)));
+    two.push(port_op(ArithKind::In2, chk64 + 1, 0, lane_slot(chk64, 0)));
     let (pick, chk) = (c.pick, c.check);
     let edit = |t: u64, f: fn(&mut ChalOp, &mut ChalMask)| edit_chal(&c.ops, t, f);
     let edit64 = |t: u64, f: fn(&mut ChalOp, &mut ChalMask)| edit_chal(&c64.ops, t, f);
@@ -1469,6 +1480,29 @@ fn each_challenge_is_its_sequence() {
                 pick + 2,
                 MixedFamily,
             ),
+            // Rule 2 holds each of these PICKs to 128 or 64 TABLEs; the
+            // block one op on ends with the root's.
+            twin(
+                "a second PICK over the block one TABLE on",
+                c.ops.clone(),
+                over(&c.ops, pick + 1, c.powers + 1),
+                pick + 1,
+                PickBlocks,
+            ),
+            twin(
+                "a FAMILY_64 PICK over the other challenge's block",
+                two.clone(),
+                over(&two, at + 2, c.powers),
+                at + 2,
+                PickBlocks,
+            ),
+            twin(
+                "a first PICK over another block than the PICKs after it",
+                two.clone(),
+                over(&two, at, c.powers),
+                at + 1,
+                PickBlocks,
+            ),
             twin(
                 "an op in place of FAMILY_128's fifth PICK",
                 c.ops.clone(),
@@ -1530,6 +1564,12 @@ fn each_challenge_is_its_sequence() {
 fn use_slots(mask: &mut ChalMask, used: usize) {
     mask.bin = [false; 7];
     mask.bin[..used].fill(true);
+}
+
+/// `program` with its `PICK` at op `t` reading the power block from op
+/// `block` on.
+fn over(program: &[RxRecord], t: u64, block: u64) -> Vec<RxRecord> {
+    edit_chal(program, t, |o, _| o.d = back(t - block))
 }
 
 // ---------------------------------------------------------------------------

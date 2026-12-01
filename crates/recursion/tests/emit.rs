@@ -10,8 +10,8 @@
 //! - the compiler refuses, beside an admitted twin, a store not last, a
 //!   phase program's second store, a store outside its targets or at a
 //!   `dp`-relative address, a stored lane not computed from op 0, too many
-//!   ops, a word touched twice, a challenge's `PICK`s over two blocks, and
-//!   what `rx_check` refuses.
+//!   ops, a word touched twice, and what `rx_check` refuses, a challenge's
+//!   `PICK`s over two blocks among it.
 //!
 //! Distances are spelled out: op `t` is at `K·t`, its lane slot `j` the port
 //! `K·t + 8 + j` and its squeezed lane `j` the port `K·t + 272 + j`.
@@ -916,7 +916,8 @@ fn a_challenge_s_picks_read_one_power_block() {
         .collect();
     assert_eq!((tables.len(), picks.len()), (2 * 128 + 2, 5));
     // The second PICK pointed at the other power block, a TABLE block of
-    // its length as rx_check asks.
+    // its length as rx_check's rule 2 asks: its rule 3 refuses it, one power
+    // block a challenge (rx.md §3.3).
     let (t, other) = (picks[1], tables[128]);
     let mut records = p.records.clone();
     let (_, c) = chal(&ops[t]);
@@ -926,7 +927,12 @@ fn a_challenge_s_picks_read_one_power_block() {
     })
     .record();
     let r = check(&records, &Spec::new(Stores::None));
-    assert_eq!(r.unwrap_err(), EmitError::PickBlocks { op: t });
+    let refusal = ProgramError::RxProgram {
+        rpc: t as u64,
+        rule: 3,
+        refusal: RxRefusal::PickBlocks,
+    };
+    assert_eq!(r.unwrap_err(), EmitError::Rx(refusal));
 }
 
 #[test]

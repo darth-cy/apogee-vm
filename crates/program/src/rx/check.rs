@@ -12,9 +12,10 @@
 //! writer and its one reader, an `rd` with the `RX_IO` op whose output state
 //! it reads and that state with its one reader, a `PICK`'s or `CHECK`'s
 //! block with earlier `TABLE` ops. **Rule 3** walks the challenges: a first
-//! `PICK`, its family's later `PICK`s at their offsets, then its `CHECK`. A
-//! program is refused with the lowest rule it breaks, at the lowest rpc
-//! breaking it, the image's programs read in section order.
+//! `PICK`, its family's later `PICK`s at their offsets over the power block
+//! the first reads, then its `CHECK`. A program is refused with the lowest
+//! rule it breaks, at the lowest rpc breaking it, the image's programs read
+//! in section order.
 //!
 //! The executor refuses a mask it cannot read, and a call that reads what it
 //! did not write or leaves a write unread (§4.1). Every such refusal a
@@ -133,6 +134,10 @@ pub enum RxRefusal {
     SlotsUsed,
     /// A `PICK` of the other family than its challenge's first.
     MixedFamily,
+    /// A `PICK` reading another power block than its challenge's first: a
+    /// block starting at another stamp. Its sums would mix the powers of
+    /// two bases, which no row sees.
+    PickBlocks,
     /// A challenge's `PICK`s ending short of its `P` positions.
     Unfinished,
     /// No `CHECK` of the challenge's family right after its last `PICK`.
@@ -168,8 +173,8 @@ impl RxRefusal {
             | CheckFields => 1,
             Operand | UnusedOperand | InverseOperand | ReadBlock | PortRead | PortWritten
             | StateRead | StateWritten | StoreBlock => 2,
-            FirstMark | PickOffset | PickWeight | SlotsUsed | MixedFamily | Unfinished
-            | NoCheck | LoneCheck => 3,
+            FirstMark | PickOffset | PickWeight | SlotsUsed | MixedFamily | PickBlocks
+            | Unfinished | NoCheck | LoneCheck => 3,
         }
     }
 
@@ -225,6 +230,7 @@ impl fmt::Display for RxRefusal {
             PickWeight => "a PICK's w is not 2^kb",
             SlotsUsed => "a PICK uses other than min(7, P - kb) slots",
             MixedFamily => "a challenge's PICKs are of two families",
+            PickBlocks => "a challenge's PICKs read two power blocks",
             Unfinished => "a challenge's PICKs end short of its positions",
             NoCheck => "a challenge has no CHECK of its family after its last PICK",
             LoneCheck => "a CHECK follows no challenge's PICKs",
@@ -682,11 +688,13 @@ fn dim(fam64: bool) -> u64 {
     })
 }
 
-/// A challenge in progress: its family, and how many `PICK`s it has had.
+/// A challenge in progress: its family, how many `PICK`s it has had, and
+/// its power block, the stamp its first `PICK`'s block starts at.
 #[derive(Clone, Copy)]
 struct Open {
     fam64: bool,
     picks: u64,
+    block: u64,
 }
 
 impl Open {
@@ -696,10 +704,11 @@ impl Open {
         PICK_SLOTS * self.picks < positions(self.fam64)
     }
 
-    /// Whether it takes `pick` as the `PICK` it owes, its `r`-th, `r =
-    /// picks`: marked `first` exactly as the first, of its family, at
-    /// `kb = 7r` and `w = 2^kb`, using `min(7, P − kb)` slots.
-    fn takes(self, pick: &ChalOp, mask: &ChalMask) -> Result<(), RxRefusal> {
+    /// Whether it takes `pick`, whose block starts at stamp `block`, as the
+    /// `PICK` it owes, its `r`-th, `r = picks`: marked `first` exactly as the
+    /// first, of its family and over its power block, at `kb = 7r` and `w =
+    /// 2^kb`, using `min(7, P − kb)` slots.
+    fn takes(self, block: u64, pick: &ChalOp, mask: &ChalMask) -> Result<(), RxRefusal> {
         use RxRefusal::*;
         let kb = PICK_SLOTS * self.picks;
         if mask.first != (self.picks == 0) {
@@ -707,6 +716,9 @@ impl Open {
         }
         if mask.fam64 != self.fam64 {
             return Err(MixedFamily);
+        }
+        if block != self.block {
+            return Err(PickBlocks);
         }
         if pick.kb != kb {
             return Err(PickOffset);
@@ -722,7 +734,9 @@ impl Open {
 }
 
 /// Rule 3 over a program whose forms and reads hold: each challenge its
-/// `PICK`s then its `CHECK`, consecutive, as its sums ask (§4.2).
+/// `PICK`s, over one power block, then its `CHECK`, consecutive, as its
+/// sums ask (§4.2). A `PICK`'s block starts at the stamp `K·t − d`, which
+/// rule 2 has held to an earlier `TABLE`'s.
 fn challenges(ops: &[Op]) -> Result<(), (usize, RxRefusal)> {
     use RxRefusal::*;
     let mut open: Option<Open> = None;
@@ -730,15 +744,17 @@ fn challenges(ops: &[Op]) -> Result<(), (usize, RxRefusal)> {
         let at = |refusal| (t, refusal);
         match *op {
             Op::Pick(pick, mask) => {
+                let block = reach(t, pick.d, 0);
                 let challenge = match open {
                     None => Open {
                         fam64: mask.fam64,
                         picks: 0,
+                        block,
                     },
                     Some(c) if c.owes_pick() => c,
                     Some(_) => return Err(at(NoCheck)),
                 };
-                challenge.takes(&pick, &mask).map_err(at)?;
+                challenge.takes(block, &pick, &mask).map_err(at)?;
                 open = Some(Open {
                     picks: challenge.picks + 1,
                     ..challenge
