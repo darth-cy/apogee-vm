@@ -765,13 +765,25 @@ positions) itself ([rx.md](rx.md) §4.1).
    layer and a `Lookup`'s channel included; the node's `NonzeroExit` names no status (`u32::MAX`, a
    class being a program constant).
 2. **Differential, RX.** Each program's RX form, run by the emulator over the plan's advice,
-   against the native back end, value for value: every stored lane and the journal.
+   against the native back end, value for value: every stored lane and the journal; and refusal
+   for refusal: the advice altered at one call, as a prover lying in it would alter it
+   (`recursion::native::run_watched` shows the native run each call's lanes before the call runs
+   them), the RX run refuses at the call the native run refuses at, or both accept with the same
+   values. A node's execution over the plan's advice also passes `host::check`, every shard held
+   to its circuit (`crates/recursion/tests/rx_vs_native.rs`).
 3. **GKR against the artifact.** For each `(f, h)`, `SHARD`'s final check of every transition,
    evaluated by the native back end at random values, equals `gkr_verify::summand`.
 4. **Static.** §6.3's refusals, and `program::rx_check` at derivation ([rx.md](rx.md) §3.3).
 5. **The ledger.** Tamper the frame list — a program moved, a count cut short or run long, a `dp`
    moved into another call's data, a `FLIP` dropped — and the node's execution has no witness or
-   its journal is an honest run's.
+   its journal is an honest run's. The twins, each at a phase call: a prefix of its program, a
+   fragment past its op 0, its count run into the next program; its `dp` moved into an earlier
+   call's data, onto `LEDGER_IN` or onto the frames, so that it would read a state the ledger does
+   not hold; its storing op run alone, and `START` or `FINISH` run in its slot, so that a store
+   would write what the prover chose; the call run again after its `FLIP`; its slot run empty or
+   dropped; its `FLIP` run empty or dropped; and two calls swapped. Each has no witness, the RX run
+   refused at that call or at the next ledger check (§3.3). Run twice before its `FLIP`, a call
+   stores the same `Σ′` twice, and the run is the honest one.
 
 ## 7. What a node does not check
 
