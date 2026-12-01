@@ -6,39 +6,141 @@ on many (§5), and what a schedule changes (§6). One rule runs through it, the 
 rule**: a job starts as soon as its inputs exist and the machine admits it, so no job waits for
 work it does not read. The node is [recursion.md](recursion.md); the block prover, whose batches
 already open as soon as they close, is [streaming.md](streaming.md). The prover's hooks are built
-(§2, §4: `prove_block_streaming_events`, `BatchCut::WHOLE`, `BatchCut::for_leaf`); `crates/tree`
-(§4) is to come.
+(§2, §4: `prove_block_streaming_events`, `BatchCut::WHOLE`, `BatchCut::for_leaf`); the menus (§1.2)
+and the batch shapes they cut by ([proof.md](proof.md) §5.3), and `crates/tree` (§4), are to come.
 
 ## 1. Node classes
 
 A **class** fixes a node's R-profile heights ([recursion.md](recursion.md) §2.1), its slot count
-`K` and its window height, and so its identity and what it can verify. Indicative values, from the
-recursion design's model (§3.4, §8 there), each fixed when the class is first built:
+`K`, its window height and its advice windows `k`, and so its statement's shape (§1.1), its menu
+(§1.2), its identity and what it can verify. Indicative values, from the recursion design's model
+(§3.4, §8 there) and §1.3, each fixed when the class is first built:
 
-| class | `RX_ROUNDS` | `RX_ARITH` | `RX_IO` | `RX_CHAL` | `K` | permutations | typical use |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `N18` | `2^18` | `2^18` | `2^16` | `2^16` | `2^10` | 16,000 | a join of one node; a leaf under a specialized table |
-| `N20` | `2^20` | `2^20` | `2^18` | `2^16` | `2^11` | 65,000 | the reference block's leaf; a join of 7 |
-| `N22` | `2^22` | `2^20` | `2^20` | `2^18` | `2^12` | 262,000 | a 40-to-60-shard block of `2^22` shards; a join of 28 |
+| class | `RX_ROUNDS` | `RX_ARITH` | `RX_IO` | `RX_CHAL` | `K` | `k` | permutations | typical use |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `N18` | `2^18` | `2^18` | `2^16` | `2^18` | `2^10` | 2 | 16,000 | a join of one node; a leaf of a small profile |
+| `N20` | `2^20` | `2^20` | `2^18` | `2^18` | `2^11` | 4 | 65,000 | the reference block's leaf; a join of 7 |
+| `N22` | `2^22` | `2^20` | `2^20` | `2^20` | `2^12` | 16 | 262,000 | a 40-to-60-shard block of `2^22` shards; a join of 28 |
 
-Every class runs `ADD_SUB_LUI_AUIPC` at `2^16` and its window families at `2^18`. A class's
-identity is one per table ([recursion.md](recursion.md) §6.4): every table holds the R-profile's
-programs, so every node can join; `N20` and `N22` hold the universal table and so verify any
-registered program's batches; an `N18` leaf holds one `VmConfig`'s and is another identity. A
+Every class runs `ADD_SUB_LUI_AUIPC` at `2^16` and its window families at `2^18`. `RX_CHAL` is at
+`2^18` or more, since a leaf draws twelve challenge rows a root block ([recursion.md](recursion.md)
+§5.1) — about 80,000 for the reference block, beyond `2^16` — and a menu's shapes are most of its
+table (§1.3); `N22`'s is at the cap ([rx.md](rx.md) §1), for a join of 28 `N20` children draws
+about 18,000 rows each. Each RX family's height is at or above its program table and its one
+shard's rows ([rx.md](rx.md) §3.2): §1.3 puts the tables as built above the `RX_ARITH` column.
+
+A class's identity is one per table ([recursion.md](recursion.md) §6.4), a function of its menu. A
 **deployment's admitted list** is the identities of the classes it runs, at most 16, and every node
 of the deployment takes it as its public input ([recursion.md](recursion.md) §1.1).
 
-**A node block is one batch.** A child is verified as one batch ([recursion.md](recursion.md)
-§4.3), so a node is proved under `prover::BatchCut::WHOLE`, `per` the ceiling and no budget, under
-which a statement of at most `MAX_BATCH_SHARDS` shards that the planner plans is one batch, its
-leading window shards not split off ([streaming.md](streaming.md) §2): a machine whose memory
-cannot hold that batch's opening cannot prove the class, and the scheduler does not run it there
-(§4).
-
 **A class's capacity** is what a node of it verifies in one run: its `K − 2` prover slots, half of
-them `FLIP`s, and its families' heights, every call within one shard of `RX_ARITH` and `RX_CHAL`.
-`recursion::cost(class, items)` counts it from the plan's native run ([recursion.md](recursion.md)
-§6.5) without running the VM, and §3 and §4 use it.
+them `FLIP`s; one shard of each RX family at its heights, every call within it; and its `k` advice
+windows. `recursion::cost(class, items)` counts it from the plan's native run
+([recursion.md](recursion.md) §6.5) without running the VM, and §1.2, §3 and §4 use it.
+
+### 1.1 The node's shape
+
+A node's statement is the same for every run of its class (the recursion design's §3.4). In
+statement order ([proof.md](proof.md) §1.2):
+
+```text
+INIT_TEARDOWN                                1 at the window height
+ADD_SUB_LUI_AUIPC                            1 at 2^16: the driver, 2K + 3 rows
+PUBLIC_INPUT, PUBLIC_OUTPUT                  1 each at 2^12
+ADVICE_WINDOWS                               k at the window height
+RX_IO, RX_ARITH, RX_CHAL, RX_ROUNDS          1 each at the class's heights
+ZERO_WINDOWS                                 none: a node touches no stack and no heap
+```
+
+The host pads the advice to exactly `k` windows, `k·h` words with the length word first
+([public-values.md](public-values.md) §6), so `ADVICE_WINDOWS` counts `k` whatever the node reads;
+`INIT_TEARDOWN` and the public pair count 1 in every statement, and the driver fits one shard. A
+node whose run would need a second shard of an RX family, or more advice, is not of the class:
+`recursion::plan` refuses its items as beyond the capacity. So a class has one statement shape,
+`𝔫(c)` ([proof.md](proof.md) §5.3), at the root-geometry blocks of its heights:
+
+| shape | positions `G` | root blocks `B` | `RX_CHAL` ops, `258·G + 12·B` |
+| --- | --- | --- | --- |
+| `𝔫(N18)` | 10 | 839 | 12,648 |
+| `𝔫(N20)` | 12 | 1,099 | 16,284 |
+| `𝔫(N22)` | 24 | 2,071 | 31,044 |
+
+**A node block is one batch.** A child is verified as one batch ([recursion.md](recursion.md)
+§4.3), so a node is proved under `prover::BatchCut::for_node(𝔫(c))`: `per` the ceiling, no budget
+and the menu `[𝔫(c)]`, under which its statement is one batch under its shape, every position
+marked, its leading window shards not split off ([streaming.md](streaming.md) §2). A machine whose
+memory cannot hold that batch's opening cannot prove the class, and the scheduler does not run it
+there (§4).
+
+### 1.2 Menus
+
+A class verifies the batches of the shapes on its **menu** ([recursion.md](recursion.md) §5.1). A
+deployment names its classes and, for each app config it serves, one or more **profiles**: the
+config and a count for each of its families, 1 for `INIT_TEARDOWN`, `PUBLIC_INPUT` and
+`PUBLIC_OUTPUT` and any count for the rest, a family at 0 left out. A profile's **shape** is its
+statement order at those counts ([proof.md](proof.md) §1.2), each position the kind of its family at
+the config's height. Its **leaf class** is the smallest class whose capacity holds a leaf of one
+batch under that shape, every position marked (`recursion::cost`). The menu of class `c` is, in
+order, each shape once:
+
+1. `𝔫(c′)` for every class `c′` of the deployment, smallest first: every class joins every class;
+2. the shape of every profile whose leaf class is `c`, by ascending root class, then in the order
+   the deployment names them.
+
+A block bound for recursion is cut by the shapes of its config's profiles (§4,
+[streaming.md](streaming.md) §2): one whose counts are at most a profile's is one batch, padded
+where it has fewer ([proof.md](proof.md) §5.3); a larger one is several, each a run a shape embeds,
+each padded. A block of a config no profile names has no shape to be cut by: the prover refuses it,
+`ProverError::Menu`, after pass 1.
+
+**The reference deployment** runs `N20` and `N22` and names one profile, the reference block's
+statement (the recursion design's `data/reference-block-model.py`):
+
+```text
+INIT_TEARDOWN 1, ZERO_WINDOWS 6                                            at 2^16
+ADD_SUB_LUI_AUIPC 1                                                        at 2^22
+JUMP_BRANCH_SLT 1, BITWISE 1, MUL_DIV 1, MEM_WORD 2, MEM_SUBWORD 1          at 2^20
+PUBLIC_INPUT 1, PUBLIC_OUTPUT 1                                            at 2^12
+ADVICE_WINDOWS 6, POSEIDON2 1, POSEIDON2_ROUNDS 9, FALCON 1, FALCON_SPLIT 1,
+FALCON_PRODUCT 1, FALCON_SAMPLE 1, FALCON_DECODE 4, MPT 1, MPT_NODES 1,
+MPT_ROUNDS 1                                                               at 2^16
+```
+
+Its shape has `G = 43` positions and `B = 5,587` root blocks, 78,138 `RX_CHAL` ops; its leaf class
+is `N20`. So `N20`'s menu is `𝔫(N20)`, `𝔫(N22)` and the reference shape, and `N22`'s the two node
+shapes. A block of that config with five `ZERO_WINDOWS` shards and three `FALCON_DECODE` is one
+batch, two positions padded; one with two `ADD_SUB_LUI_AUIPC` shards is two batches, `[0, 8)` and
+`[8, 44)`, the first padded at 35 of its 43 positions. A workload whose blocks differ that much is
+another profile — the same config at `2^22`, a second app — and each profile's shape is a cost of
+its leaf class's table (§1.3).
+
+### 1.3 What a table holds
+
+A class's table is a function of its menu ([recursion.md](recursion.md) §6.4), and each RX family's
+part of it must stay below the family's height ([rx.md](rx.md) §3.2). As the programs are built:
+
+- **`RX_CHAL`** holds only openings' challenges, exactly: `258·G + 12·B` a shape (two 128-entry
+  power tables and the root's two entries a `GROUP` call, two challenges of six ops a root block),
+  and about 2,000 a tail (E).
+- **`RX_ARITH`** (E): `SHARD(f, h, at)` four times a `(f, h)`, each about 3 ops a `Fp2` product of
+  its GKR pass and 1,000 besides, 3,000 to 28,000 (design §2.3); a shape's `GROUP` calls about
+  11,000 each, 8,000 of it `B`'s profile, and 12 a root block, and its `ROOT` at four positions and
+  `ROOT_END` about 15,000; a tail about 230,000, most of it `TERMINAL`'s 32,768 response
+  coefficients at about six ops each; the walks' eight positions and the fixed programs about
+  100,000.
+- **`RX_IO`** (E): `SHARD`'s permutations and proof lanes, four times; the walks' absorbs and seals;
+  little else.
+
+| the reference deployment's table | `(f, h)` | shapes | tails | `RX_CHAL` | `RX_ARITH` (E) | `RX_IO` (E) |
+| --- | --- | --- | --- | --- | --- | --- |
+| `N20` | 31 | 3 | 3 | 131,500 | 3.4 million | 210,000 |
+| `N22` | 12 | 2 | 2 | 51,300 | 1.5 million | 80,000 |
+
+The menu sets `RX_CHAL`'s height, its shapes 95% of the table: `2^18` holds `N20`'s, as its run
+needs. The menu's programs are about a third of `N20`'s `RX_ARITH`, 1.0 million; the rest is
+`SHARD`'s four positions, 1.6 million, and one `TERMINAL` a tail, 0.7 million. As built, both
+tables' `RX_ARITH` is above `2^20` and below `2^22`, `N20`'s at about 80% of `2^22`; `RX_IO`'s
+fits the column.
 
 ## 2. Jobs
 
@@ -60,7 +162,7 @@ holds:
 ```text
 batch, batches   its place in batch order, and the block's batch count
 shards           its shard proofs, statement positions a … b − 1
-opening          its OpeningBatch: a, b and its Opening
+opening          its OpeningBatch: a, b, its shape and mask (proof.md §5.3), and its Opening
 glob             the five memory challenges and the global state digest (proof.md §2, G8–G9)
 statement        pass 1's PublicInputs, shared: the strings, counts, window list, boundary and
                  memory commitments; no roots, which the shard proofs carry
@@ -76,11 +178,12 @@ so its calls come one at a time; it hands the batch over and returns.
 `tree::prove_node(class, layer, items)`:
 
 1. `recursion::plan(class, input, items)` runs the node natively and lays out the frames and the
-   advice ([recursion.md](recursion.md) §6.5); a refusal there is the items' `VerifyError`, and no
-   VM runs;
+   advice ([recursion.md](recursion.md) §6.5); a refusal there is the items' `VerifyError`, or a
+   batch off the class's menu or items beyond its capacity, and no VM runs;
 2. the node's image and key, `tree::NodeSetup`, built once a class;
 3. `prove_block_streaming_batched` over that setup and `GuestIo { input: NodeInput, advice }`,
-   under `BatchCut::WHOLE`, at `layer`;
+   the advice padded to the class's `k` windows, under `BatchCut::for_node(𝔫(class))` (§1.1), at
+   `layer`;
 4. the `NodeProof`: the block, its `PublicInputs`, and its `NodeLists` ([proof.md](proof.md) §10.5).
 
 A leaf's layer is 1, a join's one more than its highest child's, at most 255.
@@ -134,13 +237,18 @@ of every shard (E2).
   ready or nothing downstream fits.
 - **Cores.** Every job's own parallelism is rayon's global pool ([streaming.md](streaming.md) §5),
   which running jobs share; `max_in_flight` is the machine's, as `prove_block_streaming` takes it.
-- **The cut for recursion.** A block bound for recursion is cut so that each batch fits its leaf:
-  `BatchCut::for_leaf(shards, machine)` is `machine`, the machine's cut ([streaming.md](streaming.md)
-  §2), with `per` lowered to `shards`, the most a leaf of the class verifies in one batch, which
-  `recursion::cost` gives; the prover, below `recursion`, takes the count and not the class. The
-  machine's cut reads the statement's in-flight window, which pass 1 fixes; before pass 1 the
-  scheduler bounds it by `max_in_flight` shards of each of the program's families
-  (`ProverSetup::window_bytes`), and passes the cut to `prove_block_streaming_events`.
+- **The cut for recursion.** A block bound for recursion is cut by the shapes of its config's
+  profiles (§1.2): `BatchCut::for_leaf(shapes, machine)` is `machine`, the machine's cut
+  ([streaming.md](streaming.md) §2), under the menu `shapes`, by ascending root class, so each
+  batch is a run a shape embeds, opened under it, of at most `per` shards, the shape's class within
+  `budget`; its leaf is of the class whose menu holds that shape. The machine sets `per` and
+  `budget` and the deployment the shapes, which already fit a leaf; the prover, below `recursion`,
+  takes the shapes and not the class. A machine whose budget admits none of them cannot prove the
+  block for recursion, as one that cannot hold a class's opening cannot prove the class: the
+  scheduler places the `Block(b)` where a shape's class fits. The machine's cut reads the
+  statement's in-flight window, which pass 1 fixes; before pass 1 the scheduler bounds it by
+  `max_in_flight` shards of each of the program's families (`ProverSetup::window_bytes`), and passes
+  the cut to `prove_block_streaming_events`.
 - **Failure.** A job's refusal stops the run with its error, the earliest in submission order, as
   the streaming pipeline returns its earliest failure ([streaming.md](streaming.md) §5); no partial
   final proof is written.

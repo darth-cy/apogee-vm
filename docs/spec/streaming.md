@@ -95,8 +95,9 @@ function of the shards' shapes alone, their families' heights and column groups,
 fixed, and of `cut`, so the block stays independent of the schedule (§5), and no shard's proof
 depends on its batch.
 
-**The cut**, `prover::BatchCut { per, budget }`, is the prover's, which the verifier never sees:
-it holds a block only to `MAX_BATCH_SHARDS` ([proof.md](proof.md) §5.1). `prove_block_streaming`
+**The cut**, `prover::BatchCut { per, budget, menu }`, is the prover's, which the verifier never
+sees: it holds a block only to `MAX_BATCH_SHARDS` ([proof.md](proof.md) §5.1), and a batch to the
+shape the batch names, if any (§5.3 there). `prove_block_streaming`
 fixes it after pass 1, when the statement is known, from the machine
 (`ProverSetup::machine_cut`), by a pure function of three inputs, `BatchCut::for_machine`:
 
@@ -128,11 +129,31 @@ Linux and one `sysctl` call on macOS.
 either alone, replaces what it names of the derived cut; it is read before pass 1, and one that
 does not parse is `ProverError::Cut`, before any work. `prover::prove_block_streaming_batched`
 takes a whole cut in place of both, and a smaller `per` is a test's way to several batches from a
-small statement. Two cuts are named for recursion ([orchestration.md](orchestration.md) §1, §4):
-`BatchCut::WHOLE`, `per` the ceiling and no budget, a node's, under which a statement the planner
-plans in at most `MAX_BATCH_SHARDS` shards is one batch; and `BatchCut::for_leaf(shards,
-machine)`, the machine's cut with `per` lowered to `shards`, a leaf's capacity, a block's bound
-for recursion.
+small statement. `BatchCut::WHOLE`, `per` the ceiling and no budget, is the cut under which a
+statement the planner plans in at most `MAX_BATCH_SHARDS` shards is one batch.
+
+**The cut for recursion.** A cut may carry a **menu**, `BatchCut::menu`: a list of batch shapes
+([proof.md](proof.md) §5.3), a recursion class's ([orchestration.md](orchestration.md) §1.2). Under
+one, `opening_batches` cuts by it in place of the two runs above:
+
+1. from position 0, each batch `[a, b)` is the longest run of at most `cut.per` shards that a shape
+   of the menu embeds — the run's kinds, in order, are the kinds at some of the shape's positions —
+   among the shapes whose class, the root successor of all their positions, is within `cut.budget`;
+2. it is opened under the first such shape in the menu's order, its mask the leftmost embedding:
+   each shard at the first position of its kind past the last shard's;
+3. a statement whose next shard no such shape embeds is refused, `ProverError::Menu`, after pass 1
+   and before pass 2: that machine cannot prove the block for that menu.
+
+A statement one shape embeds whole, within `per` and `budget`, is one batch, its leading window
+shards not split off: under a menu the menu says where a batch ends. Two cuts carry one
+([orchestration.md](orchestration.md) §1.1, §4): `BatchCut::for_leaf(shapes, machine)`, the
+machine's cut under `shapes`, the shapes of the profiles of the block's config, a block's bound for
+recursion; and
+`BatchCut::for_node(shape)`, `WHOLE` under the menu `[shape]`, a node's own block, whose statement
+is its class's shape exactly, so one batch with every position marked. The prover, below
+`recursion`, takes the shapes and not the class. A cut with no menu — `for_machine`'s, `WHOLE`,
+`DEFAULT` — opens every batch under no shape; the overrides replace `per` and `budget` and keep a
+menu.
 
 **The partition depends on the machine.** Two machines, or one at two values of `max_in_flight`,
 may cut one statement differently: other openings, the same statement and shard proofs, and
@@ -142,12 +163,13 @@ the same at any schedule (§5), and the archived path's (§6), so on one machine
 **Eager openings.** A batch is opened as soon as its last shard is proved, by the worker, or the
 window round's task, whose shard closed it, before that worker claims its next shard.
 `prover::open_batch` runs over rayon beside the shards in flight: its batch transcript from the
-global state digest and its shards' digests, then one Akita proof of every claim of its shards
-([pcs.md](pcs.md) §7). No batch waits for another: each opens in its own transcript
-([proof.md](proof.md) §5.2), and the block places the openings in batch order, which is all the
-wire asks ([proof.md](proof.md) §9). One opening runs at a time, so the memory is the window, the
-held shards and one batch's tables; a batch that closes while another is opened waits, and
-batches waiting together open in batch order. The opening is the last use of a batch's columns,
+global state digest and its shards' digests, and its shape under a menu (O2a), then one Akita proof
+of every claim of its shards and of its padding shards, which are zero and need no column
+([pcs.md](pcs.md) §7; [proof.md](proof.md) §5.3). No batch waits for another: each opens in its own
+transcript ([proof.md](proof.md) §5.2), and the block places the openings in batch order, which is
+all the wire asks ([proof.md](proof.md) §9). One opening runs at a time, so the memory is the
+window, the held shards and one batch's tables; a batch that closes while another is opened waits,
+and batches waiting together open in batch order. The opening is the last use of a batch's columns,
 which are dropped with it. `prover::prove_block_streaming_events(setup, io, max_in_flight, cut,
 on_batch, layer)` is `prove_block_streaming_batched` that also hands each batch, as it is opened,
 to `on_batch`: a `BatchReady`, its shard proofs, its opening, `glob`, pass 1's statement and the
