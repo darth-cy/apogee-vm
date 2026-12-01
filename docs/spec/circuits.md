@@ -114,10 +114,12 @@ constructor panics on a refusal, so every circuit that exists has passed them. I
   request, [precompiles.md](precompiles.md) §2);
 - the window constructors ([memory.md](memory.md) §3);
 - `delegation::Builder`, the delegation families: `M[0] live`, each leaf masked by it or by an `M`
-  column held boolean, zero where `live` is (`leaf_under`), each range obligation selected by it
-  and each table lookup by it or by a boolean column zero where `live` is, columns named once,
-  leaves padded to one power of two a side, `lookup::check_copowers` over its scaled chunks, and
-  one channel for each of `RANGE16`, `DECODER`, `RX_VALUE` and `RX_BINOMIAL` it has a lookup on,
+  column held boolean, zero where `live` is (`leaf_under`), each range obligation selected by it and
+  each table lookup by it or by a boolean column zero where `live` is, which the builder reads off
+  the gates at assembly (from `live`, a gate leaving one column once those found are 0, as
+  `x − x·live`, or boolean bits weighted with one sign below `p`, a packed mask's), columns named
+  once, leaves padded to one power of two a side, `lookup::check_copowers` over its scaled chunks,
+  and one channel for each of `RANGE16`, `DECODER`, `RX_VALUE` and `RX_BINOMIAL` it has a lookup on,
   in that order, each multiplicity a `W` column after every column it names
   ([precompiles.md](precompiles.md) §1).
 
@@ -147,15 +149,16 @@ meaning. Sampled checks use eight pseudo-random points from fixed seeds.
 | --- | --- |
 | `check_laws` (`check_law1` … `check_law4`) | the four laws, then the lookup rules ([gkr.md](gkr.md) §4); Law 4 and selector booleanity by evaluation, where `validate` compares expansions |
 | `check_padding`, `check_padding_identity` | the padding contract and its product-tree clause, fraction trees exempt |
-| `check_lookup_discharge` | [lookup.md](lookup.md) §11's discharge rule, gating and compression re-derived |
+| `check_lookup_discharge` | [lookup.md](lookup.md) §11's discharge rule, each channel's table fraction included, gating and compression re-derived; and the specs' shape: channels ascending by id, a range table its closed form, a table channel's setup columns but `RX_VALUE`'s `M` columns |
 | `violated_relations`, `violated_lookups` | a witness row's row-local relations and range obligations |
 | `evaluate_rows` | a whole shard's base: every row-local relation on every row, the first broken one's row and name, and the outputs, the halving lists folded over the rows rather than materialized ([streaming.md](streaming.md) §7) |
 | `channel_sums`, `check_channel_roots` | each channel's sum and denominator product, folded row by row rather than by a tree, naming every tuple no table row holds; then the circuit's root pairs against them |
 | `memory_roots` | the two roots as products over the rows the halving phase reads |
 | `memory_columns_from_log`, `frame_witness_from_log` | an execution family's frame columns from the memory event log, where `trace` builds them from a shard's rows |
 
-They do not re-implement `check_memory`, the copower rule ([lookup.md](lookup.md) §11), or
-`validate`'s other construction rules, the degree ceiling among them.
+They do not re-implement `check_memory`, the copower rule ([lookup.md](lookup.md) §11), the
+delegation builder's selector rule (§2), or `validate`'s other construction rules, the degree
+ceiling among them.
 
 **`checker::TamperHarness`** re-proves a statement with witness cells or boundary scalars changed,
 as an honest prover would prove the changed witness — each channel's multiplicities recounted
