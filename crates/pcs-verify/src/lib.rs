@@ -10,6 +10,7 @@
 //! - [`sample`]: lane streams, the public setup, folding challenges;
 //! - [`params`]: shapes and schedules, from the shapes of a batch's shards;
 //! - [`relation`]: a fold's witness layout and its quotient-lifted rows;
+//! - [`contract`]: those rows contracted against `eq(r₂, ·)` run by run;
 //! - [`proof`]: the messages;
 //! - [`verify`]: the verifier of an opening batch.
 //!
@@ -23,6 +24,7 @@ extern crate alloc;
 #[cfg(not(target_os = "none"))]
 extern crate std;
 
+pub mod contract;
 pub mod params;
 pub mod proof;
 pub mod relation;

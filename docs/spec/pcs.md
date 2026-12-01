@@ -108,7 +108,11 @@ its group's point, under the claims' weights, against their weighted values. `re
 gives every row's terms as `(row, chunk, pattern, weight)`, a 64-entry chunk of the witness weighed
 by a scalar times one of a few fixed patterns, a group's own point fixing its own; the prover
 expands them into the fused sumcheck's dense weights, the verifier contracts them against
-`eq(r₂, ·)`.
+`eq(r₂, ·)`. It forms that value run by run (`contract::contract`), never chunk by chunk: a row's
+terms on consecutive chunks are one scalar times a fixed vector, and a chunk's `eq` is the table of
+its index's low six bits times that of the rest, so a vector's sums against the first are formed
+once for each offset its runs start at, and a run then costs a product a 64 chunks. The chunk by
+chunk contraction (`verify::Contraction`) is its reference.
 
 A fold sends, in transcript order (Fig. 7, Fig. 9):
 

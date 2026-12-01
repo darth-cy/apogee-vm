@@ -5,8 +5,9 @@
 //! `α` by quotient lifting (paper (111)–(115)), weighs each chunk it reads by
 //! a scalar times one of a few fixed 64-entry patterns; [`relation`] walks the
 //! rows and hands each `(row, chunk, pattern, weight)` to a sink. The prover's
-//! sink expands them into the dense weight table of the fused sumcheck, the
-//! verifier's contracts them against `eq(r₂, ·)`.
+//! sink expands them into the dense weight table of the fused sumcheck;
+//! `verify::Contraction` contracts them against `eq(r₂, ·)`, the reference of
+//! [`crate::contract`], which the verifier runs: the same value, run by run.
 //!
 //! A fold's input is one or more **groups** (`docs/spec/pcs.md` §7.1): at the
 //! root a batch's, each under its shard's root level, after it the one
@@ -274,7 +275,7 @@ impl Layout {
 
     /// The first image row of outer slice `slice` among every slice's, in
     /// order: its quotients' place in `q_outer`.
-    fn outer_row(&self, slice: usize) -> usize {
+    pub(crate) fn outer_row(&self, slice: usize) -> usize {
         self.chain_rows[slice].0
     }
 }
@@ -488,7 +489,7 @@ impl Patterns {
 }
 
 /// `b^u` for `u < n`, `b = 2^log`.
-fn base_powers(log: u32, n: usize) -> Vec<Fp> {
+pub(crate) fn base_powers(log: u32, n: usize) -> Vec<Fp> {
     let b = Fp::from_u64(1 << log);
     let mut out = Vec::with_capacity(n);
     let mut x = Fp::ONE;
@@ -500,7 +501,7 @@ fn base_powers(log: u32, n: usize) -> Vec<Fp> {
 }
 
 /// `α^n` by squaring.
-fn pow(alpha: Fp2, mut n: usize) -> Fp2 {
+pub(crate) fn pow(alpha: Fp2, mut n: usize) -> Fp2 {
     let (mut x, mut acc) = (alpha, Fp2::ONE);
     while n > 0 {
         if n & 1 == 1 {
@@ -512,7 +513,7 @@ fn pow(alpha: Fp2, mut n: usize) -> Fp2 {
     acc
 }
 
-const BETA: [Fp2; 2] = [
+pub(crate) const BETA: [Fp2; 2] = [
     Fp2::ONE,
     Fp2 {
         c0: Fp::ZERO,
@@ -521,13 +522,13 @@ const BETA: [Fp2; 2] = [
 ];
 
 /// Views' entries at `α`, each keyed by its `(rows, width, d)`.
-type Views = Vec<((usize, usize, usize), Vec<Fp2>)>;
+pub(crate) type Views = Vec<((usize, usize, usize), Vec<Fp2>)>;
 
 /// The index in `cache` of the view `M ∈ R_d^{rows×width}`'s entries at `α`
 /// (`alpha` its powers), row-major: evaluated once a distinct view, so groups
 /// of one shape, which share their `A` and `B`, and chains of one rank, which
 /// share their first compression map, read it once.
-fn view_at(
+pub(crate) fn view_at(
     cache: &mut Views,
     setup: &[Fp],
     alpha: &[Fp2],

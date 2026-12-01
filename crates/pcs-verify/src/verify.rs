@@ -9,13 +9,12 @@ use field::{Fp, Fp2};
 use poly::{eq_eval, eq_table};
 use transcript::Transcript;
 
+use crate::contract::{contract, kappa};
 use crate::params::{
     Grouping, Level, Method, Schedule, Shape, Terminal, D_C, D_F2, FAMILY_64, GROUPING,
 };
 use crate::proof::{Commitment, Fold, Proof, Round, Tensor};
-use crate::relation::{
-    norm_binding, relation, view, Claim, Layout, Opening, PackGroup, Pat, Patterns, Public, CHUNK,
-};
+use crate::relation::{view, Claim, Layout, Opening, PackGroup, Pat, Patterns, Public, CHUNK};
 use crate::ring::{embed_mul, fp, mul, trace_weights, Sparse};
 use crate::sample::fold_challenges;
 
@@ -401,7 +400,8 @@ pub fn successor_shape(s: &Schedule, h: usize, input_len: usize) -> (usize, usiz
     }
 }
 
-/// The fused sumcheck's `κ̃(r₂) = γ·eq(r_virt, r₂) + ζ_bin·eq_Ibin(r_virt, r₂)`.
+/// The fused sumcheck's `κ̃(r₂) = γ·eq(r_virt, r₂) + ζ_bin·eq_Ibin(r_virt, r₂)`,
+/// chunk by chunk: the reference of [`kappa`], which the verifier runs.
 pub fn kappa_at(lay: &Layout, r_virt: &[Fp2], r2: &[Fp2], gamma: Fp2, zeta: Fp2) -> Fp2 {
     let mut bin = Fp2::ZERO;
     let low = eq_eval(&r_virt[..6], &r2[..6]);
@@ -550,8 +550,8 @@ fn fold(
         opening: &opening,
         payloads: &payloads,
     };
-    // The fused sumcheck (paper (125), (93)): its challenges first, then one
-    // pass of the relation for both its target and its weight at r₂.
+    // The fused sumcheck (paper (125), (93)): its challenges first, then the
+    // relation's target and its weight at r₂, contracted run by run.
     check(
         f.fused.len() == mu,
         "the fused sumcheck has the wrong rounds",
@@ -559,14 +559,21 @@ fn fold(
     let r2 = absorb_rounds(t, &f.fused, 3)?;
     t.append_ext(PCS_MESSAGE, &[f.value]);
     let eq_rows = eq_table(&tau1);
-    let mut contraction = Contraction::new(&public, rg.z.map(|_| rg.point.as_slice()), &r2);
-    let targets = relation(&public, &mut |row, c, p, w| {
-        contraction.add(eq_rows[row] * w, c, p)
-    });
-    if l.s_max.is_some() {
-        norm_binding(l, &lay, eta_norm, &rg.point, &mut |c, p, w| {
-            contraction.add(w, c, p)
+    let norm = l.s_max.map(|_| (eta_norm, rg.point.as_slice()));
+    let (weight, targets) = contract(&public, &eq_rows, &r2, norm);
+    let kappa = kappa(&lay, &rg.point, &r2, gamma, zeta_bin);
+    // A debug build holds both to the walk, their reference.
+    #[cfg(debug_assertions)]
+    {
+        let mut walk = Contraction::new(&public, norm.map(|(_, r)| r), &r2);
+        let walked = crate::relation::relation(&public, &mut |row, c, p, w| {
+            walk.add(eq_rows[row] * w, c, p)
         });
+        if let Some((eta, r)) = norm {
+            crate::relation::norm_binding(l, &lay, eta, r, &mut |c, p, w| walk.add(w, c, p));
+        }
+        assert_eq!((walk.value(), &walked), (weight, &targets), "the runs walk");
+        assert_eq!(kappa_at(&lay, &rg.point, &r2, gamma, zeta_bin), kappa);
     }
     let target = targets
         .iter()
@@ -574,16 +581,16 @@ fn fold(
         .fold(Fp2::ZERO, |a, (&y, &e)| a + y * e);
     let claim = target + gamma * rg.s + eta_norm * rg.z.unwrap_or(Fp2::ZERO);
     let fin = replay(&f.fused, &r2, claim);
-    let kappa = kappa_at(&lay, &rg.point, &r2, gamma, zeta_bin);
     let v = f.value;
     check(
-        fin == v * contraction.value() + kappa * v * (v + Fp2::ONE),
+        fin == v * weight + kappa * v * (v + Fp2::ONE),
         "the fused sumcheck does not close",
     )?;
     Ok((r2, v))
 }
 
-/// The verifier's sink: `Σ weight·eq(r₂, chunk·64 + k)·pattern(k)`, as
+/// The walk's sink, the reference of [`contract`], which the verifier runs:
+/// `Σ weight·eq(r₂, chunk·64 + k)·pattern(k)`, as
 /// `Σ weight·eq(r₂[6..], chunk)·G(pattern)` with `G(p) = Σ_k p(k)·eq(r₂[..6], k)`.
 /// `eq(r₂[6..], ·)` is two half tables, as the sumcheck prover keeps `eq`:
 /// a chunk's is the product of its low bits' and its high bits', so the
