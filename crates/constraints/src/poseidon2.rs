@@ -106,12 +106,14 @@ pub fn internal_forms() -> ([Form; PARTIAL], [Form; WIDTH]) {
 }
 
 /// Whose permutation a [`rounds`] builder lays out: a `POSEIDON2` call's, in
-/// `address_space::POSEIDON2`, or one hash op's of a trie's op program, in
-/// `address_space::MPT` (`crate::mpt`).
+/// `address_space::POSEIDON2`, one hash op's of a trie's op program, in
+/// `address_space::MPT` (`crate::mpt`), or one permuting op's of an RX
+/// program, in `address_space::RX` (`crate::rx`, `docs/spec/rx.md` §5.5).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Keyed {
     Call,
     Op,
+    Rx,
 }
 
 /// The rounds of one permutation, sixteen rows: row `k` reads lane pair `j`
@@ -129,11 +131,20 @@ pub(crate) enum Keyed {
 /// o{l}_rule     o_l − ext·Σ_k M_E[l][k]·z_k − int·K_l(s, z)
 /// keep_rule     keep − live + row14               a hash op's: the last round writes
 ///                                                 pairs 0..3 alone, the node
+/// op            (stamp − Σ_k 16(k + 1)·row_k)/K < 2^20
+///                                                 an RX op's: K·i + 16(k + 1)
+/// keep_rule     keep − live + narrow, narrow − narrow·row14, narrow boolean
+///                                                 an RX op's: pairs 2..7 under keep
 /// ```
 ///
 /// `L_j` and `K_l` are [`internal_forms`], `c_k` [`round_constant`]. Every
-/// gate is degree 2, the kind riding a linear factor. A call's stride is 8 and
-/// a hash op's [`crate::mpt::STRIDE`], so its control fits beside its pairs.
+/// gate is degree 2, the kind riding a linear factor. A call's stride is 8, a
+/// hash op's [`crate::mpt::STRIDE`], so its control fits beside its pairs, and
+/// an RX op's [`crate::rx::STRIDE`]. An RX op's `narrow` is the prover's: the
+/// row 14 of a `CHECK`'s permutation writes pairs 0 and 1 alone, which is all
+/// the `CHECK` reads, and an `RX_IO` op's writes all eight. Its bound's chunk
+/// follows the S-boxes' columns, `docs/spec/rx.md` §5.5's order; the other
+/// keys' columns are where v2.0.0 put them.
 pub(crate) fn rounds(keyed: Keyed) -> Builder {
     let (fam, space, stride, first) = match keyed {
         Keyed::Call => (
@@ -148,6 +159,7 @@ pub(crate) fn rounds(keyed: Keyed) -> Builder {
             crate::mpt::STRIDE,
             1,
         ),
+        Keyed::Rx => (family::RX_ROUNDS, address_space::RX, crate::rx::STRIDE, 1),
     };
     let mut b = Builder::new(fam);
     let live = b.live;
@@ -163,8 +175,10 @@ pub(crate) fn rounds(keyed: Keyed) -> Builder {
         at = at - *x * (stride * (first + k as u64));
     }
     match keyed {
-        Keyed::Call => b.gate("stamp_rule", at),
-        Keyed::Op => b.bounded("op", at * crate::mpt::per_op(), crate::mpt::OP_BITS),
+        Keyed::Call => b.gate("stamp_rule", at.clone()),
+        Keyed::Op => b.bounded("op", at.clone() * crate::mpt::per_op(), crate::mpt::OP_BITS),
+        // After the S-boxes' columns, below.
+        Keyed::Rx => {}
     }
     let ext = b.col("ext");
     let int = b.col("int");
@@ -177,6 +191,9 @@ pub(crate) fn rounds(keyed: Keyed) -> Builder {
     let y: Vec<PolyAddress> = (0..WIDTH).map(|j| b.col(&format!("y{j}"))).collect();
     let y2: Vec<PolyAddress> = (0..WIDTH).map(|j| b.col(&format!("y{j}_sq"))).collect();
     let z: Vec<PolyAddress> = (0..WIDTH).map(|j| b.col(&format!("y{j}_cube"))).collect();
+    if keyed == Keyed::Rx {
+        b.bounded("op", at * crate::rx::per_op(), crate::rx::OP_BITS);
+    }
     let linear = |f: &Form| {
         let mut e = Expr::default();
         for (v, c) in f.iter().enumerate() {
@@ -216,6 +233,23 @@ pub(crate) fn rounds(keyed: Keyed) -> Builder {
             b.gate("keep_rule", keep - live + kinds[ROWS - 2]);
             keep
         }
+        Keyed::Rx => {
+            // `keep` a leaf's mask with its own booleanity gate, which the
+            // rules imply, and `narrow` beside it in `M`, rx.md §5.5's
+            // layout.
+            let keep = b.mcol("keep");
+            let narrow = b.mcol("narrow");
+            b.gate("keep_boolean", keep - keep * keep);
+            b.gate("keep_rule", keep - live + narrow);
+            b.gate("narrow_boolean", narrow - narrow * narrow);
+            b.gate("narrow_rule", narrow - narrow * kinds[ROWS - 2]);
+            keep
+        }
+    };
+    // The pairs every live row writes; the rest under `keep`.
+    let always = match keyed {
+        Keyed::Rx => 2,
+        Keyed::Call | Keyed::Op => PAIRS / 2,
     };
     for j in 0..PAIRS {
         b.leaf(
@@ -230,7 +264,7 @@ pub(crate) fn rounds(keyed: Keyed) -> Builder {
             ],
         );
         b.leaf_under(
-            if j < PAIRS / 2 { live } else { keep },
+            if j < always { live } else { keep },
             true,
             &format!("write_o{j}"),
             space,

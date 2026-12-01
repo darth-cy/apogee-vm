@@ -45,6 +45,10 @@ fn name(f: u32) -> &'static str {
         x::MPT => "MPT",
         x::MPT_NODES => "MPT_NODES",
         x::MPT_ROUNDS => "MPT_ROUNDS",
+        x::RX_IO => "RX_IO",
+        x::RX_ARITH => "RX_ARITH",
+        x::RX_CHAL => "RX_CHAL",
+        x::RX_ROUNDS => "RX_ROUNDS",
         _ => panic!("family {f} is new: name it here and record its shapes"),
     }
 }

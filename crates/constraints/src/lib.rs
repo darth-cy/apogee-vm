@@ -39,6 +39,8 @@ pub mod mpt;
 pub mod mul_div;
 pub mod mul_div_u256;
 pub mod poseidon2;
+pub mod rx;
+pub mod rx_arith;
 mod wire;
 
 pub use laws::ConstraintError;
@@ -162,6 +164,9 @@ pub fn family_circuit(family: u32, trace_vars: u32) -> Option<FamilyCircuit> {
             f::MPT => (mpt::artifact, mpt::channels()),
             f::MPT_NODES => (mpt::nodes_artifact, mpt::nodes_channels()),
             f::MPT_ROUNDS => (mpt::rounds_artifact, mpt::rounds_channels()),
+            // RX (`docs/spec/rx.md` §5), on the same builder.
+            f::RX_ARITH => (rx_arith::artifact, rx_arith::channels()),
+            f::RX_ROUNDS => (rx::rounds_artifact, rx::rounds_channels()),
             _ => return None,
         };
     if trace_vars < minimum_trace_vars(&channels) {

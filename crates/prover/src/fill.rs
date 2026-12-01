@@ -29,6 +29,8 @@ use trace::{
 
 use crate::Program;
 
+mod rx;
+
 /// What a fill reads: the program, the execution's two unbound inputs, **this
 /// shard's rows**, and which shard — its index, its height, and for a window
 /// family its window.
@@ -179,6 +181,8 @@ pub fn family_fill(family: FamilyId) -> Option<Fill> {
         family::MPT => Some(mpt_root),
         family::MPT_NODES => Some(mpt_nodes),
         family::MPT_ROUNDS => Some(mpt_rounds),
+        family::RX_ARITH => Some(rx::arith),
+        family::RX_ROUNDS => Some(rx::rounds),
         _ => None,
     }
 }
