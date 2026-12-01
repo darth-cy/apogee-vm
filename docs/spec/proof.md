@@ -635,13 +635,15 @@ stays the library's entry point.
 In §9's encoding:
 
 ```text
-NodeInput      layer u32, count u32, admitted Fp[8][16]                    1,032 bytes
-NodeJournal    fam Fp[8], layer u32, rho Fp2[22], s Fp2, nblocks u32, blocks Fp[8],
-               nsegs u32, segs Fp[8]                                       572 bytes
+NodeInput      layer u32, admitted Fp[8][16], count u32                    1,032 bytes
+NodeJournal    layer u32, fam Fp[8], rho Fp2[22], s Fp2, nblocks u32, nsegs u32,
+               blocks Fp[8], segs Fp[8]                                    572 bytes
 Segment        identity Fp[8], glob Fp2[6], a u32, b u32, chain_a Fp[8], chain_b Fp[8],
                read Fp2, write Fp2, input opt<Fp[8]>, output opt<Fp[8]>
 NodeLists      claims list<(Fp[8], Fp[8])>, segments list<Segment>         beside a node proof
 ```
 
 `verifier_core::node` decodes them, refusing what §9's decoders refuse, a `count` outside
-`[1, 16]`, a nonzero identity past it, and a `layer` outside `[1, 255]`.
+`[1, 16]`, a nonzero identity past it, and a `layer` outside `[1, 255]`. Their order puts every
+digest's lanes on lane boundaries behind a public window's length word, where a node reads and
+writes them as lanes ([recursion.md](recursion.md) §1.1, §1.2).

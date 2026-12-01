@@ -10,8 +10,8 @@ and what they check (§4, §5), and the compiler (§6). Segments and closing, th
 between them, are [proof.md](proof.md) §10; classes, joins and the scheduler are
 [orchestration.md](orchestration.md). The node's numbers are `constants::recursion` and tags 36 to
 41 ([transcript.md](transcript.md) §4), and its formats and digests `verifier_core::node`; of
-`crates/recursion` (§6), the builder and its native back end are built, and the rest, §2's
-constants with it, is to come.
+`crates/recursion` (§6), the builder, its back ends, the programs and the node's run are built,
+and the tables, the image and the plan, §2's constants with them, are to come.
 
 A node of layer `ℓ` verifies only proofs of lower layers, its own proof is made at `ℓ`
 ([proof.md](proof.md) §2), and the pathway that ends at a top node is post-quantum: its final
@@ -27,9 +27,13 @@ A node's public input ([public-values.md](public-values.md) §3) is 1,032 bytes,
 
 ```text
 layer      u32               ℓ, 1 ≤ ℓ ≤ 255
-count      u32               1 ≤ count ≤ FAM_MAX = 16
 admitted   Fp[8] × FAM_MAX   the admitted identities, count of them, then zero identities
+count      u32               1 ≤ count ≤ FAM_MAX = 16
 ```
+
+Behind the window's length word ([public-values.md](public-values.md) §3) every identity's lanes
+lie on lane boundaries, and `(length, layer)` and `(count, 0)` are the lanes around them: `START`
+loads each as one lane, canonical as every lane RX reads is ([rx.md](rx.md) §4.1).
 
 `fam`, the **admitted digest**, is `digest()` of a fresh sponge after one message, `ADMITTED`:
 `[count, admitted's 128 lanes]` ([transcript.md](transcript.md) §4). The list is data, not
@@ -41,14 +45,17 @@ and checks the top proof's identity against it (§1.4).
 A node's journal is 572 bytes, `verifier_core::NodeJournal`, fixed whatever it verified:
 
 ```text
-fam        Fp[8]             the admitted digest of its public input
 layer      u32               ℓ, as in its public input
+fam        Fp[8]             the admitted digest of its public input
 setup      ρ Fp2[22], s Fp2  the node's setup claim, S̃(ρ) = s (pcs.md §7.3)
-nblocks    u32               the block claims, then their chain
-blocks     Fp[8]
-nsegs      u32               the open segments, then their chain
-segs       Fp[8]
+nblocks    u32               the block claims' count
+nsegs      u32               the open segments' count
+blocks     Fp[8]             the block claims' chain
+segs       Fp[8]             the open segments' chain
 ```
+
+Behind the length word, `(572, layer)` and `(nblocks, nsegs)` are lanes and every other field's
+lanes lie on lane boundaries, so `FINISH` stores the window's first 72 lanes, each canonical.
 
 The lists travel beside the proof, never in it:
 
@@ -241,7 +248,7 @@ asserts the two equal has read exactly the producer's entries, in its order. The
 
 | list | producer | consumer | equal at |
 | --- | --- | --- | --- |
-| a batch's claims, one link a shard | `SHARD` (§4.3) | `GROUP` (§4.3) | `BATCH_END` |
+| a batch's claims, one link a shard | `SHARD` (§4.3) | `GROUP` (§4.3) | `ROOT_END` |
 | a block's key table, one entry a family but `INIT_TEARDOWN` and `ZERO_WINDOWS` | `IDENTITY` (§4.2) | `FAMILY` (§4.2) | `STATEMENT_END` |
 | a block's statement header: each family's `(f, h, count)`, then the windows | `HEADER`, `WINDOW` | `IDENTITY`, `POSITION` | `STATEMENT_END` |
 | a block's circuit digests, one a family | `IDENTITY` | `ADMIT` | `ADMIT` |
@@ -338,7 +345,8 @@ the sponges carried between calls and the fields already known; `STATEMENT_END` 
 and makes a segment of it ([proof.md](proof.md) §10.2):
 
 1. `BATCH_BEGIN`: from the advice, the block's `identity`, `glob`, `a`, `b` with
-   `0 < b − a ≤ MAX_BATCH_SHARDS`, the chain's start `h_a`; the batch transcript's O1.
+   `0 < b − a ≤ MAX_BATCH_SHARDS`, the chain's start `h_a`; the batch transcript's O1. Nothing it
+   reads is held here: `BATCH_END` holds the segment to its sink.
 2. `SHARD(f, h, at)`, one call a position `s` from `a`, in order: the program of its family and
    height, which fixes the circuit, the shapes and S1's family, at the batch sponge's position `at`
    (§3.5): O1 is 6 lanes and each O2 10, so the positions cycle through 6, 8, 2 and 4, four variants.
@@ -367,10 +375,10 @@ and makes a segment of it ([proof.md](proof.md) §10.2):
    words are chosen after `u` but not after the statement.
 
    While the shards run, `batch` seals the batch blob's **shard form**
-   (`recursion::programs::shard::Batch`): a stage, `a`, `b`, `s`, `identity`, `glob`, the chain
-   `h_s`, the products, the claim chain, the strings' digests seen, the pending blob's seal (0 when
-   no walk runs) and the batch sponge, its position then its 16 lanes. `ROOT` starts at `s = b`
-   with no walk pending.
+   (`recursion::programs::shard::Batch`): a stage, `a`, `b`, `s`, `identity`, `glob`, the chain's
+   start `h_a` and the chain `h_s`, the products, the claim chain, the strings' digests seen, the
+   pending blob's seal (0 when no walk runs) and the batch sponge, its position then its 16 lanes.
+   `ROOT` starts at `s = b` with no walk pending.
 3. `ROOT`, `GROUP(f, h)`, `FOLD(level)`, `TERMINAL`: step 11 over the batch's `Opening`, as
    [pcs.md](pcs.md) §7 verifies it. `ROOT` runs the root fold's messages to the fused and setup
    sumchecks' ends; one `GROUP` call a group, in order, reads its commitments' payloads, point and
@@ -379,9 +387,31 @@ and makes a segment of it ([proof.md](proof.md) §10.2):
    `ω̃(ρ)` ([pcs.md](pcs.md) §4.2); `ROOT_END` makes the fold's last checks; one `FOLD` a level of the
    tail, a fixed program of the successor's class (R10); `TERMINAL`; then [pcs.md](pcs.md) §7.3's
    merge of the proof's claims to one, which `MERGE` (§4.5) takes into the node's.
-4. `BATCH_END`: the claim chains equal; the segment, then its **sink**, the advice's choice, held
-   by the sink's checks: into `ctx0` or `ctx1` ([proof.md](proof.md) §10.3's per-segment checks), or
-   appended to the node's `segs`.
+
+   The batch blob keeps its fields; its stage orders the programs, `s` counts within a stage, and
+   the pending seal holds the state a stage carries between calls, whose lanes ride beside the blob
+   (`recursion::node::batch`):
+
+   | stage | programs | `s` | the pending state |
+   | --- | --- | --- | --- |
+   | 2 `GROUPS`, from `ROOT` | `GROUP(g)`, then `ROOT_END` | `a + g` | the shape; the root fold's state; the consumer claim chain |
+   | 3 `FOLDS`, from `ROOT_END` | `FOLD(h)`, then `TERMINAL` | `h` | the class; the last fold's claim and successor chain; the folds' setup claims |
+   | 4 `MERGE`, from `TERMINAL` | `MERGE` | — | the opening's claim `(ρ*, s*)` |
+   | 5 `END`, from `MERGE` | `BATCH_END` | — | none |
+
+   A batch is grouped by shard, a group a shard, so `GROUP(g)` takes the shard at `a + g` and the
+   groups' count is `b − a`. The **shape**, the digest of the batch shape `ROOT`, `GROUP` and
+   `ROOT_END` are compiled for (one `LIST` link over the grouping, the shard count and each shard's
+   column counts), and the **class**, the root's, of which the tail and the terminal are functions
+   (R10), are no lanes of the advice: each program seals the state with its own as constants, so a
+   program of another shape or class cannot read a state another sealed. `ROOT_END` holds the
+   consumer chain to the producer's, which pins the shape to the shards': each link carries the
+   shard's point, values and commitment digests at its circuit's shape. The batch transcript ends
+   at `TERMINAL`.
+4. `BATCH_END`: the segment, then its **sink**, the advice's choice, held by the sink's checks:
+   into `ctx0` or `ctx1` ([proof.md](proof.md) §10.3's per-segment checks — C2 the context's
+   `identity` and `glob`, C3 its cursor at `(a, h_a)`, moved to `(b, h_b)`, C4 each string carried
+   at most once and its digest, C5 the products multiplied in), or appended to the node's `segs`.
 
 A child's block is one batch ([orchestration.md](orchestration.md) §1): its `BATCH` sinks into
 `ctx0`, opened for it as `NODE`.
@@ -406,8 +436,10 @@ strings seen; `reconciles(P_read, P_write, factors)` (step 10b). Then:
 `MERGE` merges a setup claim `(ρ_b, s_b)` into the node's running claim `(ρ_a, s_a)`: a fresh
 sponge absorbs `CLAIM_MERGE` `[ρ_a, s_a, ρ_b, s_b]`, then runs [pcs.md](pcs.md) §7.3's merge of the
 two, `ζ` and 22 rounds of degree 2 under `PCS_CHALLENGE` and `PCS_MESSAGE`, the rounds and `s*`
-from the advice; the merged claim replaces the running one. The first claim a node takes becomes
-its running claim with no merge. Nested merges are C4.3 ([pcs.md](pcs.md) §7.3): if the final
+from the advice; the merged claim replaces the running one, and a false close is refused as
+`Opening`, "the merge does not close", `setup::merge`'s, which no native verifier runs on two
+claims as a node does. The first claim a node takes becomes its running claim with no merge:
+`MERGE(first)` holds the node blob's `claim` 0 and seals the claim into it. Nested merges are C4.3 ([pcs.md](pcs.md) §7.3): if the final
 claim holds, each merged one does except with probability `45/|E|` a merge. Every `BATCH` merges
 its opening's claim, every `NODE` takeover its child's journal claim; the child's own opening's
 claim, from the `BATCH` of its block, is merged there.
@@ -451,13 +483,13 @@ are `constants::recursion::seal`.
 | `GLOBAL` | position | 1 | G5, G6 |
 | `FAMILY`, `POSITION` | `f`; `(f, h)`, position | 1 a family; 1 a shard | step 3, G6a; [proof.md](proof.md) §10.1 |
 | `STATEMENT_END` | position | 1 | G7–G9; 10b's ranges; `factors` |
-| `BATCH_BEGIN`, `BATCH_END` | sink | 1, 1 a batch | O1; [proof.md](proof.md) §10.2 |
+| `BATCH_BEGIN`, `BATCH_END` | —; sink | 1, 1 a batch | O1; [proof.md](proof.md) §10.2 |
 | `SHARD` | `(f, h)`, position | 1 a shard | steps 4–10a; S1–S5; O2 |
 | `WORDS` | string, lanes a call, last | 1 a piece of a public window | 10c; `string_digest` |
 | `ROOT`, `ROOT_END` | the root's shape class | 1, 1 a batch | [pcs.md](pcs.md) §7.2's root fold |
 | `GROUP` | `(f, h)` | 1 a group | a group's terms (R8, R9) |
 | `FOLD`, `TERMINAL` | level class; terminal class | 1 a level; 1 | the tail (R10); §7.2's terminal (R5–R7) |
-| `MERGE` | — | 1 a claim | [pcs.md](pcs.md) §7.3 |
+| `MERGE` | first | 1 a claim | [pcs.md](pcs.md) §7.3 |
 | `CLOSE` | `k` | 1 a context | 10b; [proof.md](proof.md) §10.3 |
 | `TAKE`, `TAKE_CLAIMS`, `TAKE_SEGMENTS` | entries a call | 1; walks | §4.4 |
 
@@ -494,10 +526,10 @@ copied from them.
 
 `recursion::Native` evaluates a program on values, reading the advice from a tape, and fails at
 the first false assertion with the class of the native step it mirrors (`VerifyError`,
-[proof.md](proof.md) §6). `recursion::native::run(node_input, items) -> Result<Run, VerifyError>`
+[proof.md](proof.md) §6). `recursion::native::run(node_input, items) -> Result<Run, Refusal>`
 runs §4's steps over the items in their plan's order (§6.5), the ledger included, and returns the
-journal, the lists and every call's records: it is the node's verifier without the VM, and the
-plan's source.
+journal, the lists and every call's data and record, or the refusal, which names the class and,
+at a call, the program and op: it is the node's verifier without the VM, and the plan's source.
 
 ### 6.3 The RX back end
 
@@ -536,7 +568,9 @@ positions) itself ([rx.md](rx.md) §4.1).
 
 1. **Differential, native.** `recursion::native` against `verifier::verify_block` per item, on
    honest blocks and on every tamper twin of [circuits.md](circuits.md) §3: the same acceptance and
-   the same refusal class, but §7's exception.
+   the same refusal class, but §7's exceptions. A class compares by its kind, a `Constraint`'s
+   layer and a `Lookup`'s channel included; the node's `NonzeroExit` names no status (`u32::MAX`, a
+   class being a program constant).
 2. **Differential, RX.** Each program's RX form, run by the emulator over the plan's advice,
    against the native back end, value for value: every stored lane and the journal.
 3. **GKR against the artifact.** For each `(f, h)`, `SHARD`'s final check of every transition,
@@ -549,8 +583,18 @@ positions) itself ([rx.md](rx.md) §4.1).
 ## 7. What a node does not check
 
 - **B4**, the time windows' order ([proof.md](proof.md) §8), which adds nothing to soundness: no
-  record carries a window, and a refusal at B4 alone is the one place §6.6's first check expects
+  record carries a window, and a refusal at B4 alone is one place §6.6's first check expects
   `verify_block` and the node to differ.
+- **B5's reconcile and step 10a in `verify_block`'s order.** The node holds the statement's roots
+  only through `h_star`: it reconciles the products of the roots its shards output at `CLOSE` (C5),
+  and holds those roots to the statement's through the record chain at the cursor, at `BATCH_END`
+  and `CLOSE` (C3). So a statement whose roots do not reconcile, which `verify_block` refuses at B5
+  as `MemoryArgument` before any shard, the node refuses at the first shard check that fails, or else
+  at `CLOSE`: as `Statement` (C3) where the shards' roots are not the statement's, as
+  `MemoryArgument` (C5) where they are. A shard whose roots are not the statement's, which
+  `verify_block` refuses at its step 10a as `MemoryArgument`, the node refuses at C3 as `Statement`.
+  Acceptance is the same. A tamper twin, its statement rebuilt from the tampered witness, reaches
+  C5 as `MemoryArgument` unless a shard check refuses it first, where `verify_block` names B5.
 - **A setup claim.** A node holds no setup prefix; it merges every claim (§4.5), and the final
   verifier checks the last one ([proof.md](proof.md) §10.4).
 - **Its own identity.** Whoever accepts its proof compares it with an admitted one (§1.4).
