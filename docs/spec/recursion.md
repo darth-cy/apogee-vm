@@ -8,8 +8,10 @@ RV64 code only calls `RX_RUN` ([rx.md](rx.md)); the verification is RX programs,
 (§6). This page is the node: what it proves (§1), its image (§2), how its calls keep state (§3)
 and what they check (§4, §5), and the compiler (§6). Segments and closing, the records nodes pass
 between them, are [proof.md](proof.md) §10; classes, joins and the scheduler are
-[orchestration.md](orchestration.md). Nothing here is built: `crates/recursion` (§6) and the
-constants of §1 and §2 are to come.
+[orchestration.md](orchestration.md). The node's numbers are `constants::recursion` and tags 36 to
+41 ([transcript.md](transcript.md) §4), and its formats and digests `verifier_core::node`; of
+`crates/recursion` (§6), the builder and its native back end are built, and the rest, §2's
+constants with it, is to come.
 
 A node of layer `ℓ` verifies only proofs of lower layers, its own proof is made at `ℓ`
 ([proof.md](proof.md) §2), and the pathway that ends at a top node is post-quantum: its final
@@ -21,7 +23,7 @@ BN254 suite) is not specified here.
 ### 1.1 The public input
 
 A node's public input ([public-values.md](public-values.md) §3) is 1,032 bytes,
-`recursion::NodeInput`:
+`verifier_core::NodeInput`:
 
 ```text
 layer      u32               ℓ, 1 ≤ ℓ ≤ 255
@@ -36,7 +38,7 @@ and checks the top proof's identity against it (§1.4).
 
 ### 1.2 The journal
 
-A node's journal is 572 bytes, `recursion::NodeJournal`, fixed whatever it verified:
+A node's journal is 572 bytes, `verifier_core::NodeJournal`, fixed whatever it verified:
 
 ```text
 fam        Fp[8]             the admitted digest of its public input
@@ -380,17 +382,18 @@ claim, from the `BATCH` of its block, is merged there.
 
 ### 4.7 Phases
 
-| phase | entered by | the next phase programs |
-| --- | --- | --- |
-| `IDLE` | `START`, `STATEMENT_END`, `BATCH_END`, `CLOSE` of a `BASE`, the last `TAKE_SEGMENTS` | `HEADER`, `BATCH_BEGIN`, `CLOSE`, `FINISH` |
-| `OPEN_k` | `HEADER` | `IDENTITY`, `ADMIT`, `GLOBAL`, `FAMILY`, `POSITION`, `STATEMENT_END`, in §4.2's order, by counters in `ctx_k` |
-| `BATCH` | `BATCH_BEGIN` | `SHARD` while `s < b`; `ROOT` at `s = b`; then `GROUP`, `ROOT_END`, `FOLD`, `TERMINAL`, `MERGE`, `BATCH_END` by counters in the batch blob |
-| `TAKE` | `CLOSE` of a `NODE` | `TAKE`, `MERGE`, `TAKE_CLAIMS`, `TAKE_SEGMENTS` |
+| phase | `R.phase` | entered by | the next phase programs |
+| --- | --- | --- | --- |
+| `IDLE` | 0 | `START`, `STATEMENT_END`, `BATCH_END`, `CLOSE` of a `BASE`, the last `TAKE_SEGMENTS` | `HEADER`, `BATCH_BEGIN`, `CLOSE`, `FINISH` |
+| `OPEN_k` | `1 + k` | `HEADER` | `IDENTITY`, `ADMIT`, `GLOBAL`, `FAMILY`, `POSITION`, `STATEMENT_END`, in §4.2's order, by counters in `ctx_k` |
+| `BATCH` | 3 | `BATCH_BEGIN` | `SHARD` while `s < b`; `ROOT` at `s = b`; then `GROUP`, `ROOT_END`, `FOLD`, `TERMINAL`, `MERGE`, `BATCH_END` by counters in the batch blob |
+| `TAKE` | 4 | `CLOSE` of a `NODE` | `TAKE`, `MERGE`, `TAKE_CLAIMS`, `TAKE_SEGMENTS` |
 
 `STATEMENT_END` returns to `IDLE` with `ctx_k` open. `HEADER(k)` needs `ctx_k` closed, `BATCH_BEGIN`
 no batch open, `CLOSE(k)` `ctx_k` open, `FINISH` nothing open. Each program asserts its phase and
 its blob's counters, so between `START` and `FINISH` the whole programs run only in the orders this
-table and §4.2–§4.5 allow.
+table and §4.2–§4.5 allow. The numbers are `constants::recursion::phase`, as the seal kinds of §3.4
+are `constants::recursion::seal`.
 
 ## 5. Programs
 

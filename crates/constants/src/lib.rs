@@ -214,6 +214,39 @@ pub mod transcript_tags {
     /// §8.
     pub const CIRCUIT_DIGEST: u64 = 35;
 
+    /// Scalars. A recursion node's admitted digest `fam`: the one message of
+    /// a fresh sponge, `[count, the admitted identities' 128 lanes]`, zero
+    /// identities past `count` (`verifier_core::fam_digest`).
+    /// `docs/spec/recursion.md` §1.1.
+    pub const ADMITTED: u64 = 36;
+
+    /// Scalars. A shard record's link, `[h_i, record_i]`, 33 lanes: the one
+    /// message of each sponge of a statement's record chain
+    /// (`verifier_core::record_link`). `docs/spec/proof.md` §10.1.
+    pub const SHARD_RECORD: u64 = 37;
+
+    /// Scalars. A node journal's claims chain, `[b_j, identity, io]`, 24
+    /// lanes: one fresh sponge and one message a block claim
+    /// (`verifier_core::blocks_link`). `docs/spec/recursion.md` §1.2.
+    pub const BLOCK_CLAIM: u64 = 38;
+
+    /// Scalars. A node journal's segments chain, `[g_j, the segment's 60
+    /// lanes]`: one fresh sponge and one message a segment
+    /// (`verifier_core::segment_link`). `docs/spec/recursion.md` §1.2,
+    /// `docs/spec/proof.md` §10.2.
+    pub const SEGMENT: u64 = 39;
+
+    /// Scalars. A node's seals and chains, `[kind, lanes]`, the kind one of
+    /// `recursion::seal` (`verifier_core::seal`): the ledger's record and
+    /// the blobs it holds, the claims and the lists one step makes and a
+    /// later one reads. `docs/spec/recursion.md` §3.2, §3.5.
+    pub const NODE_SEAL: u64 = 40;
+
+    /// Scalars. The first message of a node's merge sponge, `[ρ_a, s_a, ρ_b,
+    /// s_b]`, two setup claims; the merge's rounds follow under
+    /// [`PCS_CHALLENGE`] and [`PCS_MESSAGE`]. `docs/spec/recursion.md` §4.5.
+    pub const CLAIM_MERGE: u64 = 41;
+
     /// Every tag's name, indexed by `tag - 1`. **Documentation, never
     /// semantics**, as `challenge_slot::NAMES` is: the number is the tag, and
     /// nothing reads a name to decide anything. `checker::tape` renders a
@@ -223,7 +256,7 @@ pub mod transcript_tags {
     /// One entry per number from 1 to the last tag: the tag's name, or
     /// `"RETIRED"` at the retired 13 and 30. The lookup itself lives in
     /// `checker::tape`.
-    pub const NAMES: [&str; 35] = [
+    pub const NAMES: [&str; 41] = [
         "PROTOCOL_SUITE",
         "PUBLIC_INPUTS",
         "SUMCHECK_ROUND",
@@ -259,6 +292,12 @@ pub mod transcript_tags {
         "OPENING_BATCH",
         "SHARD_DIGEST",
         "CIRCUIT_DIGEST",
+        "ADMITTED",
+        "SHARD_RECORD",
+        "BLOCK_CLAIM",
+        "SEGMENT",
+        "NODE_SEAL",
+        "CLAIM_MERGE",
     ];
 }
 
@@ -1714,4 +1753,81 @@ pub mod delegation {
         (family::RX_CHAL, ecall::RX_RUN, 0, 1, Per::RxOp),
         (family::RX_ROUNDS, ecall::RX_RUN, 0, 16, Per::RxPermutation),
     ];
+}
+
+/// A recursion node's numbers, `docs/spec/recursion.md`: the sizes of its
+/// public input and journal (§1), the kinds its seals carry (§3.4) and the
+/// phases its ledger's record names (§4.7). A node's programs hold them as
+/// constants, so each is part of every node's identity. The node's transcript
+/// tags are [`transcript_tags::ADMITTED`] to [`transcript_tags::CLAIM_MERGE`],
+/// 36 to 41.
+pub mod recursion {
+    /// The most identities a node admits, and the slots its public input
+    /// holds whatever its count: `count` identities, from 1 to `FAM_MAX`, then
+    /// zero identities (§1.1).
+    pub const FAM_MAX: usize = 16;
+
+    /// A node's public input, `verifier_core::NodeInput`: `layer` and `count`,
+    /// a `u32` each, then [`FAM_MAX`] identities of 8 lanes, 1,032 bytes
+    /// (§1.1). Fixed, so `START` reads it at fixed offsets.
+    pub const NODE_INPUT_BYTES: usize = 1032;
+
+    /// A node's journal, `verifier_core::NodeJournal`: `fam`, `layer`, the
+    /// setup claim `(ρ, s)` and the two lists' counts and chains, 572 bytes
+    /// whatever the node verified (§1.2). Fixed, because a fixed `FINISH`
+    /// writes it; the lists travel beside the proof.
+    pub const NODE_JOURNAL_BYTES: usize = 572;
+
+    /// The kind `k` of `seal(k, x)`, the first lane of its one message under
+    /// `transcript_tags::NODE_SEAL` (§3.2): it keeps two seals of the same
+    /// lanes for different uses apart. Numbered from 1, in §3.4's order.
+    pub mod seal {
+        /// The ledger's record `R`: `Σ = seal(LEDGER, R)`.
+        pub const LEDGER: u64 = 1;
+        /// The node blob `N`, 36 lanes.
+        pub const NODE: u64 = 2;
+        /// An open block context, `ctx0` or `ctx1` (§4.1).
+        pub const CONTEXT: u64 = 3;
+        /// The batch blob of the batch in progress (§4.3).
+        pub const BATCH: u64 = 4;
+        /// A setup claim `(ρ, s)`, 46 lanes: the running claim the node blob
+        /// holds.
+        pub const CLAIM: u64 = 5;
+        /// A link of a batch's claim chain, one a shard (§4.3).
+        pub const LINK: u64 = 6;
+        /// A link of a block's key table, one a family (§4.2).
+        pub const KEY: u64 = 7;
+        /// A link of a list walk's chain (§3.5).
+        pub const LIST: u64 = 8;
+
+        /// Every kind's name, indexed by `kind - 1`. Documentation, never
+        /// semantics, as `transcript_tags::NAMES` is.
+        pub const NAMES: [&str; 8] = [
+            "LEDGER", "NODE", "CONTEXT", "BATCH", "CLAIM", "LINK", "KEY", "LIST",
+        ];
+    }
+
+    /// `R.phase`, the step in progress (§4.7): each phase program asserts the
+    /// phase it continues and writes the next. `IDLE` is 0, the phase of
+    /// `START`'s record `R_0`; `OPEN_k` is `OPEN_0 + k`.
+    pub mod phase {
+        /// No step in progress: between steps, after `START`, and the one
+        /// phase `FINISH` accepts.
+        pub const IDLE: u64 = 0;
+        /// `OPEN(0, kind)` opening `ctx0`, from `HEADER` to `STATEMENT_END`.
+        pub const OPEN_0: u64 = 1;
+        /// `OPEN(1, BASE)` opening `ctx1`.
+        pub const OPEN_1: u64 = 2;
+        /// An opening batch, from `BATCH_BEGIN` to `BATCH_END`.
+        pub const BATCH: u64 = 3;
+        /// A child node's takeover, from `CLOSE` of a `NODE` context to the
+        /// last `TAKE_SEGMENTS`.
+        pub const TAKE: u64 = 4;
+        /// The phases' count: every phase is below it.
+        pub const COUNT: u64 = 5;
+
+        /// Every phase's name, indexed by the phase. Documentation, never
+        /// semantics.
+        pub const NAMES: [&str; COUNT as usize] = ["IDLE", "OPEN_0", "OPEN_1", "BATCH", "TAKE"];
+    }
 }

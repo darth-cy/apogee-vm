@@ -4,7 +4,7 @@
 use constants::transcript_tags as tags;
 
 /// Every tag by its constant, with its name, in number order.
-const TAGS: [(u64, &str); 33] = [
+const TAGS: [(u64, &str); 39] = [
     (tags::PROTOCOL_SUITE, "PROTOCOL_SUITE"),
     (tags::PUBLIC_INPUTS, "PUBLIC_INPUTS"),
     (tags::SUMCHECK_ROUND, "SUMCHECK_ROUND"),
@@ -38,19 +38,25 @@ const TAGS: [(u64, &str); 33] = [
     (tags::OPENING_BATCH, "OPENING_BATCH"),
     (tags::SHARD_DIGEST, "SHARD_DIGEST"),
     (tags::CIRCUIT_DIGEST, "CIRCUIT_DIGEST"),
+    (tags::ADMITTED, "ADMITTED"),
+    (tags::SHARD_RECORD, "SHARD_RECORD"),
+    (tags::BLOCK_CLAIM, "BLOCK_CLAIM"),
+    (tags::SEGMENT, "SEGMENT"),
+    (tags::NODE_SEAL, "NODE_SEAL"),
+    (tags::CLAIM_MERGE, "CLAIM_MERGE"),
 ];
 
 /// The retired numbers: no message carries them, and none is reassigned.
 const RETIRED: [u64; 2] = [13, 30];
 
-/// `NAMES` has one entry per number from 1 to 35, stage B's
-/// `CIRCUIT_DIGEST` the last: each tag's own name at `tag − 1`, and
-/// `"RETIRED"` at the retired numbers alone. Every number is a tag or retired,
-/// once.
+/// `NAMES` has one entry per number from 1 to 41, the recursion node's
+/// `CLAIM_MERGE` the last: each tag's own name at `tag − 1`, and `"RETIRED"`
+/// at the retired numbers alone. Every number is a tag or retired, once.
 #[test]
 fn every_number_is_a_named_tag_or_retired() {
     assert_eq!(tags::CIRCUIT_DIGEST, 35);
-    assert_eq!(tags::NAMES.len(), 35);
+    assert_eq!(tags::CLAIM_MERGE, 41);
+    assert_eq!(tags::NAMES.len(), 41);
     assert_eq!(tags::NAMES[34], "CIRCUIT_DIGEST");
     for (tag, name) in TAGS {
         assert_eq!(tags::NAMES[tag as usize - 1], name, "tag {tag}");
@@ -62,5 +68,33 @@ fn every_number_is_a_named_tag_or_retired() {
 
     let mut numbers: Vec<u64> = TAGS.iter().map(|(t, _)| *t).chain(RETIRED).collect();
     numbers.sort_unstable();
-    assert_eq!(numbers, (1..=35).collect::<Vec<u64>>());
+    assert_eq!(numbers, (1..=41).collect::<Vec<u64>>());
+}
+
+/// The node's six tags, `docs/spec/transcript.md` §4: 36 to 41, after stage
+/// B's `CIRCUIT_DIGEST`, in the order the page lists them.
+#[test]
+fn the_node_tags_are_36_to_41() {
+    assert_eq!(
+        [
+            tags::ADMITTED,
+            tags::SHARD_RECORD,
+            tags::BLOCK_CLAIM,
+            tags::SEGMENT,
+            tags::NODE_SEAL,
+            tags::CLAIM_MERGE,
+        ],
+        [36, 37, 38, 39, 40, 41]
+    );
+    assert_eq!(
+        tags::NAMES[35..41],
+        [
+            "ADMITTED",
+            "SHARD_RECORD",
+            "BLOCK_CLAIM",
+            "SEGMENT",
+            "NODE_SEAL",
+            "CLAIM_MERGE"
+        ]
+    );
 }
