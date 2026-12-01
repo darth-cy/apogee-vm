@@ -17,7 +17,7 @@ sweep's refusals (§2).
 Of a program header it reads `p_type`, `p_offset`, `p_vaddr`, `p_filesz`, `p_memsz` and the `PF_X`
 bit, and nothing else: the VM has no pages, and all of RAM is addressable whatever the segments
 declare. Of the section headers it reads one section, the delegation declarations, by its name
-(§3), and, once RX is built, a second, the RX programs `.apogee.rx` ([rx.md](rx.md) §3.1). The
+(§3), and a second, the RX programs `.apogee.rx` ([rx.md](rx.md) §3.1). The
 address map, and the segment layout a guest ELF keeps for host loaders, are
 [ecall-abi.md](ecall-abi.md) §5.
 
@@ -57,15 +57,17 @@ sequence assembled compressed and not: a wrong expansion would be a valid proof 
 
 ## 3. `ProgramImage` and its wire form
 
-The wire form is `postcard` over `ProgramImage`'s five fields in order, with no header; every
+The wire form is `postcard` over `ProgramImage`'s six fields in order, with no header; every
 integer but `kind` is a LEB128 varint:
 
 ```text
-ProgramImage = entry ‖ n ‖ n × Segment ‖ slot_base ‖ m ‖ m × Slot ‖ d ‖ d × number
+ProgramImage = entry ‖ n ‖ n × Segment ‖ slot_base ‖ m ‖ m × Slot ‖ d ‖ d × number ‖ r ‖ r × Program
 Segment      = vaddr ‖ mem_len ‖ len ‖ bytes    mem_len is p_memsz; bytes, the p_filesz file bytes
 Slot         = kind: u8 ‖ word                  kind 0 a four-byte instruction, 1 a two-byte one,
                                                 2 MidInstruction, 3 NonInstruction; word 0 for 2, 3
 number       a declared delegation's ecall number
+Program      = c ‖ c × Record                   an RX program, its records in order
+Record       = 7 × u64                          the family, then the op's fields (rx.md §3.1)
 ```
 
 `delegations`, the numbers, are the `u32` records of the ELF section
@@ -75,8 +77,9 @@ file (`MalformedDelegations`), and reads nothing else for it, an ELF without it 
 ([precompiles.md](precompiles.md) §1). The reader re-checks what `load_elf` establishes — segments
 at even addresses, sorted, disjoint and inside RAM; `slot_base` the lowest segment's address; each
 four-byte `Instruction` followed by its `MidInstruction`; `entry` an `Instruction` slot; the numbers
-ascending and distinct — but not `slots` against the bytes. RX adds a field, `rx`, the section's
-programs ([rx.md](rx.md) §3.1), specified and not yet built.
+ascending and distinct; each RX record one the section may hold, and `RX_RUN` declared where a
+program is — but not `slots` against the bytes. `rx`, the RX programs, are the ELF section
+`constants::delegation::rx::SECTION`'s, `.apogee.rx`, none where it has none ([rx.md](rx.md) §3.1).
 `artifact-dump` writes this form ([tools.md](../tools.md) §5); no prover or verifier reads it,
 `host::setup` starting from the ELF.
 

@@ -11,11 +11,13 @@ setup, not memory**: a row's op is a row of its family's program table, which th
 (§3), so no circuit checks an op word and derivation checks the program once.
 
 A node program's image declares `RX_RUN` and carries the programs; no app guest does, and nothing
-here assumes one. Of this page only the numbers are built: `crates/constants` holds the ecall, the
-family ids 29 to 32, the address spaces 11 and 12, the channels 5 and 6, `delegation::rx` (§3.1,
-§4.1) and the four families' rows of `delegation::TYPES`. Until the rest is, no circuit proves the
-families, so an image declaring `0x0518` has no identity (`NoCircuit`), and the executor refuses the
-call as `DelegationFrame`.
+here assumes one. Of this page the numbers and the program are built: `crates/constants` holds the
+ecall, the family ids 29 to 32, the address spaces 11 and 12, the channels 5 and 6, `delegation::rx`
+(§3.1, §4.1, and the masks' bits of §5) and the four families' rows of `delegation::TYPES`;
+`loader::load_elf` reads the section (§3.1), and `program::rx` builds the program tables and the
+binomial table (§3.2, §4.3) and lays out the masks and the carries (§5, §7). Until the rest is, no
+circuit proves the families, so an image declaring `0x0518` has no identity (`NoCircuit`), and the
+executor refuses the call as `DelegationFrame`.
 
 **Not here.** `SETUP_EVAL`, family 33, serves only the Groth16 wrap and waits for that pathway's
 decision. The sampler `RX_CHAL` proves, the paper's own unranking of a uniform index into the whole
@@ -182,9 +184,14 @@ record        7 × u64: the family (29, 30 or 31), then the op's fields in its t
 
 An op's **rpc** is its record's index in the section, the programs concatenated. `loader::load_elf`
 reads the section by its name, as it reads the declarations ([program.md](program.md) §3), into
-`ProgramImage::rx`, and refuses one that is not `PROGBITS` holding whole programs (`MalformedRx`).
-It is not a loaded segment: no op word is in RAM. An image declaring `RX_RUN` without it has empty
-program tables; one with it that does not declare `RX_RUN` is refused (`UndeclaredRx`).
+`ProgramImage::rx`, the programs in order, each its records, and refuses one that is not `PROGBITS`
+holding exactly whole programs of such records (`MalformedRx`): a record whose family is not one of
+the three, a field at or above `p`, or a nonzero seventh `u64` in an `RX_CHAL` record, which its
+table has no column for, is not one. It is not a loaded segment: no op word is in RAM. An image
+declaring `RX_RUN` without it has empty program tables; one with it that does not declare `RX_RUN`
+is refused (`UndeclaredRx`), `m = 0` included. The image's wire form carries the programs, and its
+reader re-checks every record and that an image holding a program declares `RX_RUN`
+([program.md](program.md) §3).
 
 ### 3.2 The tables
 
@@ -199,7 +206,9 @@ RX_CHAL    (rpc, mask, d, kb, w, i)
 ```
 
 The table is the family's first setup columns and the `DECODER` channel's table (§4.3); `RX_CHAL`'s
-next four are the binomial table (§4.3); `RX_ROUNDS` has none. Akita commits them under the family's
+next four are the binomial table (§4.3); `RX_ROUNDS` has none. `program::lookup_tuple` names the
+columns and `program::rx::program_table` builds them from the image's records, a record's fields
+after its family being its row's after the rpc. Akita commits them under the family's
 opening schedule and identity digests the commitments ([program.md](program.md) §8), so an identity
 binds every op of every program, and the opening of each shard ties the table its rows read to it.
 Derivation fails (`RxTableTooShort`) where a family has as many ops as its height or more: a table
@@ -299,7 +308,8 @@ tag 1, FAMILY_128   k ∈ [1, 31], c ∈ [0, 128), j = 0:        e = C(c, k)    
 tag 2, FAMILY_64    k ∈ [1, 41], c ∈ [0, 64), j ∈ [0, 10]:   e = C(41,10)·C(c, k) + [j ≥ 1]·C(k − 1, j)   e′ = 2^9·e, below 2^98.8
 ```
 
-3,968 and 28,864 entries and the zero row, 32,833 rows, at `RX_CHAL`'s height and zero past them.
+3,968 and 28,864 entries and the zero row, 32,833 rows, the entries from row 1 ascending by key, at
+`RX_CHAL`'s height and zero past them.
 `j` is the count of twos through position `k` where `k` is a two and 0 where it is not, so one
 lookup gives a position's share of both levels of §2.4. `e′` is `e` at `2^(s+δ−32)`, `δ` 1 for
 `FAMILY_128` and 0 for `FAMILY_64`, the scale at which the `CHECK` holds its identity (§5.4): there
@@ -331,8 +341,9 @@ mask       mask − mask·live;  mask = Σ_b 2^b·bit_b, each bit boolean
 The control and the lookup are under `live`, in `RX_IO` under `op`, its frame row being no op.
 Off a live row a mask is 0 and so is every bit, every leaf's mask with them: the `−1` the
 `DECODER` lookup answers there constrains nothing. On a live row the bits are the table's, a form
-§3.3 admits, which is what makes a kind one-hot ([lookup.md](lookup.md) §10). `RX_ARITH` and
-`RX_CHAL` add the store:
+§3.3 admits, which is what makes a kind one-hot ([lookup.md](lookup.md) §10). A bit's position is
+`constants::delegation::rx`'s (`io`, `arith`, `chal`), and `program::rx` packs and reads the masks
+(`IoMask`, `ArithKind`, `ChalMask`). `RX_ARITH` and `RX_CHAL` add the store:
 
 ```text
 dead       call − call·live                        a padding row's key is not a live one
@@ -642,11 +653,31 @@ stream names.
 A call is one `RX_IO` entry, its frame's four words, and one entry an op of the family its rpc
 names, and one `RX_ROUNDS` entry a permuting op, `RX_IO` under `perm` or a `CHECK`. An `RX_IO` op's
 entry is its lanes' sixteen words at `addr + 4w`, accessed at the call's timestamp after the
-frame's, written back or stored, `Query::ABSENT` where not accessed; the other entries hold no
-words. Each entry carries what its row starts from that none of its words gives, as an `MPT_NODES`
-op does ([precompiles.md](precompiles.md) §6.7): an `RX_IO` op its `X` and its port lanes; an
-`RX_ARITH` op its operands, its value and its port lanes; an `RX_CHAL` op its sums in, its reads,
-its slots, its lanes `l0 … l3` and its quotient `k`; an `RX_ROUNDS` entry its `u`.
+frame's, written back or stored, `Query::ABSENT` where not accessed, its base `addr`, as the
+frame's is at the frame's address; the other entries hold no words, their base 0. Each entry
+carries what its row starts from that none of its words gives, as an `MPT_NODES` op does
+([precompiles.md](precompiles.md) §6.7), each value a canonical `Fp`, in this order
+(`program::rx`'s `IoCarry`, `ArithCarry`, `ChalCarry` and `RoundsCarry`;
+`program::delegation_carry` values an entry):
+
+```text
+RX_IO      28   i rpc dp op   X_0 … X_15   p_0 … p_7
+RX_ARITH   11   i rpc dp   a0 a1 b0 b1 c0 c1   o0 o1
+RX_CHAL    51   i rpc dp   ai.acc0 ai.acc1 ai.s0 ai.s1 ai.s2 ai.sb ai.last ai.j
+                P_q0 P_q1 (q < 7)   c_q sg_q t_q (q < 7)   l0 l1 l2 l3   k
+RX_ROUNDS  18   i narrow   u_0 … u_15
+```
+
+An op's entry starts with its control: `i` its index in its call, so its stamp is `K·i`, and the
+`rpc` and `dp` its row reads. An `RX_IO` entry's `op` is 1 for an op's and 0 for the frame's, which
+carries nothing else; an op's `X` is the state it reads, zeros where it reads none, and `p_j` the
+lane it reads at port `s + 8 + j` under `pin_j`, 0 elsewhere. An `RX_ARITH` op's port lanes are its
+value (`IN`) or its `a` (`OUT`), so it carries its operands and its value alone. An `RX_CHAL` op
+carries its sums in as its row holds them (a first `PICK`'s the start, `ai.last` −1, a `TABLE`'s
+zeros), its reads (a `TABLE`'s each its own value), its slots' positions, signs and twos, and its
+lanes and quotient, a `CHECK`'s and zeros elsewhere. An `RX_ROUNDS` entry carries its permuting
+op's index, `narrow` (1 for a `CHECK`'s permutation, whose output the `CHECK` reads, pairs 0 and 1
+only) and the permutation's input `u`.
 
 **A call's `RX_ARITH` and `RX_CHAL` entries fill one shard of each.** Their reads are their store's,
 one channel a shard, so the executor pushes a call's entries of either whole, flushing a buffer
