@@ -1,0 +1,491 @@
+//! A class's table, its image and its plan (`docs/spec/recursion.md` §2,
+//! §6.4, §6.5): the image loads and derives its class's R-profile and one
+//! identity; slots 0 and `K − 1` hold `START` and `FINISH`; every program is
+//! admitted under its spec within its class's heights; a plan's frames flip
+//! after every phase call and run nothing past the last; and, recorded at
+//! the first run, each table's rows against §6.4.
+
+use std::collections::BTreeMap;
+
+use constants::delegation::rx::{COUNT, DATA, PROG, ZERO};
+use constants::ecall;
+use constants::family;
+use constants::guest_memory::ADVICE_ORIGIN;
+use field::{Fp, Fp2};
+use loader::{load_elf, Slot as Code};
+use pcs_verify::SetupClaim;
+use recursion::class::{Class, Menu, Rows};
+use recursion::emit;
+use recursion::image::{self, driver_len, finish_data, FRAME_BYTES, START_DATA};
+use recursion::native::{Call, Run};
+use recursion::plan::{lay, PlanError};
+use recursion::programs::frame::Record;
+use recursion::table::{self, names, position, string_pieces, Table};
+use verifier_core::{NodeJournal, NodeLists, ZERO_DIGEST};
+
+/// `class`'s table at the reference deployment's menu.
+fn reference(class: Class) -> Table {
+    table::table(class, &Menu::reference(class))
+        .unwrap_or_else(|e| panic!("{}'s table: {e}", class.name()))
+}
+
+// -- the classes -------------------------------------------------------------------
+
+/// orchestration.md §1.1: each class's node shape has `G` positions, `k`
+/// advice windows among them; §1's heights, `K` and `k`.
+#[test]
+fn each_class_has_its_node_shape() {
+    for (class, g) in [(Class::N18, 10), (Class::N20, 12), (Class::N22, 24)] {
+        let shape = class
+            .shape()
+            .expect("the registry holds every R-profile circuit");
+        assert_eq!(shape.len(), g, "{}", class.name());
+        let config = class.config();
+        assert_eq!(config.len(), 10, "{}'s R-profile", class.name());
+        assert!(config.windows(2).all(|p| p[0].0 < p[1].0), "ascending");
+        assert!(class.heights().chal <= 1 << 20, "RX_CHAL at most 2^20");
+        let params = class.params();
+        for (f, h) in config {
+            assert_eq!(params.heights[f as usize], h);
+        }
+    }
+    assert_eq!(Class::N20.slots(), 1 << 11);
+    assert_eq!(Class::N20.windows(), 4);
+}
+
+/// orchestration.md §1.2: `N20`'s menu is `𝔫(N20)`, `𝔫(N22)` and the
+/// reference shape, `N22`'s the two node shapes.
+#[test]
+fn the_reference_menus() {
+    let node = |c: Class| c.shape().expect("a node shape");
+    let reference = verifier_core::Profile::reference()
+        .shape()
+        .expect("the reference shape");
+    assert_eq!(reference.len(), 43);
+    assert_eq!(
+        Menu::reference(Class::N20).shapes(),
+        [node(Class::N20), node(Class::N22), reference]
+    );
+    assert_eq!(
+        Menu::reference(Class::N22).shapes(),
+        [node(Class::N20), node(Class::N22)]
+    );
+}
+
+/// The positions the walks' programs are emitted at: a fresh sponge's
+/// `t`-th lane leaves `(t − 1) mod 8 + 1` in the open block, and a string's
+/// pieces keep the position until the last.
+#[test]
+fn positions_and_pieces() {
+    assert_eq!(
+        (1..=17).map(position).collect::<Vec<_>>(),
+        [1, 2, 3, 4, 5, 6, 7, 8, 1, 2, 3, 4, 5, 6, 7, 8, 1]
+    );
+    // A node's input, 148 lanes, then the output's frame: io at 8.
+    assert_eq!(position(2 + 148 + 2), 8);
+    // A node's journal, 82 lanes: 64, 16, then the last 2.
+    assert_eq!(string_pieces(82), [(64, false), (16, false), (2, true)]);
+    assert_eq!(string_pieces(0), [(0, true)]);
+    assert_eq!(string_pieces(2340).iter().filter(|p| p.0 == 256).count(), 9);
+    for lanes in 0..600 {
+        let pieces = string_pieces(lanes);
+        assert_eq!(pieces.iter().map(|p| p.0).sum::<usize>(), lanes);
+        assert!(pieces.last().is_some_and(|&(n, last)| last && n < 8));
+    }
+}
+
+// -- the table ---------------------------------------------------------------------
+
+/// **Every program in the table is admitted** (`docs/spec/recursion.md`
+/// §6.6 item 4): `emit::check` re-runs every static check over its records
+/// alone — `program::rx_check`, L2–L5 under its spec — and its rows fit its
+/// class's heights; the names are one a program, the rpcs the programs
+/// concatenated; and the table holds every fixed program.
+#[test]
+fn every_program_in_the_table_is_admitted_and_fits_its_class() {
+    for class in Class::ALL {
+        let t = reference(class);
+        let heights = class.heights();
+        let mut rpc = 0;
+        for e in &t.entries {
+            let name = &e.program.name;
+            assert_eq!(e.rpc, rpc, "{name}: the programs concatenated");
+            rpc += e.program.records.len() as u64;
+            let counts = emit::check(&e.program.records, &e.spec)
+                .unwrap_or_else(|err| panic!("{} {name}: {err}", class.name()));
+            assert_eq!(counts, e.program.counts, "{name}");
+            let rows = Rows::of(&counts);
+            for ((what, n), (_, h)) in rows.named().into_iter().zip(heights.named()) {
+                assert!(
+                    n <= h,
+                    "{} {name}: {n} {what} rows, above {h}",
+                    class.name()
+                );
+            }
+            assert!(u64::from(e.ops()) < 1 << 20, "{name}: one call");
+            assert!(
+                std::ptr::eq(t.get(name).expect("by its name"), e),
+                "{name} once"
+            );
+        }
+        for name in [
+            names::START,
+            names::FINISH,
+            names::FLIP,
+            names::BATCH_BEGIN,
+            names::CLOSE_NODE,
+            names::TAKE,
+        ] {
+            assert!(t.get(name).is_some(), "{}: {name}", class.name());
+        }
+        for at in [2, 4, 6, 8] {
+            assert!(t.get(&names::shard_end(at)).is_some());
+        }
+        // A shape's root fold: ROOT at four positions, a GROUP a position.
+        for (s, kinds) in t.shapes().iter().enumerate() {
+            assert!(t.get(&names::profile(s)).is_some());
+            assert!(t.get(&names::root_end(s)).is_some());
+            for g in 0..kinds.len() {
+                assert!(t.get(&names::group(s, g)).is_some(), "GROUP(s{s}, {g})");
+            }
+        }
+        // The circuit digests IDENTITY absorbs, the registry's.
+        for (&(f, h), c) in &t.circuits {
+            let fc = constraints::family_circuit(f, h.trailing_zeros()).expect("registered");
+            assert_eq!(c.digest, verifier_core::circuit_digest(&fc), "({f}, {h})");
+        }
+    }
+}
+
+/// A class with a profile closes its blocks, and its table holds `ctx1`'s
+/// programs; one with none holds none of them.
+#[test]
+fn only_a_class_with_a_profile_closes() {
+    let n20 = reference(Class::N20);
+    let n22 = reference(Class::N22);
+    for name in [
+        names::close(1),
+        names::batch_end(recursion::node::Sink::Ctx(1)),
+    ] {
+        assert!(n20.get(&name).is_some(), "N20: {name}");
+        assert!(n22.get(&name).is_none(), "N22: {name}");
+    }
+    let header = |t: &Table, k: usize| {
+        t.entries
+            .iter()
+            .any(|e| e.program.name.starts_with(&format!("HEADER(ctx{k}")))
+    };
+    assert!(header(&n20, 1) && !header(&n22, 1));
+    assert!(header(&n20, 0) && header(&n22, 0));
+}
+
+// -- the image ---------------------------------------------------------------------
+
+/// **The image loads and derives its class** (`docs/spec/recursion.md`
+/// §2.1): `load_elf` reads it, with `RX_RUN` declared and the table's
+/// programs in `.apogee.rx`; derivation gives the R-profile at the class's
+/// heights, every RX family's table below its height; and two emissions are
+/// the same bytes.
+#[test]
+fn the_image_loads_and_derives_the_r_profile() {
+    for class in Class::ALL {
+        let t = reference(class);
+        let elf = image::image(&t);
+        assert_eq!(
+            elf,
+            image::image(&reference(class)),
+            "{}: one image",
+            class.name()
+        );
+        let img = load_elf(&elf).unwrap_or_else(|e| panic!("{}: {e:?}", class.name()));
+        assert_eq!(img.delegations, [ecall::RX_RUN]);
+        let records: Vec<_> = t.programs().map(|p| p.records.clone()).collect();
+        assert_eq!(img.rx, records, "the table's programs, in order");
+        let (_, config) = program::decode_program(&img, &class.params())
+            .unwrap_or_else(|e| panic!("{}: {e:?}", class.name()));
+        assert_eq!(config.families, class.config(), "{}", class.name());
+        assert!(config
+            .families
+            .iter()
+            .all(|&(f, _)| f != family::JUMP_BRANCH_SLT));
+    }
+}
+
+/// **The driver is two instructions a slot**, and slots 0 and `K − 1` hold
+/// `START` and `FINISH` (`docs/spec/recursion.md` §2.2, §2.3): each its
+/// program's rpc and ops, `START`'s data the frame list, `FINISH`'s right
+/// after it; every other frame word 0; the ledger behind the frames, in no
+/// file byte.
+#[test]
+fn slots_0_and_k_minus_1_hold_start_and_finish() {
+    for class in Class::ALL {
+        let t = reference(class);
+        let img = load_elf(&image::image(&t)).expect("the image loads");
+        let k = class.slots();
+        let code: Vec<u32> = img
+            .slots
+            .iter()
+            .filter_map(|s| match s {
+                Code::Instruction { word, .. } => Some(*word),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(code.len() as u32, driver_len(k), "2K + 5 instructions");
+        // Past the first four, `addi a0, a0, 16; ecall` a slot.
+        for pair in code[4..4 + 2 * (k as usize - 1)].chunks(2) {
+            assert_eq!(pair, [0x0105_0513, 0x0000_0073]);
+        }
+        assert_eq!(code[3], 0x0000_0073, "slot 0's ecall");
+
+        let layout = class.layout();
+        let word = |slot: u32, w: usize| {
+            img.initial_word(layout.frames + FRAME_BYTES * slot + 4 * w as u32)
+        };
+        let start = t.get(names::START).expect("START");
+        let finish = t.get(names::FINISH).expect("FINISH");
+        assert_eq!(word(0, PROG), start.rpc as u32);
+        assert_eq!(word(0, COUNT), start.ops());
+        assert_eq!(word(0, DATA), START_DATA);
+        assert_eq!(word(k - 1, PROG), finish.rpc as u32);
+        assert_eq!(word(k - 1, COUNT), finish.ops());
+        assert_eq!(word(k - 1, DATA), finish_data(class));
+        assert_eq!(finish_data(class), ADVICE_ORIGIN + 4 + 16 * (k - 2));
+        for slot in 1..k - 1 {
+            for w in 0..4 {
+                assert_eq!(word(slot, w), 0, "slot {slot} is START's to write");
+            }
+        }
+        assert_eq!(word(0, ZERO), 0);
+        assert_eq!(layout.ledger.input, layout.frames + FRAME_BYTES * k);
+        let data = img
+            .segments
+            .iter()
+            .find(|s| s.vaddr == layout.frames)
+            .expect("the frames' segment");
+        assert_eq!(
+            data.bytes.len() as u32,
+            FRAME_BYTES * k,
+            "the frames' bytes"
+        );
+        assert_eq!(data.mem_len, FRAME_BYTES * k + 128, "the ledger's zeros");
+    }
+}
+
+/// **One identity a class** (`docs/spec/program.md` §8): two emissions of a
+/// class's table derive the same identity, and the three classes three.
+#[test]
+#[ignore = "heavy: commits every setup column of three node images, twice"]
+fn each_class_derives_one_identity() {
+    let identity = |class: Class| {
+        let img = load_elf(&image::image(&reference(class))).expect("the image loads");
+        let (tables, config) =
+            program::decode_program(&img, &class.params()).expect("the image derives");
+        program::program_identity(&img, &tables, &config).expect("an identity")
+    };
+    let ids: Vec<_> = Class::ALL.iter().map(|&c| identity(c)).collect();
+    for (&class, id) in Class::ALL.iter().zip(&ids) {
+        assert_eq!(identity(class), *id, "{}: one identity", class.name());
+    }
+    assert!(ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2]);
+}
+
+// -- the plan ----------------------------------------------------------------------
+
+fn journal() -> NodeJournal {
+    NodeJournal {
+        fam: ZERO_DIGEST,
+        layer: 1,
+        setup: SetupClaim {
+            rho: [Fp2::ZERO; pcs_verify::SETUP_VARS],
+            s: Fp2::ZERO,
+        },
+        nblocks: 0,
+        blocks: ZERO_DIGEST,
+        nsegs: 0,
+        segs: ZERO_DIGEST,
+    }
+}
+
+/// A run of `phases`, each `(program, lanes of data)`, as the native run
+/// records one: `START`, each phase call then its `FLIP`, `FINISH`.
+fn synthetic(phases: &[(String, usize)]) -> Run {
+    let record = Record::from_lanes(&[Fp::ZERO; Record::<Fp>::LANES]);
+    let call = |program: &str, data: Vec<Fp>| Call {
+        program: program.into(),
+        data,
+        record,
+    };
+    let mut calls = vec![call(names::START, Vec::new())];
+    for (j, (name, lanes)) in phases.iter().enumerate() {
+        let data = (0..*lanes)
+            .map(|i| Fp::from_u64((1000 * j + i + 1) as u64))
+            .collect();
+        calls.push(call(name, data));
+        calls.push(call(names::FLIP, Vec::new()));
+    }
+    calls.push(call(names::FINISH, vec![Fp::from_u64(7); 115]));
+    Run {
+        journal: journal(),
+        lists: NodeLists::default(),
+        calls,
+    }
+}
+
+fn word(advice: &[u8], at: u32) -> u32 {
+    let at = (at - ADVICE_ORIGIN) as usize;
+    u32::from_le_bytes(advice[at..at + 4].try_into().expect("a word"))
+}
+
+/// **A plan's frames** (`docs/spec/recursion.md` §6.5): slot `j` the run's
+/// `j`-th call after `START`, a `FLIP` after each phase call reading no
+/// data, each frame its program's rpc and ops, its data where the advice
+/// holds the call's lanes; `COUNT = 0` in every slot past the last; the
+/// advice its length, the frame list, `FINISH`'s data at the image's pointer.
+#[test]
+fn a_plan_flips_after_every_phase_call_and_runs_nothing_past_the_last() {
+    let t = reference(Class::N18);
+    let phases: Vec<(String, usize)> = vec![
+        (names::BATCH_BEGIN.into(), 33 + 30),
+        (names::shard_end(6), 33 + 95 + 16),
+        (names::merge(true).into(), 33 + 95 + 46 + 36),
+        (names::close(0), 33 + 82 + 36),
+    ];
+    let p = lay(&t, synthetic(&phases)).expect("a plan");
+    let slots = Class::N18.slots() as usize - 2;
+    assert_eq!(p.frames.len(), slots);
+    for (j, (name, lanes)) in phases.iter().enumerate() {
+        let (call, flip) = (&p.frames[2 * j], &p.frames[2 * j + 1]);
+        assert_eq!(call.program.as_deref(), Some(name.as_str()));
+        let e = t.get(name).expect("in the table");
+        assert_eq!((call.prog, call.count), (e.rpc as u32, e.ops()));
+        assert_eq!(flip.program.as_deref(), Some(names::FLIP));
+        let f = t.get(names::FLIP).expect("FLIP");
+        assert_eq!(
+            (flip.prog, flip.count, flip.data),
+            (f.rpc as u32, f.ops(), 0)
+        );
+        // The call's lanes at its data pointer.
+        let at = (call.data - ADVICE_ORIGIN) as usize;
+        let first = u64::from_le_bytes(p.advice[at..at + 8].try_into().expect("a lane"));
+        assert_eq!(first, (1000 * j + 1) as u64);
+        assert!(at + 8 * lanes <= p.advice.len());
+    }
+    for f in &p.frames[2 * phases.len()..] {
+        assert_eq!((f.program.as_ref(), f.count), (None, 0), "runs nothing");
+    }
+    // The advice: its length, the frame list, FINISH's data.
+    assert_eq!(word(&p.advice, ADVICE_ORIGIN) as usize, p.advice.len());
+    for (j, f) in p.frames.iter().enumerate() {
+        for (w, &x) in f.words().iter().enumerate() {
+            let at = START_DATA + FRAME_BYTES * j as u32 + 4 * w as u32;
+            assert_eq!(word(&p.advice, at), x, "slot {}'s word {w}", j + 1);
+        }
+    }
+    assert_eq!(word(&p.advice, finish_data(Class::N18)), 7);
+    assert!(
+        p.rows.io >= u64::from(Class::N18.slots()),
+        "a frame row a slot"
+    );
+}
+
+/// The plan refuses what the class does not hold: a call whose program the
+/// table lacks (`N18` closes no block from segments: no `CLOSE(1)`), and
+/// more calls than its prover slots.
+#[test]
+fn a_plan_refuses_beyond_the_table_and_the_slots() {
+    let t = reference(Class::N18);
+    let off = lay(&t, synthetic(&[(names::close(1), 33)])).map(|_| ());
+    assert_eq!(off, Err(PlanError::NoProgram(names::close(1))));
+    let slots = Class::N18.slots() as usize - 2;
+    let many = vec![(names::BATCH_BEGIN.to_string(), 33); slots / 2 + 1];
+    match lay(&t, synthetic(&many)) {
+        Err(PlanError::Capacity { what, needs, has }) => {
+            assert_eq!(what, "prover slots");
+            assert_eq!((needs, has), (2 * (slots as u64 / 2 + 1), slots as u64));
+        }
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+}
+
+// -- what the tables take ------------------------------------------------------------
+
+/// **Each table's rows against §6.4** (`docs/spec/recursion.md` §6.4,
+/// `docs/spec/orchestration.md` §1.3), recorded at the first run: each RX
+/// family's rows, the estimate beside it, then the rows by program kind,
+/// largest first; a node shape's `GROUP`s' `RX_CHAL` against `258·G + 12·B`.
+/// Each family must stay below its height for the image to derive.
+#[test]
+#[ignore = "record at the first dev-server run"]
+fn each_tables_rows_against_the_spec() {
+    // (RX_IO, RX_ARITH, RX_CHAL) estimated, §6.4 and orchestration.md §1.3.
+    let estimates = [
+        (Class::N20, [210_000u64, 950_000, 131_500]),
+        (Class::N22, [80_000, 400_000, 51_300]),
+    ];
+    // orchestration.md §1.1: a node shape's GROUP calls' RX_CHAL ops.
+    let node_chal = [
+        (Class::N18, 12_648u64),
+        (Class::N20, 16_284),
+        (Class::N22, 31_044),
+    ];
+    for (class, [io, arith, chal]) in estimates {
+        let t = reference(class);
+        let rows = t.rows();
+        let h = class.heights();
+        println!("{}: {} programs", class.name(), t.entries.len());
+        for ((what, n), (_, height)) in rows.named().into_iter().zip(h.named()) {
+            let est = match what {
+                "RX_IO" => io.to_string(),
+                "RX_ARITH" => arith.to_string(),
+                "RX_CHAL" => chal.to_string(),
+                _ => "-".into(),
+            };
+            println!(
+                "  {what:9} {n:>10} rows, height {height:>8} ({:5.1}%), estimate {est}",
+                100.0 * n as f64 / height as f64
+            );
+        }
+        let mut kinds: BTreeMap<&str, (usize, Rows)> = BTreeMap::new();
+        for e in &t.entries {
+            let kind = e.program.name.split('(').next().unwrap_or_default();
+            let slot = kinds.entry(kind).or_default();
+            slot.0 += 1;
+            slot.1 = slot.1.plus(&e.rows());
+        }
+        let mut kinds: Vec<_> = kinds.into_iter().collect();
+        kinds.sort_by_key(|(_, (_, r))| std::cmp::Reverse(r.arith));
+        for (kind, (n, r)) in kinds {
+            println!(
+                "    {kind:14} {n:>4} programs  RX_ARITH {:>8}  RX_CHAL {:>7}  RX_IO {:>7}  RX_ROUNDS {:>8}",
+                r.arith, r.chal, r.io, r.rounds
+            );
+        }
+        for (s, kinds) in t.shapes().iter().enumerate() {
+            let groups: u64 = (0..kinds.len())
+                .map(|g| {
+                    t.get(&names::group(s, g))
+                        .expect("a GROUP")
+                        .program
+                        .counts
+                        .chal
+                })
+                .sum();
+            println!(
+                "  shape s{s}: {} positions, GROUPs' RX_CHAL {groups}",
+                kinds.len()
+            );
+            for (c, want) in node_chal {
+                if c.shape().as_ref() == Some(kinds) {
+                    println!("    𝔫({}): 258·G + 12·B = {want}", c.name());
+                }
+            }
+        }
+        for ((what, n), (_, height)) in rows.named().into_iter().zip(h.named()) {
+            assert!(
+                n < height,
+                "{}: {n} {what} rows, at or above {height}",
+                class.name()
+            );
+        }
+    }
+}
