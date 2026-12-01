@@ -237,12 +237,15 @@ where:
    not read, but a `CHECK`'s, which it reads itself; a `PICK`'s or `CHECK`'s store read naming no
    earlier `TABLE` block of its length (a `TABLE` op's reads, at offset 0, are unused);
 3. a challenge is not §2.4's sequence: `kb = 7r` and `w = 2^kb` on its `r`-th `PICK`, the first
-   marked `first`, `min(7, P − kb)` slots used of `P = 31` or `41` positions, one family
-   throughout, and a `CHECK` of that family after the last.
+   marked `first`, `min(7, P − kb)` slots used of `P = 31` or `41` positions, one family and one
+   power block throughout, and a `CHECK` of that family after the last.
 
 They are what make each op mean what §2 says and a program's values functions of its inputs
 (§6.2): a program breaking one is a wrong program, which a circuit cannot see, as an instruction
 the decoder refuses is. A pairing rule 2 asks for, broken, leaves rows that do not balance instead.
+Rule 3's one power block is defence in depth: `PICK`s over two blocks would sum powers of two
+bases, which is no challenge's `c(α)`, and the circuit cannot see that, each `PICK` row reading the
+block its own `d` names; the compiler emits no such program ([recursion.md](recursion.md) §6.3).
 
 Within a program op `t` is at stamp `K·t`, and a distance `d` from op `t` names the op at `K·t − d`
 in `Fp` where that is an earlier op's stamp, and none elsewhere. The ports are §4.2's: an `RX_IO`
@@ -250,7 +253,8 @@ op's lane slots and squeeze slots, and a `TABLE`'s or `CHECK`'s lane slots 0 and
 writes a lane slot and an `IN` reads a lane or a squeeze slot, so one whose field reaches any other
 timestamp writes a port no op reads, or reads one no op writes. The op an `rd` names is an `RX_IO`
 op under `perm` or `keep`: a `CHECK`'s state is its own to read. A `PICK`'s block is its family's
-powers, 128 or 64 entries, and a `CHECK`'s its root and nonce, two. Derivation runs `rx_check` on
+powers, 128 or 64 entries, and a `CHECK`'s its root and nonce, two; a challenge's `PICK`s read one
+power block where each names the stamp its first's starts at. Derivation runs `rx_check` on
 an image declaring `RX_RUN`, before the program tables, and refuses with the first program's
 lowest rule broken, at the lowest rpc breaking it: `RxProgram { rpc, rule, refusal }`, the clause a
 `program::rx::RxRefusal`.

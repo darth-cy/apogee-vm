@@ -538,12 +538,13 @@ at a call, the program and op: it is the node's verifier without the VM, and the
 `prev`, a rate block per `RX_IO` op, a challenge per `RX_CHAL` sequence. It refuses, as a compiler
 error, a program that breaks [rx.md](rx.md) §3.3 or §3's rules L3–L5: a store not last, a store at
 a `dp`-relative address or outside the program's targets, a stored lane whose operands do not reach
-op 0, more ops than one call holds or the class's heights take. It also refuses what no advice
-could make run and §3.3 does not read: a RAM word a program touches twice, and a challenge whose
-`PICK`s read two power blocks, whose sums would mix the powers of two bases. A rate block is one op
-where it can be: its squeezes, the absorbs over them and the permutation share an op, the lanes
-absorbed from RAM where they lie, and an op keeps its state instead only where a value it squeezed or
-loaded is used before the block ends, or a lane to absorb lies off the op's base.
+op 0, more ops than one call holds or the class's heights take; a challenge whose `PICK`s read two
+power blocks, whose sums would mix the powers of two bases, is §3.3's (rule 3). It also refuses
+what no advice could make run and §3.3 does not read: a RAM word a program touches twice. A rate
+block is one op where it can be: its squeezes, the absorbs over them and the permutation share an
+op, the lanes absorbed from RAM where they lie, and an op keeps its state instead only where a
+value it squeezed or loaded is used before the block ends, or a lane to absorb lies off the op's
+base.
 
 ### 6.4 Tables
 
