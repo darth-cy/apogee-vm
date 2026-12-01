@@ -124,6 +124,26 @@ impl Step {
 }
 
 impl Step {
+    /// The table's name of this step's program opening `ctx_k`, its sponges
+    /// `A`, `C` and `G` at `[a, c, g]` (`crate::table::names`): the name a
+    /// node's run gives the call and its plan finds the program by.
+    pub fn program(&self, k: usize, [a, c, g]: [u8; 3]) -> String {
+        use crate::table::names;
+        match self {
+            Step::Header { families, kind, .. } => names::header(k, *kind, *families),
+            Step::Window { ids } => names::window(k, ids.len(), g),
+            Step::Identity { circuit, .. } => names::identity(k, circuit.family, circuit.height, a),
+            Step::Admit { families, kind, .. } => names::admit(k, *kind, *families, a),
+            Step::Input { lanes, last } => names::input(k, lanes.len(), a, *last),
+            Step::ChildInput { .. } => names::child_input(a),
+            Step::Output { lanes, last } => names::output(k, lanes.len(), a, c, *last),
+            Step::Global => names::global(k, g),
+            Step::Family { family, .. } => names::family(k, *family),
+            Step::Position { circuit, .. } => names::position(k, circuit.family, circuit.height, g),
+            Step::End { .. } => names::statement_end(k, g),
+        }
+    }
+
     /// The lanes the call reads past `R`, its blob and the node blob.
     pub fn data(&self) -> Vec<Fp> {
         match self {

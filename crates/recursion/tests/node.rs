@@ -33,6 +33,7 @@ use recursion::programs::response::PIECES;
 use recursion::programs::shard;
 use recursion::programs::shard::Batch;
 use recursion::programs::terminal::{self, Term};
+use recursion::table::names;
 use recursion::{Fail, Native, Tape};
 use transcript::{Digest, RATE, WIDTH};
 use verifier_core::node::closing;
@@ -1017,7 +1018,7 @@ fn every_mask_bit_twin_and_nonzero_padding_are_refused() {
     let root = Root::new(&shape, Grouping::Shard).expect("a table plans it");
     let ledger = layout().ledger;
     for g in 0..last {
-        let mut d = data_of(&run, &format!("GROUP({g})"));
+        let mut d = data_of(&run, &names::group(0, g));
         let at = own_at(&root, g, &d);
         assert_eq!(d[at], Fp::ONE, "position {g} marked");
         d[at] = Fp::ZERO;
@@ -1027,7 +1028,7 @@ fn every_mask_bit_twin_and_nonzero_padding_are_refused() {
         let got = rerun(&d, |b| steps::group(b, &ledger, &root, g));
         assert_eq!(class(got), steps::MASK, "bit {g} of 2");
     }
-    let honest = data_of(&run, &format!("GROUP({last})"));
+    let honest = data_of(&run, &names::group(0, last));
     let at = own_at(&root, last, &honest);
     assert_eq!(honest[at], Fp::ZERO, "the last position padded");
     let mut d = honest.clone();
@@ -1128,7 +1129,7 @@ fn a_kind_swapped_in_the_claim_chain_is_refused() {
     let run = native::run(&input(1), menu, &[Item::Block { vk, block: &block }]).expect("accepted");
     let root = Root::new(&shape, Grouping::Shard).expect("a table plans it");
     let ledger = layout().ledger;
-    let mut d = data_of(&run, "ROOT_END");
+    let mut d = data_of(&run, &names::root_end(0));
     let b_at = Record::<Fp>::LANES;
     let mut batch = Batch::from_lanes(&d[b_at..b_at + Batch::<()>::LANES]);
     assert_eq!(batch.claims, d2(&chain(&kinds)), "the producer chain");

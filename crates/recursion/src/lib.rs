@@ -16,15 +16,23 @@
 //! programs' frame, `OPEN`, `SHARD`, the opening's folds, its terminal, the
 //! response's walk and the merges), and the node they make ([`node`]: `START`, `FINISH`,
 //! `FLIP`, the batch's phase programs, `CLOSE`, a child's takeover, and the
-//! node's native run, §3, §4). The tables, the image and the plan (§2, §6.4, §6.5) build on
-//! them.
+//! node's native run, §3, §4); and what makes a node of them: its classes and
+//! their menus ([`class`]), a class's table of programs ([`table`], §6.4), its
+//! image ([`image`], §2) and the plan of a run ([`plan`], §6.5).
 
 pub mod builder;
+pub mod class;
 pub mod emit;
+pub mod image;
 pub mod native;
 pub mod node;
+pub mod plan;
 pub mod programs;
+pub mod table;
 
 pub use builder::{At, Builder, Class, Lane, Ledger, Saved};
 pub use emit::{Emit, EmitError, Limits, Program, Spec, Stores, Target};
+pub use image::image;
 pub use native::{Duplex, Fail, Native, Powers, Tape};
+pub use plan::{lay, plan, Plan, PlanError};
+pub use table::{table, Table, TableError};

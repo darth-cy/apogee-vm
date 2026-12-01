@@ -6,7 +6,7 @@ publish.workspace = true
 
 # The verifier compiler, `std` (`docs/spec/recursion.md` §6): the builder every
 # node program is written over, its native back end and its RX back end, the
-# programs and the node. The tables, the image and the plan are to come.
+# programs and the node; the classes, a class's table, its image and the plan.
 [dependencies]
 # `guest_memory::ADVICE_ORIGIN`, where the native back end's tape lies.
 constants.workspace = true

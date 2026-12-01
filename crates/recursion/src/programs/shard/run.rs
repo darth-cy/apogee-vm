@@ -53,17 +53,16 @@ impl Step {
     /// The program's name, as a refusal reports it.
     pub fn name(&self, at: u8) -> String {
         match self {
-            Step::Shard { circuit, .. } => format!(
-                "SHARD({}, 2^{})",
-                circuit.family, circuit.artifact.trace_vars
-            ),
-            Step::ShardEnd => format!("SHARD_END({at})"),
+            Step::Shard { circuit, .. } => {
+                crate::table::names::shard(circuit.family, circuit.artifact.trace_vars)
+            }
+            Step::ShardEnd => crate::table::names::shard_end(at),
             Step::Words {
                 string,
                 lanes,
                 last,
                 ..
-            } => format!("WORDS({string}, {lanes}, {last})"),
+            } => crate::table::names::words(*string, *lanes, *last),
         }
     }
 }

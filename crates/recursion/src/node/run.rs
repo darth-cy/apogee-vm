@@ -21,7 +21,12 @@
 //! [`Refusal::Menu`].
 //!
 //! The native run takes no frame list: `START` copies zeros, and nothing
-//! reads the frames natively. The plan (D8) builds the list from the calls.
+//! reads the frames natively. The plan (`crate::plan`) builds the list from
+//! the calls, each named by `crate::table::names` as the table names its
+//! program: an `OPEN` call by its context and positions, a batch's `ROOT`,
+//! `PROFILE`, `GROUP` and `ROOT_END` by its shape's index in the menu, its
+//! `FOLD` and `TERMINAL` by its root class. A walk of a child's claims or
+//! segments runs in calls of powers of two, then an empty last call.
 //!
 //! A segment's sink is the item's where it names one, and otherwise the
 //! honest prover's: `ctx1` where it is open for the segment's block, its
@@ -42,7 +47,7 @@ use verifier_core::{
 };
 
 use super::batch as steps;
-use super::take::{self, Seg, JOURNAL_WORDS, TAKE_MAX};
+use super::take::{self, Seg, JOURNAL_WORDS};
 use super::{
     claim_lanes, close, finish, flip, start, Blob, Layout, Left, Sink, CLAIM_LANES, INPUT_LANES,
     JOURNAL_LANES,
@@ -57,6 +62,7 @@ use crate::programs::response::{last_lanes, pieces};
 use crate::programs::shard::{self, run::Step as ShardStep, Batch};
 use crate::programs::terminal::run::{lay_merge, lay_split, lay_walk, merge_transcript};
 use crate::programs::terminal::Term;
+use crate::table::{names, TAKE_SIZES};
 
 pub use crate::programs::open::run::Refusal;
 
@@ -212,6 +218,7 @@ pub fn run_in(
     let mut r = Runner {
         native: Native::new(Tape::default()),
         layout,
+        menu: menu.to_vec(),
         record: initial_record(&initial_node(input.layer, &input.fam())),
         node: initial_node(input.layer, &input.fam()),
         ctx: [Vec::new(), Vec::new()],
@@ -302,38 +309,51 @@ impl Head {
     }
 }
 
-/// A walk of `n` entries in calls of at most `TAKE_MAX`: each call's range
-/// and whether it is the walk's last; an empty walk one call.
-fn walk(n: usize) -> Vec<(Range<usize>, bool)> {
-    if n == 0 {
-        return vec![(0..0, true)];
-    }
+/// `n` entries as a walk's calls take them: [`TAKE_SIZES`], powers of two
+/// up to `TAKE_MAX`, largest first.
+fn powers(mut n: usize) -> Vec<usize> {
     let mut out = Vec::new();
-    let mut at = 0;
-    while at < n {
-        let end = (at + TAKE_MAX).min(n);
-        out.push((at..end, end == n));
-        at = end;
+    for size in TAKE_SIZES {
+        while n >= size {
+            out.push(size);
+            n -= size;
+        }
     }
     out
 }
 
-/// A walk of segments to `sinks`, cut where the sink changes and at
-/// `TAKE_MAX`: each call's range, sink and whether it is the last.
-fn runs(sinks: &[Sink]) -> Vec<(Range<usize>, Sink, bool)> {
-    if sinks.is_empty() {
-        return vec![(0..0, Sink::Segs, true)];
+/// A walk of `n` entries (`docs/spec/recursion.md` §4.4): calls of powers of
+/// two, then one empty last call that holds the chain and the count, so the
+/// table holds a walk's programs at six sizes and its end. Each call's range
+/// and whether it is the last.
+fn walk(n: usize) -> Vec<(Range<usize>, bool)> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for size in powers(n) {
+        out.push((at..at + size, false));
+        at += size;
     }
+    out.push((n..n, true));
+    out
+}
+
+/// A walk of segments to `sinks`: each run of one sink in calls of powers of
+/// two, then the empty last call, into `segs`. Each call's range, sink and
+/// whether it is the last.
+fn runs(sinks: &[Sink]) -> Vec<(Range<usize>, Sink, bool)> {
     let mut out = Vec::new();
     let mut at = 0;
     while at < sinks.len() {
         let mut end = at + 1;
-        while end < sinks.len() && sinks[end] == sinks[at] && end - at < TAKE_MAX {
+        while end < sinks.len() && sinks[end] == sinks[at] {
             end += 1;
         }
-        out.push((at..end, sinks[at], end == sinks.len()));
-        at = end;
+        for size in powers(end - at) {
+            out.push((at..at + size, sinks[at], false));
+            at += size;
+        }
     }
+    out.push((at..at, Sink::Segs, true));
     out
 }
 
@@ -366,6 +386,8 @@ fn u(x: u64) -> Fp {
 struct Runner {
     native: Native,
     layout: Layout,
+    /// The class's menu, whose index names a shape's programs.
+    menu: Vec<Vec<Kind>>,
     record: Record<Fp>,
     node: Vec<Fp>,
     ctx: [Vec<Fp>; 2],
@@ -404,9 +426,9 @@ impl Runner {
             record: self.record,
         });
         let ledger = self.layout.ledger;
-        self.exec("FLIP", &[], |b| flip(b, &ledger))?;
+        self.exec(names::FLIP, &[], |b| flip(b, &ledger))?;
         self.calls.push(Call {
-            program: "FLIP".into(),
+            program: names::FLIP.into(),
             data: Vec::new(),
             record: self.record,
         });
@@ -474,10 +496,10 @@ impl Runner {
         self.native.tape_mut().advice = advice;
         let layout = self.layout;
         self.native
-            .call("START", ADVICE_ORIGIN + 4, |b| start(b, &layout))
+            .call(names::START, ADVICE_ORIGIN + 4, |b| start(b, &layout))
             .map_err(Refusal::Call)?;
         self.calls.push(Call {
-            program: "START".into(),
+            program: names::START.into(),
             data: frames,
             record: self.record,
         });
@@ -494,9 +516,9 @@ impl Runner {
             None => data.extend([Fp::ZERO; CLAIM_LANES]),
         }
         let ledger = self.layout.ledger;
-        self.exec("FINISH", &data, |b| finish(b, &ledger))?;
+        self.exec(names::FINISH, &data, |b| finish(b, &ledger))?;
         self.calls.push(Call {
-            program: "FINISH".into(),
+            program: names::FINISH.into(),
             data,
             record: self.record,
         });
@@ -555,12 +577,9 @@ impl Runner {
         }
         let ctx = Context::from_lanes(&self.ctx[k]);
         let ledger = self.layout.ledger;
-        self.node_call(
-            format!("CLOSE({k})"),
-            &[Blob::Ctx(k), Blob::Node],
-            &[],
-            |b| close(b, &ledger, k),
-        )?;
+        self.node_call(names::close(k), &[Blob::Ctx(k), Blob::Node], &[], |b| {
+            close(b, &ledger, k)
+        })?;
         Ok(BlockClaim {
             identity: ProgramIdentity(digest_of(&ctx.identity)),
             io: digest_of(&ctx.io),
@@ -605,11 +624,13 @@ impl Runner {
 
         let ledger = self.layout.ledger;
         let state = [Blob::Ctx(0), Blob::Node];
-        self.node_call("CLOSE(0, NODE)".into(), &state, &[], |b| {
+        self.node_call(names::CLOSE_NODE.into(), &state, &[], |b| {
             take::close(b, &ledger)
         })?;
         let words = open::run::words(&public.output, JOURNAL_WORDS);
-        self.node_call("TAKE".into(), &state, &words, |b| take::take(b, &ledger))?;
+        self.node_call(names::TAKE.into(), &state, &words, |b| {
+            take::take(b, &ledger)
+        })?;
         let journal =
             NodeJournal::from_bytes(&public.output).map_err(|_| Refusal::Plan(take::JOURNAL))?;
         self.take_merge(&journal.setup)?;
@@ -617,7 +638,7 @@ impl Runner {
         for (range, last) in walk(lists.claims.len()) {
             let n = range.len();
             let data: Vec<Fp> = lists.claims[range].iter().flat_map(|c| c.lanes()).collect();
-            self.node_call(format!("TAKE_CLAIMS({n}, {last})"), &state, &data, |b| {
+            self.node_call(names::take_claims(n, last), &state, &data, |b| {
                 take::claims(b, &ledger, n, last)
             })?;
         }
@@ -644,7 +665,7 @@ impl Runner {
             };
             let segments = &lists.segments[range];
             let data: Vec<Fp> = segments.iter().flat_map(|s| s.lanes()).collect();
-            let name = format!("TAKE_SEGMENTS({n}, {sink:?}, {last})");
+            let name = names::take_segments(n, sink, last);
             self.node_call(name, &[Blob::Ctx(0), into], &data, |b| {
                 take::segments(b, &ledger, n, sink, last)
             })?;
@@ -663,9 +684,12 @@ impl Runner {
         data.extend_from_slice(&self.node);
         match self.claim {
             None => {
-                self.node_call("MERGE(first, take)".into(), &[Blob::Ctx(0)], &data, |b| {
-                    take::merge(b, &ledger, true)
-                })?;
+                self.node_call(
+                    names::take_merge(true).into(),
+                    &[Blob::Ctx(0)],
+                    &data,
+                    |b| take::merge(b, &ledger, true),
+                )?;
                 self.claim = Some(*next);
             }
             Some(running) => {
@@ -674,9 +698,12 @@ impl Runner {
                 let mut wm = Lay(claim_lanes(&running));
                 lay_merge(SETUP_VARS, &m, &mut wm)?;
                 data.extend(wm.0);
-                self.node_call("MERGE(take)".into(), &[Blob::Ctx(0)], &data, |b| {
-                    take::merge(b, &ledger, false)
-                })?;
+                self.node_call(
+                    names::take_merge(false).into(),
+                    &[Blob::Ctx(0)],
+                    &data,
+                    |b| take::merge(b, &ledger, false),
+                )?;
                 self.claim = Some(merged);
             }
         }
@@ -703,11 +730,11 @@ impl Runner {
             ledger: self.layout.ledger,
             ctx: k,
         };
-        let out: frame::Out<Fp2> =
-            self.exec(&step.name(), &data, |b| step.run(b, &fr, [a, c, g]))?;
+        let name = step.program(k, [a, c, g]);
+        let out: frame::Out<Fp2> = self.exec(&name, &data, |b| step.run(b, &fr, [a, c, g]))?;
         self.record = base_record(&out.record);
         self.ctx[k] = native_lanes(&out.blob);
-        self.done(step.name(), data)
+        self.done(name, data)
     }
 
     // -- a batch -------------------------------------------------------------------
@@ -801,7 +828,7 @@ impl Runner {
         }
         data.extend([u(a.into()), u(end.into())]);
         data.extend(head.chain_a);
-        self.node_call("BATCH_BEGIN".into(), &[], &data, |b| {
+        self.node_call(names::BATCH_BEGIN.into(), &[], &data, |b| {
             steps::batch_begin(b, &ledger)
         })?;
 
@@ -858,8 +885,8 @@ impl Runner {
 
         // BATCH_END into its sink.
         let (name, into) = match sink {
-            Sink::Ctx(k) => (format!("BATCH_END({k})"), Blob::Ctx(k)),
-            Sink::Segs => ("BATCH_END(segs)".into(), Blob::Node),
+            Sink::Ctx(k) => (names::batch_end(sink), Blob::Ctx(k)),
+            Sink::Segs => (names::batch_end(sink), Blob::Node),
         };
         let segment = Seg::of(&Batch::from_lanes(&self.batch)).segment();
         self.node_call(name, &[Blob::Batch, Blob::Pending, into], &[], |b| {
@@ -897,6 +924,13 @@ impl Runner {
             proof.folds.len() == schedule.folds(),
             "the proof has the wrong folds",
         )?;
+        // The names: the shape's index in the menu, the tail's root class.
+        let s = self
+            .menu
+            .iter()
+            .position(|k| *k == shape.kinds)
+            .expect("the run holds every batch to the menu first");
+        let mu = steps::root_class(&schedule).trailing_zeros();
 
         let mut wr = Lay::default();
         let mask: Vec<Fp> = shape
@@ -907,10 +941,10 @@ impl Runner {
         wr.lanes(&mask);
         lay_fold(&root.plan, &proof.folds[0], &mut wr)?;
         let at = self.at();
-        self.node_call(format!("ROOT({at})"), &state, &wr.0, |b| {
+        self.node_call(names::root(s, at), &state, &wr.0, |b| {
             steps::root(b, &ledger, &root, at)
         })?;
-        self.node_call("PROFILE".into(), &state, &[], |b| {
+        self.node_call(names::profile(s), &state, &[], |b| {
             steps::profile(b, &ledger, &root)
         })?;
         let grouped = [Blob::Batch, Blob::Pending, Blob::Side];
@@ -929,11 +963,11 @@ impl Runner {
             for (c, _) in &sh.commitments[group.commitments.clone()] {
                 wg.lanes(&c.0.concat());
             }
-            self.node_call(format!("GROUP({g})"), &grouped, &wg.0, |b| {
+            self.node_call(names::group(s, g), &grouped, &wg.0, |b| {
                 steps::group(b, &ledger, &root, g)
             })?;
         }
-        self.node_call("ROOT_END".into(), &state, &[], |b| {
+        self.node_call(names::root_end(s), &state, &[], |b| {
             steps::root_end(b, &ledger, &root)
         })?;
 
@@ -945,7 +979,7 @@ impl Runner {
             }
             lay_fold(&plan, &proof.folds[h], &mut wf)?;
             let at = self.at();
-            self.node_call(format!("FOLD({h}, {at})"), &state, &wf.0, |b| {
+            self.node_call(names::fold(mu, h, at), &state, &wf.0, |b| {
                 steps::fold(b, &ledger, &schedule, h, at)
             })?;
         }
@@ -957,7 +991,7 @@ impl Runner {
         lay_merge(SETUP_VARS, &proof.terminal.merge, &mut wt)?;
         let walk = lay_walk(&term, &proof.terminal)?;
         let at = self.at();
-        self.node_call(format!("TERMINAL({at})"), &state, &wt.0, |b| {
+        self.node_call(names::terminal(mu, at), &state, &wt.0, |b| {
             steps::terminal(b, &ledger, &schedule, at)
         })?;
 
@@ -965,13 +999,13 @@ impl Runner {
         let (_, k, _) = term.lanes();
         let (bulk, r) = pieces(term.tm.m, k);
         for (&n, data) in bulk.iter().zip(&walk) {
-            self.node_call(format!("RESPONSE({k}, {n})"), &state, data, |b| {
+            self.node_call(names::response(k, n), &state, data, |b| {
                 steps::response(b, &ledger, k, n)
             })?;
         }
         let data = walk.last().expect("the walk's end");
         debug_assert_eq!(data.len(), (k + 1) * last_lanes(k, r));
-        self.node_call(format!("RESPONSE_END({k}, {r})"), &grouped, data, |b| {
+        self.node_call(names::response_end(k, r), &grouped, data, |b| {
             steps::response_end(b, &ledger, k, r)
         })?;
         self.merge()
@@ -994,7 +1028,7 @@ impl Runner {
         let blobs = [Blob::Batch, Blob::Pending, Blob::Node];
         match self.claim {
             None => {
-                self.node_call("MERGE(first)".into(), &blobs, &[], |b| {
+                self.node_call(names::merge(true).into(), &blobs, &[], |b| {
                     steps::merge(b, &ledger, true)
                 })?;
                 self.claim = Some(next);
@@ -1004,7 +1038,7 @@ impl Runner {
                 let (m, merged) = pcs::setup::merge(&mut t, &self.setup, &[running, next]);
                 let mut wm = Lay(claim_lanes(&running));
                 lay_merge(SETUP_VARS, &m, &mut wm)?;
-                self.node_call("MERGE".into(), &blobs, &wm.0, |b| {
+                self.node_call(names::merge(false).into(), &blobs, &wm.0, |b| {
                     steps::merge(b, &ledger, false)
                 })?;
                 self.claim = Some(merged);
