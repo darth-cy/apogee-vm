@@ -8,8 +8,9 @@ work it does not read. The node is [recursion.md](recursion.md); the block prove
 already open as soon as they close, is [streaming.md](streaming.md). The prover's hooks are built
 (§2, §4: `prove_block_streaming_events`, `BatchCut::WHOLE`, `BatchCut::for_leaf`), and so are the
 batch shapes they cut by ([proof.md](proof.md) §5.3), the classes and their menus (§1, §1.2:
-`recursion::class`) and a class's table, image and plan ([recursion.md](recursion.md) §2, §6.4,
-§6.5); `recursion::cost` and `crates/tree` (§4) are to come.
+`recursion::class`), a class's table, image and plan ([recursion.md](recursion.md) §2, §6.4,
+§6.5), a node's cost (§1.4: `recursion::cost`) and the deployment (§1.5: `tree::Deployment`); the
+rest of `crates/tree`, the jobs and the scheduler (§2.1, §3, §4), is to come.
 
 ## 1. Node classes
 
@@ -38,8 +39,9 @@ of the deployment takes it as its public input ([recursion.md](recursion.md) §1
 
 **A class's capacity** is what a node of it verifies in one run: its `K − 2` prover slots, half of
 them `FLIP`s; one shard of each RX family at its heights, every call within it; and its `k` advice
-windows. `recursion::cost(class, items)` counts it from the plan's native run
-([recursion.md](recursion.md) §6.5) without running the VM, and §1.2, §3 and §4 use it.
+windows. `recursion::cost` counts what a node takes of it from the plan's native run
+([recursion.md](recursion.md) §6.5), without running the VM, and prices the node's proof (§1.4);
+§1.2, §3 and §4 use it.
 
 ### 1.1 The node's shape
 
@@ -83,8 +85,9 @@ config and a count for each of its families, 1 for `INIT_TEARDOWN`, `PUBLIC_INPU
 `PUBLIC_OUTPUT` and any count for the rest, a family at 0 left out. A profile's **shape** is its
 statement order at those counts ([proof.md](proof.md) §1.2), each position the kind of its family at
 the config's height. Its **leaf class** is the smallest class whose capacity holds a leaf of one
-batch under that shape, every position marked (`recursion::cost`). The menu of class `c` is, in
-order, each shape once:
+batch under that shape, every position marked: the deployment names it (§1.5), and
+`recursion::cost` of such a leaf, at the class's table with the profile on its menu, shows that the
+class holds it and the class below does not. The menu of class `c` is, in order, each shape once:
 
 1. `𝔫(c′)` for every class `c′` of the deployment, smallest first: every class joins every class;
 2. the shape of every profile whose leaf class is `c`, by ascending root class, then in the order
@@ -149,6 +152,65 @@ programs at their positions ([recursion.md](recursion.md) §6.4): a profile's ba
 position are about 360 programs a context, and `N20` opens its profile into both. The tables' rows
 are measured at the first run (`crates/recursion/tests/table.rs`); a table at or above a height is
 a class whose image does not derive (`RxTableTooShort`).
+
+### 1.4 What a node costs
+
+`recursion::cost(table, input, items)`, the table a class's at its menu, runs the plan's native
+run ([recursion.md](recursion.md) §6.5) and counts what the plan lays out. It refuses what the plan
+refuses but the capacity — the native run's refusal, a batch off the menu among them, and a call
+whose program is not in the table — and its `Cost` holds:
+
+```text
+rows      each RX family's rows: every call's program's, START's and FINISH's, and a frame row a
+          slot among RX_IO's; its permutations are RX_ROUNDS' rows over 16
+calls     its calls in the prover slots, the FLIP after every phase call among them
+advice    its advice's bytes, as the plan lays them
+table     each RX family's part of the class's table
+price     the node's proof, below
+```
+
+`Cost::over` is the first limit of the class the node passes: the `PlanError::Capacity` the plan
+returns for the same items, in its order (the `K − 2` slots, the `k` windows, one shard of each RX
+family), then the table's, an RX family's part at or above its height, which derivation refuses
+(`RxTableTooShort`). `Cost::fits` is that there is none. An item adds calls and the data they read
+and takes none away, so a node's rows, calls and advice grow with its items.
+
+The **price** is the node's proof at its class, `recursion::cost::Price::of(class)`: the recursion
+design's §8.1 constants over the class's statement `𝔫(c)` (§1.1) at its heights.
+
+| part | constant | over |
+| --- | --- | --- |
+| GKR | 4.3 million cells a CPU-s | each shard's cells: its committed columns' entries and each gate list's, `w_k·2^{n_k}` (the design's cells a row, times the rows) |
+| commitment | 0.09 CPU-µs a committed entry | each shard's `M`, `W` and `S` columns times its rows |
+| opening | 0.72 CPU-µs a successor entry | the node's one batch: each fold's successor, `pcs_verify::relation::Layout`'s `len` |
+
+The opening's constant is stage A's, which corrected the design's 1.8 on 2026-11-30: the reference
+block's one batched opening, 0.72 CPU-µs a root-successor entry on the reference box, 0.70 over
+every fold's. A node proves its class's statement at its heights whatever it verified, its padding
+rows committed and proved as any other row ([gkr.md](gkr.md) §4.3), so the price is one a class:
+items move what a node takes of the capacity, never its CPU-s, and a class is cheaper an item the
+fuller its nodes. The design put `N20`'s near 151 CPU-s (§8.2 there) with `RX_IO` and `RX_CHAL` at
+`2^16` and its own cells a row; at §1's `2^18` and [rx.md](rx.md) §8's cells a row it is nearer
+260 (E): 0.7 billion cells, 0.3 billion committed entries and about 100 million successor entries.
+The three prices are recorded at the first run (`crates/recursion/tests/cost.rs`).
+
+### 1.5 A deployment
+
+`tree::Deployment::new(classes, profiles)` builds what a deployment's nodes share. It names its
+classes, each once, smallest first, and its profiles (§1.2), each with its leaf class, one of its
+classes. For each class it holds the class's menu (§1.2), its table at that menu, the program its
+image derives — the class's R-profile at its heights, or the deployment is refused — and its
+identity ([program.md](program.md) §8), one a table. The **admitted list** is the classes'
+identities in that order; `Deployment::input(layer)` is the `NodeInput` every node of the
+deployment takes at `layer` ([recursion.md](recursion.md) §1.1), whose `fam` is the list's digest,
+and the list is what `verify_final` is handed ([proof.md](proof.md) §10.4).
+`Deployment::reference()` is §1.2's reference deployment, and `Deployment::cost(class, layer,
+items)` is `recursion::cost` at the class's table and that input.
+
+A deployment is refused where it names no class, where a profile's leaf class is not one of its
+classes, and where a class's table, image or identity fails. Every class joins every class (§1.2),
+so a small class beside a large one holds the large one's node shape and its `SHARD`s in its
+table, and a table at or above a height does not derive (§1.3).
 
 ## 2. Jobs
 
