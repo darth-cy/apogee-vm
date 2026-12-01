@@ -1,12 +1,16 @@
-//! What the opening suites share: columns of every backing a shard holds, and
-//! a shard of them committed under its root level, at a random point.
+//! What the opening suites share: columns of every backing a shard holds; a
+//! shard of them committed under its root level, at a random point; and a
+//! batch of such shards, opened and checked under a grouping.
 
 #![allow(dead_code)]
 
 use field::{Fp, Fp2};
 use pcs::params::Level;
 use pcs::sample::setup_prefix;
-use pcs::{commit, open, setup_need, Grouping, Opener, Schedule, Shape, ShardOpener, Source};
+use pcs::{
+    commit, open_grouped, setup_need, shared_setup, verify_grouped, Grouping, Opener, Proof,
+    Schedule, Setup, Shape, Shard, ShardOpener, Source,
+};
 use poly::{MultilinearPoly, PolyBacking};
 use transcript::Transcript;
 
@@ -165,5 +169,141 @@ pub fn prove(c: &Case, t: &mut Transcript) -> pcs::Proof {
         point: &c.point,
         values: &c.values,
     };
-    open(t, &c.setup, &[shard])
+    pcs::open(t, &c.setup, &[shard])
 }
+
+/// The two groupings: a group a shard, the protocol's, and a group a column
+/// group (`docs/spec/pcs.md` §7.1).
+pub const BOTH: [Grouping; 2] = [Grouping::Shard, Grouping::Commitment];
+
+/// A batch: its commitments — a column group's columns and opener, a family's
+/// `S` once however many shards hold it — and its shards in order.
+pub struct Batch {
+    pub setup: Setup,
+    pub commitments: Vec<(Vec<MultilinearPoly>, Opener)>,
+    pub shards: Vec<Held>,
+}
+
+/// One shard of a batch: its shape, its column groups' commitments as
+/// indices into the batch's, its point and its values.
+pub struct Held {
+    pub shape: Shape,
+    pub commitments: Vec<usize>,
+    pub point: Vec<Fp2>,
+    pub values: Vec<Fp2>,
+}
+
+/// A batch of shards of `shapes`, `(n, columns of each column group)`, each
+/// group committed under its shard's root level over the key's setup, each
+/// shard at a random point. For each `(from, to)` of `keys`, shard `to`'s
+/// last column group is shard `from`'s commitment, as a family's `S` is.
+pub fn batch(seed: u64, shapes: &[(u32, &[usize])], keys: &[(usize, usize)]) -> Batch {
+    let mut rng = test_support::Rng::new(seed);
+    let setup = shared_setup();
+    let mut commitments: Vec<(Vec<MultilinearPoly>, Opener)> = Vec::new();
+    let mut shards: Vec<Held> = Vec::new();
+    for (i, &(n, groups)) in shapes.iter().enumerate() {
+        let shape = Shape {
+            num_vars: n,
+            columns: groups.to_vec(),
+        };
+        let root = shape.root().expect("a root level");
+        let key = keys.iter().find(|k| k.1 == i).map(|&(from, _)| {
+            assert_eq!(shards[from].shape, shape, "a key commitment of one family");
+            *shards[from].commitments.last().expect("a column group")
+        });
+        let mut own = Vec::new();
+        let mut first = 0;
+        for (j, &cols) in groups.iter().enumerate() {
+            first += cols;
+            match key.filter(|_| j + 1 == groups.len()) {
+                Some(c) => own.push(c),
+                None => {
+                    let cs = columns(&mut rng, n, root.d_a, first - cols, cols);
+                    let refs: Vec<&MultilinearPoly> = cs.iter().collect();
+                    let o = commit(&setup.0, &root, &Source::Columns(&refs));
+                    commitments.push((cs, o));
+                    own.push(commitments.len() - 1);
+                }
+            }
+        }
+        let point: Vec<Fp2> = (0..n).map(|_| fp2(&mut rng)).collect();
+        let values = own
+            .iter()
+            .flat_map(|&c| commitments[c].0.iter().map(|col| col.evaluate(&point)))
+            .collect();
+        shards.push(Held {
+            shape,
+            commitments: own,
+            point,
+            values,
+        });
+    }
+    Batch {
+        setup,
+        commitments,
+        shards,
+    }
+}
+
+/// The batch's opening under `grouping`, in a fresh transcript.
+pub fn open(b: &Batch, grouping: Grouping) -> Proof {
+    let refs: Vec<Vec<&MultilinearPoly>> = b
+        .commitments
+        .iter()
+        .map(|(cs, _)| cs.iter().collect())
+        .collect();
+    let shards: Vec<ShardOpener> = b
+        .shards
+        .iter()
+        .map(|sh| ShardOpener {
+            commitments: sh
+                .commitments
+                .iter()
+                .map(|&c| (&b.commitments[c].1, Source::Columns(&refs[c])))
+                .collect(),
+            point: &sh.point,
+            values: &sh.values,
+        })
+        .collect();
+    open_grouped(&mut Transcript::new(), &b.setup.0, &shards, grouping)
+}
+
+/// The batch's shards as the verifier is given them.
+pub fn shards(b: &Batch) -> Vec<Shard<'_>> {
+    b.shards
+        .iter()
+        .map(|sh| Shard {
+            commitments: sh
+                .commitments
+                .iter()
+                .map(|&c| (&b.commitments[c].1.commitment, b.commitments[c].0.len()))
+                .collect(),
+            point: &sh.point,
+            values: &sh.values,
+        })
+        .collect()
+}
+
+/// Verify `proof` of `shards`, a batch over `b`'s setup, under `grouping`, in
+/// a fresh transcript.
+pub fn check(
+    b: &Batch,
+    shards: &[Shard],
+    grouping: Grouping,
+    proof: &Proof,
+) -> Result<(), pcs::Error> {
+    verify_grouped(&mut Transcript::new(), &b.setup.0, shards, grouping, proof)
+}
+
+/// The menu's family kinds side by side: `M`, `W` and `S` twice — under
+/// `keys` `[(0, 3)]` the family's second shard holds the first's `S` opener,
+/// at its own point; `M` and `S` with no `W`, at two heights; and `M` and `W`
+/// with no `S`.
+pub const FIVE: [(u32, &[usize]); 5] = [
+    (13, &[3, 1, 2]),
+    (12, &[2, 1]),
+    (12, &[4, 6]),
+    (13, &[3, 1, 2]),
+    (16, &[2, 1]),
+];

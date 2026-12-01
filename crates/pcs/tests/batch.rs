@@ -1,144 +1,26 @@
 //! Opening batches end to end (`docs/spec/pcs.md` §7): shards of mixed
 //! shapes — families of one, two and three column groups, at heights whose
 //! root levels differ in block length — each at its own point, opened by one
-//! proof under either grouping; a family's `S` opener held by two shards; the
-//! opening slices cut over the batch's blocks across group boundaries; and a
-//! batch of one shard the lone shard's opening, byte for byte.
+//! proof under either grouping; a family's `S` opener held by two shards, and
+//! by each of 64, the block layer's most; the opening slices cut over the
+//! batch's blocks across group boundaries and at one; and a batch of one
+//! shard the lone shard's opening, byte for byte. What a batch's verifier
+//! refuses is `tests/tamper.rs`.
 
 mod common;
 
 use std::collections::BTreeSet;
 
-use common::{case, columns, fp2, prove};
+use common::{batch, case, check, open, prove, shards, Batch, BOTH, FIVE};
 use constants::transcript_tags::PCS_CHALLENGE;
-use field::Fp2;
 use pcs::params::OPEN_SLICE;
 use pcs::relation::Layout;
-use pcs::{
-    commit, open_grouped, shared_setup, verify_grouped, Grouping, Opener, Proof, Schedule, Setup,
-    Shape, Shard, ShardOpener, Source,
-};
-use poly::MultilinearPoly;
+use pcs::{Grouping, Proof, Schedule, Shape};
 use transcript::Transcript;
-
-const BOTH: [Grouping; 2] = [Grouping::Shard, Grouping::Commitment];
-
-/// A batch: its commitments — a column group's columns and opener, a family's
-/// `S` once however many shards hold it — and its shards in order.
-struct Batch {
-    setup: Setup,
-    commitments: Vec<(Vec<MultilinearPoly>, Opener)>,
-    shards: Vec<Held>,
-}
-
-/// One shard of a batch: its shape, its column groups' commitments as
-/// indices into the batch's, its point and its values.
-struct Held {
-    shape: Shape,
-    commitments: Vec<usize>,
-    point: Vec<Fp2>,
-    values: Vec<Fp2>,
-}
-
-/// A batch of shards of `shapes`, `(n, columns of each column group)`, each
-/// group committed under its shard's root level over the key's setup, each
-/// shard at a random point. For each `(from, to)` of `keys`, shard `to`'s
-/// last column group is shard `from`'s commitment, as a family's `S` is.
-fn batch(seed: u64, shapes: &[(u32, &[usize])], keys: &[(usize, usize)]) -> Batch {
-    let mut rng = test_support::Rng::new(seed);
-    let setup = shared_setup();
-    let mut commitments: Vec<(Vec<MultilinearPoly>, Opener)> = Vec::new();
-    let mut shards: Vec<Held> = Vec::new();
-    for (i, &(n, groups)) in shapes.iter().enumerate() {
-        let shape = Shape {
-            num_vars: n,
-            columns: groups.to_vec(),
-        };
-        let root = shape.root().expect("a root level");
-        let key = keys.iter().find(|k| k.1 == i).map(|&(from, _)| {
-            assert_eq!(shards[from].shape, shape, "a key commitment of one family");
-            *shards[from].commitments.last().expect("a column group")
-        });
-        let mut own = Vec::new();
-        let mut first = 0;
-        for (j, &cols) in groups.iter().enumerate() {
-            first += cols;
-            match key.filter(|_| j + 1 == groups.len()) {
-                Some(c) => own.push(c),
-                None => {
-                    let cs = columns(&mut rng, n, root.d_a, first - cols, cols);
-                    let refs: Vec<&MultilinearPoly> = cs.iter().collect();
-                    let o = commit(&setup.0, &root, &Source::Columns(&refs));
-                    commitments.push((cs, o));
-                    own.push(commitments.len() - 1);
-                }
-            }
-        }
-        let point: Vec<Fp2> = (0..n).map(|_| fp2(&mut rng)).collect();
-        let values = own
-            .iter()
-            .flat_map(|&c| commitments[c].0.iter().map(|col| col.evaluate(&point)))
-            .collect();
-        shards.push(Held {
-            shape,
-            commitments: own,
-            point,
-            values,
-        });
-    }
-    Batch {
-        setup,
-        commitments,
-        shards,
-    }
-}
 
 fn schedule(b: &Batch, grouping: Grouping) -> Schedule {
     let shapes: Vec<Shape> = b.shards.iter().map(|sh| sh.shape.clone()).collect();
     Schedule::new(&shapes, grouping).expect("a table plans the batch")
-}
-
-/// The batch's opening under `grouping`, in a fresh transcript.
-fn open(b: &Batch, grouping: Grouping) -> Proof {
-    let refs: Vec<Vec<&MultilinearPoly>> = b
-        .commitments
-        .iter()
-        .map(|(cs, _)| cs.iter().collect())
-        .collect();
-    let shards: Vec<ShardOpener> = b
-        .shards
-        .iter()
-        .map(|sh| ShardOpener {
-            commitments: sh
-                .commitments
-                .iter()
-                .map(|&c| (&b.commitments[c].1, Source::Columns(&refs[c])))
-                .collect(),
-            point: &sh.point,
-            values: &sh.values,
-        })
-        .collect();
-    open_grouped(&mut Transcript::new(), &b.setup.0, &shards, grouping)
-}
-
-/// The batch's shards as the verifier is given them.
-fn shards(b: &Batch) -> Vec<Shard<'_>> {
-    b.shards
-        .iter()
-        .map(|sh| Shard {
-            commitments: sh
-                .commitments
-                .iter()
-                .map(|&c| (&b.commitments[c].1.commitment, b.commitments[c].0.len()))
-                .collect(),
-            point: &sh.point,
-            values: &sh.values,
-        })
-        .collect()
-}
-
-fn check(b: &Batch, shards: &[Shard], grouping: Grouping, proof: &Proof) -> Result<(), pcs::Error> {
-    verify_grouped(&mut Transcript::new(), &b.setup.0, shards, grouping, proof)
 }
 
 /// Open `b` under `grouping` and verify it. The root has a group a shard
@@ -195,17 +77,6 @@ fn a_batch_of_three_shards_opens() {
     }
 }
 
-/// The menu's family kinds side by side: `M`, `W` and `S` twice, the second
-/// shard of the family holding the first's `S` opener at its own point; `M`
-/// and `S` with no `W`, at two heights; and `M` and `W` with no `S`.
-const FIVE: [(u32, &[usize]); 5] = [
-    (13, &[3, 1, 2]),
-    (12, &[2, 1]),
-    (12, &[4, 6]),
-    (13, &[3, 1, 2]),
-    (16, &[2, 1]),
-];
-
 #[test]
 fn a_batch_of_five_shards_opens() {
     let b = batch(13, &FIVE, &[(0, 3)]);
@@ -221,42 +92,18 @@ fn a_batch_of_five_shards_opens() {
     }
 }
 
-/// A batch's opening is of that batch: a changed value of its second shard,
-/// two shards of one shape swapped, each with its commitments, point and
-/// values, a coordinate of one shard's point, and the other grouping, are
-/// each refused.
+/// A batch of the block layer's most shards, 64 (`docs/spec/proof.md`
+/// §5.1), each of three column groups and every one holding the first's `S`
+/// opener at its own point, as a family's shards do: 64 groups, or 192 under
+/// `Grouping::Commitment`, and one commitment in 64 of them.
 #[test]
-fn a_batch_other_than_the_one_opened_is_refused() {
-    let b = batch(13, &FIVE, &[(0, 3)]);
+fn a_batch_of_64_shards_opens() {
+    let shapes = [(12, &[1, 1, 1][..]); 64];
+    let keys: Vec<(usize, usize)> = (1..64).map(|to| (0, to)).collect();
+    let b = batch(15, &shapes, &keys);
+    assert!(b.shards.iter().all(|sh| sh.commitments[2] == 2));
     for grouping in BOTH {
-        let proof = open(&b, grouping);
-        let honest = shards(&b);
-        assert_eq!(check(&b, &honest, grouping, &proof), Ok(()));
-        let refused = |s: &[Shard], name: &str| {
-            let got = check(&b, s, grouping, &proof);
-            assert!(got.is_err(), "{grouping:?}: {name} is refused");
-        };
-        let mut values = b.shards[1].values.clone();
-        values[1] += Fp2::ONE;
-        let mut s = shards(&b);
-        s[1].values = &values;
-        refused(&s, "a value of the second shard");
-        let mut s = shards(&b);
-        s.swap(0, 3);
-        refused(&s, "two shards of one shape swapped");
-        let mut point = b.shards[2].point.clone();
-        point[7] += Fp2::ONE;
-        let mut s = shards(&b);
-        s[2].point = &point;
-        refused(&s, "a coordinate of the third shard's point");
-        let other = match grouping {
-            Grouping::Shard => Grouping::Commitment,
-            Grouping::Commitment => Grouping::Shard,
-        };
-        assert!(
-            check(&b, &honest, other, &proof).is_err(),
-            "a {grouping:?} opening is refused under {other:?}"
-        );
+        round_trip(&b, grouping);
     }
 }
 
@@ -287,7 +134,8 @@ fn opening_slices_cross_group_boundaries() {
 }
 
 /// The root's opening slices at and around their width: 255, 256 and 257
-/// blocks, 512 and 513, from two shards of one block a column.
+/// blocks, 512 and 513, from two shards of one block a column; and 259 whose
+/// first slice ends where the first shard does.
 #[test]
 fn opening_slices_cut_at_256_batch_blocks() {
     for (seed, cols, blocks) in [
@@ -296,6 +144,7 @@ fn opening_slices_cut_at_256_batch_blocks() {
         (23, [200, 57], 257),
         (24, [300, 212], 512),
         (25, [300, 213], 513),
+        (26, [256, 3], 259),
     ] {
         let b = batch(seed, &[(12, &cols[..1]), (12, &cols[1..])], &[]);
         let s = schedule(&b, Grouping::Shard);
