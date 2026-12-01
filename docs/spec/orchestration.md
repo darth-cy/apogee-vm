@@ -6,15 +6,18 @@ on many (§5), and what a schedule changes (§6). One rule runs through it, the 
 rule**: a job starts as soon as its inputs exist and the machine admits it, so no job waits for
 work it does not read. The node is [recursion.md](recursion.md); the block prover, whose batches
 already open as soon as they close, is [streaming.md](streaming.md). The prover's hooks are built
-(§2, §4: `prove_block_streaming_events`, `BatchCut::WHOLE`, `BatchCut::for_leaf`); the menus (§1.2)
-and the batch shapes they cut by ([proof.md](proof.md) §5.3), and `crates/tree` (§4), are to come.
+(§2, §4: `prove_block_streaming_events`, `BatchCut::WHOLE`, `BatchCut::for_leaf`), and so are the
+batch shapes they cut by ([proof.md](proof.md) §5.3), the classes and their menus (§1, §1.2:
+`recursion::class`) and a class's table, image and plan ([recursion.md](recursion.md) §2, §6.4,
+§6.5); `recursion::cost` and `crates/tree` (§4) are to come.
 
 ## 1. Node classes
 
 A **class** fixes a node's R-profile heights ([recursion.md](recursion.md) §2.1), its slot count
 `K`, its window height and its advice windows `k`, and so its statement's shape (§1.1), its menu
-(§1.2), its identity and what it can verify. Indicative values, from the recursion design's model
-(§3.4, §8 there) and §1.3, each fixed when the class is first built:
+(§1.2), its identity and what it can verify. Its values, from the recursion design's model (§3.4,
+§8 there) and §1.3, are fixed as `recursion::class::Class` builds them; the permutations are the
+design's estimates:
 
 | class | `RX_ROUNDS` | `RX_ARITH` | `RX_IO` | `RX_CHAL` | `K` | `k` | permutations | typical use |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -122,25 +125,30 @@ part of it must stay below the family's height ([rx.md](rx.md) §3.2). As the pr
 - **`RX_CHAL`** holds only openings' challenges, exactly: `258·G + 12·B` a shape (two 128-entry
   power tables and the root's two entries a `GROUP` call, two challenges of six ops a root block),
   and about 2,000 a tail (E).
-- **`RX_ARITH`** (E): `SHARD(f, h, at)` four times a `(f, h)`, each about 3 ops a `Fp2` product of
-  its GKR pass and 1,000 besides, 3,000 to 28,000 (design §2.3); a shape's `GROUP` calls about
-  11,000 each, 8,000 of it `B`'s profile, and 12 a root block, and its `ROOT` at four positions and
-  `ROOT_END` about 15,000; a tail about 230,000, most of it `TERMINAL`'s 32,768 response
-  coefficients at about six ops each; the walks' eight positions and the fixed programs about
-  100,000.
-- **`RX_IO`** (E): `SHARD`'s permutations and proof lanes, four times; the walks' absorbs and seals;
-  little else.
+- **`RX_ARITH`** (E), with [recursion.md](recursion.md) §6.4's three sharings: `SHARD(f, h)` once a
+  `(f, h)`, about 3 ops a `Fp2` product of its GKR pass and 1,000 besides, 3,000 to 28,000 (design
+  §2.3), and `SHARD_END` at its four positions, about 530 each; a shape's `ROOT` at four positions,
+  its `PROFILE`, about 10,500, its `GROUP`s, about 100 each for reading the profile and 12 a root
+  block, and `ROOT_END`; a tail's `FOLD`s and `TERMINAL`, which reads no response coefficient, and
+  the response's walk, about 22,500 a `k`; `OPEN`'s walk programs at their positions and the fixed
+  programs.
+- **`RX_IO`** (E): `SHARD`'s permutations and proof lanes, once a `(f, h)`; the walks' absorbs and
+  seals; little else.
 
 | the reference deployment's table | `(f, h)` | shapes | tails | `RX_CHAL` | `RX_ARITH` (E) | `RX_IO` (E) |
 | --- | --- | --- | --- | --- | --- | --- |
-| `N20` | 31 | 3 | 3 | 131,500 | 3.4 million | 210,000 |
-| `N22` | 12 | 2 | 2 | 51,300 | 1.5 million | 80,000 |
+| `N20` | 31 | 3 | 3 | 131,500 | 0.95 to 1.0 million | 210,000 |
+| `N22` | 12 | 2 | 2 | 51,300 | 0.4 to 0.5 million | 80,000 |
 
 The menu sets `RX_CHAL`'s height, its shapes 95% of the table: `2^18` holds `N20`'s, as its run
-needs. The menu's programs are about a third of `N20`'s `RX_ARITH`, 1.0 million; the rest is
-`SHARD`'s four positions, 1.6 million, and one `TERMINAL` a tail, 0.7 million. As built, both
-tables' `RX_ARITH` is above `2^20` and below `2^22`, `N20`'s at about 80% of `2^22`; `RX_IO`'s
-fits the column.
+needs. With each program holding its own parts, `N20`'s `RX_ARITH` was about 3.4 million and
+`N22`'s 1.5 million, above both classes' `2^20`; the sharings take out about 1.2 million (`SHARD`'s
+positions) and 0.6 million each (the response's walk, the run profile) of `N20`'s, leaving about
+95% of `2^20`, a thin margin, and `N22`'s near half. The rest of the uncertainty is `OPEN`'s walk
+programs at their positions ([recursion.md](recursion.md) §6.4): a profile's base walks at every
+position are about 360 programs a context, and `N20` opens its profile into both. The tables' rows
+are measured at the first run (`crates/recursion/tests/table.rs`); a table at or above a height is
+a class whose image does not derive (`RxTableTooShort`).
 
 ## 2. Jobs
 
@@ -177,9 +185,10 @@ so its calls come one at a time; it hands the batch over and returns.
 
 `tree::prove_node(class, layer, items)`:
 
-1. `recursion::plan(class, input, items)` runs the node natively and lays out the frames and the
-   advice ([recursion.md](recursion.md) §6.5); a refusal there is the items' `VerifyError`, or a
-   batch off the class's menu or items beyond its capacity, and no VM runs;
+1. `recursion::plan(table, input, items)`, the class's table at its menu, runs the node natively and
+   lays out the frames and the advice ([recursion.md](recursion.md) §6.5); a refusal there is the
+   items' `VerifyError`, or a batch off the class's menu or items beyond its capacity, and no VM
+   runs;
 2. the node's image and key, `tree::NodeSetup`, built once a class;
 3. `prove_block_streaming_batched` over that setup and `GuestIo { input: NodeInput, advice }`,
    the advice padded to the class's `k` windows, under `BatchCut::for_node(𝔫(class))` (§1.1), at

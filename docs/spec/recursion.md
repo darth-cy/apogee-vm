@@ -12,8 +12,9 @@ compiler (§6). Segments and closing, the records nodes pass between them, are [
 [orchestration.md](orchestration.md). The node's numbers are `constants::recursion` and tags 36 to
 41 ([transcript.md](transcript.md) §4), and its formats and digests `verifier_core::node`; of
 `crates/recursion` (§6), the builder, its back ends, the programs and the node's run, segments,
-children and closings among them, are built, and the batch shapes and their padding (§5.1), the
-tables, the image and the plan, §2's constants with them, are to come.
+children, closings and the batch shapes' padding (§5.1) among them, are built, and so are the
+classes and their menus (`recursion::class`), a class's table (§6.4), its image (§2) and the plan
+(§6.5).
 
 A node of layer `ℓ` verifies only proofs of lower layers, its own proof is made at `ℓ`
 ([proof.md](proof.md) §2), and the pathway that ends at a top node is post-quantum: its final
@@ -116,17 +117,22 @@ statement shape a class ([orchestration.md](orchestration.md) §1.1).
 
 ### 2.2 Layout and driver
 
-The image is not compiled from a guest crate: `recursion::image(class, table)` emits the ELF
-bytes, which `loader::load_elf` reads as any image ([program.md](program.md) §1), so the identity
-is a function of the compiler's output alone. With `K` the class's slot count:
+The image is not compiled from a guest crate: `recursion::image(table)`, of a class's table
+(§6.4), emits the ELF bytes, which `loader::load_elf` reads as any image ([program.md](program.md)
+§1), so the identity is a function of the compiler's output alone. With `K` the class's slot count:
 
 ```text
-.text     at RAM_ORIGIN       the driver
-.data     FRAMES              K frames of 4 words (rx.md §4.1), contiguous; slot 0's and slot K − 1's
-                              words set (§2.3), every other word 0
-.bss      LEDGER_IN           8 lanes, then LEDGER_OUT, 8 lanes: the ledger's two slots (§3)
-.apogee.delegations           RX_RUN's record;   .apogee.rx   the class's programs (§6.4)
+.text     at RAM_ORIGIN       the driver, 2K + 5 instructions
+.data     FRAMES              on the page after .text: K frames of 4 words (rx.md §4.1), contiguous;
+                              slot 0's and slot K − 1's words set (§2.3), every other word 0
+.bss      LEDGER_IN           right after the frames: 8 lanes, then LEDGER_OUT, 8 lanes: the ledger's
+                              two slots (§3)
+.apogee.delegations           RX_RUN's record;   .apogee.rx   the table's programs (§6.4); neither loaded
 ```
+
+Two segments are loaded, the driver and the frames with the ledger's zeros behind them.
+`recursion::image::layout(class)` is where the programs address the frames and the ledger, and the
+table is emitted at it.
 
 ```text
 _start:  lui  a0, %hi(FRAMES);  addi a0, a0, %lo(FRAMES)
@@ -144,17 +150,19 @@ instructions, two `ADD_SUB_LUI_AUIPC` rows and its frame row. There is no `crt0`
 | --- | --- | --- |
 | 0 | in the image: `START`, its count, `DATA = ADVICE_ORIGIN + 4` | copies the frame list, opens the ledger (§4.6) |
 | 1 … K − 2 | written by `START` from the advice | the prover's: any program, any count, any data pointer; an unused one has `COUNT = 0` and runs nothing |
-| K − 1 | in the image: `FINISH`, its count, its data pointer | writes the journal (§4.6) |
+| K − 1 | in the image: `FINISH`, its count, `DATA = ADVICE_ORIGIN + 4 + 16(K − 2)`, right after the frame list | writes the journal (§4.6) |
 
 `START` writes the frames of slots 1 to `K − 2` and no other; no other program writes a frame.
 
 ### 2.4 Advice
 
 ```text
-word 0              the advice's byte length (public-values.md §6)
-frame list          (K − 2) × 16 bytes: each prover slot's PROG, COUNT, DATA, 0
-call data           anywhere after it: what each call reads at its data pointer, laid out by the
-                    plan (§6.5): a ledger record and the blobs it touches (§3.4), proof bytes, hints
+word 0              the advice's byte length, this word included (public-values.md §6)
+frame list          (K − 2) × 16 bytes: each prover slot's PROG, COUNT, DATA, 0; START's data
+FINISH's data       R, the node blob and the running claim, at the pointer slot K − 1's frame fixes
+call data           after it: what each call reads at its data pointer, laid out by the plan
+                    (§6.5) in call order: a ledger record and the blobs it touches (§3.4), proof
+                    bytes, hints
 ```
 
 Nothing in the advice is trusted. A call reads it at `dp + c` ([rx.md](rx.md) §2.3); what it reads
@@ -466,8 +474,10 @@ A child's block is one batch under its class's shape, every position marked
   one, into `ctx1` with the per-segment checks or appended to the node's `segs`. Each walk extends
   a consumer chain of the child's links (§1.2), and its last call holds the chain and its count to
   the journal's (`blocks` and `nblocks`, `segs` and `nsegs`); the last `TAKE_SEGMENTS` clears `ctx0`
-  and returns to `IDLE`. Walks run in calls of up to 32 entries, an empty one in one call; a call's
-  sink is its program's, so the plan cuts a walk where the sink changes.
+  and returns to `IDLE`. Walks run in calls of 32, 16, 8, 4, 2 or 1 entries, largest first, then
+  one empty last call that holds the chain and the count, an empty walk that call alone, so a
+  table holds seven `TAKE_CLAIMS` programs and a sink's six `TAKE_SEGMENTS` (§6.4); a call's sink
+  is its program's, so the plan cuts a walk where the sink changes, and the last call's is `segs`.
 
 `items` counts each `CLOSE` and each `BATCH` sunk into `segs`. A `NODE` context is `ctx0`'s and a
 `BASE` block closed from segments `ctx1`'s, so `OPEN(1, NODE)` and `CLOSE(1, NODE)` do not exist.
@@ -708,16 +718,42 @@ response coefficient where it held about 8, and the walk about 22,500 a `k`, `RE
 4,800 and 8,200 at 64, 128 and 256 lanes and `RESPONSE_END` 1,000 to 3,000: `N20`'s about 0.95
 million, `N22`'s about 0.4 million.
 
+**As emitted** (`recursion::table`). Each program is emitted once, under its spec and the class's
+limits (§5), so a program beyond them is a compiler error, and named by its parameters
+(`recursion::table::names`), the names the native run gives its calls. Its walk positions are those
+the messages' two-lane frames give ([transcript.md](transcript.md) §3): the identity sponge holds
+`2m + 9` lanes after `HEADER(m)`, and each `IDENTITY` adds its setup commitment's `2 + lanes`; the
+global sponge `3m + 11`, then the window ids, `GLOBAL`'s 20 and each `POSITION`'s `2 + lanes`; the
+input's sponge 2, its bulk pieces keeping it there, and `io`'s `4 +` the input's last piece's lanes
+when the input ends, `2 + 148 + 2` after a child's. So `HEADER`, `WINDOW`, `IDENTITY` and `ADMIT`
+are at the one position their config fixes, and a node class's `OPEN(0, NODE)`, whose counts and
+strings the class fixes, at its one; a base block's `GLOBAL`, `POSITION`, `STATEMENT_END` and output
+`STRING` are at all eight, its window count and its input's length moving them. A node class's
+config opens into `ctx0`, a profile's into `ctx0` and `ctx1`: a class closes from segments the
+blocks of its own profiles, and `OPEN(1, BASE)`, `BATCH_END(1)`, `CLOSE(1)` and `TAKE_SEGMENTS` into
+`ctx1` are in the tables of classes with a profile. `FOLD` and `TERMINAL` are at position 4 alone,
+where `ROOT` and each fold leave the batch sponge; the response's walk is at the pieces its tail
+takes. The base walks are most of the programs: for one profile and one context, 112 output
+`STRING`s, 14 input ones, eight `GLOBAL`s and `STATEMENT_END`s and eight `POSITION`s a shape's
+`(f, h)`, about 360 with its `IDENTITY`s and `FAMILY`s. The table's rows against the heights are
+measured at the first run (`crates/recursion/tests/table.rs`); until then the estimates above
+stand, and a table at or above a height is a class whose image does not derive (`RxTableTooShort`).
+
 ### 6.5 The plan
 
-`recursion::plan(class, node_input, items) -> (frames, advice)` runs the native back end and lays
-out what each call reads: the frame list (slot, program, count, `dp`), each call's record and blobs,
-proof bytes and hints (the merges' rounds, the walks' entries, the masks), with `COUNT = 0` in
-every slot past the last call and a `FLIP` after every phase call. A batch's `ROOT`, `GROUP` and
-`ROOT_END` are those of the shape its `OpeningBatch` names, and §6.4's shared parts run as calls
-of their own. Before any VM runs, it refuses a batch under no shape or one off the menu,
-`Refusal::Menu` (§5.1), and items beyond the class's capacity
-([orchestration.md](orchestration.md) §1.1). The host proves the node over that advice
+`recursion::plan(table, node_input, items) -> Plan`, the table a class's at its menu (§6.4), runs
+the native back end in the class's layout and lays out what each call reads: the frame list, slot
+`j` the run's `j`-th call after `START` — its program's rpc and op count in the table, found by the
+name the run gave it, and its data pointer — with `COUNT = 0` in every slot past the last call and
+a `FLIP` after every phase call, whose `DATA` is 0, as it reads none; and the advice (§2.4): the
+length word, the frame list, `FINISH`'s data at the pointer the image fixes, then each phase
+call's, in call order: its record and blobs, proof bytes and hints (the merges' rounds, the walks'
+entries, the masks). A batch's `ROOT`, `GROUP` and `ROOT_END` are those of the shape its
+`OpeningBatch` names, and §6.4's shared parts run as calls of their own. Before any VM runs, it
+refuses a batch under no shape or one off the menu, `Refusal::Menu` (§5.1), and items beyond the
+class's capacity ([orchestration.md](orchestration.md) §1.1), `PlanError::Capacity`: more calls
+than the `K − 2` prover slots, advice beyond the class's `k` windows, or rows beyond one shard of
+an RX family, every slot's frame row among `RX_IO`'s. The host proves the node over that advice
 ([orchestration.md](orchestration.md) §2); the executor computes RX's own hints (`INV`, `SPLIT`,
 positions) itself ([rx.md](rx.md) §4.1).
 
