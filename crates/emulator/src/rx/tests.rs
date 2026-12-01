@@ -18,6 +18,8 @@ use program::rx::IoLane;
 use trace::{CycleProfile, FamilyTraces, MemoryEventLog, PhaseTiming, TraceArchive};
 use transcript::Transcript;
 
+mod whole;
+
 const KS: u64 = K as u64;
 /// Where a test's frame is.
 const FRAMES: u32 = guest_memory::RAM_ORIGIN + 0x4000;

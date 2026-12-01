@@ -1176,4 +1176,60 @@ mod tests {
             PhaseTiming { wall_nanos: 1 },
         );
     }
+
+    /// `tiny` with an `RX_ARITH` buffer at `2^16` whose entries ride
+    /// `cycles`, counted by the profile, which keeps the buffer's calls.
+    fn with_arith(a: &mut TraceArchive, cycles: &[u64]) {
+        let mut t = DelegationTrace::new(family::RX_ARITH, 1 << 16, 0);
+        let carry = vec![0; program::delegation_carry(family::RX_ARITH)];
+        for &cycle in cycles {
+            t.push(cycle, 0, &[], &carry);
+        }
+        a.traces.delegations.push(t);
+        a.profile
+            .counts
+            .push((family::RX_ARITH, cycles.len() as u64));
+        a.profile.whole_calls = a.traces.whole_calls();
+    }
+
+    /// A whole-call buffer is read back with its calls rebuilt from its own
+    /// cycles, which the file does not carry; one whose calls are out of
+    /// cycle order, or which holds a call above a shard, is refused
+    /// (`docs/spec/rx.md` §7).
+    #[test]
+    fn a_whole_call_buffer_is_held_to_its_calls() {
+        let content = post(|a| with_arith(a, &[1, 1, 1]), None);
+        let back = TraceArchive::import(&file(&content)[..]).expect("one call of three entries");
+        assert_eq!(
+            back.cycle_profile().whole_calls,
+            vec![(family::RX_ARITH, vec![3])]
+        );
+        let content = post(|a| with_arith(a, &[2, 1]), None);
+        let e = TraceArchive::import(&file(&content)[..]).unwrap_err();
+        assert!(e.contains("not in call order"), "{e}");
+        let content = post(|a| with_arith(a, &vec![1; (1 << 16) + 1]), None);
+        let e = TraceArchive::import(&file(&content)[..]).unwrap_err();
+        assert!(
+            e.contains("a call of 65537 entries, above the 65536 a shard holds"),
+            "{e}"
+        );
+    }
+
+    /// The constructor holds the profile's calls to the buffer's: a profile
+    /// splitting one call in two is another execution's.
+    #[test]
+    #[should_panic(expected = "whole calls are not the buffers' calls")]
+    fn a_profile_whose_calls_are_not_the_buffers_is_refused_at_construction() {
+        let mut a = tiny();
+        with_arith(&mut a, &[1, 1, 1]);
+        a.profile.whole_calls = vec![(family::RX_ARITH, vec![2, 1])];
+        TraceArchive::from_execution(
+            a.traces,
+            a.log,
+            a.profile,
+            a.io,
+            a.advice,
+            PhaseTiming { wall_nanos: 1 },
+        );
+    }
 }

@@ -27,7 +27,7 @@ use common::{advice_of, for_word_forms, image, input_of, uniform, with_advice};
 use constants::delegation::Per;
 use emulator::{trace_run, ShardChunk, StreamingRun};
 use program::{decode_program, family_name, FamilyId, ProgramParams};
-use trace::{plan_shards, FamilyTraces, MemoryEventLog};
+use trace::{plan_shards, FamilyTraces, FrameSlice, MemoryEventLog};
 
 /// The guests this file streams, and the height each family takes: `2^16`,
 /// which cuts no shard at all for most of them.
@@ -210,27 +210,21 @@ fn the_chunks_are_the_planned_shards_row_for_row() {
                     calls.len() <= per && chunk.rows.is_empty(),
                     "{name}: a call chunk"
                 );
-                let start = chunk.index as usize * per;
-                assert_eq!(
-                    calls.cycle,
-                    buffer.cycle[start..start + calls.len()],
-                    "{name}"
-                );
-                assert_eq!(
-                    calls.base,
-                    buffer.base[start..start + calls.len()],
-                    "{name}"
-                );
-                for (got, want) in calls.words.iter().zip(&buffer.words) {
-                    assert_eq!(got.read_value, want.read_value[start..start + calls.len()]);
-                    assert_eq!(
-                        got.write_value,
-                        want.write_value[start..start + calls.len()]
-                    );
-                    assert_eq!(got.read_ts, want.read_ts[start..start + calls.len()]);
+                // The buffer's own cut of the shard: `per` entries from
+                // `index·per`, or a whole-call family's calls
+                // (`docs/spec/rx.md` §7).
+                let cut = FrameSlice::shard(buffer, chunk.index, buffer.height as usize);
+                assert_eq!(calls.len(), cut.len(), "{name}");
+                assert_eq!(calls.cycle, cut.cycles(), "{name}");
+                assert_eq!(calls.base, cut.bases(), "{name}");
+                for (j, got) in calls.words.iter().enumerate() {
+                    let want = cut.word(j);
+                    assert_eq!(got.read_value, want.read_value);
+                    assert_eq!(got.write_value, want.write_value);
+                    assert_eq!(got.read_ts, want.read_ts);
                 }
-                for (got, want) in calls.carry.iter().zip(&buffer.carry) {
-                    assert_eq!(got[..], want[start..start + calls.len()], "{name}: a carry");
+                for (k, got) in calls.carry.iter().enumerate() {
+                    assert_eq!(got[..], *cut.carry(k), "{name}: a carry");
                 }
                 // Carry value 16 is an op's index (`delegation::mpt::CARRY`). A
                 // chunk begins inside a call where its first entry's is past 0,
