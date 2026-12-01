@@ -180,13 +180,13 @@ pub mod transcript_tags {
     /// the first message of opening batch `[a, b)`'s transcript, a fresh
     /// sponge (`docs/spec/proof.md` §5.2, O1). It binds the batch's opening to
     /// one statement and one range of its shards.
-    pub const OPENING_BATCH: u64 = 32;
+    pub const OPENING_BATCH: u64 = 33;
 
     /// Scalars. One shard's transcript digest after its GKR pass, 8 lanes
     /// (`docs/spec/proof.md` §4, S5): the batch transcript's messages after
     /// [`OPENING_BATCH`], one per shard of the batch in statement order, before
     /// the opening (`docs/spec/proof.md` §5.2, O2).
-    pub const SHARD_DIGEST: u64 = 33;
+    pub const SHARD_DIGEST: u64 = 34;
 
     /// Every tag's name, indexed by `tag - 1`. **Documentation, never
     /// semantics**, as `challenge_slot::NAMES` is: the number is the tag, and
@@ -194,9 +194,11 @@ pub mod transcript_tags {
     /// transcript's absorb sequence with them, which is what makes a tape
     /// diffable against the order `docs/spec/proof.md` §2 specifies.
     ///
-    /// One entry per tag above, and `"RETIRED"` at the retired 13. The lookup
+    /// One entry per tag above, `"RETIRED"` at the retired 13, and `"RESERVED"`
+    /// at 32: branch `s-coordination` assigns it to `CIRCUIT_CHECK`, the circuit
+    /// check's sponge, and no message on this branch carries it. The lookup
     /// itself lives in `checker::tape`.
-    pub const NAMES: [&str; 33] = [
+    pub const NAMES: [&str; 34] = [
         "PROTOCOL_SUITE",
         "PUBLIC_INPUTS",
         "SUMCHECK_ROUND",
@@ -228,6 +230,7 @@ pub mod transcript_tags {
         "PCS_CHALLENGE",
         "PCS_DIGEST",
         "FAMILY_CIRCUIT",
+        "RESERVED",
         "OPENING_BATCH",
         "SHARD_DIGEST",
     ];

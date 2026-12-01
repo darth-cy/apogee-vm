@@ -128,8 +128,9 @@ chunks) or
 
 ## 4. Tags
 
-`Tag = u64`: `constants::transcript_tags`, 32 tags numbered from 1 to 33 and named by
-`transcript_tags::NAMES[tag − 1]`; 0 is not a tag, and 13 is retired, never to be reassigned.
+`Tag = u64`: `constants::transcript_tags`, 32 tags numbered from 1 to 34 and named by
+`transcript_tags::NAMES[tag − 1]`; 0 is not a tag, 13 is retired, never to be reassigned, and 32
+is reserved: branch `s-coordination` assigns it to `CIRCUIT_CHECK`, the circuit check's sponge.
 Kinds: **S** scalars, `Fp` or `Fp2` (†† marks `Fp2`, two lanes a value), **B** bytes, **C**
 challenge. Where: G1–G9, the shard transcript and the batch transcript are
 [proof.md](proof.md) §2, §4, §5.2; identity [program.md](program.md) §8; GKR [gkr.md](gkr.md) §5;
@@ -169,8 +170,9 @@ tag on no proof path.
 | 29 | `PCS_CHALLENGE` | C | the opening: every challenge |
 | 30 | `PCS_DIGEST` | S | a terminal digest's own sponge |
 | 31 | `FAMILY_CIRCUIT` | B | identity: one family's circuit, as a key carries it |
-| 32 | `OPENING_BATCH` | S | batch, O1: `[digest.c0, digest.c1, a, b]` |
-| 33 | `SHARD_DIGEST` | S | batch, O2: one shard's digest (S5), 8 lanes |
+| 32 | — | | reserved: `CIRCUIT_CHECK` on `s-coordination`; no message here carries it |
+| 33 | `OPENING_BATCH` | S | batch, O1: `[digest.c0, digest.c1, a, b]` |
+| 34 | `SHARD_DIGEST` | S | batch, O2: one shard's digest (S5), 8 lanes |
 
 ## 5. Security
 
