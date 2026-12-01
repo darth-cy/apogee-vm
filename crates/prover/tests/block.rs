@@ -23,8 +23,8 @@ mod common;
 use constants::family;
 use field::{Fp, Fp2};
 use prover::{
-    advance, global_commit_phase, open_batch, opening_batches, prove_block, prove_shard_columns,
-    public_inputs, shard_columns, statement_inputs, BatchCut, ProverSetup, ProvingContext,
+    advance, global_commit_phase, open_batch, prove_block, prove_shard_columns, public_inputs,
+    shard_columns, statement_inputs, BatchCut, ProverSetup, ProvingContext,
 };
 use trace::{plan_shards, Phase, TraceArchive};
 use verifier::{verify_block, verify_shard};
@@ -725,7 +725,9 @@ fn the_block_does_not_depend_on_the_thread_count() {
 /// §5.1, `docs/spec/streaming.md` §2, §6). The one execution proved at one
 /// shard a batch, two, and the default cut, which opens its six shards as one
 /// batch: the same statement and shard proofs, byte for byte, other openings,
-/// and every block verifies — the smaller the more shards a batch. At each cut
+/// and every block verifies — the smaller the more shards a batch. At two a
+/// batch, `INIT_TEARDOWN`'s shard, the statement's one leading window shard,
+/// is batch 0 alone, and the five after it are cut two by two. At each cut
 /// the archived path's block is the streamed one's, byte for byte. And at one
 /// shard a batch every shard verifies alone through `verify_shard`, whose
 /// steps `verify_block` composes, with its batch's opening.
@@ -742,8 +744,11 @@ fn the_cut_moves_the_openings_and_nothing_else() {
                 ..BatchCut::DEFAULT
             };
             let block = common::streamed_cut(&setup, &io, cut);
-            let shapes = setup.statement_shapes(block.shard_counts());
-            assert_eq!(ranges(&block), opening_batches(&shapes, cut), "per {per}");
+            assert_eq!(
+                ranges(&block),
+                setup.statement_batches(block.shard_counts(), cut),
+                "per {per}"
+            );
             assert_eq!(
                 verify_block(&setup.vk, &block, block.statement(), 0),
                 Ok(()),
@@ -782,7 +787,7 @@ fn the_cut_moves_the_openings_and_nothing_else() {
         unreachable!("three cuts")
     };
     assert_eq!(ranges(one), (0..6).map(|p| [p, p + 1]).collect::<Vec<_>>());
-    assert_eq!(ranges(two), [[0, 2], [2, 4], [4, 6]]);
+    assert_eq!(ranges(two), [[0, 1], [1, 3], [3, 5], [5, 6]]);
     assert_eq!(ranges(all), [[0, 6]]);
     for other in [two, all] {
         assert_eq!(other.statement(), one.statement(), "the statement");
@@ -821,8 +826,10 @@ fn the_cut_moves_the_openings_and_nothing_else() {
 /// order — is both of theirs, byte for byte. At one shard a batch the first
 /// add/sub shard's batch closes mid-run and opens while the execution goes
 /// on, the last shards' batches close together at the exit; at two and four,
-/// a batch holding `INIT_TEARDOWN`'s shard waits for the window round with
-/// shards proved long before.
+/// `INIT_TEARDOWN`'s shard is a batch alone, and the first add/sub shard's
+/// batch, `[1, 3)` and `[1, 5)`, waits with it proved long before for shards
+/// of the exit: the add/sub family's last, partial one, and at four the
+/// input window's.
 #[test]
 #[ignore]
 fn eager_openings_are_the_openings_at_the_end() {
@@ -836,9 +843,12 @@ fn eager_openings_are_the_openings_at_the_end() {
         let at_the_end = opened_at_the_end(&setup, &common::shards_archive(&setup.program), cut);
         assert_eq!(
             ranges(&at_the_end),
-            opening_batches(&setup.statement_shapes(at_the_end.shard_counts()), cut),
+            setup.statement_batches(at_the_end.shard_counts(), cut),
             "per {per}"
         );
+        if per == 4 {
+            assert_eq!(ranges(&at_the_end), [[0, 1], [1, 5], [5, 6]]);
+        }
         assert_eq!(
             verify_block(&setup.vk, &at_the_end, at_the_end.statement(), 0),
             Ok(()),
@@ -881,7 +891,8 @@ fn opened_at_the_end(setup: &ProverSetup, archive: &TraceArchive, cut: BatchCut)
             })
             .unzip();
     let mut held = held.into_iter();
-    let openings = opening_batches(&setup.statement_shapes(&inputs.shard_counts), cut)
+    let openings = setup
+        .statement_batches(&inputs.shard_counts, cut)
         .into_iter()
         .map(|[start, end]| {
             let batch = held.by_ref().take((end - start) as usize).collect();

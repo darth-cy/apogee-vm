@@ -9,7 +9,7 @@
 //! global_commit_phase     run the global transcript over the statement, at a layer
 //! prove_shard             one shard: lookup challenges, GKR, the shard digest
 //! machine_cut             the cut this machine's memory and cores allow a statement
-//! opening_batches         the statement's shards cut into opening batches, in order
+//! statement_batches       the statement's shards cut into opening batches, in order
 //! open_batch              one opening batch: every claim of its shards, in one proof
 //! public_inputs           the statement, its roots read from the shards' proofs
 //! advance                 all of it over an archive, filling its phase sections, resumable
@@ -1384,14 +1384,41 @@ impl ProverSetup {
             overridden: spec.is_some(),
         })
     }
+
+    /// The opening batches of a statement of shard counts `counts` under
+    /// `cut` (`docs/spec/streaming.md` §2): [`opening_batches`] over its
+    /// shapes ([`ProverSetup::statement_shapes`]), its leading window shards
+    /// `INIT_TEARDOWN`'s and `ZERO_WINDOWS`'. How every proving path cuts a
+    /// statement.
+    pub fn statement_batches(&self, counts: &[u32], cut: BatchCut) -> Vec<[u32; 2]> {
+        let lead = statement_shards(&self.vk.config, counts)
+            .iter()
+            .take_while(|&&(f, _)| f == family::INIT_TEARDOWN || f == family::ZERO_WINDOWS)
+            .count();
+        opening_batches(&self.statement_shapes(counts), lead, cut)
+    }
 }
 
 /// The opening batches of a statement whose shards, in statement order, have
-/// `shapes` (`docs/spec/streaming.md` §2, `docs/spec/proof.md` §5.1): cut
-/// greedily, each batch from the shard after the last, as long as it holds at
-/// most `cut.per` shards, the planner plans it under [`pcs::GROUPING`]
-/// (`docs/spec/pcs.md` §5) and its [`root_successor`], the class, is at most
-/// `cut.budget` entries. A shard alone is a batch whatever it costs.
+/// `shapes`, its first `lead` shards its **leading window shards**
+/// (`docs/spec/streaming.md` §2, `docs/spec/proof.md` §5.1).
+///
+/// A statement of at most `cut.per` shards whose [`root_successor`], the
+/// class, is at most `cut.budget` entries is one batch. Any other is cut in
+/// two runs, `[0, lead)` and the rest, each greedily: each batch from the
+/// shard after the last, as long as it holds at most `cut.per` shards, the
+/// planner plans it under [`pcs::GROUPING`] (`docs/spec/pcs.md` §5) and its
+/// class is at most `cut.budget` entries. A shard alone is a batch whatever
+/// it costs.
+///
+/// The leading window shards, `INIT_TEARDOWN`'s and `ZERO_WINDOWS`', lead
+/// statement order and exist only at exit: a batch holding one closes then.
+/// Batch 0 ends with them, so that the shards after them, which the
+/// execution fills, are not held to the end beside them and their first
+/// batch may close mid-run. A statement of one batch is not split, for its
+/// batch holds the public windows and closes at exit wherever it ends: a split
+/// would cost an opening and gain nothing. Otherwise it costs at most one
+/// batch, and none where a batch ends at `lead` already.
 ///
 /// The class grows with the shards a batch takes, in steps, and never falls,
 /// so the first shard that carries it past the budget ends the batch, and a
@@ -1399,21 +1426,38 @@ impl ProverSetup {
 /// does not end it: a longer one may still plan, and the batch is the longest
 /// prefix that does.
 ///
-/// A function of the shapes alone, which the statement fixes, so the block
-/// does not depend on the schedule that proved it (`docs/spec/streaming.md`
-/// §5). [`ProverSetup::statement_shapes`] gives a statement's.
-pub fn opening_batches(shapes: &[Shape], cut: BatchCut) -> Vec<[u32; 2]> {
+/// A function of the shapes, which the statement fixes, and of `lead`, so
+/// the block does not depend on the schedule that proved it
+/// (`docs/spec/streaming.md` §5). [`ProverSetup::statement_batches`] gives a
+/// statement's.
+pub fn opening_batches(shapes: &[Shape], lead: usize, cut: BatchCut) -> Vec<[u32; 2]> {
     assert!(
         (1..=MAX_BATCH_SHARDS).contains(&cut.per),
         "an opening batch holds 1 to MAX_BATCH_SHARDS shards, not {}",
         cut.per
     );
     let n = u32::try_from(shapes.len()).expect("a statement's shard count is a u32");
+    let lead = u32::try_from(lead)
+        .ok()
+        .filter(|&lead| lead <= n)
+        .expect("the leading window shards are the statement's");
+    let whole = n <= cut.per && root_successor(shapes).is_some_and(|len| len <= cut.budget);
+    if n == 1 || whole {
+        return vec![[0, n]];
+    }
+    let mut batches = greedy(shapes, 0, lead, cut);
+    batches.extend(greedy(shapes, lead, n, cut));
+    batches
+}
+
+/// Shards `[from, to)` of `shapes` cut greedily under `cut`, as
+/// [`opening_batches`] cuts each of its runs.
+fn greedy(shapes: &[Shape], from: u32, to: u32, cut: BatchCut) -> Vec<[u32; 2]> {
     let mut batches = Vec::new();
-    let mut a = 0;
-    while a < n {
+    let mut a = from;
+    while a < to {
         let mut b = a + 1;
-        for end in a + 2..=n.min(a.saturating_add(cut.per)) {
+        for end in a + 2..=to.min(a.saturating_add(cut.per)) {
             match root_successor(&shapes[a as usize..end as usize]) {
                 Some(len) if len <= cut.budget => b = end,
                 Some(_) => break,
@@ -1645,14 +1689,15 @@ mod tests {
         );
     }
 
-    /// Below the budget the cut is `per` shards a batch, the last taking the
-    /// rest, and a partition; a statement of no shard has no batch.
+    /// Below the budget, and with no leading window shard, the cut is `per`
+    /// shards a batch, the last taking the rest, and a partition; a statement
+    /// of no shard has no batch.
     #[test]
     fn the_opening_batches_partition_the_shards() {
         let max = MAX_BATCH_SHARDS as usize;
         for per in [1, 64, MAX_BATCH_SHARDS] {
             for n in [0usize, 1, 64, 65, max, max + 1, 2 * max + 2] {
-                let batches = opening_batches(&vec![small(); n], cut(per));
+                let batches = opening_batches(&vec![small(); n], 0, cut(per));
                 assert_partition(&batches, n, per);
                 assert_eq!(batches.len(), n.div_ceil(per as usize), "{n} at {per}");
                 for (i, &[a, b]) in batches.iter().enumerate() {
@@ -1662,13 +1707,85 @@ mod tests {
         }
         let m = MAX_BATCH_SHARDS;
         assert_eq!(
-            opening_batches(&vec![small(); 2 * max + 2], BatchCut::DEFAULT),
+            opening_batches(&vec![small(); 2 * max + 2], 0, BatchCut::DEFAULT),
             [[0, m], [m, 2 * m], [2 * m, 2 * m + 2]]
         );
         assert_eq!(
-            opening_batches(&vec![small(); 3], cut(1)),
+            opening_batches(&vec![small(); 3], 0, cut(1)),
             [[0, 1], [1, 2], [2, 3]]
         );
+    }
+
+    /// A statement of `zero` `ZERO_WINDOWS` shards after its `INIT_TEARDOWN`
+    /// one, and then `rest` small ones: its first `1 + zero` shards are its
+    /// leading window shards.
+    fn led(zero: usize, rest: usize) -> Vec<Shape> {
+        let window = |f| shape(f, 16);
+        core::iter::once(window(family::INIT_TEARDOWN))
+            .chain(vec![window(family::ZERO_WINDOWS); zero])
+            .chain(vec![small(); rest])
+            .collect()
+    }
+
+    /// **Batch 0 ends after the leading window shards** in a statement of
+    /// several batches (`docs/spec/streaming.md` §2): `INIT_TEARDOWN`'s and
+    /// `ZERO_WINDOWS`', which exist only at exit, are cut apart from the
+    /// shards after them, which are then cut as before. A statement the cut
+    /// holds whole is one batch, its leading windows not split off. The rule
+    /// costs at most one batch over the cut that ignores it, and none where
+    /// a batch already ends at the lead; no batch holds a leading window
+    /// shard and a later one.
+    #[test]
+    fn batch_0_ends_after_the_leading_window_shards() {
+        let shapes = led(3, 40);
+        let n = shapes.len();
+        assert_eq!(n, 44);
+        // Whole: one batch, under the default cut and at 44 a batch.
+        assert_eq!(opening_batches(&shapes, 4, BatchCut::DEFAULT), [[0, 44]]);
+        assert_eq!(opening_batches(&shapes, 4, cut(44)), [[0, 44]]);
+        // At 16 a batch, the four leading windows a batch alone, then 16, 16
+        // and 8: one batch more than the cut that ignores them.
+        assert_eq!(
+            opening_batches(&shapes, 4, cut(16)),
+            [[0, 4], [4, 20], [20, 36], [36, 44]]
+        );
+        assert_eq!(
+            opening_batches(&shapes, 0, cut(16)),
+            [[0, 16], [16, 32], [32, 44]]
+        );
+        // A batch already ends at the lead: nothing moves.
+        assert_eq!(
+            opening_batches(&shapes, 4, cut(4)),
+            opening_batches(&shapes, 0, cut(4))
+        );
+        // More leading windows than a batch holds: they are cut among
+        // themselves, and the rest starts a batch of its own.
+        assert_eq!(
+            opening_batches(&shapes, 4, cut(3))[..3],
+            [[0, 3], [3, 4], [4, 7]]
+        );
+        // `INIT_TEARDOWN` alone leads a statement with no `ZERO_WINDOWS`
+        // shard.
+        assert_eq!(
+            opening_batches(&led(0, 10), 1, cut(4)),
+            [[0, 1], [1, 5], [5, 9], [9, 11]]
+        );
+        for per in [1, 2, 3, 5, 16, 43] {
+            let without = opening_batches(&shapes, 0, cut(per));
+            for lead in [0, 1, 4, 5, 20, 43, 44] {
+                let with = opening_batches(&shapes, lead, cut(per));
+                assert_partition(&with, n, per);
+                assert!(
+                    with.len() <= without.len() + 1,
+                    "{lead} at {per}: {with:?} against {without:?}"
+                );
+                let lead = lead as u32;
+                assert!(
+                    with.iter().all(|&[a, b]| b <= lead || a >= lead),
+                    "{lead} at {per}: a batch spans the lead: {with:?}"
+                );
+            }
+        }
     }
 
     /// **The budget ends a batch at the first shard that carries its root
@@ -1707,9 +1824,9 @@ mod tests {
             .step_by(k)
             .map(|a| [a as u32, (a + k).min(n) as u32])
             .collect();
-        assert_eq!(opening_batches(&shapes, at(budget)), runs);
+        assert_eq!(opening_batches(&shapes, 0, at(budget)), runs);
         let alone: Vec<[u32; 2]> = (0..12).map(|a| [a, a + 1]).collect();
-        assert_eq!(opening_batches(&shapes[..12], at(0)), alone);
+        assert_eq!(opening_batches(&shapes[..12], 0, at(0)), alone);
         // A mixed list: each batch is the longest prefix from its first shard
         // within the budget.
         let mixed: Vec<Shape> = (0..24)
@@ -1720,7 +1837,7 @@ mod tests {
             })
             .collect();
         let budget = root_successor(&mixed[..7]).expect("seven shards plan");
-        let batches = opening_batches(&mixed, at(budget));
+        let batches = opening_batches(&mixed, 0, at(budget));
         assert_partition(&batches, mixed.len(), MAX_BATCH_SHARDS);
         let first = (7..=mixed.len())
             .take_while(|&end| root_successor(&mixed[..end]).unwrap() <= budget)
@@ -1740,19 +1857,25 @@ mod tests {
         }
     }
 
-    /// The reference block's 43 shards, in statement order: the measured
-    /// Amazon run of 2026-11-22 (`crates/verifier-core`'s `tests/plan.rs`).
+    /// The reference block's leading window shards: its `INIT_TEARDOWN`
+    /// shard and its six `ZERO_WINDOWS` ones.
+    const REFERENCE_LEAD: usize = 7;
+
+    /// The reference block's 43 shards, in statement order
+    /// (`docs/spec/proof.md` §1.2), its [`REFERENCE_LEAD`] leading window
+    /// shards first: the measured Amazon run of 2026-11-22
+    /// (`crates/verifier-core`'s `tests/plan.rs`, which lists them by family).
     fn reference() -> Vec<Shape> {
         use family as x;
         let reference: Vec<Shape> = [
+            (x::INIT_TEARDOWN, 16, 1),
+            (x::ZERO_WINDOWS, 16, 6),
             (x::ADD_SUB_LUI_AUIPC, 22, 1),
             (x::JUMP_BRANCH_SLT, 20, 1),
             (x::BITWISE, 20, 1),
             (x::MUL_DIV, 20, 1),
             (x::MEM_WORD, 20, 2),
             (x::MEM_SUBWORD, 20, 1),
-            (x::INIT_TEARDOWN, 16, 1),
-            (x::ZERO_WINDOWS, 16, 6),
             (x::PUBLIC_INPUT, 12, 1),
             (x::PUBLIC_OUTPUT, 12, 1),
             (x::ADVICE_WINDOWS, 16, 6),
@@ -1776,19 +1899,23 @@ mod tests {
 
     /// The default budget, `2^30` entries, about 17 GB of an opening's
     /// tables, cuts a batch of `MAX_BATCH_SHARDS` shards the planner plans,
-    /// and keeps the reference block's 43 shards one batch.
+    /// and keeps the reference block's 43 shards one batch, its leading
+    /// windows not split off.
     #[test]
     fn the_default_budget_cuts_what_its_tables_do_not_hold() {
         let wide = vec![shape(family::POSEIDON2, 20); MAX_BATCH_SHARDS as usize];
         assert!(root_successor(&wide).expect("a ceiling batch plans") > DEFAULT_BATCH_BUDGET);
-        let batches = opening_batches(&wide, BatchCut::DEFAULT);
+        let batches = opening_batches(&wide, 0, BatchCut::DEFAULT);
         assert_partition(&batches, wide.len(), MAX_BATCH_SHARDS);
         assert!(batches.len() > 1, "{batches:?}");
         for [a, b] in batches {
             let len = root_successor(&wide[a as usize..b as usize]).unwrap();
             assert!(len <= DEFAULT_BATCH_BUDGET, "[{a}, {b}): {len}");
         }
-        assert_eq!(opening_batches(&reference(), BatchCut::DEFAULT), [[0, 43]]);
+        assert_eq!(
+            opening_batches(&reference(), REFERENCE_LEAD, BatchCut::DEFAULT),
+            [[0, 43]]
+        );
     }
 
     const GIB: u64 = 1 << 30;
@@ -1862,7 +1989,8 @@ mod tests {
     /// On the machine stage A measured on, whose budget is `2^29` entries,
     /// the reference block is one batch exactly when its root successor's
     /// class is within it, as it is within the default's `2^30`; otherwise
-    /// the budget cuts it, every batch within it. Which, its class decides:
+    /// batch 0 is its seven leading window shards, and the budget cuts the
+    /// rest, every batch within it. Which, its class decides:
     /// `the_reference_blocks_class_is_recorded` records it.
     #[test]
     fn the_reference_block_on_the_measuring_machine() {
@@ -1877,11 +2005,12 @@ mod tests {
         let shapes = reference();
         let class = root_successor(&shapes).expect("the reference block plans");
         assert!(class <= DEFAULT_BATCH_BUDGET, "class {class}");
-        let batches = opening_batches(&shapes, cut);
+        let batches = opening_batches(&shapes, REFERENCE_LEAD, cut);
         assert_partition(&batches, shapes.len(), cut.per);
         if class <= cut.budget {
             assert_eq!(batches, [[0, 43]]);
         } else {
+            assert_eq!(batches[0], [0, REFERENCE_LEAD as u32]);
             assert!(batches.len() > 1, "class {class}: {batches:?}");
             for &[a, b] in &batches {
                 let (a, b) = (a as usize, b as usize);
@@ -1894,15 +2023,24 @@ mod tests {
     }
 
     /// The reference block's root successor class, which decides how the
-    /// measuring machine cuts it. B4's alignment pads a digit plane of `δ` to
-    /// `δ̂`, at most `32/22` of it, over stage A's 4.4·10^8 entries, so the
-    /// class is `2^29` or `2^30`; the value is a placeholder until it is
-    /// recorded.
+    /// measuring machine cuts it, and that cut. B4's alignment pads a digit
+    /// plane of `δ` to `δ̂`, at most `32/22` of it, over stage A's 4.4·10^8
+    /// entries, so the class is `2^29` or `2^30`; the values are placeholders
+    /// until they are recorded.
     #[test]
     #[ignore = "record at the first dev-server run"]
     fn the_reference_blocks_class_is_recorded() {
-        const CLASS: usize = 1 << 30;
+        const CLASS: usize = 1 << 29;
+        const ON_THE_MEASURING_MACHINE: &[[u32; 2]] = &[[0, 43]];
         assert_eq!(root_successor(&reference()), Some(CLASS));
+        assert_eq!(
+            opening_batches(
+                &reference(),
+                REFERENCE_LEAD,
+                BatchCut::for_machine(48 * GIB, 18, 26 * GIB)
+            ),
+            ON_THE_MEASURING_MACHINE
+        );
     }
 
     /// `APOGEE_BATCH_CUT`'s form replaces what it names and nothing else, and
@@ -1983,13 +2121,13 @@ mod tests {
     #[test]
     #[should_panic(expected = "1 to MAX_BATCH_SHARDS shards, not 257")]
     fn a_batch_past_max_batch_shards_is_refused() {
-        opening_batches(&[small()], cut(MAX_BATCH_SHARDS + 1));
+        opening_batches(&[small()], 0, cut(MAX_BATCH_SHARDS + 1));
     }
 
     /// No batch is empty.
     #[test]
     #[should_panic(expected = "1 to MAX_BATCH_SHARDS shards, not 0")]
     fn a_batch_of_no_shard_is_refused() {
-        opening_batches(&[small()], cut(0));
+        opening_batches(&[small()], 0, cut(0));
     }
 }

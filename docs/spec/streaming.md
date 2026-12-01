@@ -69,11 +69,21 @@ transcript and the GKR proof, ending in the shard digest ([proof.md](proof.md) �
 to their statement positions, and `prover::public_inputs` copies each shard's two memory roots
 into the statement.
 
-**The opening batches** ([proof.md](proof.md) §5.1). `prover::opening_batches(shapes, cut)` cuts
-the statement's shards in order, greedily: a batch takes the next shard while it holds fewer than
-`cut.per` and its root successor's class stays within `cut.budget` entries; it is the longest such
-run the planner plans ([pcs.md](pcs.md) §5), a run it refuses passed over rather than ending the
-batch, and a shard alone is always a batch. The **class** is the root successor's `2^μ` entries
+**The opening batches** ([proof.md](proof.md) §5.1). `prover::opening_batches(shapes, lead, cut)`
+cuts the statement's shards in order. A statement of at most `cut.per` shards whose root
+successor's class is within `cut.budget` entries is one batch. Any other is cut in two runs, its
+first `lead` shards and the rest, each greedily: a batch takes the next shard of its run while it
+holds fewer than `cut.per` and its root successor's class stays within `cut.budget`; it is the
+longest such run the planner plans ([pcs.md](pcs.md) §5), a run it refuses passed over rather
+than ending the batch, and a shard alone is always a batch. The first run is the **leading window
+shards**, `INIT_TEARDOWN`'s and `ZERO_WINDOWS`', which lead statement order ([proof.md](proof.md)
+§1.2) and exist only at exit (§3): batch 0 ends with them, so no shard the execution fills is held
+with them to the end, and the rest's first batch can close mid-run (eager openings, below). A
+statement of one batch is not split: that batch holds the public windows too, so it closes at exit
+wherever it ends, and a split would add an opening for nothing. Otherwise the split costs at most
+one batch, none where a batch already ends at `lead`. `ProverSetup::statement_batches(counts,
+cut)` is a statement's cut: its shapes, `ProverSetup::statement_shapes(counts)`, and its `lead`,
+its `INIT_TEARDOWN` and `ZERO_WINDOWS` counts. The **class** is the root successor's `2^μ` entries
 ([pcs.md](pcs.md) §4): the witness the root fold commits, its layout's end padded to a power of
 two, which is what the prover allocates (`prover::root_successor`). It grows with a batch's shards
 in steps and never falls: the first shard that carries it past the budget ends the batch, and a
@@ -141,14 +151,15 @@ columns in their compact backing, at most 8 bytes an entry, its `M` and `W` open
 point, values and digest; its inner layers go with its GKR pass, and no third execution is needed.
 Shards are proved in fill order and a batch is a range of statement order, so a batch closes
 mid-run only if all its shards fill mid-run, as a range of one family's full shards does with the
-last of them. The first batch holds `INIT_TEARDOWN`'s shard, which exists only at exit (§3), and
-any batch holding a window family's shard or a family's last, partial one closes at exit too:
-those are opened in the tail. A long execution's middle batches open as they close, so their
-columns are held only while their batch fills and opens; a statement whose batches all close at
-exit holds, as before, every committed entry of the block: at most 8.4 GiB of columns for the
-reference block's 1.13 billion entries, 43 shards in one batch. `StreamingReport::held_bytes` is
-the most held at once, measured, and `open_tail_ns` the openings' wall clock after the last shard
-was proved.
+last of them. A batch holding a window family's shard, which exists only at exit (§3), or a
+family's last, partial one closes at exit: those are opened in the tail. In a statement of
+several batches no batch holds a leading window shard beside a later shard, so the execution's
+first shards are not held to the end beside `INIT_TEARDOWN`'s. A long execution's middle batches
+open as they close, so their columns are held only while their batch fills and opens; a statement
+whose batches all close at exit holds, as before, every committed entry of the block: at most
+8.4 GiB of columns for the reference block's 1.13 billion entries, 43 shards in one batch.
+`StreamingReport::held_bytes` is the most held at once, measured, and `open_tail_ns` the openings'
+wall clock after the last shard was proved.
 
 **The opening holds pass 2's columns to pass 1's.** A batch's opening takes each shard's `M`
 commitment from the statement, pass 1's, and its polynomials from pass 2's columns, so columns that

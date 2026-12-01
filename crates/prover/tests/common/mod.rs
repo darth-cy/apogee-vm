@@ -361,10 +361,7 @@ fn in_bounds(setup: &ProverSetup, block: &BlockProof, report: &StreamingReport) 
     let ranges: Vec<[u32; 2]> = block.openings.iter().map(|o| [o.start, o.end]).collect();
     assert_eq!(
         ranges,
-        prover::opening_batches(
-            &setup.statement_shapes(&block.statement.shard_counts),
-            report.cut
-        ),
+        setup.statement_batches(&block.statement.shard_counts, report.cut),
         "the batches are the report's cut's"
     );
 }

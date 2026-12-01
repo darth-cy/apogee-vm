@@ -19,9 +19,8 @@ use verifier_core::{
 use crate::debug;
 use crate::eager::Eager;
 use crate::{
-    commitment_of, global_commit_phase, open_batch, opening_batches, public_inputs, shard_columns,
-    statement_inputs, BatchCut, GlobalCommitState, ProverError, ProverSetup, ProvingContext,
-    ShardGkr,
+    commitment_of, global_commit_phase, open_batch, public_inputs, shard_columns, statement_inputs,
+    BatchCut, GlobalCommitState, ProverError, ProverSetup, ProvingContext, ShardGkr,
 };
 
 /// A transcript snapshot's fixed size under `postcard`, its wire form
@@ -331,7 +330,7 @@ pub fn advance(
     let eagerly = until >= Phase::PostOpening
         && archive.content(Phase::PostGkr).is_none()
         && archive.content(Phase::PostOpening).is_none();
-    let shapes = setup.statement_shapes(&ctx.global.statement.shard_counts);
+    let cut_batches = || setup.statement_batches(&ctx.global.statement.shard_counts, cut);
     // A batch's opening over shards whose GKR passes are done: each shard's
     // columns rebuilt from the archive and its `M` and `W` commitments'
     // openers recomputed from them, in parallel; its proof its GKR pass's;
@@ -378,8 +377,7 @@ pub fn advance(
                 // shard is placed, since the opening that takes the shard
                 // consumes it. Nothing is held between the two but the GKR
                 // pass's output: the opening rebuilds the columns.
-                let batches: Eager<ShardGkr, Opened> =
-                    Eager::new(opening_batches(&shapes, cut), shards.len());
+                let batches: Eager<ShardGkr, Opened> = Eager::new(cut_batches(), shards.len());
                 let open_here = |start: u32, gkrs: Vec<ShardGkr>| open(read_only, start, gkrs);
                 let entries = first_error(
                     shards
@@ -453,7 +451,7 @@ pub fn advance(
                     let mut gkrs = gkrs.into_iter();
                     let mut proofs = Vec::with_capacity(shards.len());
                     let mut openings = Vec::new();
-                    for [start, end] in opening_batches(&shapes, cut) {
+                    for [start, end] in cut_batches() {
                         let batch: Vec<ShardGkr> =
                             gkrs.by_ref().take((end - start) as usize).collect();
                         let (batch_proofs, opening) = open(read_only, start, batch)?;

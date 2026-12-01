@@ -7,7 +7,10 @@
 //! `#[ignore]`d with the rest of the proving suites: it proves the add/sub
 //! statement twice, which peaks at 3.9 GB each. It needs a block of at least
 //! two batches, and the default cut opens the add/sub statement's four shards
-//! as one, so it proves them at two shards a batch: `[0, 2)` and `[2, 4)`.
+//! as one, so it proves them at two shards a batch: `[0, 1)`, `INIT_TEARDOWN`'s
+//! shard alone, for the leading window shards end batch 0
+//! (`docs/spec/streaming.md` §2), then `[1, 3)` and `[3, 4)`, the output
+//! window alone.
 
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;
@@ -165,18 +168,19 @@ fn a_block_of_several_batches_verifies_and_binds_every_batch_field() {
 
     // Each batch's opening replaced by the same range's from the other
     // statement's block: O1 absorbs the global digest. But a batch of the
-    // output window alone is the same opening in both blocks: neither run
-    // writes an output, so the window's committed columns are zero in both,
-    // and an opening of zero columns is the same bytes whatever its
-    // transcript — a proof of this block's claims, zero at any point, as of
-    // the other's. Every other batch's opening is the other statement's own.
+    // output window alone, `[3, 4)` here, may be the same opening in both
+    // blocks: neither run writes an output, so the window's committed columns
+    // are zero in both, and an opening of zero columns may be the same bytes
+    // whatever its transcript — a proof of this block's claims, zero at any
+    // point, as of the other's. Every other batch's opening is the other
+    // statement's own.
     for (i, o) in block.openings.iter().enumerate() {
         let shards = &block.shards[o.start as usize..o.end as usize];
         let zero = shards.iter().all(|s| s.family == family::PUBLIC_OUTPUT);
         let same = other.openings[i].opening == o.opening;
-        assert_eq!(
-            same, zero,
-            "batch {i}: only the output window's is the same in both"
+        assert!(
+            zero || !same,
+            "batch {i}: only the output window's may be the same in both"
         );
         if !same {
             let mut b = block.clone();

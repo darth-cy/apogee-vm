@@ -74,9 +74,9 @@ use program::FamilyId;
 use crate::debug;
 use crate::eager::Eager;
 use crate::{
-    global_commit_of, memory_commitment, open_batch, opening_batches, public_inputs, shard_counts,
-    window_of, BatchCut, GlobalCommitState, HeldShard, ProverError, ProverSetup, ProvingContext,
-    ShardRows, ShardSource,
+    global_commit_of, memory_commitment, open_batch, public_inputs, shard_counts, window_of,
+    BatchCut, GlobalCommitState, HeldShard, ProverError, ProverSetup, ProvingContext, ShardRows,
+    ShardSource,
 };
 
 /// What a streaming run measured about itself.
@@ -185,7 +185,7 @@ pub const DEFAULT_MAX_IN_FLIGHT: usize = 8;
 ///
 /// **Each batch opens as soon as it closes.** Each proved shard's committed
 /// columns and openers are held until the last shard of its opening batch
-/// ([`crate::opening_batches`]) is proved; the worker, or the window round's
+/// ([`ProverSetup::statement_batches`]) is proved; the worker, or the window round's
 /// task, that proved that one opens the batch before it takes its next shard,
 /// beside the shards still in flight, and the batch's columns go with its
 /// opening. One opening runs at a time; a batch that closes meanwhile waits
@@ -263,7 +263,7 @@ fn stream(
         .or(derived.map(|d| d.cut))
         .expect("a cut is given or derived");
     report.cut = cut;
-    let batches = opening_batches(&setup.statement_shapes(counts), cut);
+    let batches = setup.statement_batches(counts, cut);
     dlog!(
         Phase,
         "apogee stream   cut per={} budget={} batches={} by={}",
@@ -503,7 +503,7 @@ fn chunk_source<'a>(
 ///
 /// Each proved shard is held — its committed columns and openers
 /// ([`HeldShard`]) — until its batch of `batches`, the cut's
-/// ([`opening_batches`]), closes: the worker or round task whose shard closes
+/// ([`ProverSetup::statement_batches`]), closes: the worker or round task whose shard closes
 /// a batch opens it at once, one opening at a time ([`Eager`]), and the
 /// batch's shards go with its opening. The proofs and the batches come back
 /// in statement order.

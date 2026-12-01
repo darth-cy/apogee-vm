@@ -48,8 +48,8 @@ mod common;
 use common::{empty_io, setup};
 use emulator::GuestIo;
 use prover::{
-    opening_batches, prove_block_streaming, prove_block_streaming_batched, root_successor,
-    BatchCut, ProverSetup, StreamingReport,
+    prove_block_streaming, prove_block_streaming_batched, root_successor, BatchCut, ProverSetup,
+    StreamingReport,
 };
 use verifier_core::{BlockProof, MAX_BATCH_SHARDS};
 
@@ -127,7 +127,8 @@ fn same_at_one_and_eight(
 /// `guests/addsub`'s statement: `INIT_TEARDOWN`, one add/sub shard and the two
 /// public windows — the `Cycles` arm, and the cheapest real statement there is
 /// — under the default cut, its four shards one batch, and at two shards a
-/// batch, whose batches each close on a shard proved at another time.
+/// batch: `INIT_TEARDOWN`'s, its one leading window shard, alone, then two and
+/// one, the batches each closing on a shard proved at another time.
 #[test]
 #[ignore = "proves the addsub statement four times"]
 fn a1_the_streamed_block_does_not_depend_on_max_in_flight() {
@@ -145,7 +146,11 @@ fn a1_the_streamed_block_does_not_depend_on_max_in_flight() {
         ..BatchCut::DEFAULT
     };
     let (block, _) = same_at_one_and_eight("addsub, two a batch", &setup(), &empty_io(), two);
-    assert_eq!(ranges(&block), [[0, 2], [2, 4]], "addsub: two batches");
+    assert_eq!(
+        ranges(&block),
+        [[0, 1], [1, 3], [3, 4]],
+        "addsub: three batches"
+    );
 }
 
 /// **A block cut by the budget verifies** (`docs/spec/streaming.md` §2). The
@@ -167,8 +172,14 @@ fn a3_a_block_cut_by_the_budget_verifies() {
         per: MAX_BATCH_SHARDS,
         budget,
     };
-    assert_eq!(opening_batches(&shapes, BatchCut::DEFAULT), [[0, 4]]);
-    assert_eq!(opening_batches(&shapes, cut), [[0, 1], [1, 2], [2, 4]]);
+    assert_eq!(
+        setup.statement_batches(&counts, BatchCut::DEFAULT),
+        [[0, 4]]
+    );
+    assert_eq!(
+        setup.statement_batches(&counts, cut),
+        [[0, 1], [1, 2], [2, 4]]
+    );
 
     let (block, report) =
         prove_block_streaming_batched(&setup, &empty_io(), common::IN_FLIGHT, cut, 0)
@@ -197,7 +208,7 @@ fn a4_the_default_path_takes_the_machines_cut() {
     assert_eq!(report.cut, cut, "the report names the machine's cut");
     assert_eq!(
         ranges(&block),
-        opening_batches(&setup.statement_shapes(block.shard_counts()), cut)
+        setup.statement_batches(block.shard_counts(), cut)
     );
     let (given, _) = prove_block_streaming_batched(&setup, &io, common::IN_FLIGHT, cut, 0)
         .expect("the block proves under the cut given");
