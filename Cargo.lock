@@ -1096,6 +1096,7 @@ dependencies = [
  "constraints",
  "field",
  "gkr-verify",
+ "pcs",
  "pcs-verify",
  "poly",
  "test-support",

@@ -3,14 +3,17 @@
 //! and every field a batch adds tampered with, each refused with the class
 //! §6 names — `Statement` for a cut that is not a partition (B3), `Opening`
 //! for an opening moved to another range, order or statement, or changed.
+//! And each batch's setup claim (steps 11 and 12, B6 and B7): returned by
+//! its opening unchecked, the same under any key, and refused at step 12
+//! alone under a key whose setup the block was not proved over.
 //!
-//! `#[ignore]`d with the rest of the proving suites: it proves the add/sub
-//! statement twice, which peaks at 3.9 GB each. It needs a block of at least
-//! two batches, and the default cut opens the add/sub statement's four shards
-//! as one, so it proves them at two shards a batch: `[0, 1)`, `INIT_TEARDOWN`'s
-//! shard alone, for the leading window shards end batch 0
+//! `#[ignore]`d with the rest of the proving suites: the first test proves
+//! the add/sub statement twice, which peaks at 3.9 GB each. It needs a block
+//! of at least two batches, and the default cut opens the add/sub statement's
+//! four shards as one, so it proves them at two shards a batch: `[0, 1)`,
+//! `INIT_TEARDOWN`'s shard alone, for the leading window shards end batch 0
 //! (`docs/spec/streaming.md` §2), then `[1, 3)` and `[3, 4)`, the output
-//! window alone.
+//! window alone. The second proves it once, at one shard a batch.
 
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;
@@ -21,6 +24,16 @@ use field::{Fp, Fp2};
 use prover::BatchCut;
 use verifier::{verify_block, verify_shard, BlockProof, SetupClaim, VerifyError, VerifyingKey};
 use verifier_core::wire::Writer;
+use verifier_core::{
+    check_setup_claim, derive_global_phase, verify_global_memory, verify_opening_batch,
+    verify_shard_local, ColumnClaims, Setup,
+};
+
+/// Step 12's refusal.
+const FALSE: VerifyError = VerifyError::Opening("the setup claim does not hold");
+
+/// The merge's refusal of an `s*` it does not close on, at step 11.
+const UNCLOSED: VerifyError = VerifyError::Opening("the merge does not close");
 
 /// Two shards a batch.
 const TWO: BatchCut = BatchCut {
@@ -208,6 +221,10 @@ fn a_block_of_several_batches_verifies_and_binds_every_batch_field() {
         let mut b = block.clone();
         b.openings[i].opening.folds[0].value += Fp2::ONE;
         assert!(is_opening(verify(&b)), "batch {i}'s first fold's value");
+        // The merged claim's `s*`: refused at the merge, step 11, not at B7.
+        let mut b = block.clone();
+        b.openings[i].opening.terminal.merge.s += Fp2::ONE;
+        assert_eq!(verify(&b), Err(UNCLOSED), "batch {i}'s s*");
 
         let (at, size) = opening_at(&block, i);
         for k in (0..size).step_by(size.div_ceil(16)) {
@@ -237,4 +254,118 @@ fn a_block_of_several_batches_verifies_and_binds_every_batch_field() {
     b.openings[0].opening.terminal.quotients[0][0] += Fp::ONE;
     b.shards[last].gkr.layers[0].final_evals[0] += Fp2::ONE;
     assert!(is_opening(verify(&b)), "{:?}", verify(&b));
+}
+
+/// `vk` with its setup's first coefficient moved: a key whose setup is not the
+/// one the block was proved over, the identity and everything else kept.
+/// Nothing but step 12 reads the setup.
+fn moved_setup(vk: &VerifyingKey) -> VerifyingKey {
+    let mut prefix = vk.pcs.0.to_vec();
+    prefix[0] += Fp::ONE;
+    VerifyingKey {
+        pcs: Setup(prefix.into()),
+        ..vk.clone()
+    }
+}
+
+/// **A false setup claim is refused at step 12, and nowhere before**
+/// (`docs/spec/proof.md` §6, steps 11 and 12, B6 and B7). The add/sub
+/// statement, proved at one shard a batch, is checked under a key whose setup
+/// has one coefficient moved. Nothing but step 12 reads the setup, so under
+/// that key the global phase is the same, every shard passes steps 4–10c,
+/// step 10b passes, and every opening passes step 11 with the claim it has
+/// under the block's own key: a claim true over the setup the block was
+/// proved over and false over the moved one. `verify_block` refuses the
+/// block at B7 and `verify_shard` each shard at step 12, both `Opening`;
+/// under the block's own key both accept, answering with the claims
+/// `verify_opening_batch` returned, in batch order.
+///
+/// And step 12 comes last. The last batch's merge with its `s*` moved is
+/// refused at that batch's opening under either key: B7 runs once every batch
+/// has opened, so batch 0's false claim is never what refuses the block, and
+/// `verify_shard` answers at step 11. A statement whose last shard's read root
+/// moved — a root no challenge absorbs and no other shard's step 10a reads —
+/// fails step 10b, and `verify_shard` of the first shard answers
+/// `MemoryArgument` under either key: 10b before 12.
+#[test]
+#[ignore = "proves the add/sub statement, 3.9 GB"]
+fn a_false_setup_claim_is_refused_at_step_12_and_nowhere_before() {
+    let setup = common::setup();
+    let block = common::streamed_cut(&setup, &common::empty_io(), common::ALONE);
+    let (vk, public) = (&setup.vk, block.statement());
+    let moved = moved_setup(vk);
+    let n = block.openings.len();
+    assert_eq!(n, block.shards.len(), "one shard a batch");
+
+    // Steps 0–11 batch by batch, under either key: one claim a batch, true
+    // over the block's setup and false over the moved one.
+    let global = derive_global_phase(vk, public, 0).expect("the statement is the key's");
+    assert_eq!(derive_global_phase(&moved, public, 0), Ok(global));
+    let mut claims: Vec<SetupClaim> = Vec::with_capacity(n);
+    for o in &block.openings {
+        let shards = &block.shards[o.start as usize..o.end as usize];
+        let local = shards
+            .iter()
+            .map(|s| verify_shard_local(&moved, &global, s, public))
+            .collect::<Result<Vec<ColumnClaims>, _>>()
+            .unwrap_or_else(|e| panic!("steps 4–10c read no setup: {e}"));
+        let claim = verify_opening_batch(vk, &global, public, shards, &local, o)
+            .unwrap_or_else(|e| panic!("step 11 of [{}, {}): {e}", o.start, o.end));
+        assert_eq!(
+            verify_opening_batch(&moved, &global, public, shards, &local, o),
+            Ok(claim),
+            "step 11 of [{}, {}) reads no setup",
+            o.start,
+            o.end
+        );
+        assert_eq!(check_setup_claim(vk, &claim), Ok(()));
+        assert_eq!(check_setup_claim(&moved, &claim), Err(FALSE));
+        claims.push(claim);
+    }
+    assert_eq!(verify_global_memory(&moved, &global, public), Ok(()));
+
+    // The entry points: accepted under the block's key, with those claims;
+    // refused at step 12 under the moved one.
+    assert_eq!(verify_block(vk, &block, public, 0), Ok(claims.clone()));
+    assert_eq!(verify_block(&moved, &block, public, 0), Err(FALSE));
+    for (o, claim) in block.openings.iter().zip(&claims) {
+        let shard = &block.shards[o.start as usize];
+        assert_eq!(verify_shard(vk, shard, &o.opening, public, 0), Ok(*claim));
+        assert_eq!(
+            verify_shard(&moved, shard, &o.opening, public, 0),
+            Err(FALSE)
+        );
+    }
+
+    // B7 after every batch's B6, step 12 after 11: the last batch's `s*`
+    // moved is refused at its opening under either key.
+    let mut late = block.clone();
+    late.openings[n - 1].opening.terminal.merge.s += Fp2::ONE;
+    let o = &late.openings[n - 1];
+    let last = &late.shards[o.start as usize];
+    for key in [vk, &moved] {
+        assert_eq!(verify_block(key, &late, public, 0), Err(UNCLOSED));
+        assert_eq!(
+            verify_shard(key, last, &o.opening, public, 0),
+            Err(UNCLOSED)
+        );
+    }
+
+    // Step 12 after 10b: the last shard's read root moved, which moves no
+    // challenge and which the first shard's step 10a does not read.
+    let mut rooted = public.clone();
+    rooted.memory_roots[n - 1][0] += Fp2::ONE;
+    let unreconciled = VerifyError::MemoryArgument("the statement's roots do not reconcile");
+    for key in [vk, &moved] {
+        assert_eq!(
+            verify_shard(
+                key,
+                &block.shards[0],
+                &block.openings[0].opening,
+                &rooted,
+                0
+            ),
+            Err(unreconciled)
+        );
+    }
 }

@@ -83,7 +83,7 @@ fn the_cli_verifies_a_block_file() {
     assert_eq!(code, 0, "{text}");
     assert!(
         text.contains(&format!(
-            "the block verifies: 4 shards in {} opening batches",
+            "the block verifies: 4 shards in {0} opening batches, {0} setup claims held",
             block.openings().len()
         )),
         "{text}"
