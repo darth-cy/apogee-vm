@@ -686,6 +686,54 @@ fn ledger_programs_are_admitted() {
     .expect("START");
 }
 
+/// **The record absorbed where it lies is 33 `RX_ARITH` ops fewer**
+/// (`docs/spec/recursion.md` §6.4 item 5): a phase program whose entry
+/// absorbs `R` into the ledger's seal where it lies (`ledger_check_at`, as
+/// `frame::enter` does) is admitted under the phase spec, op 0 the ledger's
+/// load; it takes 33 `RX_ARITH` ops fewer than the same program loading `R`
+/// and sealing the values, an `OUT1` a lane, and five `RX_IO` loads fewer,
+/// the permutations the same.
+#[test]
+fn the_record_absorbed_where_it_lies_is_33_ops_fewer() {
+    let phase = Spec::new(Stores::Phase(Target::anchored(LEDGER.output, 8))).loading(LEDGER.input);
+    let program = |at: bool| {
+        emit::program("phase", &phase, |b| {
+            let sigma = b.ledger_load(&LEDGER);
+            let (record, anchor) = match at {
+                true => b.ledger_check_at(&LEDGER, &sigma, At::Dp(0), 33, CLASS),
+                false => {
+                    let record = b.load(At::Dp(0), 33);
+                    let anchor = b.ledger_check(&LEDGER, &sigma, &record, CLASS);
+                    (record, anchor)
+                }
+            };
+            let mut next = record.clone();
+            let one = b.one();
+            next[0] = b.add(record[0], one);
+            b.ledger_store(&LEDGER, &next, anchor);
+        })
+        .expect("a phase program")
+    };
+    let (held, loaded) = (program(true), program(false));
+    assert_eq!(loaded.counts.arith - held.counts.arith, 33, "RX_ARITH");
+    assert_eq!(loaded.counts.io - held.counts.io, 5, "RX_IO");
+    assert_eq!(held.counts.perms, loaded.counts.perms, "permutations");
+    // Op 0 loads Σ; every lane read at `dp` is absorbed where it lies, none
+    // loaded alone.
+    let ops = ops(&held);
+    let (m, o) = io(&ops[0]);
+    assert_eq!((m.abs, o.base), (true, LEDGER.input as u64));
+    for op in ops.iter().filter(|op| matches!(op, RxOp::Io(_))) {
+        let (m, _) = io(op);
+        if !m.abs {
+            assert!(
+                m.lanes.iter().all(|l| !l.acc || l.ar),
+                "a lane at dp loaded alone"
+            );
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The refusals
 // ---------------------------------------------------------------------------

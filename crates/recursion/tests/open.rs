@@ -1067,3 +1067,382 @@ fn every_split_program_is_emitted_under_its_spec() {
         });
     }
 }
+
+// -- the shared statement walk, the output's pieces, the parked G (§4.2, §6.4) ----
+
+/// **One `FAMILY` and one `POSITION` for the key table's families open what
+/// each family's own programs opened** (`docs/spec/recursion.md` §4.2 item
+/// 6, §6.4 item 4): on every case, every family the key table holds runs
+/// `FAMILY`, its data the family's entry `(f, h, v, ℓ, d_S, count)`, and its
+/// shards run `POSITION`; `INIT_TEARDOWN` and `ZERO_WINDOWS` run `FAMILY(f)`
+/// and a window family's shards `POSITION(f, h)`; and in either context the
+/// context opened is the one `verifier_core` derives.
+#[test]
+fn the_shared_family_and_position_open_what_verifier_core_derives() {
+    let mut shared = [0usize; 2];
+    for (i, (vk, public)) in cases().into_iter().enumerate() {
+        let steps = plan(&vk, &public, &input().admitted).expect("the plan lays it out");
+        for s in &steps {
+            let name = s.program(0, [1, 2, 3]);
+            match s {
+                Step::Family { family: f, data } if open::is_kept(*f) => {
+                    assert_eq!(name, format!("FAMILY({f})"));
+                    assert!(data.is_empty(), "{name}: its entry is kept");
+                }
+                Step::Family { family: f, data } => {
+                    shared[0] += 1;
+                    assert_eq!(name, "FAMILY");
+                    let j = vk
+                        .config
+                        .families
+                        .iter()
+                        .position(|(g, _)| g == f)
+                        .expect("a config family");
+                    let (_, h) = vk.config.families[j];
+                    let c = open::Circuit::of(&vk.circuits[j]);
+                    let d_s = verifier_core::commitment_digest(
+                        tags::SETUP_COMMITMENT,
+                        &vk.setup_commitments[j],
+                    );
+                    let mut entry = vec![
+                        u64::from(*f),
+                        u64::from(h),
+                        u64::from(h.trailing_zeros()),
+                        c.memory_lanes as u64,
+                    ];
+                    entry.extend(d_s.iter().map(|x| x.to_u64()));
+                    entry.push(public.shard_counts[j].into());
+                    let entry: Vec<Fp> = entry.into_iter().map(Fp::from_u64).collect();
+                    assert_eq!(*data, entry, "case {i}: family {f}'s entry");
+                    assert_eq!(data.len(), open::ENTRY_LANES);
+                }
+                Step::Position { circuit, .. } if open::is_window(circuit.family) => {
+                    assert_eq!(
+                        name,
+                        format!("POSITION({}, {})", circuit.family, circuit.height)
+                    );
+                }
+                Step::Position { .. } => {
+                    shared[1] += 1;
+                    assert_eq!(name, "POSITION");
+                }
+                _ => {}
+            }
+        }
+        for k in 0..2 {
+            let what = format!("case {i}, ctx{k}");
+            let ctx = Runner::new(frame_at(k), &input())
+                .run(&steps)
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            assert_derived(&ctx, &vk, &public, &what);
+        }
+    }
+    assert!(shared.iter().all(|&n| n > 0), "both shared programs run");
+}
+
+/// **A key table entry is `IDENTITY`'s, lane for lane** (§4.2 items 3 and
+/// 6): the one `FAMILY` reads its family's `f`, `h`, `v`, `ℓ`, `d_S` and
+/// count from the advice, where each family's own program held `f` and its
+/// rank as constants, so each lane altered is refused: `f` another family
+/// in statement order, or `h`, `v` or `d_S`, by the chain at
+/// `STATEMENT_END`; `f` out of statement order by `FAMILY`; `f` a window
+/// family, or `ℓ`, by the shared `POSITION`, as a program out of its order;
+/// the count by the next `FAMILY`, or by `POSITION` past it.
+#[test]
+fn a_key_entry_not_identitys_is_refused() {
+    let (_, _, steps) = walked();
+    assert!(run(&steps, &input()).is_ok(), "the honest walk opens");
+    let class_of = |steps: &[Step]| run(steps, &input()).expect_err("refused").class;
+    let walk_class =
+        VerifyError::Statement("the statement walk is not the statement's shards and families");
+    let jbs = index(&steps, is_family(JBS));
+    let entry = steps[jbs].data();
+    assert_eq!(entry.len(), open::ENTRY_LANES);
+    let with = |lane: usize, x: Fp| {
+        let mut s = steps.clone();
+        if let Step::Family { data, .. } = &mut s[jbs] {
+            data[lane] = x;
+        }
+        s
+    };
+    let id = |f: u32| Fp::from_u64(f.into());
+
+    // f: BITWISE, after ADD in statement order, but not the key's family.
+    assert_eq!(class_of(&with(0, id(family::BITWISE))), walk_class);
+    // f: ADD, the last family's rank.
+    assert_eq!(
+        class_of(&with(0, id(ADD))),
+        VerifyError::Statement("a family out of statement order in the statement walk")
+    );
+    // f: ADVICE_WINDOWS, a window family, whose window the record would not
+    // carry.
+    assert_eq!(class_of(&with(0, id(ADV))), ORDER);
+    // h, v, the first and last lanes of d_S: read by nothing before the
+    // chain.
+    for lane in [1, 2, 4, 3 + transcript::RATE] {
+        let s = with(lane, entry[lane] + Fp::ONE);
+        assert_eq!(class_of(&s), walk_class, "lane {lane}");
+    }
+    // ℓ: COMMITTED(ℓ) is not the stage JBS's COMMITMENT left.
+    assert_eq!(class_of(&with(3, entry[3] + Fp::from_u64(8))), ORDER);
+    // The count: one more is not used up at the next FAMILY; one fewer runs
+    // JBS's shard past it.
+    let count = 4 + transcript::RATE;
+    assert_eq!(
+        class_of(&with(count, entry[count] + Fp::ONE)),
+        VerifyError::Statement("a family's count not used up in the statement walk")
+    );
+    assert_eq!(
+        class_of(&with(count, entry[count] - Fp::ONE)),
+        VerifyError::Statement("a shard past its family's count")
+    );
+}
+
+/// **A shard's `POSITION` is its family's** (§4.2 item 6): a window family's
+/// shard run by the shared `POSITION` is refused, its family a window
+/// family; another family's shard run by a window family's `POSITION(f, h)`
+/// is refused, its stage or family not the program's.
+#[test]
+fn a_shard_run_by_another_familys_position_is_refused() {
+    let (vk, _, steps) = walked();
+    let class_of = |steps: &[Step]| run(steps, &input()).expect_err("refused").class;
+    let circuit = |f: u32| {
+        let j = vk
+            .config
+            .families
+            .iter()
+            .position(|(g, _)| *g == f)
+            .expect("a config family");
+        open::Circuit::of(&vk.circuits[j])
+    };
+    let swap = |at: usize, c: open::Circuit| {
+        let mut s = steps.clone();
+        if let Step::Position { circuit, .. } = &mut s[at] {
+            *circuit = c;
+        }
+        s
+    };
+    // PUBLIC_INPUT's shard by the shared POSITION, JBS's program.
+    let p = index(&steps, is_position(PIN));
+    assert_eq!(class_of(&swap(p, circuit(JBS))), ORDER);
+    // JBS's shard by PUBLIC_INPUT's POSITION(f, h).
+    let p = index(&steps, is_position(JBS));
+    assert_eq!(class_of(&swap(p, circuit(PIN))), ORDER);
+}
+
+/// **`G` is parked in the work blob while the strings run** (§4.2): the walk
+/// blob holds two slots; `ADMIT` moves `G` from its slot to the work blob as
+/// `HEADER` and `WINDOW` left it, and begins `C` in that slot at the
+/// output's frame; `positions` reads `G`'s position there until `GLOBAL`,
+/// which takes `G` back at it, its slot then `G` past G5's and G6's 20
+/// lanes, and writes `io` and `d_out` where `G` was parked. The parked `G`
+/// moved is refused by the next body as a blob not its seal's, and `GLOBAL`
+/// at another position than the parked `G`'s as out of its order.
+#[test]
+fn g_is_parked_in_the_work_blob_while_the_strings_run() {
+    use recursion::programs::open::run::positions;
+
+    let (_, public, steps) = walked();
+    let admit = index(&steps, |s| matches!(s, Step::Admit { .. }));
+    let global = index(&steps, |s| matches!(s, Step::Global));
+    let slot = 1 + transcript::WIDTH;
+    assert_eq!((open::WALK_LANES, open::WORK_LANES), (51, 122));
+    assert_eq!(walk::SP_C, walk::SP_G, "C takes G's slot");
+
+    let mut r = walked_to(&steps, admit);
+    let g = r.walk[walk::SP_G..walk::SP_G + slot].to_vec();
+    let g_at = position(&r.walk, walk::SP_G);
+    assert_eq!(positions(&r.walk, &r.work)[1..], [0, g_at]);
+    r.step(&steps[admit]).expect("ADMIT");
+    assert_eq!(r.work[lanes::PARK..lanes::PARK + slot], g[..], "G parked");
+    assert_eq!(position(&r.walk, walk::SP_C), 2, "C at the output's frame");
+    assert_eq!(positions(&r.walk, &r.work)[1..], [2, g_at]);
+    for s in &steps[admit + 1..global] {
+        r.step(s).expect("the strings");
+    }
+    assert_eq!(r.work[lanes::PARK..lanes::PARK + slot], g[..], "G parked");
+    assert_eq!(positions(&r.walk, &r.work)[2], g_at);
+
+    r.step(&steps[global]).expect("GLOBAL");
+    assert_eq!(r.work[lanes::W_LAST], Fp::ZERO);
+    assert_eq!(
+        r.work[lanes::IO..lanes::IO + 8],
+        io_digest(&public.input, &public.output)
+    );
+    assert_eq!(
+        r.work[lanes::D_OUT..lanes::D_OUT + 8],
+        string_digest(tags::PUBLIC_OUTPUT_STREAM, &public.output)
+    );
+    assert!(r.walk[walk::SP_A..walk::SP_A + slot]
+        .iter()
+        .all(|&x| x == Fp::ZERO));
+    let after = (usize::from(g_at) + 20 - 1) % 8 + 1;
+    assert_eq!(positions(&r.walk, &r.work), [0, 0, after as u8]);
+
+    // The parked G moved: the next body holds the work blob to its seal.
+    let mut r = walked_to(&steps, admit + 1);
+    assert!(steps[admit + 1].is_body());
+    r.work[lanes::PARK + 3] += Fp::ONE;
+    assert_eq!(r.step(&steps[admit + 1]).unwrap_err().class, BLOB);
+    // GLOBAL at another position than the parked G's.
+    let mut r = walked_to(&steps, global);
+    let wrong = [0, 0, g_at % 8 + 1];
+    assert_eq!(
+        r.step_at(&steps[global], Some(wrong)).unwrap_err().class,
+        ORDER
+    );
+}
+
+/// **The output is read in pieces of 64 and 8 lanes** (§4.2 item 4): the
+/// plan cuts the output as `table::output_pieces` does, its bulk pieces of
+/// 64 and 8 lanes alone, and the input still in pieces of `8·2^j` lanes;
+/// the context opened is `verifier_core`'s, the strings' digests among it.
+#[test]
+fn the_output_is_read_in_pieces_of_64_and_8_lanes() {
+    use recursion::table::{output_pieces, string_pieces, OUTPUT_BULK};
+
+    let vk = key();
+    for (i, o) in [
+        (0, 0),
+        (60, 455),
+        (500, 456),
+        (7 * 8 * 32 + 3, 2000),
+        (16380, 16380),
+    ] {
+        let public = statement(&vk, &counts(&[(ADD, 1)]), vec![], bytes(i, 3), bytes(o, 5));
+        let steps = plan(&vk, &public, &input().admitted).expect("the plan lays it out");
+        let cut = |output: bool| -> Vec<(usize, bool)> {
+            steps
+                .iter()
+                .filter_map(|s| match s {
+                    Step::Output { lanes, last } if output => Some((lanes.len(), *last)),
+                    Step::Input { lanes, last } if !output => Some((lanes.len(), *last)),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(cut(true), output_pieces(o.div_ceil(7)), "{o} bytes out");
+        assert!(cut(true)
+            .iter()
+            .all(|&(n, last)| last || OUTPUT_BULK.contains(&n)));
+        assert_eq!(cut(false), string_pieces(i.div_ceil(7)), "{i} bytes in");
+        let what = format!("{i} bytes in, {o} out");
+        let ctx = run(&steps, &input()).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        assert_derived(&ctx, &vk, &public, &what);
+    }
+}
+
+/// **The shared programs are one program each, and every program the cuts
+/// changed is emitted under its spec** (`docs/spec/recursion.md` §6.3, §6.4
+/// items 4 and 5): `FAMILY` emitted for each family the key tables of the
+/// reference profile and of every class's config hold, and `POSITION` for
+/// each of their `(f, h)` but the window families', are the same records;
+/// `FAMILY(f)` of the two kept families, `POSITION(f, h)` of each window
+/// family's `(f, h)`, `IDENTITY` of every `(f, h)`, whose key entry grew,
+/// the output's bulk and last pieces at every position, `ADMIT` of both
+/// kinds and `GLOBAL` at every position, which park `G` and take it back,
+/// `HEADER` and `STATEMENT_END` of both contexts, and `FINISH`,
+/// `BATCH_BEGIN` and `CLOSE`, whose entry is every phase program's, are
+/// admitted under their specs within `N20`'s limits.
+#[test]
+fn the_shared_programs_are_one_and_every_changed_program_is_emitted() {
+    use recursion::class::Class;
+    use recursion::emit::{self, Program, Spec};
+    use recursion::node::{self, specs};
+    use recursion::table::{names, OUTPUT_BULK};
+
+    let ledger = frame().ledger;
+    let limits = Class::N20.limits();
+    let phase = Spec {
+        limits,
+        ..specs::phase(&ledger)
+    };
+    let emitted = |name: String, spec: &Spec, body: &dyn Fn(&mut emit::Emit)| -> Program {
+        emit::program(&name, spec, |b| body(b)).unwrap_or_else(|e| panic!("{name}: {e}"))
+    };
+
+    // Every (f, h) the reference profile and the classes' configs open.
+    let mut opened: Vec<(u32, u32)> = verifier_core::Profile::reference()
+        .families
+        .iter()
+        .map(|&(f, h, _)| (f, h))
+        .collect();
+    for class in Class::ALL {
+        opened.extend(class.config());
+    }
+    opened.sort_unstable();
+    opened.dedup();
+    let (mut family_records, mut position_records) = (None, None);
+    for &(f, h) in &opened {
+        let fc = constraints::family_circuit(f, h.trailing_zeros()).expect("registered");
+        let c = open::Circuit::of(&fc);
+        let p = emitted(names::family(f), &phase, &|b| {
+            open::family(b, &ledger, f);
+        });
+        if !open::is_kept(f) {
+            let first = family_records.get_or_insert_with(|| p.records.clone());
+            assert!(p.records == *first, "FAMILY of {f}: one program");
+        }
+        let p = emitted(names::position(f, h), &phase, &|b| {
+            open::position_shard(b, &ledger, &c);
+        });
+        if !open::is_window(f) {
+            let first = position_records.get_or_insert_with(|| p.records.clone());
+            assert!(p.records == *first, "POSITION of ({f}, {h}): one program");
+        }
+        let at = 1 + (f % 8) as u8;
+        emitted(names::identity(f, h, at), &phase, &|b| {
+            open::identity(b, &ledger, &c, at);
+        });
+    }
+    assert!(family_records.is_some() && position_records.is_some());
+
+    for at in 1..=8u8 {
+        for &n in &OUTPUT_BULK {
+            emitted(names::output(n, at, 2, false), &phase, &|b| {
+                open::string_out(b, &ledger, n, at, 2, false);
+            });
+        }
+        for r in 0..8 {
+            emitted(names::output(r, at, 2, true), &phase, &|b| {
+                open::string_out(b, &ledger, r, at, 2, true);
+            });
+        }
+        emitted(names::global(at), &phase, &|b| {
+            open::global(b, &ledger, at);
+        });
+        emitted(names::admit(BASE, 21, at), &phase, &|b| {
+            open::admit(b, &ledger, BASE, 21, at);
+        });
+        emitted(names::admit(frame::NODE, 10, at), &phase, &|b| {
+            open::admit(b, &ledger, frame::NODE, 10, at);
+        });
+    }
+    for k in 0..2 {
+        let fr = frame_at(k);
+        emitted(names::header(k, BASE, 21), &phase, &|b| {
+            open::header(b, &fr, BASE, 21);
+        });
+        emitted(names::statement_end(k), &phase, &|b| {
+            open::statement_end(b, &fr);
+        });
+    }
+    emitted(names::header(0, frame::NODE, 10), &phase, &|b| {
+        open::header(b, &frame(), frame::NODE, 10);
+    });
+
+    // The frame: every phase program's entry, and FINISH's.
+    let finish = Spec {
+        limits,
+        ..specs::finish(&ledger)
+    };
+    emitted(names::FINISH.into(), &finish, &|b| node::finish(b, &ledger));
+    emitted(names::BATCH_BEGIN.into(), &phase, &|b| {
+        node::batch::batch_begin(b, &ledger);
+    });
+    for k in 0..2 {
+        emitted(names::close(k), &phase, &|b| {
+            node::close(b, &ledger, k);
+        });
+    }
+}

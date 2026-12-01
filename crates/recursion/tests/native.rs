@@ -663,3 +663,84 @@ fn the_ledger_checks_its_seal_and_stores_the_next() {
         assert_eq!(stored, vec![0; 8]);
     }
 }
+
+/// **The record absorbed where it lies is the record loaded**
+/// (`docs/spec/recursion.md` §6.4 item 5): `ledger_check_at`, which every
+/// phase program's entry now runs, returns the lanes `load` returns and the
+/// anchor `ledger_check` returns, so the same `Σ′` is stored; and a record
+/// changed in any lane, or a `Σ` changed, is refused with the class by
+/// both, the record at `dp` nowhere else.
+#[test]
+fn the_record_absorbed_where_it_lies_checks_as_the_loaded_one() {
+    let ledger = Ledger {
+        input: 0x2000,
+        output: 0x2040,
+        tag: 40,
+        kind: 1,
+    };
+    let seal = |x: &[Fp]| {
+        let mut msg = vec![Fp::from_u64(ledger.kind)];
+        msg.extend_from_slice(x);
+        let mut t = Transcript::new();
+        t.append_scalars(ledger.tag, &msg);
+        t.digest()
+    };
+    let mut rng = Rng::new(9);
+    let record: Vec<Fp> = (0..33).map(|_| fp(&mut rng)).collect();
+    let sigma = seal(&record);
+
+    // One phase call over `advice` with `Σ = sigma`, its entry absorbing
+    // the record where it lies (`at`) or loading it: the lanes it read, the
+    // anchor, and the `Σ′` stored after phase 7 is written.
+    type Read = (Vec<Fp2>, Fp2);
+    let run = |advice: &[Fp], sigma: &transcript::Digest, at: bool| {
+        let mut n = Native::new(Tape::new(bytes(advice)));
+        for (j, &x) in sigma.iter().enumerate() {
+            n.poke_lane(ledger.input + 8 * j as u32, x);
+        }
+        let out = n.call("phase", ADVICE_ORIGIN, |n| -> Read {
+            let s = n.ledger_load(&ledger);
+            let (mut r, anchor) = match at {
+                true => n.ledger_check_at(&ledger, &s, At::Dp(0), 33, CLASS),
+                false => {
+                    let r = n.load(At::Dp(0), 33);
+                    let anchor = n.ledger_check(&ledger, &s, &r, CLASS);
+                    (r, anchor)
+                }
+            };
+            let read = r.clone();
+            r[0] = n.base(7);
+            n.ledger_store(&ledger, &r, anchor);
+            (read, anchor)
+        });
+        let stored: Vec<u64> = (0..8u32)
+            .map(|j| n.peek_lane(ledger.output + 8 * j))
+            .collect();
+        (out, stored)
+    };
+
+    let (held, stored_at) = run(&record, &sigma, true);
+    let (loaded, stored) = run(&record, &sigma, false);
+    let (held, loaded) = (held.expect("accepted"), loaded.expect("accepted"));
+    assert_eq!(held, loaded, "the same lanes and anchor");
+    assert_eq!(
+        held.0,
+        record.iter().map(|&x| Fp2::from(x)).collect::<Vec<_>>()
+    );
+    assert_eq!(held.1, Fp2::ZERO, "the anchor is a zero");
+    assert_eq!(stored_at, stored, "the same Σ′");
+
+    for j in [0, 7, 8, 16, 32] {
+        let mut bad = record.clone();
+        bad[j] += Fp::ONE;
+        for at in [true, false] {
+            let (out, stored) = run(&bad, &sigma, at);
+            assert_eq!(out.map_err(|f| f.class), Err(CLASS), "lane {j}");
+            assert_eq!(stored, vec![0; 8], "lane {j}: nothing stored");
+        }
+    }
+    let mut other = sigma;
+    other[3] += Fp::ONE;
+    let (out, _) = run(&record, &other, true);
+    assert_eq!(out.map_err(|f| f.class), Err(CLASS), "another Σ");
+}

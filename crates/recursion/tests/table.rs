@@ -94,6 +94,33 @@ fn positions_and_pieces() {
     }
 }
 
+/// The output's pieces (`docs/spec/recursion.md` §4.2 item 4): bulk pieces
+/// of 64 and 8 lanes alone, largest first, then the last, below 8; a node's
+/// journal, 82 lanes, in four calls; the longest output, 2,340 lanes, in 41.
+#[test]
+fn the_outputs_pieces_are_64_and_8_lanes() {
+    use recursion::table::{output_pieces, OUTPUT_BULK};
+
+    assert_eq!(OUTPUT_BULK, [64, 8]);
+    assert_eq!(
+        output_pieces(82),
+        [(64, false), (8, false), (8, false), (2, true)]
+    );
+    assert_eq!(output_pieces(0), [(0, true)]);
+    assert_eq!(output_pieces(2340).len(), 36 + 4 + 1);
+    for lanes in 0..3000 {
+        let pieces = output_pieces(lanes);
+        assert_eq!(pieces.iter().map(|p| p.0).sum::<usize>(), lanes);
+        let (last, bulk) = pieces.split_last().expect("a last piece");
+        assert!(last.1 && last.0 < 8);
+        assert!(bulk
+            .iter()
+            .all(|&(n, last)| !last && OUTPUT_BULK.contains(&n)));
+        assert!(bulk.iter().filter(|p| p.0 == 8).count() < 8, "{lanes}");
+        assert!(bulk.windows(2).all(|w| w[0].0 >= w[1].0), "largest first");
+    }
+}
+
 // -- the table ---------------------------------------------------------------------
 
 /// **Every program in the table is admitted** (`docs/spec/recursion.md`
@@ -334,6 +361,77 @@ fn opens_walk_is_shared_across_positions_and_contexts() {
         "{} OPEN programs; one context's walk was {one_context}",
         open.len()
     );
+}
+
+/// **The statement walk is shared across families**
+/// (`docs/spec/recursion.md` §4.2 item 6, §6.4 item 4): in every class's
+/// table `FAMILY` is three programs, `FAMILY(f)` of `INIT_TEARDOWN` and
+/// `ZERO_WINDOWS` and the one `FAMILY` of every other family; and
+/// `POSITION` is the one `POSITION` and a `POSITION(f, h)` for each window
+/// family's `(f, h)` its configs' shards have: `N20`, which opens the
+/// reference profile beside the node configs, seven of them, where it had
+/// 31 `POSITION`s and 25 `FAMILY`s, and `N22`, the node configs alone,
+/// four.
+#[test]
+fn the_statement_walk_is_shared_across_families() {
+    use family::{
+        ADVICE_WINDOWS as ADV, INIT_TEARDOWN as INIT, PUBLIC_INPUT as PIN, PUBLIC_OUTPUT as POUT,
+        PUBLIC_WINDOW_HEIGHT as P, ZERO_WINDOWS as ZERO,
+    };
+    let named = |t: &Table, kind: &str| -> Vec<String> {
+        let mut v: Vec<String> = t
+            .entries
+            .iter()
+            .map(|e| e.program.name.clone())
+            .filter(|n| n.split('(').next() == Some(kind))
+            .collect();
+        v.sort();
+        v
+    };
+    let sorted = |mut v: Vec<String>| {
+        v.sort();
+        v
+    };
+    let tables: Vec<Table> = Class::ALL.iter().map(|&c| reference(c)).collect();
+    for t in &tables {
+        let want = sorted(vec![
+            names::family(INIT),
+            names::family(ZERO),
+            "FAMILY".into(),
+        ]);
+        assert_eq!(named(t, "FAMILY"), want, "{}", t.class.name());
+    }
+    let (w, r) = (recursion::class::WINDOW_HEIGHT, 1 << 16);
+    let n20 = sorted(vec![
+        "POSITION".into(),
+        names::position(INIT, r),
+        names::position(INIT, w),
+        names::position(ZERO, r),
+        names::position(PIN, P),
+        names::position(POUT, P),
+        names::position(ADV, r),
+        names::position(ADV, w),
+    ]);
+    assert_eq!(named(&tables[1], "POSITION"), n20);
+    let n22 = sorted(vec![
+        "POSITION".into(),
+        names::position(INIT, w),
+        names::position(PIN, P),
+        names::position(POUT, P),
+        names::position(ADV, w),
+    ]);
+    assert_eq!(named(&tables[2], "POSITION"), n22);
+    // Every family the tables' configs hold finds its FAMILY, and every
+    // other than the window families the one POSITION.
+    for t in &tables {
+        for &(f, h) in t.circuits.keys() {
+            assert!(t.get(&names::family(f)).is_some(), "FAMILY of {f}");
+            if !recursion::programs::open::is_window(f) {
+                assert_eq!(names::position(f, h), "POSITION");
+            }
+        }
+        assert!(t.get("POSITION").is_some());
+    }
 }
 
 // -- the image ---------------------------------------------------------------------
