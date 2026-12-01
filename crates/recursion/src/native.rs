@@ -29,7 +29,9 @@ use verifier_core::VerifyError;
 
 use crate::builder::{reachable, At, Builder, Class, Lane, Saved, LANE_BYTES};
 
-pub use crate::node::run::{failure, run, run_in, verdict, Call, Item, Refusal, Run};
+pub use crate::node::run::{
+    failure, run, run_in, run_watched, verdict, Call, Item, Refusal, Run, Watch,
+};
 
 /// A lane is at or above `p`: no load reads it (rx.md §4.1).
 const NONCANONICAL: VerifyError = VerifyError::Malformed("a lane at or above p");

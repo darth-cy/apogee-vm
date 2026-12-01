@@ -31,6 +31,9 @@
 //! A segment's sink is the item's where it names one, and otherwise the
 //! honest prover's: `ctx1` where it is open for the segment's block, its
 //! `identity` and `glob`, and the node's `segs` otherwise (§6.2).
+//!
+//! [`run_watched`] shows a test each call's lanes before the call runs on
+//! them, to alter as a prover lying in the advice would (§6.6 item 2).
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -201,6 +204,38 @@ pub fn run_in(
     menu: &[Vec<Kind>],
     items: &[Item],
 ) -> Result<Run, Refusal> {
+    run_with(layout, input, menu, items, None)
+}
+
+/// What [`run_watched`] shows of each call before it runs: the call's index
+/// in [`Run::calls`], its program, and the lanes laid out at its data
+/// pointer, which the watcher may change in place, as a prover lying in the
+/// advice would.
+pub type Watch = Box<dyn FnMut(usize, &str, &mut [Fp])>;
+
+/// [`run_in`], every call but `START` shown to `watch` before it runs and
+/// run on the lanes `watch` leaves (`docs/spec/recursion.md` §6.6 item 2):
+/// a test lays out the advice of a run that refuses from the calls `watch`
+/// saw, the refused one last, and holds the RX run of an altered advice to
+/// the native one. [`Run::calls`] holds the lanes each call ran on.
+pub fn run_watched(
+    layout: Layout,
+    input: &NodeInput,
+    menu: &[Vec<Kind>],
+    items: &[Item],
+    watch: Watch,
+) -> Result<Run, Refusal> {
+    run_with(layout, input, menu, items, Some(watch))
+}
+
+/// [`run_in`], each call shown to `watch` where there is one.
+fn run_with(
+    layout: Layout,
+    input: &NodeInput,
+    menu: &[Vec<Kind>],
+    items: &[Item],
+    watch: Option<Watch>,
+) -> Result<Run, Refusal> {
     // A batch no program of the class verifies, before any call.
     for batch in opened(items) {
         on_menu(menu, batch)?;
@@ -231,6 +266,8 @@ pub fn run_in(
         calls: Vec::new(),
         claims: Vec::new(),
         segments: Vec::new(),
+        watch,
+        laid: None,
     };
     r.start(input)?;
     for item in items {
@@ -402,17 +439,33 @@ struct Runner {
     calls: Vec<Call>,
     claims: Vec<BlockClaim>,
     segments: Vec<Segment>,
+    /// [`run_watched`]'s watcher, shown each call before it runs.
+    watch: Option<Watch>,
+    /// The lanes the call in progress runs on, where the watcher saw them:
+    /// what its [`Call`] keeps.
+    laid: Option<Vec<Fp>>,
 }
 
 impl Runner {
-    /// One call of `program` over `data` at `ADVICE_ORIGIN`.
+    /// One call of `program` over `data` at `ADVICE_ORIGIN`, or over what
+    /// the watcher made of it where there is one.
     fn exec<T>(
         &mut self,
         program: &str,
         data: &[Fp],
         body: impl FnOnce(&mut Native) -> T,
     ) -> Result<T, Refusal> {
-        self.native.tape_mut().advice = bytes_of(data);
+        let advice = match self.watch.as_mut() {
+            None => bytes_of(data),
+            Some(watch) => {
+                let mut laid = data.to_vec();
+                watch(self.calls.len(), program, &mut laid);
+                let advice = bytes_of(&laid);
+                self.laid = Some(laid);
+                advice
+            }
+        };
+        self.native.tape_mut().advice = advice;
         self.native
             .call(program, ADVICE_ORIGIN, body)
             .map_err(Refusal::Call)
@@ -422,14 +475,14 @@ impl Runner {
     fn done(&mut self, program: String, data: Vec<Fp>) -> Result<(), Refusal> {
         self.calls.push(Call {
             program,
-            data,
+            data: self.laid.take().unwrap_or(data),
             record: self.record,
         });
         let ledger = self.layout.ledger;
         self.exec(names::FLIP, &[], |b| flip(b, &ledger))?;
         self.calls.push(Call {
             program: names::FLIP.into(),
-            data: Vec::new(),
+            data: self.laid.take().unwrap_or_default(),
             record: self.record,
         });
         Ok(())
@@ -519,7 +572,7 @@ impl Runner {
         self.exec(names::FINISH, &data, |b| finish(b, &ledger))?;
         self.calls.push(Call {
             program: names::FINISH.into(),
-            data,
+            data: self.laid.take().unwrap_or(data),
             record: self.record,
         });
         let bytes: Vec<u8> = (0..JOURNAL_LANES as u32)
