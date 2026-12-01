@@ -119,24 +119,27 @@ pub fn derive_global_phase(
             "the statement has not one memory commitment per shard",
         ));
     }
+    // A family's shape and its root level, found once a family: the root is a
+    // search over block lengths, and a statement has many shards of a family.
     let shapes: Vec<_> = vk
         .circuits
         .iter()
         .map(|c| {
-            (
-                c.family,
-                opening_shape(&c.artifact),
-                c.artifact.memory.len(),
-            )
+            let shape = opening_shape(&c.artifact);
+            let root = shape.root();
+            (c.family, shape, root, c.artifact.memory.len())
         })
         .collect();
     let shards = statement_shards(config, &public.shard_counts);
     for ((family, _), c) in shards.iter().zip(&public.memory_commitments) {
-        let (_, shape, columns) = shapes
+        let (_, shape, root, columns) = shapes
             .iter()
             .find(|(f, ..)| f == family)
             .expect("a statement shard's family is a config family");
-        if !shape.fits(c, *columns) {
+        if !root
+            .as_ref()
+            .is_some_and(|root| shape.fits_root(root, c, *columns))
+        {
             return Err(statement(
                 "a memory commitment is not its family's memory columns' shape",
             ));

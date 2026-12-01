@@ -82,14 +82,24 @@ pub fn expected_global_tape(vk: &VerifyingKey, statement: &PublicInputs) -> Vec<
     // A digest is the sponge's whole rate, 8 lanes.
     absorb(tags::PROGRAM_IDENTITY, 8);
     absorb(tags::PUBLIC_INPUTS, 8);
-    // A commitment's lanes are its schedule's: one payload per slice.
+    // A commitment's lanes are its shape's: one payload per slice, each of its
+    // root level's length. The root level is a search over block lengths, so
+    // it is found once a family, at the family's first shard.
+    let mut lanes: Vec<(u32, usize)> = Vec::new();
     for (family, _) in statement_shards(&vk.config, &statement.shard_counts) {
-        let artifact = &vk
-            .circuit(family)
-            .expect("a config family's circuit")
-            .artifact;
-        let (slices, len) = opening_shape(artifact).commitment_shape(artifact.memory.len());
-        absorb(tags::MEMORY_COMMITMENT, slices * len);
+        let at = match lanes.iter().position(|(f, _)| *f == family) {
+            Some(at) => at,
+            None => {
+                let artifact = &vk
+                    .circuit(family)
+                    .expect("a config family's circuit")
+                    .artifact;
+                let (slices, len) = opening_shape(artifact).commitment_shape(artifact.memory.len());
+                lanes.push((family, slices * len));
+                lanes.len() - 1
+            }
+        };
+        absorb(tags::MEMORY_COMMITMENT, lanes[at].1);
     }
     // `docs/spec/memory.md` §4.1's 95 scalars, then §1's five challenges.
     absorb(tags::MEMORY_BOUNDARY, 95);
