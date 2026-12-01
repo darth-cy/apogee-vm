@@ -241,7 +241,8 @@ another statement, range or order proves nothing there.
 ## 6. Verification
 
 `verifier::verify_shard(vk, proof, opening, public, layer)`, `opening` the batch `[p, p + 1)`'s, `p`
-the proof's position (§5.1), returns the first failure, in this order, as a `VerifyError`:
+the proof's position (§5.1), returns the first failure, in this order, as a `VerifyError`, and
+otherwise the batch's setup claim, which step 12 has held:
 
 | step | class | check |
 | --- | --- | --- |
@@ -287,10 +288,11 @@ nothing a proof or statement carries makes the core panic, for a loaded key.
 `GlobalChallenges` is the five memory challenges (`verifier_core::MEMORY_CHALLENGES`) and the
 digest; `ColumnClaims` is a shard's position, its digest, its point and its values; `SetupClaim` is
 `(ρ*, s*)`, `ρ* ∈ Fp2^22`. `reduce_shard` and `verify_shard` are the first four in that order, the
-batch `[p, p + 1)`, then the fifth, so a proof that fails both step 11 and 10b is refused at 11. Step 10b reads only `vk.entry_pc`, the boundary, the roots and
-the challenges, so a block runs it once; step 10a puts each shard into the product by holding the
-roots its GKR proof outputs to the statement's entry, and shard-set exactness makes every root
-there a verified shard's.
+batch `[p, p + 1)`, then the fifth, so a proof that fails both step 11 and 10b is refused at 11,
+and one whose claim is false and that fails 10b is refused at 10b. Step 10b reads only
+`vk.entry_pc`, the boundary, the roots and the challenges, so a block runs it once; step 10a puts
+each shard into the product by holding the roots its GKR proof outputs to the statement's entry,
+and shard-set exactness makes every root there a verified shard's.
 **`verify_shard_local` alone verifies no memory argument and no opening**: without
 `verify_global_memory` it accepts shards, each valid, whose multiset does not close, and without
 `verify_opening_batch` claims no committed column takes.
@@ -320,7 +322,8 @@ claim and the node proof's own.
 B6 refuses at the first batch that fails: at one of its shards' steps 4–10c or, those passing, at
 its opening. A block cut into batches of one shard runs steps 4–11 shard by shard, as
 `verify_shard` does. B7 runs once every batch has passed B6, each claim at `2^22` multiply-adds:
-a block whose openings pass and one of whose claims is false is refused there, never accepted.
+a block whose openings pass and one of whose claims is false is refused there, never accepted. An
+accepted block is answered with its batches' setup claims, in batch order, each one B7 has held.
 
 B1–B5 read no GKR proof and no opening, so a statement that cannot reconcile is refused before any
 circuit runs, and the class can differ from `verify_shard`'s: a change to anything G1–G7 absorb

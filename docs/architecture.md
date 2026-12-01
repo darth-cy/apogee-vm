@@ -64,7 +64,8 @@ How the core coordinates with the other Apogee components is canonical in apogee
    opening every claim of its shards against the columns' commitments ([proof.md](spec/proof.md)
    §5.1, [pcs.md](spec/pcs.md) §7). `verify_block` runs the global transcript and the memory
    reconciliation over every shard's roots once, then batch by batch each shard's checks and the
-   batch's opening ([proof.md](spec/proof.md) §6).
+   batch's opening, and last each batch's setup claim against the key's setup
+   ([proof.md](spec/proof.md) §6).
 
 The prover executes the guest twice: once to fix the statement and its challenges, and once to
 prove each shard as it fills, opening each batch as soon as its last shard is proved, its batches
