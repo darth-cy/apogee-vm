@@ -1,7 +1,9 @@
 //! The tamper-twin harness: re-prove a statement with a witness or a
 //! boundary changed, as an honest prover would prove the changed witness, and
 //! verify one shard of it through `verifier::verify_shard`, or the whole block
-//! through `verifier::verify_block`.
+//! through `verifier::verify_block`. Every shard is opened alone, in the batch
+//! `[p, p + 1)` for its position `p` (`docs/spec/proof.md` §5.1): the opening
+//! `verify_shard` takes with it, and a block's partition like any other.
 //!
 //! "As an honest prover would" is the whole method. A tampered cell is written
 //! into the columns the honest fill produced; each channel's multiplicities are
@@ -27,11 +29,12 @@ use gkr_verify::BoundaryFinals;
 use poly::{MultilinearPoly, PolyBacking};
 use program::FamilyId;
 use prover::{
-    global_commit_phase, memory_commitment_of, prove_shard_columns, public_inputs, shard_columns,
-    statement_inputs, GlobalCommitState, ProverSetup, ProvingContext, StatementInputs,
+    global_commit_phase, memory_commitment_of, open_batch, prove_shard_columns, public_inputs,
+    shard_columns, statement_inputs, GlobalCommitState, ProverSetup, ProvingContext,
+    StatementInputs,
 };
 use trace::{build_multiplicities, TraceArchive};
-use verifier::{verify_block, verify_shard, PublicInputs, ShardProof, VerifyError};
+use verifier::{verify_block, verify_shard, OpeningBatch, PublicInputs, ShardProof, VerifyError};
 use verifier_core::{statement_shards, BlockProof};
 
 /// One committed cell of one shard, and the value it is set to.
@@ -59,8 +62,20 @@ pub struct TamperHarness<'a> {
     inputs: StatementInputs,
     global: GlobalCommitState,
     proofs: Vec<ShardProof>,
+    /// Each shard's opening batch, the shard alone, in statement order.
+    openings: Vec<OpeningBatch>,
     public: PublicInputs,
 }
+
+/// A statement proved: the global state, every shard's proof in statement
+/// order, the opening batch of each shard alone that was asked for, and the
+/// statement complete.
+type Proved = (
+    GlobalCommitState,
+    Vec<ShardProof>,
+    Vec<Option<OpeningBatch>>,
+    PublicInputs,
+);
 
 /// `column` with `row` set to `value`.
 fn with_cell(column: &MultilinearPoly, row: usize, value: Fp) -> MultilinearPoly {
@@ -70,14 +85,17 @@ fn with_cell(column: &MultilinearPoly, row: usize, value: Fp) -> MultilinearPoly
 }
 
 impl<'a> TamperHarness<'a> {
-    /// Prove `archive`'s statement honestly, and assert every shard of it
-    /// verifies: a harness whose honest twin fails can tell nothing apart.
+    /// Prove `archive`'s statement honestly, open every shard alone, and
+    /// assert every shard of it verifies: a harness whose honest twin fails
+    /// can tell nothing apart.
     pub fn new(setup: &'a ProverSetup, archive: &'a TraceArchive) -> TamperHarness<'a> {
         let inputs = statement_inputs(setup, archive).unwrap_or_else(|e| panic!("{e}"));
-        let (global, proofs, public) = prove_all(setup, archive, &inputs, &[], true, None);
-        for p in &proofs {
+        let (global, proofs, openings, public) =
+            prove_all(setup, archive, &inputs, &[], true, None, |_| true);
+        let openings: Vec<OpeningBatch> = openings.into_iter().flatten().collect();
+        for (p, o) in proofs.iter().zip(&openings) {
             assert_eq!(
-                verify_shard(&setup.vk, p, &public),
+                verify_shard(&setup.vk, p, &o.opening, &public),
                 Ok(()),
                 "the honest twin of shard ({}, {}) verifies",
                 p.family,
@@ -90,6 +108,7 @@ impl<'a> TamperHarness<'a> {
             inputs,
             global,
             proofs,
+            openings,
             public,
         }
     }
@@ -113,11 +132,14 @@ impl<'a> TamperHarness<'a> {
     }
 
     /// Prove the statement again with `tamper` applied, and verify shard
-    /// `target` of it through `verify_shard`: the verdict.
+    /// `target` of it through `verify_shard`, with its opening batch, the
+    /// shard alone: the verdict.
     pub fn run(&self, tamper: &Tamper, target: (FamilyId, u32)) -> Result<(), VerifyError> {
-        let (proofs, public) = self.reprove(tamper);
-        let shards = statement_shards(&self.setup.vk.config, &public.shard_counts);
-        verify_shard(&self.setup.vk, &proofs[position(&shards, target)], &public)
+        let shards = statement_shards(&self.setup.vk.config, &self.inputs.shard_counts);
+        let at = position(&shards, target);
+        let (proofs, openings, public) = self.reprove(tamper, |p| p == at);
+        let opening = openings[at].as_ref().expect("the target is opened");
+        verify_shard(&self.setup.vk, &proofs[at], &opening.opening, &public)
     }
 
     /// Assert `run` refuses with `expected`'s class: its variant, whatever the
@@ -148,11 +170,12 @@ impl<'a> TamperHarness<'a> {
     ///
     /// [`run`]: TamperHarness::run
     pub fn run_block(&self, tamper: &Tamper) -> Result<(), VerifyError> {
-        let (proofs, public) = self.reprove(tamper);
+        let (proofs, openings, public) = self.reprove(tamper, |_| true);
         let block = BlockProof {
             config: self.setup.vk.config.clone(),
             statement: public.clone(),
             shards: proofs,
+            openings: openings.into_iter().flatten().collect(),
         };
         block
             .shape()
@@ -182,14 +205,31 @@ impl<'a> TamperHarness<'a> {
     }
 
     /// The statement re-proved with `tamper` applied: every shard's proof, in
-    /// statement order, and the public inputs they were proved against.
-    fn reprove(&self, tamper: &Tamper) -> (Vec<ShardProof>, PublicInputs) {
-        let (_, proofs, public) = if let Some(b) = tamper.boundary {
+    /// statement order, the opening batch of each shard alone at a position
+    /// `opened` names, and the public inputs they were proved against.
+    fn reprove(
+        &self,
+        tamper: &Tamper,
+        opened: impl Fn(usize) -> bool,
+    ) -> (Vec<ShardProof>, Vec<Option<OpeningBatch>>, PublicInputs) {
+        let (_, proofs, openings, public) = if let Some(b) = tamper.boundary {
             let mut inputs = self.inputs.clone();
             inputs.boundary = b;
-            prove_all(self.setup, self.archive, &inputs, &tamper.cells, true, None)
+            prove_all(
+                self.setup,
+                self.archive,
+                &inputs,
+                &tamper.cells,
+                true,
+                None,
+                opened,
+            )
         } else {
-            let honest = (self.global.clone(), self.proofs.clone());
+            let honest = Honest {
+                global: self.global.clone(),
+                proofs: &self.proofs,
+                openings: &self.openings,
+            };
             prove_all(
                 self.setup,
                 self.archive,
@@ -197,10 +237,20 @@ impl<'a> TamperHarness<'a> {
                 &tamper.cells,
                 false,
                 Some(honest),
+                opened,
             )
         };
-        (proofs, public)
+        (proofs, openings, public)
     }
+}
+
+/// The honest statement's global state, proofs and openings, which a re-proof
+/// that moves no `M` column and no boundary reuses: a shard no cell names has
+/// the same proof under the same global state, and the same opening.
+struct Honest<'h> {
+    global: GlobalCommitState,
+    proofs: &'h [ShardProof],
+    openings: &'h [OpeningBatch],
 }
 
 /// `assert_rejects`' comparison: the variant, and a `Lookup`'s channel.
@@ -219,16 +269,19 @@ fn position(shards: &[(FamilyId, u32)], shard: (FamilyId, u32)) -> usize {
 }
 
 /// Every shard of the statement `inputs` describes, proved with `cells`
-/// applied; with `recommit` false and no `M` cell among them, `honest` is
-/// reused for the global state and for every shard no cell names.
+/// applied, and each shard at a position `opened` names opened alone, in the
+/// batch `[p, p + 1)`; with `recommit` false and no `M` cell among them,
+/// `honest` is reused for the global state and for every shard no cell names,
+/// its proof and its opening.
 fn prove_all(
     setup: &ProverSetup,
     archive: &TraceArchive,
     inputs: &StatementInputs,
     cells: &[Cell],
     mut recommit: bool,
-    honest: Option<(GlobalCommitState, Vec<ShardProof>)>,
-) -> (GlobalCommitState, Vec<ShardProof>, PublicInputs) {
+    honest: Option<Honest>,
+    opened: impl Fn(usize) -> bool,
+) -> Proved {
     let shards = statement_shards(&setup.vk.config, &inputs.shard_counts);
     // The tampered shards' columns; a shard whose `M` columns moved is
     // recommitted in the statement.
@@ -257,7 +310,7 @@ fn prove_all(
         })
         .collect();
     let (global, old) = match (recommit, honest) {
-        (false, Some((global, proofs))) => (global, Some(proofs)),
+        (false, Some(honest)) => (honest.global, Some((honest.proofs, honest.openings))),
         _ => (global_commit_phase(&setup.vk, &inputs), None),
     };
     let ctx = ProvingContext {
@@ -265,20 +318,26 @@ fn prove_all(
         global: global.clone(),
     };
     let mut proofs = Vec::new();
+    let mut openings = Vec::new();
     for ((at, &(family, index)), columns) in shards.iter().enumerate().zip(tampered) {
         let columns = match (columns, &old) {
             (Some(columns), _) => columns,
-            (None, Some(old)) => {
-                proofs.push(old[at].clone());
+            (None, Some((proofs_old, openings_old))) => {
+                proofs.push(proofs_old[at].clone());
+                openings.push(opened(at).then(|| openings_old[at].clone()));
                 continue;
             }
             (None, None) => shard_columns(setup, archive, family, index, &inputs.windows)
                 .unwrap_or_else(|e| panic!("{e}")),
         };
-        proofs.push(prove_shard_columns(&ctx, family, index, columns).0);
+        let (proof, held, _) = prove_shard_columns(&ctx, family, index, columns);
+        proofs.push(proof);
+        // The shard's columns go here, opened or not, before the next shard's
+        // are built.
+        openings.push(opened(at).then(|| open_batch(&ctx, at as u32, vec![held]).0));
     }
     let public = public_inputs(&global, &proofs);
-    (global, proofs, public)
+    (global, proofs, openings, public)
 }
 
 /// Shard `(family, index)`'s honest columns with `mine` written into them, and

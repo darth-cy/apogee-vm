@@ -13,33 +13,40 @@ mod common;
 
 use constants::{family, transcript_tags as tags};
 use prover::{
-    global_commit_phase, prove_shard, prove_shard_columns, public_inputs, shard_columns,
-    statement_inputs, ProverSetup, ProvingContext,
+    global_commit_phase, open_batch, prove_shard, prove_shard_columns, public_inputs,
+    shard_columns, statement_inputs, ProverSetup, ProvingContext,
 };
 use trace::TraceArchive;
 use transcript::TranscriptEvent::{self, Absorb, Challenge};
-use verifier::{verify_shard, PublicInputs, ShardProof, VerifyError};
+use verifier::{verify_shard, Opening, PublicInputs, ShardProof, VerifyError};
 use verifier_core::{global_commit, reduce_shard, statement_shards};
 
 const ADD: u32 = family::ADD_SUB_LUI_AUIPC;
 const INIT: u32 = family::INIT_TEARDOWN;
 
 /// The whole statement, streamed: the setup, the execution's archive — read
-/// for its log, never proved from — and the statement with its shard proofs.
-fn proved() -> (ProverSetup, TraceArchive, PublicInputs, Vec<ShardProof>) {
+/// for its log, never proved from — and the statement with its shard proofs
+/// and each shard's opening, the batch of that shard alone.
+fn proved() -> (
+    ProverSetup,
+    TraceArchive,
+    PublicInputs,
+    Vec<ShardProof>,
+    Vec<Opening>,
+) {
     let setup = common::setup();
     // The archive is built and **not** proved from: the log's self-check below
     // reads it, which is a reading of the execution and not a proving path
     // (`docs/spec/streaming.md` §1).
     let archive = common::archive(&setup.program);
-    let (public, proofs) = common::streamed_shards(&setup, &common::empty_io());
-    (setup, archive, public, proofs)
+    let (public, proofs, openings) = common::streamed_shards(&setup, &common::empty_io());
+    (setup, archive, public, proofs, openings)
 }
 
 /// The byte length a proof of `artifact` has: `docs/spec/proof.md` §9's
-/// layout, every count read off the circuit and its opening schedule, but the
-/// opening's, whose Rice-coded response is as long as it codes.
-fn proof_bytes(a: &constraints::CircuitArtifact, p: &ShardProof) -> usize {
+/// layout, every count read off the circuit and its opening shape. The
+/// opening is its batch's, not the proof's.
+fn proof_bytes(a: &constraints::CircuitArtifact) -> usize {
     let transitions: usize = (0..a.depth())
         .map(|k| {
             let claims = a.layer_width(k) as usize * if a.layers[k].halving { 2 } else { 1 };
@@ -47,16 +54,7 @@ fn proof_bytes(a: &constraints::CircuitArtifact, p: &ShardProof) -> usize {
         })
         .sum();
     let (slices, len) = verifier_core::opening_shape(a).commitment_shape(a.witness.len());
-    let mut opening = verifier_core::wire::Writer::new();
-    verifier_core::write_opening(&mut opening, &p.opening);
-    4 + 4
-        + 16
-        + 16
-        + (4 + slices * (4 + 8 * len))
-        + (4 + 16 * a.outputs.len())
-        + 4
-        + transitions
-        + opening.bytes.len()
+    4 + 4 + 16 + 16 + (4 + slices * (4 + 8 * len)) + (4 + 16 * a.outputs.len()) + 4 + transitions
 }
 
 // ---------------------------------------------------------------------------
@@ -67,15 +65,15 @@ fn proof_bytes(a: &constraints::CircuitArtifact, p: &ShardProof) -> usize {
 /// families, every pc claimed by the first; its trace self-checks; the
 /// streaming prover proves one `INIT_TEARDOWN` shard, one `ADD_SUB_LUI_AUIPC`
 /// shard and one shard of each public window; `verify_shard` accepts each
-/// against one statement; and every proof has its circuit's shape — its round
-/// counts, its claim counts, and a byte length that is a function of the key
-/// and the family alone. (The emulator's reading of the same guest is
+/// against one statement, with the opening of its batch alone; and every
+/// proof has its circuit's shape — its round counts, its claim counts, and a
+/// byte length that is a function of the key and the family alone. (The emulator's reading of the same guest is
 /// `crates/emulator/tests/guests.rs`': the exit status and the journal, and
 /// nothing below that.)
 #[test]
 #[ignore = "2^20 rows: one statement's proof peaks at 3.9 GB"]
 fn a1_the_tiny_guest_proves_and_both_shards_verify() {
-    let (setup, archive, public, proofs) = proved();
+    let (setup, archive, public, proofs, openings) = proved();
     let config = &setup.program.config;
     assert_eq!(
         config.families,
@@ -135,8 +133,8 @@ fn a1_the_tiny_guest_proves_and_both_shards_verify() {
         ]
     );
 
-    for proof in &proofs {
-        assert_eq!(verify_shard(&setup.vk, proof, &public), Ok(()));
+    for (proof, opening) in proofs.iter().zip(&openings) {
+        assert_eq!(verify_shard(&setup.vk, proof, opening, &public), Ok(()));
         let circuit = setup.vk.circuit(proof.family).expect("a circuit");
         let a = &circuit.artifact;
         assert_eq!(
@@ -155,7 +153,7 @@ fn a1_the_tiny_guest_proves_and_both_shards_verify() {
         }
         assert_eq!(proof.gkr.layers[0].final_evals.len(), a.committed().len());
         assert_eq!(proof.outputs.len(), 2 + 2 * circuit.channels.len());
-        assert_eq!(proof.to_bytes().len(), proof_bytes(a, proof));
+        assert_eq!(proof.to_bytes().len(), proof_bytes(a));
     }
 }
 
@@ -178,46 +176,49 @@ fn statement_refusal(result: Result<(), VerifyError>, what: &str) {
 #[test]
 #[ignore = "2^20 rows: one statement's proof peaks at 3.9 GB"]
 fn a5_every_statement_twin_is_refused_as_statement() {
-    let (setup, _, public, proofs) = proved();
+    let (setup, _, public, proofs, openings) = proved();
     let vk = &setup.vk;
-    for proof in &proofs {
+    for (proof, o) in proofs.iter().zip(&openings) {
         let mut k = vk.clone();
         k.identity.0[0] += field::Fp::ONE;
-        statement_refusal(verify_shard(&k, proof, &public), "identity");
+        statement_refusal(verify_shard(&k, proof, o, &public), "identity");
 
         let mut p = public.clone();
         p.output = vec![42];
-        statement_refusal(verify_shard(vk, proof, &p), "the public I/O digest");
+        statement_refusal(verify_shard(vk, proof, o, &p), "the public I/O digest");
 
         let mut k = vk.clone();
         k.config.bytecode_size_words += 1;
-        statement_refusal(verify_shard(&k, proof, &public), "the static VmConfig");
+        statement_refusal(verify_shard(&k, proof, o, &public), "the static VmConfig");
         let mut k = vk.clone();
         k.config.families[0].1 = 1 << 22;
-        statement_refusal(verify_shard(&k, proof, &public), "a static height");
+        statement_refusal(verify_shard(&k, proof, o, &public), "a static height");
 
         let mut p = public.clone();
         p.shard_counts[0] = 2;
-        statement_refusal(verify_shard(vk, proof, &p), "the add/sub shard count");
+        statement_refusal(verify_shard(vk, proof, o, &p), "the add/sub shard count");
         let mut p = public.clone();
         p.shard_counts[2] = 1;
         p.windows = vec![1];
         p.memory_roots.insert(1, p.memory_roots[0]);
-        statement_refusal(verify_shard(vk, proof, &p), "a zero-window shard added");
+        statement_refusal(verify_shard(vk, proof, o, &p), "a zero-window shard added");
 
         let mut p = public.clone();
         p.memory_commitments.swap(0, 1);
         statement_refusal(
-            verify_shard(vk, proof, &p),
+            verify_shard(vk, proof, o, &p),
             "two memory commitments swapped",
         );
         let mut p = public.clone();
         p.memory_commitments[1].0[0][0] += field::Fp::ONE;
-        statement_refusal(verify_shard(vk, proof, &p), "a memory commitment replaced");
+        statement_refusal(
+            verify_shard(vk, proof, o, &p),
+            "a memory commitment replaced",
+        );
 
         let mut p = public.clone();
         p.input = vec![0, 0, 0, 0];
-        statement_refusal(verify_shard(vk, proof, &p), "other public inputs");
+        statement_refusal(verify_shard(vk, proof, o, &p), "other public inputs");
     }
 }
 
@@ -230,19 +231,22 @@ fn a5_every_statement_twin_is_refused_as_statement() {
 #[test]
 #[ignore = "2^20 rows: one statement's proof peaks at 3.9 GB"]
 fn a_statement_root_that_is_not_its_proofs_is_refused_by_that_shard() {
-    let (setup, _, public, proofs) = proved();
+    let (setup, _, public, proofs, openings) = proved();
     assert_eq!((proofs[0].family, proofs[1].family), (INIT, ADD));
     let seven = field::Fp::from_u64(7);
     let mut forged = public.clone();
     let [read, write] = forged.memory_roots[0];
     forged.memory_roots[0] = [read * seven, write * seven];
     assert_eq!(
-        verify_shard(&setup.vk, &proofs[0], &forged),
+        verify_shard(&setup.vk, &proofs[0], &openings[0], &forged),
         Err(VerifyError::MemoryArgument(
             "the shard's roots are not the statement's"
         ))
     );
-    assert_eq!(verify_shard(&setup.vk, &proofs[1], &forged), Ok(()));
+    assert_eq!(
+        verify_shard(&setup.vk, &proofs[1], &openings[1], &forged),
+        Ok(())
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -346,11 +350,14 @@ fn gkr_schedule(a: &constraints::CircuitArtifact) -> Vec<TranscriptEvent> {
 
 /// On every shard's real transcript: the seed, the window and the witness
 /// commitment first, then `g` and `β`, then the GKR schedule with at most one
-/// outstanding point after each batch, top to bottom, and the opening after
-/// it. Every base claim is at one point — the prover asserts it, and the
-/// verifier's reduction re-derives the same point and opens there — and the
-/// global transcript draws nothing before the boundary, which follows every
-/// shard's memory commitment.
+/// outstanding point after each batch, top to bottom, and nothing after it:
+/// the shard digest ends it. The shard's opening runs in the transcript of
+/// its opening batch, the shard alone: the global digest and the range, the
+/// shard's digest, then the opening's messages and nothing else. Every base
+/// claim is at one point — the prover asserts it, and the verifier's
+/// reduction re-derives the same point and opens there — and the global
+/// transcript draws nothing before the boundary, which follows every shard's
+/// memory commitment.
 #[test]
 #[ignore = "2^20 rows: one statement's proof peaks at 3.9 GB"]
 fn a6_a8_every_base_claim_is_at_one_point_and_the_schedule_holds() {
@@ -386,9 +393,11 @@ fn a6_a8_every_base_claim_is_at_one_point_and_the_schedule_holds() {
     assert_eq!(g.digest, global.digest);
 
     let mut proofs = Vec::new();
-    for (family, index) in statement_shards(&setup.vk.config, &inputs.shard_counts) {
+    let mut openings = Vec::new();
+    let shards = statement_shards(&setup.vk.config, &inputs.shard_counts);
+    for (at, (family, index)) in shards.into_iter().enumerate() {
         let columns = shard_columns(&setup, &archive, family, index, &inputs.windows).unwrap();
-        let (proof, log) = prove_shard_columns(&ctx, family, index, columns);
+        let (proof, held, log) = prove_shard_columns(&ctx, family, index, columns);
         let a = &setup.vk.circuit(family).unwrap().artifact;
 
         assert_eq!(
@@ -427,23 +436,49 @@ fn a6_a8_every_base_claim_is_at_one_point_and_the_schedule_holds() {
         // cubic and challenge, the claims, and a halving transition's child
         // challenge.
         assert_eq!(log[5..=last_gkr], gkr_schedule(a)[..], "the GKR schedule");
-        // The opening, after the pass and nothing else.
+        // Nothing after the pass: S5 digests the shard transcript there.
+        assert_eq!(
+            last_gkr + 1,
+            log.len(),
+            "the shard transcript ends with the GKR pass"
+        );
+
+        // The opening batch of this shard alone, in its own transcript: O1 the
+        // global digest and the range, O2 the shard's digest, then the opening
+        // and nothing else.
+        let at = at as u32;
+        let (batch, log) = open_batch(&ctx, at, vec![held]);
+        assert_eq!([batch.start, batch.end], [at, at + 1]);
+        assert_eq!(
+            log[..2],
+            [
+                Absorb {
+                    tag: tags::OPENING_BATCH,
+                    n: 4
+                },
+                Absorb {
+                    tag: tags::SHARD_DIGEST,
+                    n: 8
+                },
+            ]
+        );
         let pcs_tags = [tags::PCS_MESSAGE, tags::PCS_CHALLENGE, tags::PCS_DIGEST];
-        assert!(last_gkr + 1 < log.len(), "the opening follows the GKR pass");
+        assert!(log.len() > 2, "the opening follows the digests");
         assert!(
-            log[last_gkr + 1..].iter().all(|e| match e {
+            log[2..].iter().all(|e| match e {
                 Absorb { tag, .. } | Challenge { tag } => pcs_tags.contains(tag),
             }),
-            "only the opening follows the GKR pass"
+            "only the opening follows the digests"
         );
         proofs.push(proof);
+        openings.push(batch.opening);
     }
 
     // The verifier re-derives the one point every base claim is at.
     let public = public_inputs(&global, &proofs);
-    for proof in &proofs {
-        assert_eq!(reduce_shard(&setup.vk, proof, &public), Ok(()));
-        assert_eq!(verify_shard(&setup.vk, proof, &public), Ok(()));
+    for (proof, opening) in proofs.iter().zip(&openings) {
+        assert_eq!(reduce_shard(&setup.vk, proof, opening, &public), Ok(()));
+        assert_eq!(verify_shard(&setup.vk, proof, opening, &public), Ok(()));
     }
     // And `prove_shard`, the per-shard entry point, is these same steps.
     let again = prove_shard(&ctx, &archive, ADD, 0);

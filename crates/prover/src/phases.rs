@@ -11,15 +11,16 @@ use trace::{plan_shards, Phase, PhaseTiming, ShardPlan, TraceArchive};
 use transcript::{Transcript, TranscriptSnapshot};
 use verifier_core::wire::{Read, Reader, Writer};
 use verifier_core::{
-    read_commitment, read_gkr, statement_shards, write_commitment, write_gkr, BlockProof,
-    PublicInputs, ShardProof,
+    read_commitment, read_gkr, read_opening, statement_shards, write_commitment, write_gkr,
+    write_opening, BlockProof, OpeningBatch, PublicInputs, ShardProof,
 };
 
 #[cfg(feature = "debug-info")]
 use crate::debug;
 use crate::{
-    commitment_of, global_commit_phase, public_inputs, shard_columns, statement_inputs,
-    GlobalCommitState, ProverError, ProverSetup, ProvingContext, ShardGkr,
+    commitment_of, global_commit_phase, open_batch, opening_batches, public_inputs, shard_columns,
+    statement_inputs, GlobalCommitState, ProverError, ProverSetup, ProvingContext, ShardGkr,
+    BATCH_SHARDS,
 };
 
 /// A transcript snapshot's fixed size under `postcard`, its wire form
@@ -121,7 +122,7 @@ fn decode_gkrs(bytes: &[u8]) -> Read<Vec<ShardGkr>> {
     Ok(out)
 }
 
-/// `PostOpening`: every shard's proof, in statement order.
+/// Every shard's proof, in statement order.
 fn encode_proofs(w: &mut Writer, proofs: &[ShardProof]) {
     w.count(proofs.len());
     for p in proofs {
@@ -134,20 +135,76 @@ fn decode_proofs(r: &mut Reader) -> Read<Vec<ShardProof>> {
     (0..n).map(|_| ShardProof::from_bytes(r.bytes()?)).collect()
 }
 
-/// `Final`: the complete statement, then every proof.
-fn encode_final(public: &PublicInputs, proofs: &[ShardProof]) -> Vec<u8> {
+/// Every opening batch, in order, as `BlockProof::to_bytes` writes its
+/// `openings`: the count, then per batch `start` and `end` as `u32`s and the
+/// opening as a length-prefixed byte string.
+fn encode_openings(w: &mut Writer, openings: &[OpeningBatch]) {
+    w.count(openings.len());
+    for batch in openings {
+        w.u32(batch.start);
+        w.u32(batch.end);
+        let mut opening = Writer::new();
+        write_opening(&mut opening, &batch.opening);
+        w.bytes(&opening.bytes);
+    }
+}
+
+/// [`encode_openings`]' inverse, an opening's bytes read whole by its own
+/// reader, as `BlockProof::from_bytes` reads them.
+fn decode_openings(r: &mut Reader) -> Read<Vec<OpeningBatch>> {
+    let n = r.count(4 + 4 + 4)?;
+    (0..n)
+        .map(|_| {
+            let (start, end) = (r.u32()?, r.u32()?);
+            let mut bytes = Reader::new(r.bytes()?);
+            let opening = read_opening(&mut bytes)?;
+            bytes.finish()?;
+            Ok(OpeningBatch {
+                start,
+                end,
+                opening,
+            })
+        })
+        .collect()
+}
+
+/// `PostOpening`: every shard's proof, then every opening batch.
+fn encode_opened(proofs: &[ShardProof], openings: &[OpeningBatch]) -> Vec<u8> {
     let mut w = Writer::new();
-    w.bytes(&public.to_bytes());
     encode_proofs(&mut w, proofs);
+    encode_openings(&mut w, openings);
     w.bytes
 }
 
-fn decode_final(bytes: &[u8]) -> Read<(PublicInputs, Vec<ShardProof>)> {
+fn decode_opened(bytes: &[u8]) -> Read<(Vec<ShardProof>, Vec<OpeningBatch>)> {
+    let mut r = Reader::new(bytes);
+    let proofs = decode_proofs(&mut r)?;
+    let openings = decode_openings(&mut r)?;
+    r.finish()?;
+    Ok((proofs, openings))
+}
+
+/// `Final`: the complete statement, then every proof, then every opening
+/// batch.
+fn encode_final(
+    public: &PublicInputs,
+    proofs: &[ShardProof],
+    openings: &[OpeningBatch],
+) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.bytes(&public.to_bytes());
+    encode_proofs(&mut w, proofs);
+    encode_openings(&mut w, openings);
+    w.bytes
+}
+
+fn decode_final(bytes: &[u8]) -> Read<(PublicInputs, Vec<ShardProof>, Vec<OpeningBatch>)> {
     let mut r = Reader::new(bytes);
     let public = PublicInputs::from_bytes(r.bytes()?)?;
     let proofs = decode_proofs(&mut r)?;
+    let openings = decode_openings(&mut r)?;
     r.finish()?;
-    Ok((public, proofs))
+    Ok((public, proofs, openings))
 }
 
 // ---------------------------------------------------------------------------
@@ -278,36 +335,46 @@ pub fn advance(
     }
 
     // PostOpening.
-    let proofs = match archive.content(Phase::PostOpening) {
-        Some(bytes) => {
-            let mut r = Reader::new(bytes);
-            decode_proofs(&mut r)
-                .and_then(|p| r.finish().map(|()| p))
-                .map_err(archive_error(Phase::PostOpening))?
-        }
+    let (proofs, openings) = match archive.content(Phase::PostOpening) {
+        Some(bytes) => decode_opened(bytes).map_err(archive_error(Phase::PostOpening))?,
         None => {
             let since = Instant::now();
-            // The opening region: each shard's columns rebuilt from the archive,
-            // its `M` and `W` commitments' openers recomputed from them, and the
-            // shard opened, in parallel.
+            // The opening region, one batch at a time, under the streaming
+            // path's cut (`docs/spec/streaming.md` §2): each shard of the batch
+            // has its columns rebuilt from the archive and its `M` and `W`
+            // commitments' openers recomputed from them, in parallel; its proof
+            // is its GKR pass's; and the batch is opened, its columns dropped
+            // before the next batch's are built.
             let read_only: &TraceArchive = archive;
-            let proofs = first_error(
-                gkrs.into_par_iter()
-                    .map(|gkr| {
-                        let base = base(read_only, (gkr.family, gkr.index))?;
-                        let memory = setup.commit_group(gkr.family, &base, 0);
-                        let witness = setup.commit_group(gkr.family, &base, 1);
-                        Ok(ctx
-                            .proof_part(gkr, &base, memory.as_ref(), witness.as_ref())
-                            .0)
-                    })
-                    .collect(),
-            )?;
-            dlog!(Phase, "apogee block    proofs done shards={}", proofs.len());
-            let mut w = Writer::new();
-            encode_proofs(&mut w, &proofs);
-            fill(archive, Phase::PostOpening, w.bytes, since)?;
-            proofs
+            let mut gkrs = gkrs.into_iter();
+            let mut proofs = Vec::with_capacity(shards.len());
+            let mut openings = Vec::new();
+            for [start, end] in opening_batches(shards.len(), BATCH_SHARDS) {
+                let batch: Vec<ShardGkr> = gkrs.by_ref().take((end - start) as usize).collect();
+                let proved = first_error(
+                    batch
+                        .into_par_iter()
+                        .map(|gkr| {
+                            let base = base(read_only, (gkr.family, gkr.index))?;
+                            let memory = setup.commit_group(gkr.family, &base, 0);
+                            let witness = setup.commit_group(gkr.family, &base, 1);
+                            Ok(ctx.proof_part(gkr, base, memory, witness))
+                        })
+                        .collect(),
+                )?;
+                let (batch_proofs, held): (Vec<ShardProof>, Vec<_>) = proved.into_iter().unzip();
+                proofs.extend(batch_proofs);
+                openings.push(open_batch(&ctx, start, held).0);
+            }
+            dlog!(
+                Phase,
+                "apogee block    openings done shards={} batches={}",
+                proofs.len(),
+                openings.len()
+            );
+            let content = encode_opened(&proofs, &openings);
+            fill(archive, Phase::PostOpening, content, since)?;
+            (proofs, openings)
         }
     };
     if until == Phase::PostOpening {
@@ -318,7 +385,7 @@ pub fn advance(
     if archive.content(Phase::Final).is_none() {
         let since = Instant::now();
         let public = public_inputs(&ctx.global, &proofs);
-        let content = encode_final(&public, &proofs);
+        let content = encode_final(&public, &proofs, &openings);
         fill(archive, Phase::Final, content, since)?;
     }
     Ok(())
@@ -330,8 +397,9 @@ pub fn advance(
 /// archive's cycle profile — a plan for another execution is refused rather
 /// than silently proving a different shard set. The rest is [`advance`] to
 /// `Phase::Final` and [`finish`]: the global commit phase once, every shard
-/// proved from its own forked transcript, and the five phase sections left in
-/// `archive`, so a killed run resumes to the same bytes.
+/// proved from its own forked transcript, every opening batch opened in its
+/// own, and the five phase sections left in `archive`, so a killed run
+/// resumes to the same bytes.
 ///
 /// The window families run no cycles, so `plan` counts 0 for each; their
 /// shards — exactly one `INIT_TEARDOWN`, one `ZERO_WINDOWS` per touched
@@ -359,11 +427,12 @@ pub fn prove_block(
         )));
     }
     advance(setup, archive, Phase::Final)?;
-    let (statement, shards) = finish(archive)?;
+    let (statement, shards, openings) = finish(archive)?;
     let block = BlockProof {
         config: setup.vk.config.clone(),
         statement,
         shards,
+        openings,
     };
     block
         .shape()
@@ -378,9 +447,11 @@ pub fn prove_block(
     Ok(block)
 }
 
-/// The statement and every shard's proof, from an archive whose final phase is
-/// filled.
-pub fn finish(archive: &TraceArchive) -> Result<(PublicInputs, Vec<ShardProof>), ProverError> {
+/// The statement, every shard's proof and every opening batch, from an archive
+/// whose final phase is filled.
+pub fn finish(
+    archive: &TraceArchive,
+) -> Result<(PublicInputs, Vec<ShardProof>, Vec<OpeningBatch>), ProverError> {
     let bytes = archive
         .content(Phase::Final)
         .ok_or(ProverError::Archive("the final phase is empty".into()))?;
@@ -438,18 +509,65 @@ mod tests {
         );
     }
 
-    /// The post-GKR and final sections refuse a trailing byte the same way.
+    /// Two opening batches with empty openings: what the sections' encoding of
+    /// `openings` carries, whatever an opening holds.
+    fn batches() -> Vec<OpeningBatch> {
+        [[0, 1], [1, 3]]
+            .map(|[start, end]| OpeningBatch {
+                start,
+                end,
+                opening: verifier_core::Opening::default(),
+            })
+            .to_vec()
+    }
+
+    /// The post-GKR, post-opening and final sections refuse a trailing byte
+    /// the same way, and the last two read back their opening batches.
     #[test]
     fn the_later_sections_refuse_trailing_bytes() {
         let mut gkrs = encode_gkrs(&[]);
         assert!(decode_gkrs(&gkrs).unwrap().is_empty());
         gkrs.push(0);
         assert!(decode_gkrs(&gkrs).is_err());
+        let mut opened = encode_opened(&[], &batches());
+        let (proofs, openings) = decode_opened(&opened).expect("the post-opening section decodes");
+        assert_eq!((proofs.len(), openings), (0, batches()));
+        opened.push(0);
+        assert!(decode_opened(&opened).is_err());
         let g = global();
-        let mut last = encode_final(&g.statement, &[]);
-        let (public, proofs) = decode_final(&last).expect("the final section decodes");
-        assert_eq!((public, proofs.len()), (g.statement, 0));
+        let mut last = encode_final(&g.statement, &[], &batches());
+        let (public, proofs, openings) = decode_final(&last).expect("the final section decodes");
+        assert_eq!(
+            (public, proofs.len(), openings),
+            (g.statement, 0, batches())
+        );
         last.push(0);
         assert!(decode_final(&last).is_err());
+        assert!(
+            decode_final(&last[..last.len() - 2]).is_err(),
+            "a byte short"
+        );
+    }
+
+    /// The sections write the opening batches exactly as a block does: the
+    /// bytes after a block's shards are [`encode_openings`]'.
+    #[test]
+    fn the_sections_encode_the_batches_as_a_block_does() {
+        let g = global();
+        let block = BlockProof {
+            config: verifier_core::VmConfig {
+                families: vec![],
+                bytecode_size_words: 0,
+            },
+            statement: g.statement,
+            shards: vec![],
+            openings: batches(),
+        };
+        let mut w = Writer::new();
+        encode_openings(&mut w, &block.openings);
+        assert!(block.to_bytes().ends_with(&w.bytes));
+        let mut r = Reader::new(&w.bytes);
+        assert_eq!(decode_openings(&mut r), Ok(batches()));
+        assert_eq!(r.finish(), Ok(()));
     }
 }

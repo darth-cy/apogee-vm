@@ -1,13 +1,11 @@
-//! The CLI: the `verifier` binary verifies the dumped proof files against the
-//! dumped key and statement, given the program's identity from outside, and
-//! refuses a bit-flipped copy of any of them — the same `verify_shard` the
-//! tests call, reached from files. It also refuses a
-//! proof list that is not the statement's shards, each once: a statement is
-//! proven only by all of them.
-//!
-//! It also covers the `block` verb over a `BlockProof` file, which
-//! is `verify_block` reached from files: one proof carrying its whole shard
-//! set, so no list of shards can be short.
+//! The CLI: the `verifier` binary verifies a proved block from the files
+//! `verifier::proof_archive::write_proof` dumps — the key, the statement and
+//! the `BlockProof` — given the program's identity from outside, and refuses
+//! a bit-flipped copy of any of them: `verify_block` reached from files. A
+//! block carries its whole shard set and its opening batches, so no list of
+//! shards can be short; there is no form over loose shard proofs, whose
+//! claims are opened with their batches' (`docs/spec/proof.md` §5.1), and any
+//! other invocation is a usage error.
 //!
 //! `#[ignore]`d with the rest of the proving suites: it proves the statement
 //! first, which peaks at 3.9 GB.
@@ -20,16 +18,6 @@ use std::process::Command;
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// The per-shard verdict lines, `<file>: family F shard I verifies`. The
-/// statement's line says "verifies" too, and ends otherwise.
-fn verdicts(text: &str) -> usize {
-    text.lines().filter(|l| l.ends_with(" verifies")).count()
-}
-
-fn run(args: &[&Path], identity: &str) -> (i32, String) {
-    invoke(&[], args, identity)
 }
 
 /// `verifier [verb] <key> <identity> <rest>...`.
@@ -48,105 +36,10 @@ fn invoke(verb: &[&str], args: &[&Path], identity: &str) -> (i32, String) {
     (out.status.code().expect("an exit code"), text)
 }
 
-#[test]
-#[ignore = "2^20 rows: one statement's proof peaks at 3.9 GB"]
-fn the_cli_verifies_the_dumped_files_and_refuses_a_flipped_bit() {
-    let setup = common::setup();
-    let (public, proofs) = common::streamed_shards(&setup, &common::empty_io());
-
-    let dir =
-        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("s16-cli-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let write = |name: &str, bytes: &[u8]| {
-        let path = dir.join(name);
-        std::fs::write(&path, bytes).unwrap();
-        path
-    };
-    let key = write("addsub.vk", &setup.vk.to_bytes());
-    let statement = write("addsub.public", &public.to_bytes());
-    let files: Vec<PathBuf> = proofs
-        .iter()
-        .map(|p| {
-            write(
-                &format!("shard-{}-{}.proof", p.family, p.shard_index),
-                &p.to_bytes(),
-            )
-        })
-        .collect();
-    let identity = hex(&setup.vk.identity.to_bytes());
-
-    let mut args: Vec<&Path> = vec![&key, &statement];
-    args.extend(files.iter().map(|p| p.as_path()));
-    let (code, text) = run(&args, &identity);
-    assert_eq!(code, 0, "{text}");
-    assert_eq!(verdicts(&text), 4, "{text}");
-    assert!(text.contains("the statement verifies: 4 shards"), "{text}");
-
-    // Another identity than the key's: refused before any proof is read.
-    let mut other = setup.vk.identity.to_bytes();
-    other[0] ^= 1;
-    let (code, text) = run(&args, &hex(&other));
-    assert_eq!(code, 1, "{text}");
-    assert!(text.contains("not the one given"), "{text}");
-
-    // A flipped bit in each proof, at several places, in the statement and in
-    // the key: each refused, never accepted.
-    let flip = |path: &Path, at: usize| -> PathBuf {
-        let mut bytes = std::fs::read(path).unwrap();
-        let at = at % bytes.len();
-        bytes[at] ^= 0x10;
-        let flipped = dir.join(format!(
-            "{}.flipped-{at}",
-            path.file_name().unwrap().to_string_lossy()
-        ));
-        std::fs::write(&flipped, bytes).unwrap();
-        flipped
-    };
-    for proof in &files {
-        let len = std::fs::metadata(proof).unwrap().len() as usize;
-        for at in [0, 30, 100, len / 2, len - 1] {
-            let bad = flip(proof, at);
-            let (code, text) = run(&[&key, &statement, &bad], &identity);
-            assert_eq!(code, 1, "{} flipped at {at}: {text}", proof.display());
-        }
-    }
-    for at in [0, 11, 100, 3000] {
-        let bad = flip(&statement, at);
-        let (code, text) = run(&[&key, &bad, &files[1]], &identity);
-        assert_eq!(code, 1, "the statement flipped at {at}: {text}");
-    }
-    for at in [4, 50, 5000] {
-        let bad = flip(&key, at);
-        let (code, text) = run(&[&bad, &statement, &files[1]], &identity);
-        assert_eq!(code, 1, "the key flipped at {at}: {text}");
-    }
-    // Each proof verifies alone, but a statement is proven only by all of its
-    // shards, each once: one missing, or one given twice in place of another,
-    // is refused.
-    for (i, one) in files.iter().enumerate() {
-        let (code, text) = run(&[&key, &statement, one], &identity);
-        assert_eq!(code, 1, "only proof {i}: {text}");
-        assert_eq!(verdicts(&text), 1, "{text}");
-        assert!(text.contains("not the statement's 4 shards"), "{text}");
-        let (code, text) = run(&[&key, &statement, one, one], &identity);
-        assert_eq!(code, 1, "proof {i} twice: {text}");
-        assert!(text.contains("not the statement's 4 shards"), "{text}");
-    }
-    let mut reversed = args.clone();
-    reversed[2..].reverse();
-    let (code, text) = run(&reversed, &identity);
-    assert_eq!(code, 0, "any order: {text}");
-
-    // A usage error is 2.
-    let out = Command::new(env!("CARGO_BIN_EXE_verifier"))
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(2));
-    std::fs::remove_dir_all(&dir).ok();
-}
-
-/// The `block` verb over a `BlockProof` file, end to end — the same
-/// statement, proved as a block instead of as loose shards.
+/// The `block` verb over a `BlockProof` file, end to end: the add/sub
+/// statement verifies, and another identity, another statement, a flipped bit
+/// in the block, the statement or the key, and every form but `block` are
+/// refused.
 #[test]
 #[ignore = "2^20 rows: one statement's proof peaks at 3.9 GB"]
 fn the_cli_verifies_a_block_file() {
@@ -188,14 +81,21 @@ fn the_cli_verifies_a_block_file() {
 
     let (code, text) = invoke(&["block"], &[&key, &statement, &file], &identity);
     assert_eq!(code, 0, "{text}");
-    assert!(text.contains("the block verifies: 4 shards"), "{text}");
+    assert!(
+        text.contains(&format!(
+            "the block verifies: 4 shards in {} opening batches",
+            block.openings().len()
+        )),
+        "{text}"
+    );
 
     // Another identity, a statement that is not the block's, and a flipped bit
-    // anywhere in the block are each refused.
+    // anywhere in the block, the statement or the key are each refused.
     let mut other = setup.vk.identity.to_bytes();
     other[0] ^= 1;
     let (code, text) = invoke(&["block"], &[&key, &statement, &file], &hex(&other));
     assert_eq!(code, 1, "{text}");
+    assert!(text.contains("not the one given"), "{text}");
 
     let mut elsewhere = block.statement().clone();
     elsewhere.exit_status += 1;
@@ -215,16 +115,41 @@ fn the_cli_verifies_a_block_file() {
         let (code, text) = invoke(&["block"], &[&key, &statement, &bad], &identity);
         assert_eq!(code, 1, "the block flipped at {at}: {text}");
     }
+    let flip = |path: &Path, at: usize| {
+        let mut bytes = std::fs::read(path).unwrap();
+        let at = at % bytes.len();
+        bytes[at] ^= 0x10;
+        let name = path.file_name().unwrap().to_string_lossy();
+        write(&format!("{name}.flipped-{at}"), &bytes)
+    };
+    for at in [0, 11, 100, 3000] {
+        let bad = flip(&statement, at);
+        let (code, text) = invoke(&["block"], &[&key, &bad, &file], &identity);
+        assert_eq!(code, 1, "the statement flipped at {at}: {text}");
+    }
+    for at in [4, 50, 5000] {
+        let bad = flip(&key, at);
+        let (code, text) = invoke(&["block"], &[&bad, &statement, &file], &identity);
+        assert_eq!(code, 1, "the key flipped at {at}: {text}");
+    }
 
-    // A block file given to the shard form, and a shard file to the block
-    // form, are each refused as the wrong encoding rather than accepted.
-    let (code, _) = run(&[&key, &statement, &file], &identity);
-    assert_eq!(code, 1);
+    // A shard file given to the block verb is refused as the wrong encoding
+    // rather than accepted.
     let shard = write("shard.proof", &block.shard_proofs()[0].to_bytes());
     let (code, _) = invoke(&["block"], &[&key, &statement, &shard], &identity);
     assert_eq!(code, 1);
 
-    // `block` with the wrong number of arguments is a usage error.
+    // Every other form is a usage error: no arguments; the loose-shard form,
+    // no verb before the key, whether it names the block or its shards; and
+    // `block` with the wrong number of arguments.
+    let out = Command::new(env!("CARGO_BIN_EXE_verifier"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let (code, text) = invoke(&[], &[&key, &statement, &file], &identity);
+    assert_eq!(code, 2, "{text}");
+    let (code, text) = invoke(&[], &[&key, &statement, &shard, &shard], &identity);
+    assert_eq!(code, 2, "{text}");
     let out = Command::new(env!("CARGO_BIN_EXE_verifier"))
         .arg("block")
         .arg(&key)

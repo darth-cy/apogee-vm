@@ -13,8 +13,8 @@ use transcript::{io_digest, Transcript};
 use verifier_core::{
     absorb_commitment, absorb_statement_descriptor, boundary_scalars, committed_groups,
     derive_global_phase, global_commit, identity_digest, opening_shape, reduce_shard,
-    statement_shards, BoundaryFinals, Commitment, FamilyCircuit, GkrProof, PublicInputs, Setup,
-    ShardProof, VerifyError, VerifyingKey, VmConfig, TRIVIAL_TS_WINDOW,
+    statement_shards, BoundaryFinals, Commitment, FamilyCircuit, GkrProof, Opening, PublicInputs,
+    Setup, ShardProof, VerifyError, VerifyingKey, VmConfig, TRIVIAL_TS_WINDOW,
 };
 
 /// A commitment of group `g` — 0, 1, 2 for `M`, `W`, `S` — of `circuit`'s
@@ -213,10 +213,11 @@ fn swapping_two_absorptions_is_caught_and_changes_every_challenge() {
         witness_commitment: Commitment(Vec::new()),
         outputs: Vec::new(),
         gkr: GkrProof { layers: vec![] },
-        opening: Default::default(),
     };
+    // An empty opening: both refusals come before step 11 reads one.
+    let opening = Opening::default();
     assert_eq!(
-        reduce_shard(&vk, &proof, &statement).err(),
+        reduce_shard(&vk, &proof, &opening, &statement).err(),
         Some(VerifyError::Statement(
             "the proof was made for another statement"
         ))
@@ -226,7 +227,7 @@ fn swapping_two_absorptions_is_caught_and_changes_every_challenge() {
     let mut honest_proof = proof.clone();
     honest_proof.global_digest = honest.digest;
     assert!(matches!(
-        reduce_shard(&vk, &honest_proof, &statement).err(),
+        reduce_shard(&vk, &honest_proof, &opening, &statement).err(),
         Some(VerifyError::Malformed(_))
     ));
 }

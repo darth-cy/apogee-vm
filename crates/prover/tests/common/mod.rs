@@ -27,7 +27,7 @@ use loader::load_elf;
 use program::{decode_program, ProgramParams};
 use prover::{Program, ProverSetup};
 use trace::{IoStreams, PhaseTiming, TraceArchive};
-use verifier_core::{BlockProof, PublicInputs, ShardProof};
+use verifier_core::{BlockProof, Opening, PublicInputs, ShardProof};
 
 /// The execution family's height: `2^20`, the smallest a family carrying a
 /// timestamp obligation can have (`docs/spec/lookup.md` §3).
@@ -327,15 +327,33 @@ pub fn streamed(setup: &ProverSetup, io: &GuestIo) -> BlockProof {
     block
 }
 
-/// The statement and its shard proofs, which is what `prover::finish` hands
-/// back on the archived path.
+/// The statement, its shard proofs, and each shard's opening: the opening of
+/// the batch of that shard alone, `[p, p + 1)` for its position `p`, which is
+/// what `verifier::verify_shard` takes with it (`docs/spec/proof.md` §5.1).
 ///
-/// A `BlockProof` carries both, in statement order, so a suite that verifies
-/// loose shards takes them from the block rather than from a second proving
-/// run (`docs/spec/proof.md` §1.3).
-pub fn streamed_shards(setup: &ProverSetup, io: &GuestIo) -> (PublicInputs, Vec<ShardProof>) {
+/// A `BlockProof` carries all three, in statement order, so a suite that
+/// verifies loose shards takes them from the block rather than from a second
+/// proving run (`docs/spec/proof.md` §1.3). The prover cuts one shard a batch,
+/// and this asserts it.
+pub fn streamed_shards(
+    setup: &ProverSetup,
+    io: &GuestIo,
+) -> (PublicInputs, Vec<ShardProof>, Vec<Opening>) {
     let block = streamed(setup, io);
-    (block.statement, block.shards)
+    let openings = block
+        .openings
+        .into_iter()
+        .enumerate()
+        .map(|(p, batch)| {
+            assert_eq!(
+                [batch.start, batch.end],
+                [p as u32, p as u32 + 1],
+                "batch {p} is not shard {p} alone"
+            );
+            batch.opening
+        })
+        .collect();
+    (block.statement, block.shards, openings)
 }
 
 pub fn setup() -> ProverSetup {

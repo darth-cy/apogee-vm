@@ -12,6 +12,7 @@
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;
 
+use constants::family;
 use emulator::GuestIo;
 use field::{Fp, Fp2};
 use verifier::{verify_block, verify_shard, BlockProof, VerifyError, VerifyingKey};
@@ -63,7 +64,7 @@ fn batch_of(b: &BlockProof, p: u32) -> usize {
 }
 
 #[test]
-#[ignore = "needs A2"]
+#[ignore = "proves the add/sub statement twice, 3.9 GB each"]
 fn a_block_of_several_batches_verifies_and_binds_every_batch_field() {
     let (vk, block, other) = proved();
     let public = block.statement();
@@ -155,11 +156,25 @@ fn a_block_of_several_batches_verifies_and_binds_every_batch_field() {
     );
 
     // Each batch's opening replaced by the same range's from the other
-    // statement's block: O1 absorbs the global digest.
-    for i in 0..n {
-        let mut b = block.clone();
-        b.openings[i].opening = other.openings[i].opening.clone();
-        assert!(is_opening(verify(&b)), "batch {i} from another statement");
+    // statement's block: O1 absorbs the global digest. But a batch of the
+    // output window alone is the same opening in both blocks: neither run
+    // writes an output, so the window's committed columns are zero in both,
+    // and an opening of zero columns is the same bytes whatever its
+    // transcript — a proof of this block's claims, zero at any point, as of
+    // the other's. Every other batch's opening is the other statement's own.
+    for (i, o) in block.openings.iter().enumerate() {
+        let shards = &block.shards[o.start as usize..o.end as usize];
+        let zero = shards.iter().all(|s| s.family == family::PUBLIC_OUTPUT);
+        let same = other.openings[i].opening == o.opening;
+        assert_eq!(
+            same, zero,
+            "batch {i}: only the output window's is the same in both"
+        );
+        if !same {
+            let mut b = block.clone();
+            b.openings[i].opening = other.openings[i].opening.clone();
+            assert!(is_opening(verify(&b)), "batch {i} from another statement");
+        }
     }
 
     // A lane of an opening changed in memory, and a byte of it on the wire.

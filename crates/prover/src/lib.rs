@@ -7,7 +7,8 @@
 //! prove_block_streaming   one execution as a block, in two passes: how every block is proved
 //! statement_inputs        an archive's shard counts, windows and boundary
 //! global_commit_phase     run the global transcript over the statement
-//! prove_shard             one shard: lookup challenges, GKR
+//! prove_shard             one shard: lookup challenges, GKR, the shard digest
+//! open_batch              one opening batch: every claim of its shards, in one proof
 //! public_inputs           the statement, its roots read from the shards' proofs
 //! advance                 all of it over an archive, filling its phase sections, resumable
 //! ```
@@ -15,7 +16,9 @@
 //! Every committed column is committed by Akita (`crates/pcs`): the setup
 //! columns once, in the key; each shard's `M` columns in the statement, before
 //! the memory challenges; its `W` columns in its proof, before its lookup
-//! challenges; and all three groups opened at once at the GKR pass's point.
+//! challenges; and all three groups opened at the GKR pass's point, with the
+//! rest of the shard's opening batch, in the batch's own transcript
+//! (`docs/spec/proof.md` §5).
 //!
 //! The prover checks nothing a verifier does not: a malformed input costs the
 //! honest prover a panic or a proof that fails (`docs/spec/gkr.md` §5.1). What
@@ -96,11 +99,12 @@ use trace::{
     advice_window_count, build_boundary_finals, build_multiplicities, init_windows, plan_shards,
     TraceArchive,
 };
-use transcript::{Transcript, TranscriptEvent, TranscriptSnapshot};
+use transcript::{Digest, Transcript, TranscriptEvent, TranscriptSnapshot};
 use verifier_core::{
-    advice_first_window, committed_groups, global_commit, identity_digest, opening_shape,
-    shard_challenges, shard_transcript, statement_shards, window_height, BoundaryFinals,
-    FamilyCircuit, GkrProof, PublicInputs, ShardProof, VerifyingKey, VmConfig, TRIVIAL_TS_WINDOW,
+    advice_first_window, batch_transcript, committed_groups, global_commit, identity_digest,
+    opening_shape, shard_challenges, shard_transcript, statement_shards, window_height,
+    BoundaryFinals, FamilyCircuit, GkrProof, OpeningBatch, PublicInputs, ShardProof, VerifyingKey,
+    VmConfig, MAX_BATCH_SHARDS, TRIVIAL_TS_WINDOW,
 };
 
 pub use fill::{family_fill, Fill, ShardRows, ShardSource};
@@ -661,8 +665,9 @@ fn ts_window(family: FamilyId, base: &BaseLayer) -> [u64; 2] {
     [ts(cycle(0)), ts(top).saturating_add(4)]
 }
 
-/// A shard after its GKR proof: what its opening needs but its columns, and
-/// the live shard transcript. `docs/spec/streaming.md` §6's `PostGkr` entry.
+/// A shard after its GKR proof: what its proof and its opening need but its
+/// columns, and the live shard transcript, whose digest is the shard digest.
+/// `docs/spec/streaming.md` §6's `PostGkr` entry.
 pub(crate) struct ShardGkr {
     pub(crate) family: FamilyId,
     pub(crate) index: u32,
@@ -879,18 +884,19 @@ impl ProvingContext<'_> {
         }
     }
 
-    /// The shard's proof, and the shard transcript's event log: the shard's
-    /// one opening (`docs/spec/proof.md` §5) — every committed column, `M`,
-    /// `W` and `S` in layout order, opened at `point` in the live shard
-    /// transcript — from its columns `base` and the openers of its `memory`
-    /// and `witness` commitments; the setup's are the key's.
+    /// The shard's proof, and the shard held for its opening batch: S5 ends
+    /// the shard transcript in the shard digest (`docs/spec/proof.md` §4, §5),
+    /// and the proof is the GKR pass's alone. What the batch's opening reads —
+    /// the columns `base`, the openers of their `memory` and `witness`
+    /// commitments, the point, layer 0's claims and the digest — is the
+    /// [`HeldShard`].
     pub(crate) fn proof_part(
         &self,
         shard: ShardGkr,
-        base: &BaseLayer,
-        memory: Option<&Opener>,
-        witness: Option<&Opener>,
-    ) -> (ShardProof, Vec<TranscriptEvent>) {
+        base: BaseLayer,
+        memory: Option<Opener>,
+        witness: Option<Opener>,
+    ) -> (ShardProof, HeldShard) {
         let ShardGkr {
             family,
             index,
@@ -899,34 +905,12 @@ impl ProvingContext<'_> {
             outputs,
             gkr,
             point,
-            mut transcript,
+            transcript,
         } = shard;
-        let artifact = &self.setup.registration(family).circuit.artifact;
-        let setup = self.setup.setup_openers[self.setup.position(family)].as_ref();
-        let columns: [Vec<&MultilinearPoly>; 3] =
-            core::array::from_fn(|g| group(artifact, base, g));
-        let commitments: Vec<(&Opener, Source)> = [memory, witness, setup]
-            .into_iter()
-            .zip(&columns)
-            .filter_map(|(opener, columns)| {
-                assert_eq!(
-                    opener.is_some(),
-                    !columns.is_empty(),
-                    "an opener per nonempty group"
-                );
-                opener.map(|o| (o, Source::Columns(columns)))
-            })
-            .collect();
         // Layer 0 is row-wise, so its final evaluations are the base claims, one
         // per committed column in layout order (`gkr_verify::verify`).
-        let values = &gkr.layers[0].final_evals;
-        // A batch of this one shard until the block layer opens its batches.
-        let shard = pcs::ShardOpener {
-            commitments,
-            point: &point,
-            values,
-        };
-        let opening = pcs::open(&mut transcript, &self.setup.vk.pcs.0, &[shard]);
+        let values = gkr.layers[0].final_evals.clone();
+        let digest = transcript.digest();
         let proof = ShardProof {
             family,
             shard_index: index,
@@ -935,7 +919,6 @@ impl ProvingContext<'_> {
             witness_commitment,
             outputs,
             gkr,
-            opening,
         };
         dlog!(
             Phase,
@@ -944,8 +927,159 @@ impl ProvingContext<'_> {
             debug::shard(proof.family, proof.shard_index),
             proof.to_bytes().len()
         );
-        (proof, transcript.event_log().to_vec())
+        let held = HeldShard {
+            family,
+            index,
+            base,
+            memory,
+            witness,
+            point,
+            values,
+            digest,
+        };
+        (proof, held)
     }
+}
+
+/// A proved shard, held for its opening batch (`docs/spec/streaming.md` §2):
+/// its committed columns, the openers of its `M` and `W` commitments, and what
+/// its GKR pass leaves the opening — the point every base claim sits at, the
+/// claims' values in layout order `M`, `W`, `S`, and the shard digest the
+/// batch transcript absorbs. Its family's `S` opener is the key's
+/// ([`ProverSetup::setup_openers`]).
+///
+/// [`open_batch`] consumes it, and its columns go with the opening.
+pub struct HeldShard {
+    pub(crate) family: FamilyId,
+    pub(crate) index: u32,
+    pub(crate) base: BaseLayer,
+    pub(crate) memory: Option<Opener>,
+    pub(crate) witness: Option<Opener>,
+    pub(crate) point: Vec<Fp2>,
+    pub(crate) values: Vec<Fp2>,
+    pub(crate) digest: Digest,
+}
+
+impl HeldShard {
+    /// The shard, `(family, index)`.
+    pub fn shard(&self) -> (FamilyId, u32) {
+        (self.family, self.index)
+    }
+}
+
+/// How many shards the prover puts in an opening batch: one, so that a shard
+/// is opened the moment its GKR pass ends, by the worker that proved it, and
+/// no proved shard's columns outlive its worker. The cut of
+/// `docs/spec/streaming.md` §2, [`MAX_BATCH_SHARDS`] a batch, holds a batch's
+/// shards from their GKR passes to its opening. A batch of one shard is a
+/// partition `BlockProof::shape` admits like any other, and the verifier
+/// reads the cut from the block.
+pub(crate) const BATCH_SHARDS: u32 = 1;
+
+/// The opening batches of a statement of `n` shards, `docs/spec/proof.md`
+/// §5.1: its positions in order, cut into ranges of `per` shards, the last
+/// taking the rest. A function of `n` alone, so the block does not depend on
+/// the schedule that proved it (`docs/spec/streaming.md` §5). `per` is 1 to
+/// [`MAX_BATCH_SHARDS`].
+pub fn opening_batches(n: usize, per: u32) -> Vec<[u32; 2]> {
+    assert!(
+        (1..=MAX_BATCH_SHARDS).contains(&per),
+        "an opening batch holds 1 to MAX_BATCH_SHARDS shards, not {per}"
+    );
+    let n = u32::try_from(n).expect("a statement's shard count is a u32");
+    (0..n)
+        .step_by(per as usize)
+        .map(|a| [a, n.min(a.saturating_add(per))])
+        .collect()
+}
+
+/// Open batch `[start, start + shards.len())`, `docs/spec/proof.md` §5.2: a
+/// fresh sponge absorbs the global state digest and the range (O1), then each
+/// shard's digest (O2), and one Akita proof opens every claim of the batch's
+/// shards in it (O3, `docs/spec/pcs.md` §7). Returns the batch and its
+/// transcript's event log.
+///
+/// `shards` are the statement's at those positions, in order: each gives its
+/// groups in layout order — its `M` and `W` openers with their columns, and
+/// its family's `S` opener, the key's, with its `S` columns — a group of no
+/// column left out, its point and its values. It consumes them, so the
+/// batch's columns are dropped with its opening. The prover checks nothing
+/// about the claims: a shard whose columns are not its commitments' makes an
+/// opening the verifier refuses.
+pub fn open_batch(
+    ctx: &ProvingContext,
+    start: u32,
+    shards: Vec<HeldShard>,
+) -> (OpeningBatch, Vec<TranscriptEvent>) {
+    let end = u32::try_from(shards.len())
+        .ok()
+        .filter(|n| (1..=MAX_BATCH_SHARDS).contains(n))
+        .and_then(|n| start.checked_add(n))
+        .expect("an opening batch holds 1 to MAX_BATCH_SHARDS shards");
+    let order = statement_shards(&ctx.setup.vk.config, &ctx.global.statement.shard_counts);
+    assert!(
+        order
+            .get(start as usize..end as usize)
+            .is_some_and(|range| range.iter().zip(&shards).all(|(at, s)| *at == s.shard())),
+        "open_batch: the shards are not the statement's at [{start}, {end})"
+    );
+    dlog!(
+        Phase,
+        "apogee open     [{start}, {end}) begin shards={}",
+        shards.len()
+    );
+    #[cfg(feature = "debug-info")]
+    let clock = debug::Clock::start();
+    let digests: Vec<Digest> = shards.iter().map(|s| s.digest).collect();
+    let mut t = batch_transcript(ctx.global.digest, start, end, &digests);
+    let columns: Vec<[Vec<&MultilinearPoly>; 3]> = shards
+        .iter()
+        .map(|s| {
+            let artifact = &ctx.setup.registration(s.family).circuit.artifact;
+            core::array::from_fn(|g| group(artifact, &s.base, g))
+        })
+        .collect();
+    let openers: Vec<pcs::ShardOpener> = shards
+        .iter()
+        .zip(&columns)
+        .map(|(s, columns)| {
+            let setup = ctx.setup.setup_openers[ctx.setup.position(s.family)].as_ref();
+            let commitments = [s.memory.as_ref(), s.witness.as_ref(), setup]
+                .into_iter()
+                .zip(columns)
+                .filter_map(|(opener, columns)| {
+                    assert_eq!(
+                        opener.is_some(),
+                        !columns.is_empty(),
+                        "an opener per nonempty group"
+                    );
+                    opener.map(|o| (o, Source::Columns(columns)))
+                })
+                .collect();
+            pcs::ShardOpener {
+                commitments,
+                point: &s.point,
+                values: &s.values,
+            }
+        })
+        .collect();
+    let opening = pcs::open(&mut t, &ctx.setup.vk.pcs.0, &openers);
+    let batch = OpeningBatch {
+        start,
+        end,
+        opening,
+    };
+    dlog!(
+        Phase,
+        "apogee open     [{start}, {end}) done bytes={} ms={}",
+        {
+            let mut w = verifier_core::wire::Writer::new();
+            verifier_core::write_opening(&mut w, &batch.opening);
+            w.bytes.len()
+        },
+        clock.ms()
+    );
+    (batch, t.event_log().to_vec())
 }
 
 /// The point every base claim of `proof` sits at, and the transcript's state
@@ -984,7 +1118,8 @@ fn replay_point(
 
 /// Prove shard `(family, shard_idx)` of the statement `ctx` committed, from
 /// the archived execution: the per-shard entry point. Only shard-local
-/// steps; the global phase is `global_commit_phase`, whose state `ctx` holds.
+/// steps; the global phase is `global_commit_phase`, whose state `ctx` holds,
+/// and the opening is its batch's ([`open_batch`]).
 pub fn prove_shard(
     ctx: &ProvingContext,
     archive: &TraceArchive,
@@ -998,19 +1133,64 @@ pub fn prove_shard(
 }
 
 /// [`prove_shard`] over columns the caller supplies — the honest ones from
-/// [`shard_columns`], or a tampered copy — with the shard transcript's event
-/// log. The prover checks nothing about them: a wrong column makes a proof the
-/// verifier refuses, a wrong `M` column one whose opening fails against the
-/// statement's commitment.
+/// [`shard_columns`], or a tampered copy — with the shard held for its
+/// opening batch, and the shard transcript's event log, which ends with the
+/// GKR pass. The prover checks nothing about them: a wrong column makes a
+/// proof the verifier refuses, a wrong `M` column one whose opening fails
+/// against the statement's commitment.
 pub fn prove_shard_columns(
     ctx: &ProvingContext,
     family: FamilyId,
     shard_idx: u32,
     columns: Vec<(PolyAddress, MultilinearPoly)>,
-) -> (ShardProof, Vec<TranscriptEvent>) {
+) -> (ShardProof, HeldShard, Vec<TranscriptEvent>) {
     let base = BaseLayer::new(columns);
     let memory = ctx.setup.commit_group(family, &base, 0);
     let witness = ctx.setup.commit_group(family, &base, 1);
     let gkr = ctx.gkr_part(family, shard_idx, &base, &commitment_of(witness.as_ref()));
-    ctx.proof_part(gkr, &base, memory.as_ref(), witness.as_ref())
+    let events = gkr.transcript.event_log().to_vec();
+    let (proof, held) = ctx.proof_part(gkr, base, memory, witness);
+    (proof, held, events)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The cut is a partition `BlockProof::shape` admits (`docs/spec/proof.md`
+    /// §5.1): consecutive from shard 0 to the last, every batch nonempty and
+    /// of at most `per` shards, every one but the last full; a statement of no
+    /// shard has no batch.
+    #[test]
+    fn the_opening_batches_partition_the_shards() {
+        for per in [1, 2, 63, MAX_BATCH_SHARDS] {
+            for n in [0usize, 1, 2, 63, 64, 65, 130] {
+                let batches = opening_batches(n, per);
+                assert_eq!(batches.len(), n.div_ceil(per as usize), "{n} at {per}");
+                let mut next = 0;
+                for (i, &[a, b]) in batches.iter().enumerate() {
+                    assert_eq!(a, next, "{n} at {per}: batch {i} is not consecutive");
+                    assert!(
+                        a < b && b - a <= per,
+                        "{n} at {per}: batch {i} is [{a}, {b})"
+                    );
+                    assert!(b - a == per || i + 1 == batches.len(), "{n} at {per}");
+                    next = b;
+                }
+                assert_eq!(
+                    next as usize, n,
+                    "{n} at {per}: the batches end at the last shard"
+                );
+            }
+        }
+        assert_eq!(opening_batches(130, 64), [[0, 64], [64, 128], [128, 130]]);
+        assert_eq!(opening_batches(3, 1), [[0, 1], [1, 2], [2, 3]]);
+    }
+
+    /// A batch is 1 to `MAX_BATCH_SHARDS` shards long.
+    #[test]
+    #[should_panic(expected = "1 to MAX_BATCH_SHARDS shards, not 65")]
+    fn a_batch_past_max_batch_shards_is_refused() {
+        opening_batches(1, MAX_BATCH_SHARDS + 1);
+    }
 }

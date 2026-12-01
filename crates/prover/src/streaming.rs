@@ -7,7 +7,8 @@
 //!   a worker with no shard claims one:     a worker with no shard claims one:
 //!     it steps the guest until a buffer      it steps the guest until a buffer
 //!     fills, and drops the shard             fills, fills that shard's
-//!                                            columns, proves it, drops it
+//!                                            columns, proves it, opens its
+//!                                            batch, drops it
 //!                                          at exit: the window shards
 //!   the statement, then G1-G9              the block
 //! ```
@@ -38,10 +39,11 @@
 //! shard claims the next one, and only then — and only if no shard the executor
 //! already filled is waiting — does it step the guest, under the pipeline's one
 //! lock, until a buffer fills. Everything a shard grows into —
-//! its columns, its forward pass and its proof — is built by
+//! its columns, its forward pass, its proof and its opening — is built by
 //! the worker that claimed it, after it claimed it, so `max_in_flight` bounds
 //! every shard heavier than rows. And no worker waits on another: there is no
-//! batch, so no barrier for the slowest shard of one to hold the rest behind.
+//! fork-join round, so no barrier for the slowest shard of one to hold the
+//! rest behind.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -51,7 +53,7 @@ use emulator::{GuestIo, ShardChunk, StreamedExecution, StreamingRun};
 use rayon::prelude::*;
 use trace::{build_boundary_finals, init_windows, plan_shards, FrameSlice, RowSlice};
 use verifier_core::{
-    statement_shards, window_height, BlockProof, Commitment, PublicInputs, ShardProof,
+    statement_shards, window_height, BlockProof, Commitment, OpeningBatch, PublicInputs, ShardProof,
 };
 
 use program::FamilyId;
@@ -59,8 +61,9 @@ use program::FamilyId;
 #[cfg(feature = "debug-info")]
 use crate::debug;
 use crate::{
-    global_commit_of, memory_commitment, public_inputs, shard_counts, window_of, GlobalCommitState,
-    ProverError, ProverSetup, ProvingContext, ShardRows, ShardSource,
+    global_commit_of, memory_commitment, open_batch, opening_batches, public_inputs, shard_counts,
+    window_of, GlobalCommitState, HeldShard, ProverError, ProverSetup, ProvingContext, ShardRows,
+    ShardSource, BATCH_SHARDS,
 };
 
 /// What a streaming run measured about itself.
@@ -77,9 +80,9 @@ pub struct StreamingReport {
     /// How many shards the statement holds.
     pub shards: usize,
     /// The most shards held at once in either pass, each claimed by a worker —
-    /// or in one of the window families' batches — and not yet finished: its
-    /// rows, and whatever columns, forward pass and proof it had grown into so
-    /// far. At most `max_in_flight`, which is what the peak is a
+    /// or in one of the window families' rounds — and not yet finished: its
+    /// rows, and whatever columns, forward pass, proof and opening it had grown
+    /// into so far. At most `max_in_flight`, which is what the peak is a
     /// function of.
     ///
     /// It does not count a shard the executor has filled and no worker has
@@ -92,7 +95,8 @@ pub struct StreamingReport {
     /// The executor's time in pass 1, summed over every step any worker took.
     /// A part of `pass1_ns`.
     pub pass1_execute_ns: u64,
-    /// Pass 2's wall clock: the second execution and every shard's proof.
+    /// Pass 2's wall clock: the second execution, every shard's proof and
+    /// every batch's opening.
     pub pass2_ns: u64,
     /// The executor's time in pass 2. A part of `pass2_ns`.
     pub pass2_execute_ns: u64,
@@ -153,12 +157,13 @@ pub fn prove_block_streaming(
         ..StreamingReport::default()
     };
     let (global, done) = pass1(setup, io, max_in_flight, &mut report)?;
-    let proofs = pass2(setup, io, &global, &done, max_in_flight, &mut report)?;
+    let (proofs, openings) = pass2(setup, io, &global, &done, max_in_flight, &mut report)?;
     let statement = public_inputs(&global, &proofs);
     let block = BlockProof {
         config: setup.program.config.clone(),
         statement,
         shards: proofs,
+        openings,
     };
     block
         .shape()
@@ -324,6 +329,10 @@ fn chunk_source<'a>(
 /// execution agrees with it rather than recomputing it. A shard's opening holds
 /// this pass's columns to pass 1's memory commitments, so a pass which built
 /// different columns produces a proof that fails verification.
+///
+/// Each shard is its own opening batch (`crate::BATCH_SHARDS`), opened by the
+/// worker that proved it as soon as its GKR pass ends; the proofs and the
+/// batches come back in statement order.
 fn pass2(
     setup: &ProverSetup,
     io: &GuestIo,
@@ -331,7 +340,7 @@ fn pass2(
     pass1: &StreamedExecution,
     max_in_flight: usize,
     report: &mut StreamingReport,
-) -> Result<Vec<ShardProof>, ProverError> {
+) -> Result<(Vec<ShardProof>, Vec<OpeningBatch>), ProverError> {
     let started = Instant::now();
     let config = &setup.program.config;
     let order = statement_shards(config, &global.statement.shard_counts);
@@ -345,16 +354,18 @@ fn pass2(
     let piped = pipeline(2, run, max_in_flight, |chunk| {
         let height = setup.registration(chunk.family).height;
         let source = chunk_source(setup, io, chunk, height);
-        prove_source(&ctx, chunk.family, chunk.index, &source)
+        let (proof, held) = prove_source(&ctx, chunk.family, chunk.index, &source)?;
+        Ok((proof, open_alone(&ctx, &order, held)))
     })?;
     report.pass2_execute_ns = piped.execute_ns;
     let mut peak = piped.peak_in_flight;
     let done = piped.done;
-    let mut proofs: Vec<Option<ShardProof>> = (0..order.len()).map(|_| None).collect();
-    for ((family, index), proof) in piped.results {
+    let mut proved: Vec<Option<(ShardProof, OpeningBatch)>> =
+        (0..order.len()).map(|_| None).collect();
+    for ((family, index), shard) in piped.results {
         let at = position(&order, family, index);
         assert!(
-            proofs[at].replace(proof).is_none(),
+            proved[at].replace(shard).is_none(),
             "streaming: shard ({}, {index}) was proved twice",
             program::family_name(family)
         );
@@ -389,56 +400,68 @@ fn pass2(
         "streaming: the two passes left different boundary values"
     );
 
-    // The window families last, over pass 2's own final state, in batches under
+    // The window families last, over pass 2's own final state, in rounds under
     // the same bound.
     let windows = global.statement.windows.clone();
     let mut pending: Vec<(FamilyId, u32)> = Vec::new();
     for (at, (family, index)) in order.iter().enumerate() {
-        if proofs[at].is_none() {
+        if proved[at].is_none() {
             pending.push((*family, *index));
         }
     }
-    for batch in pending.chunks(max_in_flight) {
-        peak = peak.max(batch.len());
-        let proved = first_error(
-            batch
+    for round in pending.chunks(max_in_flight) {
+        peak = peak.max(round.len());
+        let shards = first_error(
+            round
                 .par_iter()
                 .map(|&(family, index)| {
                     let source = window_source(setup, io, &done, &windows, family, index);
-                    prove_source(&ctx, family, index, &source)
+                    let (proof, held) = prove_source(&ctx, family, index, &source)?;
+                    Ok((proof, open_alone(&ctx, &order, held)))
                 })
                 .collect(),
         )?;
-        for ((family, index), proof) in batch.iter().zip(proved) {
+        for ((family, index), shard) in round.iter().zip(shards) {
             let at = position(&order, *family, *index);
-            proofs[at] = Some(proof);
+            proved[at] = Some(shard);
         }
     }
     report.peak_in_flight = report.peak_in_flight.max(peak);
 
-    let proofs: Vec<ShardProof> = order
+    let (proofs, openings): (Vec<ShardProof>, Vec<OpeningBatch>) = order
         .iter()
-        .zip(proofs)
-        .map(|((family, index), proof)| {
-            proof.ok_or_else(|| {
+        .zip(proved)
+        .map(|((family, index), shard)| {
+            shard.ok_or_else(|| {
                 ProverError::Trace(format!(
                     "streaming: no shard ({}, {index}) reached pass 2",
                     program::family_name(*family)
                 ))
             })
         })
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .unzip();
+    assert!(
+        openings
+            .iter()
+            .map(|o| [o.start, o.end])
+            .eq(opening_batches(proofs.len(), BATCH_SHARDS)),
+        "streaming: the opening batches are not the prover's cut"
+    );
     report.pass2_ns = started.elapsed().as_nanos() as u64;
     dlog!(
         Phase,
-        "apogee stream   pass 2 done shards={} ms={:.1} execute_ms={:.1} peak_in_flight={}/{}",
+        "apogee stream   pass 2 done shards={} batches={} ms={:.1} execute_ms={:.1} \
+         peak_in_flight={}/{}",
         proofs.len(),
+        openings.len(),
         report.pass2_ns as f64 / 1e6,
         report.pass2_execute_ns as f64 / 1e6,
         peak,
         max_in_flight
     );
-    Ok(proofs)
+    Ok((proofs, openings))
 }
 
 /// The fill's view of window shard `(family, index)`: the execution's final
@@ -464,20 +487,21 @@ fn window_source<'a>(
 }
 
 /// One shard's proof from its fill's source: the committed columns, then the
-/// GKR proof over one base layer and the opening. Pass 2's work on a shard, for a chunk a worker
-/// claimed and for a window shard alike.
+/// GKR proof over one base layer, and the shard held for its opening batch.
+/// Pass 2's work on a shard, for a chunk a worker claimed and for a window
+/// shard alike.
 fn prove_source(
     ctx: &ProvingContext,
     family: FamilyId,
     index: u32,
     source: &ShardSource,
-) -> Result<ShardProof, ProverError> {
+) -> Result<(ShardProof, HeldShard), ProverError> {
     #[cfg(feature = "debug-info")]
     let clock = debug::Clock::start();
     let columns = crate::shard_columns_of(ctx.setup, family, source)?;
     #[cfg(feature = "debug-info")]
     let fill_ms = clock.ms();
-    let (proof, _events) = crate::prove_shard_columns(ctx, family, index, columns);
+    let (proof, held, _events) = crate::prove_shard_columns(ctx, family, index, columns);
     dlog!(
         Phase,
         family = family,
@@ -485,7 +509,15 @@ fn prove_source(
         debug::shard(family, index),
         clock.ms()
     );
-    Ok(proof)
+    Ok((proof, held))
+}
+
+/// `held`'s opening batch: the shard alone, at its statement position, opened
+/// while the worker that proved it still holds its columns.
+fn open_alone(ctx: &ProvingContext, order: &[ShardId], held: HeldShard) -> OpeningBatch {
+    let (family, index) = held.shard();
+    let at = position(order, family, index) as u32;
+    open_batch(ctx, at, vec![held]).0
 }
 
 fn position(order: &[(FamilyId, u32)], family: FamilyId, index: u32) -> usize {

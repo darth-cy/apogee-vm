@@ -20,12 +20,14 @@ mod common;
 use constants::family;
 use field::{Fp, Fp2};
 use prover::{
-    global_commit_phase, prove_shard, prove_shard_columns, public_inputs, shard_columns,
+    global_commit_phase, open_batch, prove_shard_columns, public_inputs, shard_columns,
     statement_inputs, ProverSetup, ProvingContext,
 };
 use trace::TraceArchive;
 use verifier::{verify_block, verify_shard};
-use verifier_core::{statement_shards, BlockProof, ShardProof, VerifyError, TRIVIAL_TS_WINDOW};
+use verifier_core::{
+    statement_shards, BlockProof, Opening, OpeningBatch, ShardProof, VerifyError, TRIVIAL_TS_WINDOW,
+};
 
 const ADD: u32 = family::ADD_SUB_LUI_AUIPC;
 const JBS: u32 = family::JUMP_BRANCH_SLT;
@@ -45,6 +47,38 @@ fn proved() -> (ProverSetup, TraceArchive, BlockProof) {
     let archive = common::shards_archive(&setup.program);
     let block = common::streamed(&setup, &common::empty_io());
     (setup, archive, block)
+}
+
+/// Where shard `p`'s opening is in `block`: the batch `[p, p + 1)`, the shard
+/// alone, which is what `verify_shard` takes with the shard
+/// (`docs/spec/proof.md` §5.1).
+fn alone(block: &BlockProof, p: usize) -> usize {
+    let p = p as u32;
+    block
+        .openings()
+        .iter()
+        .position(|o| [o.start, o.end] == [p, p + 1])
+        .unwrap_or_else(|| panic!("shard {p} is not a batch alone"))
+}
+
+/// Shard `p`'s opening, the batch of it alone.
+fn opening(block: &BlockProof, p: usize) -> &Opening {
+    &block.openings()[alone(block, p)].opening
+}
+
+/// Shard `at` of the statement `ctx` committed, proved from `archive` by the
+/// per-shard component the streaming prover's workers run, and opened alone.
+fn prove_alone(
+    ctx: &ProvingContext,
+    archive: &TraceArchive,
+    at: usize,
+) -> (ShardProof, OpeningBatch) {
+    let statement = &ctx.global.statement;
+    let (family, index) = statement_shards(&ctx.setup.vk.config, &statement.shard_counts)[at];
+    let columns = shard_columns(ctx.setup, archive, family, index, &statement.windows)
+        .expect("the shard's columns");
+    let (proof, held, _) = prove_shard_columns(ctx, family, index, columns);
+    (proof, open_batch(ctx, at as u32, vec![held]).0)
 }
 
 /// One execution split across two shards of one family proves to a
@@ -110,9 +144,14 @@ fn a1_a3_a8_a9_the_two_shard_block_proves_and_verifies() {
     assert_eq!(verify_block(&setup.vk, &block, block.statement()), Ok(()));
 
     // Every shard of the block also verifies alone through `verify_shard`,
-    // whose steps `verify_block` composes.
-    for shard in block.shard_proofs() {
-        assert_eq!(verify_shard(&setup.vk, shard, block.statement()), Ok(()));
+    // whose steps `verify_block` composes, with its batch's opening: the
+    // prover cuts one shard a batch.
+    assert_eq!(block.openings().len(), 6, "one batch per shard");
+    for (p, shard) in block.shard_proofs().iter().enumerate() {
+        assert_eq!(
+            verify_shard(&setup.vk, shard, opening(&block, p), block.statement()),
+            Ok(())
+        );
     }
 
     // A family in the VmConfig with zero occurrences proves zero shards, and
@@ -151,12 +190,12 @@ fn a1_a3_a8_a9_the_two_shard_block_proves_and_verifies() {
         witness_commitment: _,
         outputs: _,
         gkr: _,
-        opening: _,
     } = block.shard_proofs()[0].clone();
     let BlockProof {
         config: _,
         statement: _,
         shards: _,
+        openings: _,
     } = block.clone();
 
     // The global commit phase's tape is the pre-fork order of
@@ -260,7 +299,7 @@ fn a4_a6_every_block_twin_is_refused() {
         ))
     );
     assert_eq!(
-        verify_shard(&setup.vk, &twin.shards[0], &flipped),
+        verify_shard(&setup.vk, &twin.shards[0], opening(&twin, 0), &flipped),
         statement("the proof was made for another statement"),
         "the per-shard path still names the seed"
     );
@@ -278,7 +317,7 @@ fn a4_a6_every_block_twin_is_refused() {
         "G5 absorbs the identity, so check 5's challenges move with it"
     );
     assert_eq!(
-        verify_shard(&other, &block.shards[0], &honest),
+        verify_shard(&other, &block.shards[0], opening(&block, 0), &honest),
         statement("the proof was made for another statement"),
         "and the per-shard path names the seed"
     );
@@ -290,10 +329,11 @@ fn a4_a6_every_block_twin_is_refused() {
         statement("the block's VmConfig is not the key's")
     );
 
-    // (c) A descriptor with one family's shard count altered, the root list
-    // padded so the totals still line up: the count is absorbed at G3, so the
-    // digest moves, and the shard set the counts describe is no longer the
-    // proofs'. The pad is `JUMP_BRANCH_SLT`'s own pair, at its own position.
+    // (c) A descriptor with one family's shard count altered, the root and
+    // memory commitment lists padded so the totals still line up: the count
+    // is absorbed at G3, so the digest moves, and the shard set the counts
+    // describe is no longer the proofs'. The pad is `JUMP_BRANCH_SLT`'s own
+    // pair and commitment, at its own position.
     let mut counted = block.clone();
     counted.statement.shard_counts[1] = 2;
     let at = block
@@ -303,6 +343,11 @@ fn a4_a6_every_block_twin_is_refused() {
         .expect("the statement proves one JUMP_BRANCH_SLT shard");
     let root = counted.statement.memory_roots[at];
     counted.statement.memory_roots.insert(at + 1, root);
+    let commitment = counted.statement.memory_commitments[at].clone();
+    counted
+        .statement
+        .memory_commitments
+        .insert(at + 1, commitment);
     let claimed = counted.statement.clone();
     assert_eq!(
         verify_block(&setup.vk, &counted, &claimed),
@@ -331,7 +376,7 @@ fn a4_a6_every_block_twin_is_refused() {
     // independent way: each shard's own transcript is a different one.
     assert!(
         matches!(
-            verify_shard(&setup.vk, &swapped.shards[1], &honest),
+            verify_shard(&setup.vk, &swapped.shards[1], opening(&block, 1), &honest),
             Err(VerifyError::Constraint { .. }) | Err(VerifyError::Lookup { .. })
         ),
         "a shard proved under one window does not verify under another"
@@ -339,22 +384,27 @@ fn a4_a6_every_block_twin_is_refused() {
 }
 
 /// Omit one shard, **as an honest prover would prove the truncated
-/// statement** — its counts and its roots adjusted, its global commit phase
-/// rerun, its remaining shards proved
-/// against it. Verification then fails on the global read/write root product,
-/// because the omitted shard's tuples are missing from one side of the
-/// multiset.
+/// statement** — its counts, its memory commitments and its roots adjusted,
+/// its global commit phase rerun, its remaining shards proved against it and
+/// each opened alone. Verification then fails on the global read/write root
+/// product, because the omitted shard's tuples are missing from one side of
+/// the multiset.
 #[test]
 #[ignore]
 fn a5_a_block_missing_a_shard_does_not_reconcile() {
     let setup = common::shards_setup();
     let archive = common::shards_archive(&setup.program);
 
-    // The statement without `(ADD_SUB_LUI_AUIPC, 1)`: the last add/sub shard.
+    // The statement without `(ADD_SUB_LUI_AUIPC, 1)`, the last add/sub shard,
+    // and without its memory commitment.
     let mut inputs = statement_inputs(&setup, &archive).expect("the statement");
     let shards = statement_shards(&setup.program.config, &inputs.shard_counts);
-    assert!(shards.contains(&(ADD, 1)), "the second add/sub shard");
+    let omitted = shards
+        .iter()
+        .position(|s| *s == (ADD, 1))
+        .expect("the second add/sub shard");
     inputs.shard_counts[0] = 1;
+    inputs.memory_commitments.remove(omitted);
 
     let global = global_commit_phase(&setup.vk, &inputs);
     let ctx = ProvingContext {
@@ -363,15 +413,15 @@ fn a5_a_block_missing_a_shard_does_not_reconcile() {
     };
     let kept = statement_shards(&setup.program.config, &ctx.global.statement.shard_counts);
     assert_eq!(kept.len(), 5, "one shard fewer");
-    let proofs: Vec<ShardProof> = kept
-        .iter()
-        .map(|&(f, i)| prover::prove_shard(&ctx, &archive, f, i))
-        .collect();
+    let (proofs, openings): (Vec<ShardProof>, Vec<OpeningBatch>) = (0..kept.len())
+        .map(|at| prove_alone(&ctx, &archive, at))
+        .unzip();
     let statement = public_inputs(&ctx.global, &proofs);
     let truncated = BlockProof {
         config: setup.program.config.clone(),
         statement: statement.clone(),
         shards: proofs,
+        openings,
     };
     assert_eq!(truncated.shard_count(ADD), 1, "the counts match the proofs");
     assert_eq!(
@@ -433,13 +483,17 @@ fn a7_a_corrupted_cell_in_the_second_shard_refuses_the_block() {
     values[0] = Fp::ONE;
     columns[at].1 = poly::MultilinearPoly::new(poly::PolyBacking::Fp(values));
 
-    let (tampered, _) = prove_shard_columns(&ctx, ADD, 1, columns);
+    let (tampered, held, _) = prove_shard_columns(&ctx, ADD, 1, columns);
     let mut twin = honest.clone();
     let position = statement_shards(&setup.program.config, twin.shard_counts())
         .iter()
         .position(|s| *s == (ADD, 1))
         .expect("the shard");
+    // The shard's proof and its opening, the batch of it alone, as the honest
+    // prover of the tampered columns makes them.
+    let batch = alone(&twin, position);
     twin.shards[position] = tampered;
+    twin.openings[batch] = open_batch(&ctx, position as u32, vec![held]).0;
     let statement = twin.statement().clone();
     assert!(
         matches!(
@@ -453,8 +507,9 @@ fn a7_a_corrupted_cell_in_the_second_shard_refuses_the_block() {
 }
 
 /// The assembled block is byte-identical for any thread count. Each shard
-/// forks its own transcript from the global state and is placed by its
-/// statement position, so the schedule cannot reach a challenge.
+/// forks its own transcript from the global state, each opening batch runs
+/// its own from the global state and its shards' digests, and both are
+/// placed by statement position, so the schedule cannot reach a challenge.
 ///
 /// **It is asserted where it lives, on one thread.** The
 /// streaming prover's shards are proved by its own workers, which are not
@@ -464,9 +519,10 @@ fn a7_a_corrupted_cell_in_the_second_shard_refuses_the_block() {
 /// still pass. The claim is two claims, and both are run inside the one-thread
 /// pool here: the global commit phase, rebuilt from the archive as `a7`
 /// rebuilds it, whose digest must be the streamed block's; and every shard's
-/// proof, made by the per-shard component the pipeline's workers run, which
-/// must be the streamed block's byte for byte. `tests/streaming.rs` makes the
-/// companion claim over `max_in_flight`, the other half of the schedule.
+/// proof and its opening, made by the per-shard component the pipeline's
+/// workers run, which must be the streamed block's byte for byte.
+/// `tests/streaming.rs` makes the companion claim over `max_in_flight`, the
+/// other half of the schedule.
 #[test]
 #[ignore]
 fn the_block_does_not_depend_on_the_thread_count() {
@@ -476,7 +532,7 @@ fn the_block_does_not_depend_on_the_thread_count() {
         .num_threads(1)
         .build()
         .expect("a one-thread pool");
-    let serial: Vec<ShardProof> = pool.install(|| {
+    let serial: Vec<(ShardProof, OpeningBatch)> = pool.install(|| {
         let inputs = statement_inputs(&setup, &archive).expect("the statement");
         let mut global = global_commit_phase(&setup.vk, &inputs);
         assert_eq!(
@@ -489,22 +545,23 @@ fn the_block_does_not_depend_on_the_thread_count() {
             setup: &setup,
             global,
         };
-        order
-            .iter()
-            .map(|&(family, index)| prove_shard(&ctx, &archive, family, index))
+        (0..order.len())
+            .map(|at| prove_alone(&ctx, &archive, at))
             .collect()
     });
     assert_eq!(serial.len(), reference.shard_proofs().len());
-    for ((family, index), (one, all)) in order
-        .iter()
-        .zip(serial.iter().zip(reference.shard_proofs()))
-    {
+    for (at, ((family, index), (one, opened))) in order.iter().zip(&serial).enumerate() {
         assert_eq!(
             one.to_bytes(),
-            all.to_bytes(),
+            reference.shard_proofs()[at].to_bytes(),
             "shard ({family}, {index}): proved on one thread from the archive, it is not \
              the streamed block's -- the thread count reached a proof, or the archive's \
              columns and the stream's disagree"
+        );
+        assert!(
+            *opened == reference.openings()[alone(&reference, at)],
+            "shard ({family}, {index}): opened on one thread from the archive, its batch is \
+             not the streamed block's"
         );
     }
 }

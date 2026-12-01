@@ -12,7 +12,7 @@ mod common;
 use constants::family;
 use prover::ProverSetup;
 use trace::TraceArchive;
-use verifier::{verify_shard, PublicInputs, ShardProof};
+use verifier::{verify_shard, Opening, PublicInputs, ShardProof};
 use verifier_core::reduce_shard;
 
 const ADD: u32 = family::ADD_SUB_LUI_AUIPC;
@@ -21,21 +21,28 @@ const MD: u32 = family::MUL_DIV;
 const INIT: u32 = family::INIT_TEARDOWN;
 const ZERO: u32 = family::ZERO_WINDOWS;
 
-/// The whole statement, proved by the one proving path.
-fn proved() -> (ProverSetup, TraceArchive, PublicInputs, Vec<ShardProof>) {
+/// The whole statement, proved by the one proving path, each shard with the
+/// opening of its batch alone.
+fn proved() -> (
+    ProverSetup,
+    TraceArchive,
+    PublicInputs,
+    Vec<ShardProof>,
+    Vec<Opening>,
+) {
     let setup = common::control_setup();
     // The archive is built and **not** proved from: the log's self-check below
     // reads it, which is a reading of the execution and not a proving path
     // (`docs/spec/streaming.md` §1).
     let archive = common::control_archive(&setup.program);
-    let (public, proofs) = common::streamed_shards(&setup, &common::empty_io());
-    (setup, archive, public, proofs)
+    let (public, proofs, openings) = common::streamed_shards(&setup, &common::empty_io());
+    (setup, archive, public, proofs, openings)
 }
 
 /// The byte length a proof of `artifact` has: `docs/spec/proof.md` §9's
-/// layout, every count read off the circuit and its opening schedule, but the
-/// opening's, whose Rice-coded response is as long as it codes.
-fn proof_bytes(a: &constraints::CircuitArtifact, p: &ShardProof) -> usize {
+/// layout, every count read off the circuit and its opening shape. The
+/// opening is its batch's, not the proof's.
+fn proof_bytes(a: &constraints::CircuitArtifact) -> usize {
     let transitions: usize = (0..a.depth())
         .map(|k| {
             let claims = a.layer_width(k) as usize * if a.layers[k].halving { 2 } else { 1 };
@@ -43,16 +50,7 @@ fn proof_bytes(a: &constraints::CircuitArtifact, p: &ShardProof) -> usize {
         })
         .sum();
     let (slices, len) = verifier_core::opening_shape(a).commitment_shape(a.witness.len());
-    let mut opening = verifier_core::wire::Writer::new();
-    verifier_core::write_opening(&mut opening, &p.opening);
-    4 + 4
-        + 16
-        + 16
-        + (4 + slices * (4 + 8 * len))
-        + (4 + 16 * a.outputs.len())
-        + 4
-        + transitions
-        + opening.bytes.len()
+    4 + 4 + 16 + 16 + (4 + slices * (4 + 8 * len)) + (4 + 16 * a.outputs.len()) + 4 + transitions
 }
 
 /// The guest decodes into the add/sub, jump/branch/slt and mul/div families —
@@ -67,7 +65,7 @@ fn proof_bytes(a: &constraints::CircuitArtifact, p: &ShardProof) -> usize {
 #[test]
 #[ignore = "2^20 rows: one statement's proof peaks at 8.7 GB at 4 in flight"]
 fn a1_the_guest_proves_and_every_shard_verifies() {
-    let (setup, archive, public, proofs) = proved();
+    let (setup, archive, public, proofs, openings) = proved();
     let config = &setup.program.config;
     assert_eq!(
         config.families,
@@ -114,8 +112,8 @@ fn a1_the_guest_proves_and_every_shard_verifies() {
         ]
     );
 
-    for proof in &proofs {
-        assert_eq!(verify_shard(&setup.vk, proof, &public), Ok(()));
+    for (proof, opening) in proofs.iter().zip(&openings) {
+        assert_eq!(verify_shard(&setup.vk, proof, opening, &public), Ok(()));
         let circuit = setup.vk.circuit(proof.family).expect("a circuit");
         let a = &circuit.artifact;
         assert_eq!(proof.gkr.layers.len(), a.depth());
@@ -125,14 +123,14 @@ fn a1_the_guest_proves_and_every_shard_verifies() {
             assert_eq!(layer.final_evals.len(), claims);
         }
         assert_eq!(proof.outputs.len(), 2 + 2 * circuit.channels.len());
-        assert_eq!(proof.to_bytes().len(), proof_bytes(a, proof));
+        assert_eq!(proof.to_bytes().len(), proof_bytes(a));
     }
 
     // Each shard reduces to one claim per committed column, in layout order —
     // memory, witness, setup — and the claims open against the statement's,
     // the proof's and the key's commitments.
-    for proof in [&proofs[1], &proofs[2]] {
-        if let Err(e) = reduce_shard(&setup.vk, proof, &public) {
+    for at in [1, 2] {
+        if let Err(e) = reduce_shard(&setup.vk, &proofs[at], &openings[at], &public) {
             panic!("the honest shard verifies: {e}");
         }
     }
@@ -146,7 +144,7 @@ fn a1_the_guest_proves_and_every_shard_verifies() {
 #[ignore = "2^20 rows: one statement's proof peaks at 8.7 GB at 4 in flight"]
 fn a_key_with_another_generic_table_is_another_statement() {
     use poly::{MultilinearPoly, PolyBacking};
-    let (setup, _, public, proofs) = proved();
+    let (setup, _, public, proofs, openings) = proved();
     let mut vk = setup.vk.clone();
     let at = vk
         .config
@@ -179,10 +177,10 @@ fn a_key_with_another_generic_table_is_another_statement() {
         &vk.circuits,
     );
     assert_ne!(vk.identity, setup.vk.identity);
-    for proof in &proofs {
+    for (proof, opening) in proofs.iter().zip(&openings) {
         assert!(
             matches!(
-                verify_shard(&vk, proof, &public),
+                verify_shard(&vk, proof, opening, &public),
                 Err(verifier::VerifyError::Statement(_))
             ),
             "shard ({}, {}) under another generic table",
