@@ -19,6 +19,9 @@
 //!   with every family at `2^16`, `ADD_SUB_LUI_AUIPC` in its compact form
 //!   (`docs/spec/add-sub.md` §6), so every shard of its statement is `2^16`
 //!   rows or fewer.
+//! - `guests/rx-chain` and `guests/rx-ops`, which call `RX_RUN`
+//!   (`docs/spec/rx.md`), each cycle-owning family at `2^20` and the rest,
+//!   RX's four among them, at `2^16`, each on its one input (`rx_io`).
 //!
 //! Every guest here but the driver is built from `guests/` by
 //! `test_support::guest_elf`. The driver is written here word by word, with
@@ -673,4 +676,25 @@ pub fn rx_io(name: &str) -> GuestIo {
         .concat(),
         advice: Vec::new(),
     }
+}
+
+/// The post-execution archive of RX guest `name`'s run on [`rx_io`]: what
+/// `checker::TamperHarness` proves the RX families' twins over.
+pub fn rx_archive(program: &Program, name: &str) -> TraceArchive {
+    let io = rx_io(name);
+    let (traces, log, profile, execution) =
+        trace_run(&program.image, &io, &program.tables, &program.config)
+            .unwrap_or_else(|e| panic!("{name} traces: {e:?}"));
+    assert_eq!(execution.exit_code, 0, "{name} exits 0");
+    TraceArchive::from_execution(
+        traces,
+        log,
+        profile,
+        IoStreams {
+            input: execution.io.input,
+            output: execution.io.output,
+        },
+        io.advice,
+        PhaseTiming { wall_nanos: 0 },
+    )
 }
