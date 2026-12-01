@@ -1,13 +1,15 @@
 //! The planner over the menu (`docs/spec/pcs.md` §5): every registered shape
 //! alone, the reference block as one batch, and batches of `MAX_BATCH_SHARDS`
 //! shards — of every menu shape, and of the menu's largest together — plan
-//! under either grouping, every view within the setup a key carries.
+//! under either grouping, every view within the setup a key carries; and the
+//! ceiling's room under the planner's own limit (`docs/spec/proof.md` §5.1).
 
 use std::cmp::Reverse;
 use std::time::Instant;
 
 use constants::family;
 use constraints::family_circuit;
+use pcs_verify::relation::Layout;
 use pcs_verify::{setup_need, Grouping, Schedule, Shape, SETUP_LEN};
 use verifier_core::opening_shape;
 
@@ -161,4 +163,47 @@ fn a_batch_of_max_batch_shards_plans() {
         "batches of {MAX_BATCH_SHARDS} shards that do not plan:\n{}",
         short.join("\n")
     );
+}
+
+/// **The ceiling leaves the planner room** (`docs/spec/proof.md` §5.1). The
+/// planner plans a batch only while the terminal it weighs at the root
+/// successor has a rank: `η² = 64·‖c‖₁²·S_max` within the rank table's last
+/// Euclidean row, `⌈log2 η²⌉ = 66`, which is a root successor of about
+/// 8.9·10^10 entries. Twice `MAX_BATCH_SHARDS` shards of every menu shape
+/// still plan under either grouping, so the ceiling is at most half of what
+/// the planner takes; four times as many of the menu's costliest shard, the
+/// one with the most entries, do not plan under either, so the limit is real
+/// and the ceiling is what keeps a batch under it.
+#[test]
+fn the_ceiling_leaves_the_planner_room() {
+    let menu = menu();
+    let mut short = Vec::new();
+    for g in GROUPINGS {
+        for (f, vars, shape) in &menu {
+            if !plans(&vec![shape.clone(); 2 * MAX_BATCH_SHARDS], g) {
+                short.push(format!("family {f} at 2^{vars}, {g:?}"));
+            }
+        }
+    }
+    assert!(
+        short.is_empty(),
+        "batches of twice {MAX_BATCH_SHARDS} shards that do not plan:\n{}",
+        short.join("\n")
+    );
+
+    let costliest = menu
+        .iter()
+        .map(|(.., s)| s)
+        .max_by_key(|&s| (entries(s), Reverse(s)))
+        .expect("a menu");
+    let one = Schedule::new(std::slice::from_ref(costliest), Grouping::Shard)
+        .expect("the costliest shape plans alone");
+    let alone = Layout::new(&one.parts(0)).len;
+    for g in GROUPINGS {
+        assert!(
+            Schedule::new(&vec![costliest.clone(); 4 * MAX_BATCH_SHARDS], g).is_none(),
+            "four times {MAX_BATCH_SHARDS} of the costliest shape, {alone} root-successor \
+             entries alone, plan under {g:?}: the planner's limit has moved"
+        );
+    }
 }

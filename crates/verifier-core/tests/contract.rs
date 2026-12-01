@@ -1,9 +1,10 @@
 //! The verifier's contraction, run by run, against its reference, the walk
 //! (`docs/spec/pcs.md` §4), over the menu: every registered shape alone, the
-//! reference block, mixed batches of 1 to 64 shards and the largest batches
-//! — every fold of each schedule, under either grouping, at random draws of
-//! `r₂`, the challenges and every other public input. `pcs-verify`'s
-//! `tests/contract.rs` holds the synthetic cases and the check both run.
+//! reference block, mixed batches of 1 to 64 shards and up to the ceiling,
+//! and the largest batches — every fold of each schedule, under either
+//! grouping, at random draws of `r₂`, the challenges and every other public
+//! input. `pcs-verify`'s `tests/contract.rs` holds the synthetic cases and
+//! the check both run.
 
 #[path = "../../pcs-verify/tests/common/mod.rs"]
 mod common;
@@ -91,11 +92,12 @@ fn the_reference_block_contracts_as_it_walks() {
     check(&shapes, 2, 7000);
 }
 
-/// Batches of 1 to 64 shards of the menu's shapes up to `2^16`, drawn at
-/// random: every batch size, groups of every root level side by side, runs
-/// starting at every offset.
+/// Batches of the menu's shapes up to `2^16`, drawn at random: every size
+/// from 1 to 64, groups of every root level side by side, runs starting at
+/// every offset, then 128 and the ceiling, `MAX_BATCH_SHARDS`. Every size up
+/// to the ceiling would walk about thirty times as much.
 #[test]
-fn mixed_batches_of_one_to_sixty_four_contract_as_they_walk() {
+fn mixed_batches_of_one_to_the_ceiling_contract_as_they_walk() {
     let menu = menu();
     let small: Vec<&Shape> = menu
         .iter()
@@ -103,7 +105,7 @@ fn mixed_batches_of_one_to_sixty_four_contract_as_they_walk() {
         .map(|(.., s)| s)
         .collect();
     let mut rng = Rng(8000);
-    for n in 1..=MAX_BATCH_SHARDS {
+    for n in (1..=64).chain([128, MAX_BATCH_SHARDS]) {
         let batch: Vec<Shape> = (0..n)
             .map(|_| small[rng.u64() as usize % small.len()].clone())
             .collect();
@@ -111,20 +113,42 @@ fn mixed_batches_of_one_to_sixty_four_contract_as_they_walk() {
     }
 }
 
-/// The largest batches: 64 shards of the menu's 64 largest shapes, and 64 of
-/// its largest, the most entries a batch the verifier admits holds (the
-/// prover's budget cuts it).
-#[test]
-fn the_largest_batches_contract_as_they_walk() {
+/// The largest batches of `n` shards: the menu's `n` largest shapes, one
+/// shard each, and `n` shards of its largest.
+fn largest_batches(n: usize) -> [Vec<Shape>; 2] {
     let entries = |s: &Shape| s.columns.iter().sum::<usize>() << s.num_vars;
     let mut by_size: Vec<Shape> = menu().into_iter().map(|(.., s)| s).collect();
     by_size.sort_by_key(|s| (std::cmp::Reverse(entries(s)), s.clone()));
     by_size.dedup();
-    let largest: Vec<Shape> = by_size.iter().take(MAX_BATCH_SHARDS).cloned().collect();
-    let one = vec![by_size[0].clone(); MAX_BATCH_SHARDS];
-    for (i, batch) in [largest, one].iter().enumerate() {
+    let largest: Vec<Shape> = by_size.iter().take(n).cloned().collect();
+    let one = vec![by_size[0].clone(); n];
+    [largest, one]
+}
+
+/// Every fold of each of `batches`, its root successor printed.
+fn check_largest(batches: &[Vec<Shape>], seed: u64) {
+    for (i, batch) in batches.iter().enumerate() {
         let s = Schedule::new(batch, Grouping::Shard).expect("the menu plans");
         println!("root successor {}", Layout::new(&s.parts(0)).len);
-        check(batch, 1, 9000 + 10 * i as u64);
+        check(batch, 1, seed + 10 * i as u64);
     }
+}
+
+/// The largest batches of 64 shards, the ceiling until 2026-11-30: the
+/// menu's 64 largest shapes, and 64 shards of its largest, a root successor
+/// of 6.5·10^9 entries. The same at the ceiling is ignored below.
+#[test]
+fn the_largest_batches_contract_as_they_walk() {
+    check_largest(&largest_batches(64), 9000);
+}
+
+/// The largest batches the verifier admits: `MAX_BATCH_SHARDS` shards of the
+/// menu's largest shapes, and of its largest, a root successor of
+/// 2.6·10^10 entries under `Grouping::Shard` and 3.7·10^10 under
+/// `Grouping::Commitment` (the prover's budget cuts it where its machine is
+/// smaller).
+#[test]
+#[ignore = "walks about 6·10^10 root-successor entries, four times the batches of 64"]
+fn the_largest_batches_at_the_ceiling_contract_as_they_walk() {
+    check_largest(&largest_batches(MAX_BATCH_SHARDS), 9100);
 }

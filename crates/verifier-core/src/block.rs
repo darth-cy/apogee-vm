@@ -25,11 +25,18 @@ use crate::statement::{statement_shards, VmConfig};
 use crate::types::{read_opening, write_opening, Opening, PublicInputs, ShardProof};
 use crate::wire::{Reader, Writer};
 
-/// The most shards one opening batch holds, `docs/spec/proof.md` §5.1: 64
+/// The most shards one opening batch holds, `docs/spec/proof.md` §5.1: 256
 /// groups for the opening at one group a shard (`docs/spec/pcs.md` §7).
 /// [`BlockProof::shape`] refuses a longer batch, and the prover cuts no
-/// longer one.
-pub const MAX_BATCH_SHARDS: u32 = 64;
+/// longer one, however much its machine could hold.
+///
+/// What bounds it: every batch within it plans — the planner stops at a root
+/// successor of about 8.9·10^10 entries, where the root terminal's Euclidean
+/// bound leaves the rank table, and 256 of the menu's costliest shard are
+/// 3.7·10^10 under either grouping (`tests/plan.rs`); one batch's
+/// verification draws at most about 3·10^5 root challenges; and the
+/// recursion design's largest leaf verifies about that many shards.
+pub const MAX_BATCH_SHARDS: u32 = 256;
 
 /// An opening batch, `docs/spec/proof.md` §5.1: the statement positions
 /// `[start, end)` and the one opening of every column claim of their shards,

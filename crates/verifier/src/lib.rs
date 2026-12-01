@@ -328,16 +328,18 @@ mod tests {
     /// **Check 3 holds the opening batches to a partition of the shards**
     /// (`docs/spec/proof.md` §5.1, B3): a batch past the first shard, a gap,
     /// an overlap, batches out of order, an empty batch, `b` below `a`, a
-    /// last `b` short of or past the last shard, no batch at all, and 65
-    /// shards in one batch are each `Statement`, by name. Every partition
-    /// passes check 3 and the window rule and is refused at check 5 instead,
-    /// as [`shell_block`] is: 65 shards as 64 and 1 among them.
+    /// last `b` short of or past the last shard, no batch at all, and
+    /// `MAX_BATCH_SHARDS + 1` shards in one batch are each `Statement`, by
+    /// name. Every partition passes check 3 and the window rule and is
+    /// refused at check 5 instead, as [`shell_block`] is: `MAX_BATCH_SHARDS +
+    /// 1` shards as the ceiling and 1 among them.
     #[test]
     fn the_block_refuses_batches_that_do_not_partition_its_shards() {
         let vk = key();
         let consecutive = "the opening batches are not consecutive from shard 0";
         let bounded = "an opening batch is empty or longer than MAX_BATCH_SHARDS";
         let covering = "the opening batches do not end at the last shard";
+        const MAX: u32 = verifier_core::MAX_BATCH_SHARDS;
         let three = |ranges: &[[u32; 2]]| {
             let (statement, mut block) = shell_block(&vk);
             block.openings = batches(ranges);
@@ -353,7 +355,7 @@ mod tests {
             (three(&[[0, 2]]), covering),
             (three(&[[0, 4]]), covering),
             (three(&[]), covering),
-            (wide_shell_block(&vk, 62, &[[0, 65]]), bounded),
+            (wide_shell_block(&vk, MAX - 2, &[[0, MAX + 1]]), bounded),
         ];
         for ((statement, block), want) in cases {
             assert_eq!(
@@ -371,8 +373,8 @@ mod tests {
             three(&[[0, 3]]),
             three(&[[0, 1], [1, 3]]),
             three(&[[0, 1], [1, 2], [2, 3]]),
-            wide_shell_block(&vk, 61, &[[0, 64]]),
-            wide_shell_block(&vk, 62, &[[0, 64], [64, 65]]),
+            wide_shell_block(&vk, MAX - 3, &[[0, MAX]]),
+            wide_shell_block(&vk, MAX - 2, &[[0, MAX], [MAX, MAX + 1]]),
         ];
         for (statement, block) in admitted {
             assert_eq!(block.shape(), Ok(()));

@@ -1291,7 +1291,8 @@ mod tests {
         )
     }
 
-    /// A shape whose 64 shards stay far inside the default budget.
+    /// A shape whose `2·MAX_BATCH_SHARDS` shards stay far inside the default
+    /// budget.
     fn small() -> Shape {
         shape(family::PUBLIC_INPUT, 12)
     }
@@ -1326,8 +1327,9 @@ mod tests {
     /// rest, and a partition; a statement of no shard has no batch.
     #[test]
     fn the_opening_batches_partition_the_shards() {
-        for per in [1, MAX_BATCH_SHARDS] {
-            for n in [0usize, 1, 64, 65, 130] {
+        let max = MAX_BATCH_SHARDS as usize;
+        for per in [1, 64, MAX_BATCH_SHARDS] {
+            for n in [0usize, 1, 64, 65, max, max + 1, 2 * max + 2] {
                 let batches = opening_batches(&vec![small(); n], cut(per));
                 assert_partition(&batches, n, per);
                 assert_eq!(batches.len(), n.div_ceil(per as usize), "{n} at {per}");
@@ -1336,9 +1338,10 @@ mod tests {
                 }
             }
         }
+        let m = MAX_BATCH_SHARDS;
         assert_eq!(
-            opening_batches(&vec![small(); 130], BatchCut::DEFAULT),
-            [[0, 64], [64, 128], [128, 130]]
+            opening_batches(&vec![small(); 2 * max + 2], BatchCut::DEFAULT),
+            [[0, m], [m, 2 * m], [2 * m, 2 * m + 2]]
         );
         assert_eq!(
             opening_batches(&vec![small(); 3], cut(1)),
@@ -1438,7 +1441,7 @@ mod tests {
 
     /// A batch is 1 to `MAX_BATCH_SHARDS` shards long.
     #[test]
-    #[should_panic(expected = "1 to MAX_BATCH_SHARDS shards, not 65")]
+    #[should_panic(expected = "1 to MAX_BATCH_SHARDS shards, not 257")]
     fn a_batch_past_max_batch_shards_is_refused() {
         opening_batches(&[small()], cut(MAX_BATCH_SHARDS + 1));
     }

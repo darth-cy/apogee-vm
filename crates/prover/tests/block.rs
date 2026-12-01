@@ -156,8 +156,8 @@ fn a1_a3_a8_a9_the_two_shard_block_proves_and_verifies() {
     );
 
     // The two-shard block verifies, its six shards opened as one batch: the
-    // default cut takes up to 64 shards a batch, and six shards of these
-    // shapes are far inside its budget. That every shard also verifies alone,
+    // default cut takes up to `MAX_BATCH_SHARDS` shards a batch, and six
+    // shards of these shapes are far inside its budget. That every shard also verifies alone,
     // through `verify_shard`, is `the_cut_moves_the_openings_and_nothing_else`'s.
     assert_eq!(verify_block(&setup.vk, &block, block.statement()), Ok(()));
     assert_eq!(ranges(&block), [[0, 6]], "the six shards are one batch");

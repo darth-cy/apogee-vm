@@ -197,14 +197,15 @@ fn the_honest_block_keeps_the_window_rule() {
 /// `docs/spec/proof.md` §5.1: **the opening batches partition the shards**,
 /// consecutive from shard 0 to the last, each of 1 to `MAX_BATCH_SHARDS`
 /// shards. Every other cut is refused by `BlockProof::shape`, and so at
-/// decode, by name — over the four-shard block, a 65-shard one, and one of no
-/// shard.
+/// decode, by name — over the four-shard block, one of `MAX_BATCH_SHARDS + 1`
+/// shards, and one of no shard.
 #[test]
 fn opening_batches_that_do_not_partition_the_shards_are_refused() {
     let consecutive = "the opening batches are not consecutive from shard 0";
     let bounded = "an opening batch is empty or longer than MAX_BATCH_SHARDS";
     let covering = "the opening batches do not end at the last shard";
     let none = common::shardless_block;
+    const MAX: u32 = MAX_BATCH_SHARDS;
     let cases: Vec<(&str, BlockProof, &str)> = vec![
         (
             "the first batch at 1",
@@ -231,8 +232,8 @@ fn opening_batches_that_do_not_partition_the_shards_are_refused() {
         ),
         ("b below a", common::block(&[[0, 2], [2, 1]]), bounded),
         (
-            "65 shards in one batch",
-            wide_block(62, &[[0, 65]]),
+            "MAX_BATCH_SHARDS + 1 shards in one batch",
+            wide_block(MAX - 2, &[[0, MAX + 1]]),
             bounded,
         ),
         ("the last b short", common::block(&[[0, 3]]), covering),
@@ -252,16 +253,18 @@ fn opening_batches_that_do_not_partition_the_shards_are_refused() {
 
     // And every partition is admitted: one-shard batches throughout, batches
     // of mixed lengths, one batch of every shard, one of exactly
-    // `MAX_BATCH_SHARDS`, 65 shards as 64 and 1, and no batch for no shard.
-    let wide = wide_block(62, &[[0, MAX_BATCH_SHARDS], [MAX_BATCH_SHARDS, 65]]);
-    assert_eq!(wide.shards.len(), 65);
+    // `MAX_BATCH_SHARDS`, `MAX_BATCH_SHARDS + 1` shards as the ceiling and 1,
+    // and no batch for no shard. A wide block is `INIT_TEARDOWN`, its add/sub
+    // shards and the two public windows.
+    let wide = wide_block(MAX - 2, &[[0, MAX], [MAX, MAX + 1]]);
+    assert_eq!(wide.shards.len() as u32, MAX + 1);
     let admitted = [
         common::block(&[[0, 1], [1, 2], [2, 3], [3, 4]]),
         common::block(&[[0, 1], [1, 3], [3, 4]]),
         common::block(&[[0, 4]]),
-        wide_block(61, &[[0, MAX_BATCH_SHARDS]]),
+        wide_block(MAX - 3, &[[0, MAX]]),
         wide,
-        wide_block(62, &[[0, 1], [1, 65]]),
+        wide_block(MAX - 2, &[[0, 1], [1, MAX + 1]]),
         none(&[]),
     ];
     for b in admitted {
