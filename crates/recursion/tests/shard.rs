@@ -1,8 +1,11 @@
-//! `SHARD` and `WORDS` (`docs/spec/recursion.md` §4.3) held to `verifier_core`
-//! and `gkr_verify` (§6.6): the final check of every transition of every
-//! registered circuit is `gkr_verify::summand` (check 3); an honest shard's
-//! run is `verify_shard_local`'s claims, digest, record and link, and a
-//! tampered one is refused with its class (check 1's shard part); a public
+//! `SHARD`, `SHARD_END` and `WORDS` (`docs/spec/recursion.md` §4.3) held to
+//! `verifier_core` and `gkr_verify` (§6.6): the final check of every
+//! transition of every registered circuit is `gkr_verify::summand` (check
+//! 3); an honest shard's run is `verify_shard_local`'s claims, digest,
+//! record and link, its O2 `batch_transcript`'s, and a tampered one is
+//! refused with its class (check 1's shard part); `SHARD_END`, the O2
+//! `SHARD(f, h)` shares among its four positions (§6.4 item 1), absorbs the
+//! digest `SHARD` sealed and leaves the walk's seal, in its order; a public
 //! string's walk is step 10c and the string's digest.
 
 #[path = "../../verifier-core/tests/common/mod.rs"]
@@ -506,26 +509,147 @@ fn a_channel_that_does_not_balance_is_refused_at_its_channel() {
     assert_eq!(node, native);
 }
 
-/// A `SHARD` call at another position of the batch sponge than the blob's
-/// is refused: the plan picks the variant, and a prover's other pick has no
-/// witness.
+/// A `SHARD_END` call at another position of the batch sponge than the
+/// blob's is refused: the plan picks the variant, and a prover's other pick
+/// has no witness. `SHARD` has none: it leaves the transcript as it found
+/// it, and its digest pending.
 #[test]
 fn another_variant_is_refused() {
     let (vk, public, proof) = init();
     let glob = derive_global_phase(&vk, &public, 0).unwrap();
     let steps = plan(&vk, &public, &glob, core::slice::from_ref(&proof), 0).unwrap();
+    assert!(matches!(steps[..], [Step::Shard { .. }, Step::ShardEnd]));
     let mut runner = Runner::new(ledger(), begin(&vk.identity.0, &glob, [0, 1], &ZERO_DIGEST));
     assert_eq!(runner.at(), 6, "O1 is 6 lanes");
+    let sponge = runner.blob().sponge;
+    runner.step(&steps[0]).expect("SHARD");
+    assert_eq!(runner.blob().sponge, sponge, "SHARD absorbs no O2");
+    assert_eq!(
+        runner.blob().stage,
+        Fp2::from(Fp::from_u64(sh::stage::SHARD_END))
+    );
     for at in [2, 4, 8] {
-        let fail = runner.step_at(&steps[0], Some(at)).unwrap_err();
+        let fail = runner.step_at(&steps[1], Some(at)).unwrap_err();
         assert_eq!(fail.class, frame::ORDER, "at {at}");
     }
-    runner.step(&steps[0]).expect("the blob's own variant");
+    runner.step(&steps[1]).expect("the blob's own variant");
     assert_eq!(runner.at(), 8, "O2 is 10 lanes");
     assert!(
         runner.step(&steps[0]).is_err(),
         "a shard past the batch's end"
     );
+}
+
+/// `SHARD_END`'s order: a second `SHARD`, a `WORDS` or a `ROOT`-bound end
+/// before the last `SHARD`'s O2 is refused, and a `SHARD_END` with no
+/// `SHARD` before it; a pending state not its seal is refused as `BLOB`.
+#[test]
+fn shard_end_runs_after_each_shard_and_only_then() {
+    let (vk, public, proof) = init();
+    let glob = derive_global_phase(&vk, &public, 0).unwrap();
+    let steps = plan(&vk, &public, &glob, core::slice::from_ref(&proof), 0).unwrap();
+    let blob = begin(&vk.identity.0, &glob, [0, 2], &ZERO_DIGEST);
+
+    // A SHARD_END with no SHARD before it: the stage is SHARDS.
+    let mut runner = Runner::new(ledger(), blob.clone());
+    let fail = runner.step(&steps[1]).unwrap_err();
+    assert_eq!(fail.class, frame::ORDER, "SHARD_END first");
+
+    // Two SHARDs with no SHARD_END between: the stage is SHARD_END.
+    let mut runner = Runner::new(ledger(), blob.clone());
+    runner.step(&steps[0]).expect("SHARD");
+    let fail = runner.step(&steps[0]).unwrap_err();
+    assert_eq!(fail.class, frame::ORDER, "SHARD twice");
+
+    // A WORDS before the SHARD_END: the stage is SHARD_END.
+    let words = words_steps(INPUT_STRING, b"seven b");
+    let fail = runner.step(&words[0]).unwrap_err();
+    assert_eq!(fail.class, frame::ORDER, "WORDS before SHARD_END");
+
+    // A pending state not the one SHARD sealed.
+    let mut tampered = Runner::new(ledger(), blob);
+    tampered.step(&steps[0]).expect("SHARD");
+    tampered.pending[3] += Fp::ONE;
+    let fail = tampered.step(&steps[1]).unwrap_err();
+    assert_eq!(fail.class, frame::BLOB, "a digest not SHARD's");
+}
+
+/// **`SHARD_END` is the O2 the whole `SHARD` made.** At each of the four
+/// positions, from a blob in the stage `SHARD_END` whose pending state is a
+/// digest and a walk's seal: the batch transcript is the one that absorbed
+/// `SHARD_DIGEST` of the digest at that position, the walk's seal is pending
+/// and the stage is `SHARDS` again, every other lane as it was.
+#[test]
+fn shard_end_absorbs_the_digest_and_leaves_the_walk_pending() {
+    let mut rng = Rng::new(45);
+    for shards_before in 0..4u32 {
+        let glob = GlobalChallenges {
+            memory: core::array::from_fn(|_| fp2(&mut rng)),
+            digest: fp2(&mut rng),
+        };
+        let digests: Vec<transcript::Digest> = (0..=shards_before)
+            .map(|_| core::array::from_fn(|_| Fp::from_u64(rng.next_u64())))
+            .collect();
+        let walk: transcript::Digest = core::array::from_fn(|_| Fp::from_u64(rng.next_u64()));
+        // The transcript after O1 and the O2s before this shard's.
+        let earlier = &digests[..shards_before as usize];
+        let t = batch_transcript(glob.digest, 0, 4, earlier);
+        let mut blob = begin(&ZERO_DIGEST, &glob, [0, 4], &ZERO_DIGEST);
+        let sponge = native(|b| {
+            let mut sp = b.fresh();
+            let lanes = [glob.digest.c0, glob.digest.c1, Fp::ZERO, Fp::from_u64(4)].map(Fp2::from);
+            b.append_scalars(&mut sp, tags::OPENING_BATCH, &lanes);
+            for d in earlier {
+                let xs = d.map(Fp2::from);
+                b.append_scalars(&mut sp, tags::SHARD_DIGEST, &xs);
+            }
+            b.save(sp)
+        });
+        let n = Batch::<()>::LANES;
+        blob[n - 17] = Fp::from_u64(sponge.absorbed.into());
+        for (j, x) in sponge.lanes.iter().enumerate() {
+            blob[n - 16 + j] = x.c0;
+        }
+        let mut end = digests[shards_before as usize].to_vec();
+        end.extend_from_slice(&walk);
+        blob[0] = Fp::from_u64(sh::stage::SHARD_END);
+        blob[3] = Fp::from_u64((shards_before + 1).into());
+        // `B.pending`: after the head, `glob`, the two chains, the products,
+        // the claims and the two strings.
+        let at = 12 + 12 + 16 + 4 + 8 + 18;
+        blob[at..at + 8].copy_from_slice(&verifier_core::seal(
+            constants::recursion::seal::BATCH,
+            &end,
+        ));
+        let mut runner = Runner::new(ledger(), blob.clone());
+        runner.pending = end;
+        let position = runner.at();
+        assert_eq!(position, [6, 8, 2, 4][shards_before as usize]);
+        runner.step(&Step::ShardEnd).expect("SHARD_END");
+        let after = runner.blob();
+        assert_eq!(after.stage, Fp2::from(Fp::from_u64(sh::stage::SHARDS)));
+        assert_eq!(after.pending, walk.map(Fp2::from), "the walk's seal");
+        assert!(runner.pending.is_empty(), "no walk blob laid out here");
+        let mut t = t;
+        t.append_scalars(tags::SHARD_DIGEST, &digests[shards_before as usize]);
+        let want = t.digest();
+        let s = after.sponge;
+        let got = native(|b| {
+            let sp = b.restore(&Saved {
+                lanes: core::array::from_fn(|j| s[1 + j]),
+                absorbed: s[0].c0.to_u64() as u8,
+                squeezed: 8,
+            });
+            b.digest(sp)
+        });
+        assert_eq!(got, digest2(&want), "O2 at position {position}");
+        let before = Batch::from_lanes(&blob);
+        assert_eq!(
+            (after.a, after.b, after.s, after.chain, after.claims),
+            (before.a, before.b, before.s, before.chain, before.claims),
+            "nothing else moves"
+        );
+    }
 }
 
 // -- the public strings' walk ------------------------------------------------------------------

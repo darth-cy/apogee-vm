@@ -15,7 +15,11 @@
 //!   `contract::kappa`'s;
 //! - O1 is `batch_transcript`'s first message, the chains and links are
 //!   their native forms, and a fold's input not its predecessor's successor
-//!   is refused.
+//!   is refused;
+//! - `PROFILE`'s `B` profile, which every `GROUP` of a root shares
+//!   (`docs/spec/recursion.md` §6.4 item 3), gives each group the uses of
+//!   `ω̃(ρ)` its own profile gives, at random inputs, and the folds with it
+//!   the whole folds' values and refusals on every batch and alteration.
 
 #[path = "../../pcs/tests/common/mod.rs"]
 mod batches;
@@ -32,8 +36,8 @@ use pcs_verify::{verify_grouped, Commitment, Schedule, Shape, Shard};
 use poly::eq_table;
 use recursion::programs::frame::Cursor;
 use recursion::programs::open::run::Refusal;
-use recursion::programs::opening::run::{fresh, kinds_in_order, run, Folded};
-use recursion::programs::opening::terms::{kappa, Open, Weigh};
+use recursion::programs::opening::run::{fresh, kinds_in_order, run, run_whole, Folded};
+use recursion::programs::opening::terms::{kappa, profile, profile_len, Open, Weigh};
 use recursion::programs::opening::{
     chain, chain_native, claim_link, fold, o1, root_entry, Kind, Passed, Plan, Read, CARRY,
     COMMITMENT_TAGS,
@@ -112,9 +116,9 @@ fn the_folds_accept_every_honest_batch_a_call_a_program() {
             let shapes: Vec<Shape> = o.batch.shards.iter().map(|s| s.shape.clone()).collect();
             let s = Schedule::new(&shapes, *grouping).expect("a table plans it");
             assert_eq!(f.claims.len(), s.folds(), "a setup claim a fold");
-            assert_eq!(f.calls.len(), 1 + s.groups.len() + 1 + s.levels.len());
-            assert_eq!(f.calls[0], "ROOT");
-            assert_eq!(f.calls[1 + s.groups.len()], "ROOT_END");
+            assert_eq!(f.calls.len(), 2 + s.groups.len() + 1 + s.levels.len());
+            assert_eq!(f.calls[..2], ["ROOT", "PROFILE"]);
+            assert_eq!(f.calls[2 + s.groups.len()], "ROOT_END");
             assert_eq!(f.last.point.len(), {
                 let parts = s.parts(s.folds() - 1);
                 Layout::new(&parts).vars()
@@ -836,4 +840,106 @@ fn root_enters_a_batch_at_its_end_with_no_walk_pending() {
     walking.pending[3] = Fp2::ONE;
     assert_eq!(enter(walking, at).map_err(|f| f.class), Err(order));
     assert_eq!(enter(batch, (at + 2) % 8).map_err(|f| f.class), Err(order));
+}
+
+// -- the shared B profile -------------------------------------------------------------
+
+/// **`PROFILE`'s profile is every group's own** (`docs/spec/recursion.md`
+/// §6.4 item 3): at every root of the three batches under both groupings, at
+/// random `α`, `r₂`, `τ₁` and `ρ`, each group's uses of `ω̃(ρ)` read from the
+/// root's one profile are the ones it computes alone, use by use; and the
+/// profile is as long as the longest group's view.
+#[test]
+fn the_shared_profile_gives_every_group_its_own_uses() {
+    let mut rng = Rng(23);
+    for batch in [&ONE[..], &FIVE[..], &THREE[..]] {
+        let shapes: Vec<Shape> = batch
+            .iter()
+            .map(|&(n, c)| Shape {
+                num_vars: n,
+                columns: c.to_vec(),
+            })
+            .collect();
+        for grouping in BOTH {
+            let s = Schedule::new(&shapes, grouping).expect("a table plans it");
+            let plan = Plan::new(s.clone(), 0);
+            let (mu, t) = (plan.mu(), plan.tau1());
+            let alpha = rng.fp2();
+            let r2 = rng.fp2s(mu);
+            let tau1 = rng.fp2s(t);
+            let rho = rng.fp2s(pcs_verify::SETUP_VARS);
+            let mut b = Native::new(Tape::default());
+            let n = profile_len(&plan);
+            let f = profile(&mut b, &plan, &rho, &r2, n);
+            assert_eq!(f.len(), n);
+            let mut w = Weigh::new(&mut b, &plan, alpha, &r2, &tau1, &rho);
+            for g in 0..s.groups.len() {
+                let own = w.weights_group(&mut b, g);
+                let shared = w.weights_group_with(&mut b, g, Some(&f));
+                assert_eq!(shared, own, "{grouping:?}, group {g}: ω̃(ρ)'s uses");
+            }
+        }
+    }
+}
+
+/// **The folds with `PROFILE` are the whole folds**: on every honest batch
+/// under both groupings the same claims, pass, transcript and consumer
+/// chain; and every fold message altered, and every input of a shard, is
+/// refused with the class the whole folds refuse it with.
+#[test]
+fn the_folds_with_the_shared_profile_are_the_whole_folds() {
+    for o in [one(), five(), three()] {
+        for (grouping, proof) in BOTH.iter().zip(&o.proofs) {
+            let sh = shards(&o.batch);
+            let kinds = kinds_in_order(&sh);
+            let whole = run_whole(&kinds, &sh, *grouping, proof, 0, fresh()).expect("accepted");
+            let shared = run(&kinds, &sh, *grouping, proof, 0, fresh()).expect("accepted");
+            assert_eq!(shared.claims, whole.claims, "{grouping:?}");
+            assert_eq!(shared.last, whole.last, "{grouping:?}");
+            assert_eq!(shared.sponge, whole.sponge, "{grouping:?}");
+            assert_eq!(shared.chain, whole.chain, "{grouping:?}");
+            assert_eq!(shared.calls.len(), whole.calls.len() + 1, "one PROFILE");
+        }
+    }
+    for o in [five(), three()] {
+        for (grouping, proof) in BOTH.iter().zip(&o.proofs) {
+            let sh = shards(&o.batch);
+            let kinds = kinds_in_order(&sh);
+            let shapes: Vec<Shape> = o.batch.shards.iter().map(|s| s.shape.clone()).collect();
+            let s = Schedule::new(&shapes, *grouping).expect("a table plans it");
+            for (name, alter) in alterations(proof, &s) {
+                let mut p = proof.clone();
+                alter(&mut p);
+                let whole = run_whole(&kinds, &sh, *grouping, &p, 0, fresh()).err();
+                let shared = run(&kinds, &sh, *grouping, &p, 0, fresh()).err();
+                assert!(whole.is_some(), "{grouping:?}, {name}: the whole refuses");
+                assert_eq!(
+                    shared.as_ref().map(Refusal::class),
+                    whole.as_ref().map(Refusal::class),
+                    "{grouping:?}, {name}"
+                );
+            }
+            for i in 0..sh.len() {
+                let mut values = sh[i].values.to_vec();
+                bump(values.last_mut().expect("a value"));
+                let mut altered = sh.clone();
+                altered[i] = Shard {
+                    commitments: sh[i].commitments.clone(),
+                    point: sh[i].point,
+                    values: &values,
+                };
+                let whole = run_whole(&kinds, &altered, *grouping, proof, 0, fresh()).err();
+                let shared = run(&kinds, &altered, *grouping, proof, 0, fresh()).err();
+                assert!(
+                    whole.is_some(),
+                    "{grouping:?}, shard {i}: the whole refuses"
+                );
+                assert_eq!(
+                    shared.as_ref().map(Refusal::class),
+                    whole.as_ref().map(Refusal::class),
+                    "{grouping:?}, shard {i}"
+                );
+            }
+        }
+    }
 }

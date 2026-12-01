@@ -18,7 +18,11 @@
 //!   every message, both claims and their order are bound;
 //! - (160)'s embedded sum, the trace weights and `ω̃_T` are
 //!   `ring::embed_eval`'s, `ring::trace_weights`' and
-//!   `verify::terminal_weight_at`'s at random inputs.
+//!   `verify::terminal_weight_at`'s at random inputs;
+//! - `TERMINAL` as the node runs it, its response a walk of its own
+//!   (`docs/spec/recursion.md` §6.4 item 2), gives the whole terminal's
+//!   claims and refuses what it refuses with its class, on every batch, every
+//!   alteration and every synthetic terminal.
 
 #[path = "../../pcs/tests/common/mod.rs"]
 mod batches;
@@ -42,7 +46,8 @@ use recursion::programs::open::run::Refusal;
 use recursion::programs::opening::run::{fresh, kinds_in_order, Folded};
 use recursion::programs::opening::{chain_native, Passed, CARRY};
 use recursion::programs::terminal::run::{
-    fields, merge_pair, merge_pair_native, merge_transcript, opening, run, terminal, Ended,
+    fields, merge_pair, merge_pair_native, merge_transcript, opening, opening_whole, run,
+    run_whole, terminal, terminal_whole, Ended,
 };
 use recursion::programs::terminal::{embedded, trace_weights, weight_at, Term, MERGE};
 use recursion::{Builder, Native, Saved, Tape};
@@ -529,14 +534,34 @@ impl Case {
         .map_err(VerifyError::Opening)
     }
 
-    /// The node's terminal on `p`.
+    /// The node's terminal on `p`, its response a walk of its own.
     fn node(&self, p: &Terminal) -> Result<SetupClaim, Refusal> {
-        let last = Passed {
+        terminal(
+            &self.term,
+            &sponge(&self.images),
+            &self.last(),
+            &self.images,
+            p,
+        )
+    }
+
+    /// The whole terminal on `p`, its response with it.
+    fn whole(&self, p: &Terminal) -> Result<SetupClaim, Refusal> {
+        terminal_whole(
+            &self.term,
+            &sponge(&self.images),
+            &self.last(),
+            &self.images,
+            p,
+        )
+    }
+
+    fn last(&self) -> Passed<Fp2> {
+        Passed {
             point: self.point.clone(),
             value: self.value,
             successor: chain_native(&self.images.concat()).map(Fp2::from),
-        };
-        terminal(&self.term, &sponge(&self.images), &last, &self.images, p)
+        }
     }
 
     fn lanes(&self) -> Vec<Fp> {
@@ -931,6 +956,117 @@ fn a_batchs_terminal_class_is_its_schedules() {
             assert!(images.iter().all(|x| x.len() == term.tm.n_a * term.tm.d_a));
             assert_eq!(o.lanes[i].terminal.partials.len(), term.blocks());
             assert_eq!(o.lanes[i].terminal.tensor.rounds.len() + 1, term.vars());
+        }
+    }
+}
+
+// -- the shared walk against the whole terminal ----------------------------------------
+
+/// **The walk gives the whole terminal's values** (`docs/spec/recursion.md`
+/// §6.4 items 2 and 3): on every honest batch, under both groupings, its
+/// response in lanes or Rice-coded, the node's opening — `PROFILE`'s shared
+/// `B` profile and the response's walk — leaves the folds and the claims the
+/// whole programs leave.
+#[test]
+fn the_shared_parts_give_the_whole_programs_claims_on_every_honest_batch() {
+    for o in [one(), five(), three()] {
+        for (i, grouping) in BOTH.iter().enumerate() {
+            for proof in [&o.lanes[i], &o.rice[i]] {
+                let sh = shards(&o.batch);
+                let kinds = kinds_in_order(&sh);
+                let (wf, we) = opening_whole(&kinds, &sh, *grouping, proof, 0, fresh())
+                    .unwrap_or_else(|r| panic!("{grouping:?}: the whole refuses: {r:?}"));
+                let (sf, se) = node(&o.batch, *grouping, proof)
+                    .unwrap_or_else(|r| panic!("{grouping:?}: the shared refuse: {r:?}"));
+                assert_eq!(
+                    se, we,
+                    "{grouping:?}: the terminal's and the merge's claims"
+                );
+                assert_eq!(sf.claims, wf.claims, "{grouping:?}: the folds' claims");
+                assert_eq!(sf.last, wf.last, "{grouping:?}: the last fold's pass");
+                assert_eq!(sf.sponge, wf.sponge, "{grouping:?}: the transcript");
+                assert_eq!(sf.chain, wf.chain, "{grouping:?}: the consumer chain");
+            }
+        }
+    }
+}
+
+/// **The walk refuses what the whole terminal refuses**, with its class:
+/// every terminal and merge message altered, after honest folds.
+#[test]
+fn every_terminal_message_altered_is_refused_alike_by_the_walk_and_the_whole() {
+    for o in [one(), three()] {
+        for (i, grouping) in BOTH.iter().enumerate() {
+            let proof = &o.lanes[i];
+            let s = schedule(&o.batch, *grouping);
+            let term = Term::new(&s);
+            let (folded, _) = node(&o.batch, *grouping, proof).expect("accepted");
+            let images = &proof.folds.last().expect("a fold").successor;
+            for (name, alter) in alterations(&term, proof) {
+                let mut p = proof.clone();
+                alter(&mut p);
+                let whole = run_whole(&s, &folded, images, &p.terminal).err();
+                let shared = run(&s, &folded, images, &p.terminal).err();
+                assert!(whole.is_some(), "{grouping:?}, {name}: the whole refuses");
+                assert_eq!(
+                    shared.as_ref().map(Refusal::class),
+                    whole.as_ref().map(Refusal::class),
+                    "{grouping:?}, {name}"
+                );
+            }
+        }
+    }
+}
+
+/// On B7's synthetic terminals, the walk returns the whole terminal's claim,
+/// and refuses each lane and message the whole refuses with its class.
+#[test]
+fn on_synthetic_terminals_the_walk_is_the_whole_terminal() {
+    for (seed, m, n_a, blocks) in [
+        (1, 1, 1, 2),
+        (2, 2, 2, 2),
+        (3, 4, 3, 4),
+        (4, 1, 5, 4),
+        (5, 8, 5, 2),
+    ] {
+        let c = case(seed, m, n_a, blocks);
+        assert_eq!(c.node(&c.proof), c.whole(&c.proof), "m {m}, n_A {n_a}");
+        let (w, k, count) = c.term.lanes();
+        let top = isqrt(c.term.tm.s_max) as u64;
+        let mask = (1u64 << w) - 1;
+        let honest = c.lanes();
+        let mut bad: Vec<(&str, Terminal)> = Vec::new();
+        for (name, at, x) in [
+            ("a first lane past its fields", 0, Fp::from_u64(1 << 63)),
+            (
+                "a last field above 2Z",
+                count - 1,
+                Fp::from_u64((honest[count - 1].to_u64() & !mask) | (2 * top + 1)),
+            ),
+            (
+                "a lane within its fields",
+                count / 2,
+                Fp::from_u64(honest[count / 2].to_u64() ^ 1 << w),
+            ),
+        ] {
+            let mut lanes = honest.clone();
+            lanes[at] = x;
+            bad.push((name, c.with_lanes(lanes)));
+        }
+        let mut p = c.proof.clone();
+        bump(&mut p.setup.s);
+        bad.push(("s_T", p));
+        let mut p = c.proof.clone();
+        bump_lane(&mut p.quotients[0][1]);
+        bad.push(("a quotient", p));
+        for (name, p) in &bad {
+            let whole = c.whole(p).err();
+            assert!(whole.is_some(), "m {m}, k {k}: {name}: the whole refuses");
+            assert_eq!(
+                c.node(p).err().as_ref().map(Refusal::class),
+                whole.as_ref().map(Refusal::class),
+                "m {m}, k {k}: {name}"
+            );
         }
     }
 }

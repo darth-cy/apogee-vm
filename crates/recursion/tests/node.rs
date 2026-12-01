@@ -1,24 +1,34 @@
 //! The node (`docs/spec/recursion.md` §3, §4): `START`, `FLIP`, `FINISH`,
 //! `CLOSE`, `BATCH_BEGIN`, `BATCH_END` and `MERGE` on synthetic ledgers,
 //! natively, each refusal with its class; every node program emitted under
-//! its spec (§6.3, L2–L5); and the node's native run held to
-//! `verifier::verify_block` on a proved block (check 1 of §6.6), `#[ignore]`d
-//! with the proving suites.
+//! its spec (§6.3, L2–L5), the shared parts of §6.4 among them — `SHARD`,
+//! `SHARD_END`, `PROFILE`, `GROUP`, `TERMINAL` and the response's walk —
+//! each smaller than the whole program it shares a part of; and the node's
+//! native run held to `verifier::verify_block` on a proved block (check 1
+//! of §6.6), `#[ignore]`d with the proving suites.
 
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;
 
+use constants::family;
 use constants::guest_memory::{ADVICE_ORIGIN, PUBLIC_INPUT_ORIGIN, PUBLIC_OUTPUT_ORIGIN};
 use constants::recursion::{phase, seal};
 use field::{Fp, Fp2};
+use pcs_verify::params::Grouping;
 use pcs_verify::SetupClaim;
 use recursion::builder::{At, Builder, LANE_BYTES};
-use recursion::emit::{self, EmitError};
+use recursion::emit::{self, EmitError, Spec, Stores};
 use recursion::native::{self, Item, Refusal};
 use recursion::node::batch::{self as steps, stage};
 use recursion::node::{self, specs, Blob, Layout, Node, JOURNAL_LANES};
+use recursion::programs::frame::Cursor;
 use recursion::programs::frame::{self, native_lanes, Context, Record, BASE, NODE};
+use recursion::programs::opening::terms::profile_len;
+use recursion::programs::opening::{self, Kind, Passed, Pending, Root};
+use recursion::programs::response::PIECES;
+use recursion::programs::shard;
 use recursion::programs::shard::Batch;
+use recursion::programs::terminal::{self, Term};
 use recursion::{Fail, Native, Tape};
 use transcript::{Digest, RATE, WIDTH};
 use verifier_core::node::closing;
@@ -551,6 +561,139 @@ fn the_node_programs_are_admitted_under_their_specs() {
         })
         .expect("MERGE");
     }
+}
+
+/// The batch shape the shared parts are emitted for: a shard of `M` and `S`,
+/// then one of all three groups; its root, under `Grouping::Shard`.
+fn shape() -> Root {
+    let kinds = [
+        Kind {
+            num_vars: 12,
+            columns: [3, 0, 2],
+        },
+        Kind {
+            num_vars: 13,
+            columns: [3, 1, 2],
+        },
+    ];
+    Root::new(&kinds, Grouping::Shard).expect("a table plans it")
+}
+
+/// §6.3, L2–L5, for the shared parts of §6.4: `SHARD(f, h)` of a window
+/// family and of a public window, `SHARD_END` at its four positions,
+/// `ROOT` at its four, `PROFILE`, every `GROUP` and `ROOT_END` of a shape,
+/// its tail's `FOLD`s and `TERMINAL`, and the response's walk, `RESPONSE`
+/// at each piece and `RESPONSE_END` at each remainder: each admitted under
+/// the phase spec, op 0 the ledger load, its one store last and anchored.
+#[test]
+fn the_shared_parts_are_admitted_under_their_specs() {
+    let ledger = layout().ledger;
+    let phase = specs::phase(&ledger);
+    for (f, h) in [(family::INIT_TEARDOWN, 16), (family::PUBLIC_INPUT, 12)] {
+        let c = constraints::family_circuit(f, h).expect("a registered circuit");
+        emit::program("SHARD", &phase, |b| {
+            shard::shard(b, &ledger, &c);
+        })
+        .unwrap_or_else(|e| panic!("SHARD({f}, 2^{h}): {e}"));
+    }
+    for at in [2, 4, 6, 8] {
+        emit::program("SHARD_END", &phase, |b| {
+            shard::shard_end(b, &ledger, at);
+        })
+        .unwrap_or_else(|e| panic!("SHARD_END({at}): {e}"));
+    }
+    let root = shape();
+    for at in [2, 4, 6, 8] {
+        emit::program("ROOT", &phase, |b| {
+            steps::root(b, &ledger, &root, at);
+        })
+        .unwrap_or_else(|e| panic!("ROOT({at}): {e}"));
+    }
+    emit::program("PROFILE", &phase, |b| {
+        steps::profile(b, &ledger, &root);
+    })
+    .expect("PROFILE");
+    for g in 0..root.groups() {
+        emit::program("GROUP", &phase, |b| {
+            steps::group(b, &ledger, &root, g);
+        })
+        .unwrap_or_else(|e| panic!("GROUP({g}): {e}"));
+    }
+    emit::program("ROOT_END", &phase, |b| {
+        steps::root_end(b, &ledger, &root);
+    })
+    .expect("ROOT_END");
+    let schedule = root.plan.schedule.clone();
+    for h in 1..schedule.folds() {
+        emit::program("FOLD", &phase, |b| {
+            steps::fold(b, &ledger, &schedule, h, 4);
+        })
+        .unwrap_or_else(|e| panic!("FOLD({h}): {e}"));
+    }
+    emit::program("TERMINAL", &phase, |b| {
+        steps::terminal(b, &ledger, &schedule, 4);
+    })
+    .expect("TERMINAL");
+    let (_, k, _) = Term::new(&schedule).lanes();
+    for n in PIECES {
+        emit::program("RESPONSE", &phase, |b| {
+            steps::response(b, &ledger, k, n);
+        })
+        .unwrap_or_else(|e| panic!("RESPONSE({k}, {n}): {e}"));
+    }
+    for r in 0..k {
+        emit::program("RESPONSE_END", &phase, |b| {
+            steps::response_end(b, &ledger, k, r);
+        })
+        .unwrap_or_else(|e| panic!("RESPONSE_END({k}, {r}): {e}"));
+    }
+}
+
+/// `RX_ARITH` ops of a body emitted with no store.
+fn arith(name: &str, body: impl FnOnce(&mut emit::Emit)) -> u64 {
+    emit::program(name, &Spec::new(Stores::None), body)
+        .unwrap_or_else(|e| panic!("{name}: {e}"))
+        .counts
+        .arith
+}
+
+/// **What sharing saves** (§6.4): every `GROUP` of a shape reading
+/// `PROFILE`'s profile holds fewer `RX_ARITH` ops than computing its own,
+/// and `TERMINAL` with its response left to the walk fewer than the whole
+/// terminal. The table holds the shared part once a root, a class and `k`.
+#[test]
+fn a_shared_part_takes_its_ops_out_of_the_programs_that_share_it() {
+    let root = shape();
+    let n = profile_len(&root.plan);
+    for g in 0..root.groups() {
+        let own = arith("GROUP, its own profile", |b| {
+            let mut cur = Cursor(0);
+            let mut p = Pending::load(b, &root.plan, &mut cur);
+            opening::group(b, &root, g, &mut p, &mut cur);
+        });
+        let shared = arith("GROUP, the root's profile", |b| {
+            let mut cur = Cursor(0);
+            let mut p = Pending::load(b, &root.plan, &mut cur);
+            let f = b.load_ext(cur.take(2 * n), n);
+            opening::group_with(b, &root, g, &mut p, Some(&f), &mut cur);
+        });
+        assert!(shared < own, "GROUP({g}): {shared} ≥ {own}");
+    }
+    let schedule = root.plan.schedule.clone();
+    let term = Term::new(&schedule);
+    let whole = arith("the whole terminal", |b| {
+        let mut cur = Cursor(0);
+        let (mut sp, _) = b.restore_load(cur.take(16), 4, 8);
+        let last = Passed::load(b, term.vars(), &mut cur);
+        terminal::terminal(b, &term, &mut sp, &last, &mut cur);
+    });
+    let split = arith("TERMINAL's terminal", |b| {
+        let mut cur = Cursor(0);
+        let (sp, _) = b.restore_load(cur.take(16), 4, 8);
+        let last = Passed::load(b, term.vars(), &mut cur);
+        terminal::split(b, &term, sp, &last, &mut cur);
+    });
+    assert!(split < whole, "TERMINAL: {split} ≥ {whole}");
 }
 
 /// L2: a phase program whose op 0 loads anything but `LEDGER_IN` is
