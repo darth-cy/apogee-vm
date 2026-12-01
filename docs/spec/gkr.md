@@ -15,9 +15,9 @@ helpers for the memory argument ([memory.md](memory.md) §3, §4) and LogUp
 Layer `k`, `0 ≤ k ≤ N`, `N ≥ 1`, is `w_k` columns of `n_k` variables, indexed as
 [primitives.md](primitives.md) §2 fixes. **Layer 0** is the committed columns `M`, `W`, `S` in
 layout order at `n_0 = trace_vars`, beside the virtual tables the artifact lists (§2.1), which
-count in no width. Layer 0 and the virtual tables are base values, `Fp`; every layer above, every
-claim and every round is `Fp2`, which a challenge coefficient reaches ([primitives.md](primitives.md)
-§1). **Gate list** `k` reads layer `k` and writes layer `k + 1`; the **top**, layer
+count in no width. Layer 0 and the virtual tables are base values, `Fp`, but for a table with
+challenge parameters, which is `Fp2`; every layer above, every claim and every round is `Fp2`,
+which a challenge coefficient reaches ([primitives.md](primitives.md) §1). **Gate list** `k` reads layer `k` and writes layer `k + 1`; the **top**, layer
 `N`, has no variables, `n_N = 0`, and is exactly the outputs, one value each. A list is
 **row-wise**, `n_{k+1} = n_k`, or **halving**, `n_{k+1} = n_k − 1`.
 
@@ -68,6 +68,19 @@ order from 0.
 14 is `constants::memory::RAM_LIVE_BIT` ([memory.md](memory.md) §3); the range kinds are channel
 tables ([lookup.md](lookup.md) §3).
 
+**A table with challenge parameters** reads challenge slots as a gate's `Coeff::Challenge` does
+(§3), so it is `Fp2` and is bound with them, after every commitment the pass reads (§5.1):
+
+| kind | notation | value at row `y` | closed form at `(y_0, …, y_{n−1})` |
+| --- | --- | --- | --- |
+| `EqChallenges { first }` | `V[eq]` | `Π_{j<n} (y_j ? ρ_j : 1 − ρ_j)` | `Π_{j<n} (ρ_j·y_j + (1 − ρ_j)·(1 − y_j))` |
+
+`ρ_j` is challenge slot `first + j` of the pass's `ExternalChallenges` and `n = n_0`: the table is
+`eq(ρ, ·)`, whose sum against a column is that column's multilinear extension at `ρ`. Wire form:
+kind 4, then `first`, a `u32`. A circuit lists a kind at most once, so a `V` address names its table
+by the kind tag, as before. No registered circuit lists it: `SETUP_EVAL` is the first, and it is
+built with that family ([rx.md](rx.md) §9).
+
 ## 3. Gate shapes
 
 `constraints::GateDef` is a closed enum. A coefficient is `Coeff::Literal(Fp)` or
@@ -83,6 +96,12 @@ an `Fp2` value, of degree 0.
 | 4 | `TreeProduct { input }` | `x(·,0)·x(·,1)` |
 | 5 | `Quadratic { constant, linear, products }` | `c_0 + Σ a_i·x_i + Σ b_j·y_j·z_j` |
 | 6 | `TreeCross { left, right }` | `p(·,0)·q(·,1) + p(·,1)·q(·,0)` |
+| 7 | `TreeSum { input }` | `x(·,0) + x(·,1)` |
+
+`TreeSum` is the **sum over halving lists**: `k` halving lists of it take a column of `2^k` rows to
+its sum, as `TreeProduct`'s take it to its product. Over a product of a committed column and
+`V[eq]` (§2.1), `n_0` of them output the column's multilinear extension at the challenge point.
+No registered circuit holds one; it is built with `SETUP_EVAL`.
 
 `Quadratic` spells degree-2 relations, such as `a·b + c·d − e·f`, that no product of affine forms
 does. **The kernel**, `gkr_verify::eval_gate`, takes one value per operand in `GateDef::operands`
@@ -99,7 +118,8 @@ registered circuit has one. `CircuitArtifact::inline_cached` writes a `Product` 
 cached factor as an `AffineProduct` and refuses any other reference; both prove the same bytes.
 
 **Degree** is read from the shape after substitution — a column or virtual table 1, a challenge 0,
-`C{k}[j]` its expression's, a halving shape 2, a `Quadratic` its widest term — and `validate` holds
+`C{k}[j]` its expression's, `TreeSum` 1 and every other halving shape 2, a `Quadratic` its widest
+term — and `validate` holds
 every gate, cached entry and relation to at most 2, so a higher relation is split across layers.
 With `eq` multilinear, every round polynomial is then a cubic (§5.3).
 
