@@ -533,6 +533,30 @@ pub fn verify_global_memory(
     global: &GlobalChallenges,
     public: &PublicInputs,
 ) -> Result<(), VerifyError> {
+    let reads: Vec<Fp2> = public.memory_roots.iter().map(|r| r[READ_ROOT]).collect();
+    let writes: Vec<Fp2> = public.memory_roots.iter().map(|r| r[WRITE_ROOT]).collect();
+    memory_half(
+        vk,
+        global,
+        public,
+        [&reads, &writes],
+        VerifyError::MemoryArgument("the statement's roots do not reconcile"),
+    )
+}
+
+/// Step 10b over the products it multiplies, `reads` and `writes`: every
+/// boundary timestamp below `2^38`, `x10`'s final low word the exit status,
+/// then `reconciles` against the boundary's factors, refused as
+/// `unreconciled`. [`verify_global_memory`] passes the statement's roots, and
+/// closing's C5 a block's segments' products, which are products of the same
+/// roots (`docs/spec/proof.md` §10.3).
+pub(crate) fn memory_half(
+    vk: &VerifyingKey,
+    global: &GlobalChallenges,
+    public: &PublicInputs,
+    [reads, writes]: [&[Fp2]; 2],
+    unreconciled: VerifyError,
+) -> Result<(), VerifyError> {
     let memory = VerifyError::MemoryArgument;
     let b = &public.boundary;
     if b.reg_ts
@@ -546,11 +570,9 @@ pub fn verify_global_memory(
         return Err(memory("x10's final low word is not the exit status"));
     }
     let drawn = crate::statement::memory_slots(&global.memory);
-    let reads: Vec<Fp2> = public.memory_roots.iter().map(|r| r[READ_ROOT]).collect();
-    let writes: Vec<Fp2> = public.memory_roots.iter().map(|r| r[WRITE_ROOT]).collect();
     let factors = boundary_factors(&drawn, vk.entry_pc, b);
-    if !reconciles(&reads, &writes, factors) {
-        return Err(memory("the statement's roots do not reconcile"));
+    if !reconciles(reads, writes, factors) {
+        return Err(unreconciled);
     }
     Ok(())
 }

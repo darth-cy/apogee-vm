@@ -11,7 +11,9 @@
 //! setup claim each opening leaves held to the key's setup;
 //! [`reduce_shard`] runs them in order for one shard. [`node`] holds a
 //! recursion node's formats and the digests its records and lists are chained
-//! by (`docs/spec/recursion.md` §1, `docs/spec/proof.md` §10).
+//! by (`docs/spec/recursion.md` §1, `docs/spec/proof.md` §10), and a batch's
+//! segment and a block's closing, natively ([`segment_of_batch`],
+//! [`close_segments`]).
 
 extern crate alloc;
 
@@ -26,10 +28,10 @@ pub use block::{
     check_ts_windows, BlockProof, BlockReconciliation, OpeningBatch, ShardRecord, MAX_BATCH_SHARDS,
 };
 pub use node::{
-    blocks_chain, blocks_link, commitment_digest, fam_digest, read_claims, read_segment,
-    record_chain, record_link, seal, segment_link, segments_chain, statement_records,
-    string_digest, write_claims, write_segment, BlockClaim, NodeInput, NodeJournal, NodeLists,
-    Record, Segment, ZERO_DIGEST,
+    blocks_chain, blocks_link, close_segments, commitment_digest, fam_digest, read_claims,
+    read_segment, record_chain, record_link, seal, segment_link, segment_of_batch, segments_chain,
+    statement_records, string_digest, write_claims, write_segment, BlockClaim, NodeInput,
+    NodeJournal, NodeLists, Record, Segment, ZERO_DIGEST,
 };
 pub use reduce::{
     check_setup_claim, derive_global_phase, reduce_shard, verify_global_memory,

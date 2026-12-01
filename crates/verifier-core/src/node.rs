@@ -15,20 +15,30 @@
 //! the native forms a node's programs are held to (`docs/spec/recursion.md`
 //! §6.6), and what closing and the final verifier recompute
 //! (`docs/spec/proof.md` §10.3, §10.4).
+//!
+//! A batch's segment and a block's closing are here natively too
+//! (`docs/spec/proof.md` §10.2, §10.3): [`segment_of_batch`] is what verifying
+//! one opening batch establishes, and [`close_segments`] holds a block's
+//! segments to its statement, C1 to C5, answering with the block's claim.
 
 use alloc::vec::Vec;
 
+use constants::memory::{READ_ROOT, WRITE_ROOT};
 use constants::recursion::{FAM_MAX, NODE_INPUT_BYTES, NODE_JOURNAL_BYTES};
-use constants::{guest_memory, transcript_tags as tags, MAX_LAYER};
+use constants::{family, guest_memory, transcript_tags as tags, MAX_LAYER};
 use field::{Fp, Fp2};
 use pcs_verify::{Commitment, SetupClaim, SETUP_VARS};
-use transcript::{Digest, Tag, Transcript};
+use transcript::{io_digest, Digest, Tag, Transcript};
 
-use crate::reduce::GlobalChallenges;
-use crate::statement::{
-    absorb_commitment, shard_window, statement_shards, ProgramIdentity, MEMORY_CHALLENGES,
+use crate::block::OpeningBatch;
+use crate::reduce::{
+    derive_global_phase, memory_half, verify_opening_batch, ColumnClaims, GlobalChallenges,
 };
-use crate::types::{PublicInputs, VerifyingKey};
+use crate::statement::{
+    absorb_commitment, identity_digest, shard_window, statement_shards, ProgramIdentity,
+    MEMORY_CHALLENGES,
+};
+use crate::types::{PublicInputs, ShardProof, VerifyError, VerifyingKey};
 use crate::wire::{Read, Reader, Writer};
 
 /// The zero digest, 8 zero lanes: where every chain starts (`h_0`, `b_0`,
@@ -354,6 +364,15 @@ pub fn record_link(h: &Digest, record: &Record) -> Digest {
 /// one commitment and root pair per position, a window per zero window.
 /// Anything else is a caller error and panics, as `statement_shards` does.
 pub fn statement_records(vk: &VerifyingKey, public: &PublicInputs) -> Vec<Record> {
+    records(vk, public).collect()
+}
+
+/// [`statement_records`], a position at a time: a batch's segment reads the
+/// records to its end and no further. Panics as it does.
+fn records<'a>(
+    vk: &'a VerifyingKey,
+    public: &'a PublicInputs,
+) -> impl Iterator<Item = Record> + 'a {
     let families = &vk.config.families;
     // `d_S` once a family: a statement has many shards of one.
     let setup: Vec<Digest> = vk
@@ -364,7 +383,7 @@ pub fn statement_records(vk: &VerifyingKey, public: &PublicInputs) -> Vec<Record
     statement_shards(&vk.config, &public.shard_counts)
         .into_iter()
         .enumerate()
-        .map(|(i, (family, index))| {
+        .map(move |(i, (family, index))| {
             let j = families
                 .iter()
                 .position(|(f, _)| *f == family)
@@ -381,7 +400,12 @@ pub fn statement_records(vk: &VerifyingKey, public: &PublicInputs) -> Vec<Record
                 roots: public.memory_roots[i],
             }
         })
-        .collect()
+}
+
+/// The chain from `h` over `records`: `h_b` from `h_a` over the records
+/// `a … b − 1`.
+fn chain_over(h: Digest, records: &[Record]) -> Digest {
+    records.iter().fold(h, |h, r| record_link(&h, r))
 }
 
 /// The record chain of statement `public` under `vk`, `docs/spec/proof.md`
@@ -399,6 +423,253 @@ pub fn record_chain(vk: &VerifyingKey, public: &PublicInputs) -> Vec<Digest> {
         chain.push(h);
     }
     chain
+}
+
+// ---------------------------------------------------------------------------
+// Segments and closing, `docs/spec/proof.md` §10.2 and §10.3
+// ---------------------------------------------------------------------------
+
+/// The segment of opening batch `batch` of statement `public` under `vk`,
+/// natively (`docs/spec/proof.md` §10.2): step 11 over the batch, as
+/// [`verify_opening_batch`] runs it, then the segment of `[a, b)` — the key's
+/// identity, `global` as its `glob`, the record chain at `a` and at `b`, the
+/// products of the range's read and of its write roots, and the digest of each
+/// public string whose window shard the range holds. It answers with the
+/// segment and the batch's setup claim, **unchecked**: a caller that accepts
+/// the batch merges it into a claim the final verifier checks, or checks it
+/// itself (step 12), as `verify_block` does at B7.
+///
+/// What a node establishes when it lists a segment, this establishes from the
+/// statement: a node holds no statement, and takes the chain's start, the
+/// commitments' digests and `glob` from its advice, its records' roots from
+/// the shard proofs (`docs/spec/recursion.md` §4.3). Here the roots are the
+/// statement's, which step 10a has held each shard's to.
+///
+/// `shards` and `claims` are as [`verify_opening_batch`] takes them:
+/// `claims[i]` is [`crate::verify_shard_local`]'s answer for `shards[i]`, at
+/// position `batch.start + i`, and the caller owes steps 4 to 10c that way.
+/// `global` is [`derive_global_phase`]`(vk, public, layer)`, so `public` is a
+/// statement it accepted under `vk`, a key that loaded; anything else is a
+/// caller error and panics, as [`statement_records`] does. Nothing `shards`,
+/// `claims` or `batch` carries makes this panic: a batch the partition does
+/// not make, or proofs and claims that are not its shards', in order, are
+/// refused at step 11 as `Statement`.
+pub fn segment_of_batch(
+    vk: &VerifyingKey,
+    global: &GlobalChallenges,
+    public: &PublicInputs,
+    shards: &[ShardProof],
+    claims: &[ColumnClaims],
+    batch: &OpeningBatch,
+) -> Result<(Segment, SetupClaim), VerifyError> {
+    // 11. Past it, the batch is `[a, b)` with `0 < b − a`, and every position
+    //     below `b` has its memory commitment in the statement.
+    let claim = verify_opening_batch(vk, global, public, shards, claims, batch)?;
+
+    // The records to `b`: the chain to `a`, then the range's.
+    let (a, b) = (batch.start as usize, batch.end as usize);
+    let records: Vec<Record> = records(vk, public).take(b).collect();
+    if records.len() != b {
+        return Err(VerifyError::Statement(
+            "the statement has not one memory commitment per shard",
+        ));
+    }
+    let chain_a = chain_over(ZERO_DIGEST, &records[..a]);
+    let range = &records[a..];
+    let product = |root: usize| range.iter().fold(Fp2::ONE, |p, r| p * r.roots[root]);
+    let holds = |f: u32| range.iter().any(|r| r.family == f);
+    let segment = Segment {
+        identity: vk.identity,
+        glob: *global,
+        a: batch.start,
+        b: batch.end,
+        chain_a,
+        chain_b: chain_over(chain_a, range),
+        read: product(READ_ROOT),
+        write: product(WRITE_ROOT),
+        input: holds(family::PUBLIC_INPUT)
+            .then(|| string_digest(tags::PUBLIC_INPUT_STREAM, &public.input)),
+        output: holds(family::PUBLIC_OUTPUT)
+            .then(|| string_digest(tags::PUBLIC_OUTPUT_STREAM, &public.output)),
+    };
+    Ok((segment, claim))
+}
+
+/// Close the block of statement `public` under `vk` from its `segments`, in
+/// a node admitting `admitted` (`docs/spec/proof.md` §10.3), or refuse with
+/// the first check that fails, in order:
+///
+/// - **C1**, as `verify_block`'s B2: [`derive_global_phase`] at layer 0, an
+///   app's; then the identity recomputed from the key (`docs/spec/program.md`
+///   §8), the node's way, which must be `vk.identity`, the one G5 absorbed
+///   ([`closing::KEY_IDENTITY`]), and not one of `admitted`
+///   ([`closing::ADMITTED`]): no recursion program is accepted at layer 0;
+/// - **C2**, `Statement`: each segment's identity is that one
+///   ([`closing::IDENTITY`]) and its `glob` C1's ([`closing::GLOB`]);
+/// - **C3**, `Statement`: the ranges run from 0 to the statement's shard
+///   count, each from the last one's end ([`closing::RANGE`]), and the chains
+///   from `h_0` to the statement's `h_n`, each from the last one's end
+///   ([`closing::CHAIN`]);
+/// - **C4**, `MemoryArgument`: exactly one segment carries the input's digest,
+///   and it is `public.input`'s ([`closing::INPUT_ONCE`], [`closing::INPUT`]);
+///   the output's alike ([`closing::OUTPUT_ONCE`], [`closing::OUTPUT`]);
+/// - **C5**, `MemoryArgument`: step 10b over the segments' products, the
+///   boundary's range and `v_10 = 0` as [`crate::verify_global_memory`] refuses
+///   them, then [`closing::UNRECONCILED`].
+///
+/// Accepted, the answer is the block claim `(identity, io_digest(input,
+/// output))`. Closing reads no proof: what each segment states, that its
+/// batch's shards and opening passed under its `glob`, is the node's that
+/// listed it ([`segment_of_batch`] natively), and its batch's setup claim is
+/// the caller's to merge or check. So a block cut into batches, each batch's
+/// segment made, the segments closed and every batch's setup claim held, is
+/// accepted exactly when `verify_block` accepts it, but at B4.
+///
+/// `vk` has passed its load; nothing `admitted`, `public` or `segments`
+/// carries makes this panic.
+pub fn close_segments(
+    admitted: &[ProgramIdentity],
+    vk: &VerifyingKey,
+    public: &PublicInputs,
+    segments: &[Segment],
+) -> Result<BlockClaim, VerifyError> {
+    // C1. The statement's checks and its global phase at an app's layer; the
+    //     identity a node recomputes, which `derive_global_phase` absorbed as
+    //     the key's at G5, and which the node must not admit.
+    let glob = derive_global_phase(vk, public, 0)?;
+    let identity = identity_digest(
+        family::CODE_VERSION,
+        &vk.config,
+        vk.entry_pc,
+        &vk.setup_commitments,
+        &vk.circuits,
+    );
+    if identity != vk.identity {
+        return Err(closing::KEY_IDENTITY);
+    }
+    if admitted.contains(&identity) {
+        return Err(closing::ADMITTED);
+    }
+
+    // C2. Every segment is this key's, verified under C1's challenges.
+    for s in segments {
+        if s.identity != identity {
+            return Err(closing::IDENTITY);
+        }
+        if s.glob != glob {
+            return Err(closing::GLOB);
+        }
+    }
+
+    // C3. A cursor from `(0, h_0)`: each segment begins at it and moves it to
+    //     its end, and the last leaves it at `(n, h_n)`.
+    let chain = record_chain(vk, public);
+    let n = chain.len() - 1;
+    let mut at = (0u64, ZERO_DIGEST);
+    for s in segments {
+        if u64::from(s.a) != at.0 {
+            return Err(closing::RANGE);
+        }
+        if s.chain_a != at.1 {
+            return Err(closing::CHAIN);
+        }
+        at = (u64::from(s.b), s.chain_b);
+    }
+    if at.0 != n as u64 {
+        return Err(closing::RANGE);
+    }
+    if at.1 != chain[n] {
+        return Err(closing::CHAIN);
+    }
+
+    // C4. Each public string carried once, with its digest.
+    carried_once(
+        segments.iter().filter_map(|s| s.input),
+        tags::PUBLIC_INPUT_STREAM,
+        &public.input,
+        [closing::INPUT_ONCE, closing::INPUT],
+    )?;
+    carried_once(
+        segments.iter().filter_map(|s| s.output),
+        tags::PUBLIC_OUTPUT_STREAM,
+        &public.output,
+        [closing::OUTPUT_ONCE, closing::OUTPUT],
+    )?;
+
+    // C5. Step 10b, the products of the segments' products.
+    let reads: Vec<Fp2> = segments.iter().map(|s| s.read).collect();
+    let writes: Vec<Fp2> = segments.iter().map(|s| s.write).collect();
+    memory_half(vk, &glob, public, [&reads, &writes], closing::UNRECONCILED)?;
+
+    Ok(BlockClaim {
+        identity,
+        io: io_digest(&public.input, &public.output),
+    })
+}
+
+/// C4 for one string: exactly one of `carried` and it is the digest of
+/// `bytes` under `tag`, or `once` for none or several and `wrong` for another.
+fn carried_once(
+    mut carried: impl Iterator<Item = Digest>,
+    tag: Tag,
+    bytes: &[u8],
+    [once, wrong]: [VerifyError; 2],
+) -> Result<(), VerifyError> {
+    match (carried.next(), carried.next()) {
+        (Some(d), None) if d == string_digest(tag, bytes) => Ok(()),
+        (Some(_), None) => Err(wrong),
+        _ => Err(once),
+    }
+}
+
+/// Closing's own refusals (`docs/spec/proof.md` §10.3), which
+/// [`close_segments`] answers; C1's statement checks are
+/// [`derive_global_phase`]'s and C5's range and exit checks
+/// [`crate::verify_global_memory`]'s. A node's `ADMIT`, its sinks and its
+/// `CLOSE` make the same checks (`docs/spec/recursion.md` §4.2–§4.4), and name
+/// these classes.
+pub mod closing {
+    use crate::types::VerifyError;
+
+    /// C1: the key's identity is not the digest of its own contents, so G5
+    /// absorbed another than the one recomputed.
+    pub const KEY_IDENTITY: VerifyError = VerifyError::Statement(
+        "the identity is not the digest of the key's config, entry pc, setup and circuits",
+    );
+    /// C1: the block's identity is one the closing node admits, and no
+    /// recursion program is accepted at layer 0 (`docs/spec/recursion.md`
+    /// §1.4).
+    pub const ADMITTED: VerifyError = VerifyError::Statement("the identity is an admitted one");
+    /// C2: a segment of another program.
+    pub const IDENTITY: VerifyError =
+        VerifyError::Statement("a segment's identity is not the key's");
+    /// C2: a segment verified under other challenges.
+    pub const GLOB: VerifyError =
+        VerifyError::Statement("a segment's challenges are not the statement's");
+    /// C3: a range that does not begin where the last one ended, or a last one
+    /// that does not end at the statement's shard count.
+    pub const RANGE: VerifyError = VerifyError::Statement(
+        "the segments' ranges do not run from 0 to the statement's shard count",
+    );
+    /// C3: a chain that does not begin where the last one ended, or a last one
+    /// that does not end at the statement's `h_n`.
+    pub const CHAIN: VerifyError =
+        VerifyError::Statement("the segments' chains do not run from h_0 to the statement's h_n");
+    /// C4: the input's digest carried by no segment, or by several.
+    pub const INPUT_ONCE: VerifyError =
+        VerifyError::MemoryArgument("the segments do not carry the input's digest exactly once");
+    /// C4: the input's digest carried is not the statement's input's.
+    pub const INPUT: VerifyError =
+        VerifyError::MemoryArgument("a segment's input digest is not the statement's input");
+    /// C4: the output's digest carried by no segment, or by several.
+    pub const OUTPUT_ONCE: VerifyError =
+        VerifyError::MemoryArgument("the segments do not carry the output's digest exactly once");
+    /// C4: the output's digest carried is not the statement's output's.
+    pub const OUTPUT: VerifyError =
+        VerifyError::MemoryArgument("a segment's output digest is not the statement's output");
+    /// C5: the segments' products do not reconcile against the boundary.
+    pub const UNRECONCILED: VerifyError =
+        VerifyError::MemoryArgument("the segments' products do not reconcile");
 }
 
 // ---------------------------------------------------------------------------
