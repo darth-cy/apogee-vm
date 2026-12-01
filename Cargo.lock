@@ -898,6 +898,7 @@ dependencies = [
  "gkr",
  "gkr-verify",
  "loader",
+ "pcs",
  "pcs-verify",
  "poly",
  "program",

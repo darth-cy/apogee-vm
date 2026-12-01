@@ -41,3 +41,6 @@ loader.workspace = true
 program.workspace = true
 prover.workspace = true
 trace.workspace = true
+# The prover half of Akita, through `crates/pcs/tests/common`, whose
+# synthetic batches `tests/opening.rs` opens.
+pcs.workspace = true
