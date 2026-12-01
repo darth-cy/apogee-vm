@@ -330,7 +330,8 @@ does ([proof.md](proof.md) §6, steps 0–3, G1–G9) and with the identity reco
 3. `IDENTITY(f, h)`, one call a family in config order: consumes the family's header entry;
    absorbs its setup commitment into the identity sponge (message 4) and takes its digest `d_S`
    ([proof.md](proof.md) §10.1); keeps `d_S` in `ctx_k` for `INIT_TEARDOWN` and `ZERO_WINDOWS` and
-   extends the key table chain with `(f, h, d_S, count_f)` for every other family, the two lists
+   extends the key table chain with `(f, h, v, ℓ_M, d_S, count_f)` for every other family, `v = log h`
+   and `ℓ_M` the lanes of the family's memory commitments, constants of the program, the two lists
    statement order reads; and extends the circuit chain with the family's circuit digest, a
    constant of the program. `ADMIT`, again one a count `m`, absorbs the circuit digests from the
    advice, held to that chain (message 5), takes `identity = digest()` ([program.md](program.md) §8), reads the
@@ -343,38 +344,52 @@ does ([proof.md](proof.md) §6, steps 0–3, G1–G9) and with the identity reco
    window's (§4.3), each word below `2^32`; its first word the header's layer, from 1 to `ℓ − 1`;
    and the `ADMITTED` digest of its count and identities, an identity's lane a pair of words, the
    node blob's `fam`. So the child admits the node's list at a lower layer (§1.4). Its output, the
-   child's journal, is a string like any, which `TAKE` reads again (§4.4). The output's last piece
-   leaves `io`'s and `d_out`'s sponges where they end.
+   child's journal, is a string like any, which `TAKE` reads again (§4.4). A string is read in
+   bulk pieces, which keep its sponges' positions, then a last piece below 8 lanes: the input's
+   of `8·2^j` lanes up to 256, as `WORDS` reads a window (§4.3), and the output's, whose programs
+   are at eight positions (§6.4), of 64 and 8 lanes alone. The output's last piece leaves `io`'s
+   and `d_out`'s sponges where they end.
 5. `GLOBAL`: `io` and `d_out`, those two sponges' digests; G5 and G6, the global sponge `HEADER`
    began and `WINDOW` continued (step 1; B1 and B2's statement part).
-6. `FAMILY(f)`, then `COMMITMENT` and `POSITION(f, h)` for each of its shards, the statement walk
-   in statement order ([proof.md](proof.md) §1.2): a `FAMILY` call reads the next key table entry,
+6. `FAMILY`, then `COMMITMENT` and `POSITION` for each of its shards, the statement walk in
+   statement order ([proof.md](proof.md) §1.2): a `FAMILY` call reads the next key table entry,
    or the kept one of `INIT_TEARDOWN` or `ZERO_WINDOWS`, which must follow the last in statement
    order with the last family's count used up; a `COMMITMENT` call absorbs the next statement
    shard's memory commitment (G6a, step 3) and takes its digest `d_M`; the `POSITION` call after it
    holds that commitment to its family's `M` shape, takes one statement shard of the current
    family, its index the next, and extends `h_star` with its record ([proof.md](proof.md) §10.1):
    `d_M`, `d_S` of the entry, the roots of `memory_roots`, the window of `shard_window`, a
-   `ZERO_WINDOWS` one consumed from the header chain.
+   `ZERO_WINDOWS` one consumed from the header chain. A family the key table holds reads its
+   entry with one program, `FAMILY`, which takes the entry's `f` as its family and `f + 3` as its
+   rank; `INIT_TEARDOWN` and `ZERO_WINDOWS` read theirs with `FAMILY(f)`. A **window family**'s
+   shard (`INIT_TEARDOWN`, `ZERO_WINDOWS`, `PUBLIC_INPUT`, `PUBLIC_OUTPUT`, `ADVICE_WINDOWS`), whose
+   window its family fixes, is taken by `POSITION(f, h)`, which holds `M`'s shape, `f` and `h` by
+   its constants; any other family's by one program, `POSITION`, which holds `M`'s shape by the
+   entry's `ℓ_M`, takes its record's family and `v` from the entry, its window 0, and refuses a
+   window family.
 7. `BOUNDARY`: G7, the boundary, then G8 and G9, whose challenges and digest are `glob`.
    `STATEMENT_END`: the walk covered `n` positions and every family, the chains equal; step 10b's
    range and `v_10 = 0` checks on the boundary `BOUNDARY` absorbed, and `factors`.
 
 **The opening form.** While `OPEN(k)` runs, `R.batch` seals its **walk blob** `S`
-(`recursion::programs::open::walk`, 68 lanes): a stage, which orders the walks; the seal of the
-**work blob** `W` (`open::lanes`, 120 lanes: the counters, the chains and the fields already
-known), whose lanes ride beside `S`; a hand-off, 8 lanes; and the three sponges carried between
-calls, `A` (the identity's, then the input's and `io`'s), `C` (`d_out`'s) and `G` (the global
-one), each its position then its 16 lanes. `ctx_k` stays closed until `STATEMENT_END(k)` seals
-§4.1's context into it, the cursor at `(0, h_0)` and the products 1, and clears `R.batch`. So the
-walk names no context: each of its programs asserts the phase `OPEN_0` or `OPEN_1`, and only
-`HEADER(k)`, which enters `OPEN_k`, and `STATEMENT_END(k)`, which holds it, are a context's.
+(`recursion::programs::open::walk`, 51 lanes): a stage, which orders the walks; the seal of the
+**work blob** `W` (`open::lanes`, 122 lanes: the counters, the chains and the fields already
+known), whose lanes ride beside `S`; a hand-off, 8 lanes; and two slots for the three sponges
+carried between calls, each its position then its 16 lanes. Slot `A` carries the identity's
+sponge, then the input's and `io`'s; slot `G` the global sponge `G`, but `d_out`'s, `C`, while
+the strings run, from `ADMIT` to `GLOBAL`. Then `G` is **parked** in `W`, its position and lanes
+over the window walk's last id, `io` and `d_out`, which nothing reads then: `ADMIT` moves it there
+as it begins `C`, and `GLOBAL` takes it back before it writes `io` and `d_out` over it. `ctx_k`
+stays closed until `STATEMENT_END(k)` seals §4.1's context into it, the cursor at `(0, h_0)` and
+the products 1, and clears `R.batch`. So the walk names no context: each of its programs asserts
+the phase `OPEN_0` or `OPEN_1`, and only `HEADER(k)`, which enters `OPEN_k`, and
+`STATEMENT_END(k)`, which holds it, are a context's.
 
 A program that absorbs where the statement moves a sponge reads and writes `S` alone (§6.4): the
 input's bulk pieces, the output's pieces, `COMMITMENT` and `BOUNDARY`. Every other is a **body**:
 it reads `W` as well and reseals it into `S`. Each hand-off between the two is sealed in `S`:
 `COMMITMENT` leaves `d_M` in the hand-off, its stage naming the commitment's lanes, which
-`POSITION(f, h)` holds to its family's `M` shape; `BOUNDARY` leaves the seal of the boundary and
+`POSITION` holds to its family's `M` shape; `BOUNDARY` leaves the seal of the boundary and
 `glob`, whose lanes ride beside `S` into `STATEMENT_END`; the output's last piece leaves `A` and
 `C` where they end, and `GLOBAL` digests them.
 
@@ -555,7 +570,7 @@ are `constants::recursion::seal`.
 | `ADMIT` | `kind`, the family count, position | 1 | message 5; §1.4 |
 | `STRING` | string, lanes a call, positions, last; `(input, NODE)` | 1 a piece of a string; 1 | `io_digest`, `string_digest`; §1.1 |
 | `GLOBAL` | position | 1 | `io`, `d_out`; G5, G6 |
-| `FAMILY`, `COMMITMENT`, `POSITION` | `f`; lanes, position; `(f, h)` | 1 a family; 1, 1 a shard | step 3, G6a; [proof.md](proof.md) §10.1 |
+| `FAMILY`, `COMMITMENT`, `POSITION` | `f` for `INIT_TEARDOWN` and `ZERO_WINDOWS`, else none; lanes, position; `(f, h)` for a window family, else none | 1 a family; 1, 1 a shard | step 3, G6a; [proof.md](proof.md) §10.1 |
 | `BOUNDARY`, `STATEMENT_END` | position; `k` | 1, 1 | G7–G9; 10b's ranges; `factors` |
 | `BATCH_BEGIN`, `BATCH_END` | —; sink | 1, 1 a batch | O1; [proof.md](proof.md) §10.2 |
 | `SHARD`, `SHARD_END` | `(f, h)`; position | 1, 1 a shard | steps 4–10a; S1–S5; O2 |
@@ -570,7 +585,9 @@ are `constants::recursion::seal`.
 
 A parameter `(f, h)` ranges over the families and heights of the shapes on the class's menu, and
 `𝔰` over those shapes (§5.1, [orchestration.md](orchestration.md) §1.2). Of `OPEN`'s programs only
-`HEADER` and `STATEMENT_END` take the context `k` (§4.2). Every program's ops fit
+`HEADER` and `STATEMENT_END` take the context `k` (§4.2), and `FAMILY` and `POSITION` take no
+family but a window family's, or `INIT_TEARDOWN`'s and `ZERO_WINDOWS`' for `FAMILY`: every other
+family's calls run one program, whose constants are its key table entry's. Every program's ops fit
 one call: fewer than `2^20`, its `RX_ARITH` and `RX_CHAL` ops within the class's heights
 ([rx.md](rx.md) §7); a step too large for one is split into calls by its blob's counters.
 
@@ -705,7 +722,7 @@ built, [orchestration.md](orchestration.md) §1.3 estimates the reference deploy
 within its column; `RX_ARITH`'s about 3.4 and 1.5 million, above both classes' `2^20`, were each
 program to hold its own parts. The node's `RX_ARITH` table stays near `2^20` by sharing four
 program parts, each emitted once and run as calls of its own, its state carried between them in the
-batch blob (§4.3) or the walk blob (§4.2):
+batch blob (§4.3) or the walk blob (§4.2), and by reading the ledger's record where it lies:
 
 1. `SHARD`'s GKR pass, with all `SHARD` does but O2's absorb, is one program a `(f, h)`,
    `SHARD(f, h)`, shared by its four positions; O2's absorb, at the batch sponge's position `at`, is
@@ -739,12 +756,22 @@ batch blob (§4.3) or the walk blob (§4.2):
    Its absorb is a program of the walk blob alone, at each position, and the rest of it, which reads
    and writes the work blob, a body shared by the positions: the output's pieces absorb into `A` and
    `C` and leave both to `GLOBAL`, which digests them where they lie; `COMMITMENT(ℓ, g)` absorbs a
-   memory commitment of `ℓ` lanes at `g` and leaves its `d_M` to `POSITION(f, h)`, one a `(f, h)`;
-   `BOUNDARY(g)` absorbs the boundary, draws `glob` and leaves both, sealed, to `STATEMENT_END`. Only
-   `GLOBAL(g)`, a body, is at each position whole. The walk names no context, so a profile's, which
-   a class opens into `ctx0` and `ctx1`, is in its table once; and each blob a walk program reads is
-   absorbed into its seal where it lies, a lane an op where loading it and sealing the values took
-   two.
+   memory commitment of `ℓ` lanes at `g` and leaves its `d_M` to `POSITION`; `BOUNDARY(g)` absorbs
+   the boundary, draws `glob` and leaves both, sealed, to `STATEMENT_END`. Only `GLOBAL(g)`, a body,
+   is at each position whole, and the output's bulk pieces are of two sizes, 64 and 8 lanes: a long
+   output takes more calls, and its programs at the eight positions are fewer. The walk names no
+   context, so a profile's, which a class opens into `ctx0` and `ctx1`, is in its table once. Nor
+   do its bodies name a family the key table holds: `FAMILY` and `POSITION` are one program each
+   for every such family, taking what a family's constants were — its id, `v` and `ℓ_M` — from its
+   key table entry, which `IDENTITY(f, h)` makes of its own constants; `INIT_TEARDOWN` and
+   `ZERO_WINDOWS` keep a `FAMILY(f)`, and the window families, whose windows differ, a
+   `POSITION(f, h)`. Each blob a walk program reads is absorbed into its seal where it lies, a lane
+   an op where loading it and sealing the values took two; and the walk blob holds two sponges,
+   not three, `G` parked in the work blob while the strings run (§4.2), so that every walk program
+   reads and reseals 17 lanes fewer.
+5. Every phase program's entry, and `FINISH`'s, absorbs `R` into the ledger's seal where it lies
+   (L2), as item 4's blobs are absorbed, where it loaded `R`'s 33 lanes and sealed the values: 33
+   ops fewer a program.
 
 Item 1 saves about 1.2 million of `N20`'s `RX_ARITH` ops, items 2 and 3 about 0.6 million each:
 shared, `N20`'s is about 1.0 million, 95% of `2^20`, and `N22`'s about 0.5 million (estimates,
@@ -761,10 +788,9 @@ fixed programs about 0.1 million. Shared, by the programs' ops: a program of the
 330 besides its lanes (two ops a lane an output piece or `COMMITMENT` absorbs), a body about 600
 besides its work, `BOUNDARY` about 560 and `STATEMENT_END` about 1,160; the profile's walk about
 0.15 million, the node classes' configs about 0.025 million, `N20`'s `OPEN` about 0.18 million and
-its table about 1.03 million, 98% of `2^20`, `N22`'s about 0.37 million. That margin is within the
-estimates' error and is measured at the first run; a `FAMILY` and a `POSITION` shared by the
-families the key table holds, fewer bulk sizes of the output, and a record absorbed where it lies
-at each program's entry would take out a further 0.1 million or so.
+its table about 1.03 million, 98% of `2^20`, `N22`'s about 0.37 million. That margin was within
+the estimates' error; item 4's shared `FAMILY` and `POSITION`, the output's two bulk sizes and the
+two-slot walk blob, and item 5, widen it.
 
 **As emitted** (`recursion::table`). Each program is emitted once, under its spec and the class's
 limits (§5), so a program beyond them is a compiler error, and named by its parameters
@@ -786,14 +812,15 @@ from segments the blocks of its own profiles, and `HEADER(1)`, `STATEMENT_END(1)
 `CLOSE(1)` and `TAKE_SEGMENTS` into `ctx1` are in the tables of classes with a profile. `FOLD` and
 `TERMINAL` are at position 4 alone, where `ROOT` and each fold leave the batch sponge; the
 response's walk is at the pieces its tail takes. For one profile the base walk is 14 input pieces,
-at position 2; 105 output pieces, six bulk sizes and seven last ones at each position and the empty
+at position 2; 73 output pieces, two bulk sizes and seven last ones at each position and the empty
 one; eight `GLOBAL`s and `BOUNDARY`s; eight `COMMITMENT`s for each length its `(f, h)`'s memory
-commitments have, seven in the reference profile; and an `IDENTITY` and a `FAMILY` a family, a
-`POSITION` a counted one: about 270
-programs in all, where one program at each position and in each context made about 720. The
-table's rows against the heights are
-measured at the first run (`crates/recursion/tests/table.rs`); until then the estimates above
-stand, and a table at or above a height is a class whose image does not derive (`RxTableTooShort`).
+commitments have, seven in the reference profile; an `IDENTITY` a family; `FAMILY(f)` of
+`INIT_TEARDOWN` and `ZERO_WINDOWS` and `FAMILY`; and `POSITION(f, h)` of each window family's
+`(f, h)` and `POSITION`: about 200 programs in all, where one program at each position and in each
+context made about 720. Every class's table holds `FAMILY` and `POSITION`, which the node configs'
+families share. The table's rows against the heights are measured at the first run
+(`crates/recursion/tests/table.rs`); until then the estimates above stand, and a table at or above a
+height is a class whose image does not derive (`RxTableTooShort`).
 
 ### 6.5 The plan
 
