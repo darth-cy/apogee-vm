@@ -15,7 +15,7 @@ use pcs_verify::SETUP_LEN;
 use verifier_core::wire::{Reader, Writer};
 use verifier_core::{
     identity_digest, read_opening, write_opening, BlockProof, Commitment, Opening, PublicInputs,
-    Setup, ShardProof, VerifyingKey, VmConfig,
+    Response, Setup, ShardProof, VerifyingKey, VmConfig,
 };
 
 /// A commitment's bytes: its count, then each payload's count and lanes.
@@ -375,6 +375,55 @@ fn the_block_reader_refuses_what_is_not_a_batch() {
             assert_eq!(back.shards, block.shards, "byte {at}");
         }
     }
+}
+
+/// The terminal on the wire, `docs/spec/proof.md` §9, in either profile
+/// (`docs/spec/pcs.md` §7.2, R7): after its nonce the response's encoding
+/// byte, then a Rice code's bytes (0, native) or the lanes' list (1, node);
+/// then the quotients, the scan and the merge, the same bytes in both. Each
+/// round-trips byte for byte, and an encoding byte of 2 is refused by name.
+#[test]
+fn a_terminal_of_either_profile_round_trips() {
+    let mut native = one_fold_opening();
+    let t = &mut native.terminal;
+    t.partials = vec![vec![Fp::from_u64(3); 64]; 2];
+    t.nonce = 5;
+    t.response = Response::Rice(vec![0xa5, 0x01]);
+    t.quotients = vec![vec![Fp::from_u64(7); 63]; 3];
+    t.setup = Scan {
+        sigma: x(8),
+        rounds: vec![vec![x(9), x(10)]],
+        s: x(11),
+    };
+    let mut node = native.clone();
+    node.terminal.response = Response::Lanes(vec![Fp::from_u64(1 << 62), Fp::ZERO]);
+    for o in [&native, &node] {
+        let b = opening_bytes(o);
+        let mut r = Reader::new(&b);
+        assert_eq!(read_opening(&mut r), Ok(o.clone()));
+        assert_eq!(r.finish(), Ok(()));
+    }
+    // Everything before the response is one; the encoding byte differs first.
+    let (a, b) = (opening_bytes(&native), opening_bytes(&node));
+    let at = a.iter().zip(&b).position(|(x, y)| x != y).unwrap();
+    assert_eq!((a[at], b[at]), (0, 1));
+    assert_eq!(&a[at - 4..at], &5u32.to_le_bytes(), "after the nonce");
+    assert_eq!(&a[at + 1..at + 5], &2u32.to_le_bytes());
+    assert_eq!(&a[at + 5..at + 7], &[0xa5, 0x01]);
+    assert_eq!(&b[at + 1..at + 5], &2u32.to_le_bytes());
+    assert_eq!(&b[at + 5..at + 13], &Fp::from_u64(1 << 62).to_bytes());
+    assert_eq!(&b[at + 13..at + 21], &Fp::ZERO.to_bytes());
+    // Then the quotients — their count, each its count and lanes — the scan
+    // and the merge, alike.
+    assert_eq!(&a[at + 7..], &b[at + 21..]);
+    assert_eq!(&a[at + 7..at + 11], &3u32.to_le_bytes(), "three quotients");
+    assert_eq!(&a[at + 11..at + 15], &63u32.to_le_bytes());
+    let mut bad = a.clone();
+    bad[at] = 2;
+    assert_eq!(
+        read_opening(&mut Reader::new(&bad)),
+        Err("a response's encoding is not 0 or 1")
+    );
 }
 
 /// A fold's opening is one payload an opening slice, `list<list<Fp>>`: two

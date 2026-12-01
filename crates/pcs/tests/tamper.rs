@@ -155,6 +155,10 @@ fn every_message_of_a_batch_proof_is_bound() {
     for (g, proof) in BOTH.into_iter().zip(&o.proofs) {
         assert_eq!(check(&o.batch, &honest, g, proof), Ok(()), "{g:?}");
         let s = o.schedule(g);
+        // The node profile is the same proof (R7): its lanes verify too.
+        let mut lanes_proof = proof.clone();
+        node(&s, &mut lanes_proof.terminal);
+        assert_eq!(check(&o.batch, &honest, g, &lanes_proof), Ok(()), "{g:?}");
         assert_eq!(proof.folds[0].opening.len(), 2, "two opening slices");
         // Every fold kind after the root: level 1 packs, and the first trace
         // level compresses, a later one does not.
