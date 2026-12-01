@@ -14,14 +14,22 @@
 //!   family runs past `2^20` cycles, so it has **two shards of one family** —
 //!   and it touches no RAM, so it has a family the config carries and no shard
 //!   proves.
+//! - **the driver**, a recursion node's driver (`docs/spec/recursion.md` §2.2)
+//!   with `POSEIDON2` in `RX_RUN`'s place: `lui`, `addi` and `ecall` alone,
+//!   with every family at `2^16`, `ADD_SUB_LUI_AUIPC` in its compact form
+//!   (`docs/spec/add-sub.md` §6), so every shard of its statement is `2^16`
+//!   rows or fewer.
 //!
-//! Every guest here is built from `guests/` by `test_support::guest_elf`;
+//! Every guest here but the driver is built from `guests/` by
+//! `test_support::guest_elf`. The driver is written here word by word, with
+//! its declaration record: compiled code holds the word forms that derivation
+//! refuses at the compact height (`docs/spec/program.md` §5).
 //! `crates/checker`'s and `crates/verifier`'s suites include this module too,
 //! and depend on `test-support` for it.
 
 #![allow(dead_code)]
 
-use constants::family;
+use constants::{delegation, ecall, family, guest_memory};
 use emulator::{trace_run, GuestIo};
 use loader::load_elf;
 use program::{decode_program, ProgramParams};
@@ -419,4 +427,182 @@ pub fn mem_setup() -> ProverSetup {
 
 pub fn shards_setup() -> ProverSetup {
     ProverSetup::new(shards_program()).expect("shards registers")
+}
+
+// ---------------------------------------------------------------------------
+// The driver
+// ---------------------------------------------------------------------------
+
+/// The driver's calls, `K`: a node's slots (`docs/spec/recursion.md` §2.2),
+/// here each a `POSEIDON2` permutation.
+pub const DRIVER_CALLS: u32 = 64;
+
+/// Call 0's frame. It is in RAM window 0, which reaches `0x4_0000` at the
+/// window height `2^16`, and past the driver's last file-backed byte. So every
+/// frame word is 0 until a call writes it, and the driver touches no zero
+/// window. Its `%lo` is `−2048`, so the `addi` that forms it carries out of
+/// both words.
+pub const DRIVER_FRAMES: u32 = 0x2_0800;
+
+/// The distance from one call's frame to the next one's: half a frame, 16 of
+/// its 32 words. Call `i` permutes call `i − 1`'s lanes 8–15 and eight lanes
+/// of 0, so every call reads what the one before it wrote.
+pub const DRIVER_STRIDE: u32 = 64;
+
+/// The driver's exit status.
+pub const DRIVER_RESULT: u32 = 0;
+
+const A0: u32 = 10;
+const A7: u32 = 17;
+const ECALL: u32 = 0x0000_0073;
+
+/// `lui rd, imm20`.
+fn lui(rd: u32, imm20: u32) -> u32 {
+    (imm20 << 12) | (rd << 7) | 0x37
+}
+
+/// `addi rd, rs1, imm`.
+fn addi(rd: u32, rs1: u32, imm: i32) -> u32 {
+    (((imm as u32) & 0xfff) << 20) | (rs1 << 15) | (rd << 7) | 0x13
+}
+
+/// The driver's words from `RAM_ORIGIN`: a node's driver
+/// (`docs/spec/recursion.md` §2.2) with `POSEIDON2` in `RX_RUN`'s place.
+///
+/// ```text
+/// lui  a0, %hi(FRAMES);  addi a0, a0, %lo(FRAMES)
+/// addi a7, x0, POSEIDON2;  ecall                 call 0
+/// addi a0, a0, STRIDE;     ecall                 calls 1 … K − 1
+/// addi a7, x0, 93;  addi a0, x0, 0;  ecall       exit 0
+/// ```
+///
+/// `a0` and `a7` survive each call (`docs/spec/precompiles.md` §1). There is
+/// no `crt0`, no stack and no word form. Every instruction is
+/// `ADD_SUB_LUI_AUIPC`'s, `2K + 5` rows.
+pub fn driver_words(calls: u32) -> Vec<u32> {
+    let hi = (DRIVER_FRAMES + 0x800) >> 12;
+    let lo = DRIVER_FRAMES.wrapping_sub(hi << 12) as i32;
+    let mut words = vec![
+        lui(A0, hi),
+        addi(A0, A0, lo),
+        addi(A7, 0, ecall::POSEIDON2 as i32),
+        ECALL,
+    ];
+    for _ in 1..calls {
+        words.extend([addi(A0, A0, DRIVER_STRIDE as i32), ECALL]);
+    }
+    words.extend([addi(A7, 0, ecall::EXIT as i32), addi(A0, 0, 0), ECALL]);
+    words
+}
+
+/// A static RV64 executable with `words` at `RAM_ORIGIN` in its one segment,
+/// readable and executable, and a section header table. The table has one
+/// section, `constants::delegation::SECTION`, holding the records of
+/// `declared`. A linked SDK shim leaves the same records
+/// (`docs/spec/precompiles.md` §1), and `loader::load_elf` reads them into
+/// `ProgramImage::delegations`.
+pub fn elf_declaring(words: &[u32], declared: &[u32]) -> Vec<u8> {
+    const SHT_PROGBITS: u32 = 1;
+    const SHT_STRTAB: u32 = 3;
+    const SHDR: u16 = 64;
+    let origin = guest_memory::RAM_ORIGIN as u64;
+    let text: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let mut out = vec![0x7f, b'E', b'L', b'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    for half in [2u16, 243] {
+        out.extend_from_slice(&half.to_le_bytes()); // e_type ET_EXEC, e_machine RISC-V
+    }
+    out.extend_from_slice(&1u32.to_le_bytes()); // e_version
+    for word in [origin, 64, 0] {
+        out.extend_from_slice(&word.to_le_bytes()); // entry, phoff, shoff (set below)
+    }
+    out.extend_from_slice(&0u32.to_le_bytes()); // e_flags
+    for half in [64u16, 56, 1, SHDR, 0, 0] {
+        out.extend_from_slice(&half.to_le_bytes()); // ehsize, phentsize, phnum, shentsize, ...
+    }
+    let len = text.len() as u64;
+    out.extend_from_slice(&1u32.to_le_bytes()); // one PT_LOAD
+    out.extend_from_slice(&5u32.to_le_bytes()); // R|X
+    for word in [120u64, origin, origin, len, len, 4] {
+        out.extend_from_slice(&word.to_le_bytes()); // offset, vaddr, paddr, sizes, align
+    }
+    out.extend_from_slice(&text);
+
+    // The sections' bodies: the records, then the section names, the
+    // declarations' at 1 and the names' own after it.
+    let records: Vec<u8> = declared.iter().flat_map(|n| n.to_le_bytes()).collect();
+    let names: Vec<u8> = [
+        b"\0".as_slice(),
+        delegation::SECTION.as_bytes(),
+        b"\0.shstrtab\0".as_slice(),
+    ]
+    .concat();
+    let sections = [
+        (1, SHT_PROGBITS, out.len(), records.len()),
+        (
+            delegation::SECTION.len() as u32 + 2,
+            SHT_STRTAB,
+            out.len() + records.len(),
+            names.len(),
+        ),
+    ];
+    out.extend_from_slice(&records);
+    out.extend_from_slice(&names);
+    while !out.len().is_multiple_of(8) {
+        out.push(0);
+    }
+    let shoff = out.len() as u64;
+    out.extend_from_slice(&[0u8; SHDR as usize]); // the null section
+    for (name, kind, offset, size) in sections {
+        out.extend_from_slice(&name.to_le_bytes()); // sh_name
+        out.extend_from_slice(&kind.to_le_bytes()); // sh_type
+        for word in [0u64, 0, offset as u64, size as u64] {
+            out.extend_from_slice(&word.to_le_bytes()); // flags, addr, offset, size
+        }
+        out.extend_from_slice(&[0u8; 8]); // sh_link, sh_info
+        for word in [1u64, 0] {
+            out.extend_from_slice(&word.to_le_bytes()); // addralign, entsize
+        }
+    }
+    out[0x28..0x30].copy_from_slice(&shoff.to_le_bytes()); // e_shoff
+    out[0x3c..0x3e].copy_from_slice(&3u16.to_le_bytes()); // e_shnum
+    out[0x3e..0x40].copy_from_slice(&2u16.to_le_bytes()); // e_shstrndx: the names
+    out
+}
+
+/// The driver's ELF: [`driver_words`] at [`DRIVER_CALLS`], declaring
+/// `POSEIDON2`.
+pub fn driver_elf() -> Vec<u8> {
+    elf_declaring(&driver_words(DRIVER_CALLS), &[ecall::POSEIDON2])
+}
+
+/// The driver's heights. `ADD_SUB_LUI_AUIPC` is at its compact height, `2^16`.
+/// Every other family is at `2^16` too: the two `POSEIDON2` families at their
+/// `RANGE16` floor, and the windows at the lowest height the public pair
+/// admits (`docs/spec/memory.md` §3.5). The driver uses no other instruction
+/// family, so no family is at `2^20`.
+pub fn driver_params() -> ProgramParams {
+    let mut params = heights(&[]);
+    params.heights[family::ADD_SUB_LUI_AUIPC as usize] = family::ADD_SUB_COMPACT_HEIGHT;
+    params
+}
+
+/// The driver, loaded and decoded at [`driver_params`].
+pub fn driver_program() -> Program {
+    let image = load_elf(&driver_elf()).unwrap_or_else(|e| panic!("the driver loads: {e:?}"));
+    let (tables, config) = decode_program(&image, &driver_params())
+        .unwrap_or_else(|e| panic!("the driver decodes: {e}"));
+    Program {
+        image,
+        tables,
+        config,
+    }
+}
+
+pub fn driver_setup() -> ProverSetup {
+    ProverSetup::new(driver_program()).expect("the driver registers")
+}
+
+/// The post-execution archive of the driver's one run.
+pub fn driver_archive(program: &Program) -> TraceArchive {
+    trace(program, DRIVER_RESULT)
 }
