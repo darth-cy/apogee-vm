@@ -453,12 +453,12 @@ TABLE      read (RX, call, stamp + 8, v0, 0), (RX, call, stamp + 9, v1, 0) under
 
 PICK, slot q, position k = kb + q + 1:
   order      bin_q·(x_q − c_q + c_{q−1} + 1)           c_{−1} = ai.last; x_q ∈ [0, 2^16)
-  unused     (pick − bin_q)·sg_q, (pick − bin_q)·t_q, (pick − bin_q)·br_q, r < 3
+  unused     (pick − bin_q)·sg_q, (pick − bin_q)·t_q, (pick − bin_q)·b{r}_q, r < 3
   twos       tj_q − t_q·(ai.j + Σ_{r≤q} t_r)            sg_q, t_q boolean
   weight     m_q − t_q + 2·sg_q + 2·sg_q·t_q − bin_q    m_q = (1 − 2·sg_q)(1 + t_q) used, 0 not
   binomial   RX_BINOMIAL (1 + fam64 + 4·(kb + q + 1) + 2^8·c_q + 2^30·tj_q, b0_q, b1_q, b2_q) under bin_q
-first      first·ai.acc0, first·ai.acc1, first·ai.sr (r < 3), first·ai.sb, first·(ai.last + 1), first·ai.j
-sums       ao.acc − ai.acc − Σ_q m_q·P_q      ao.sr − ai.sr − Σ_q br_q (r < 3)
+first      first·ai.acc0, first·ai.acc1, first·ai.s{r} (r < 3), first·ai.sb, first·(ai.last + 1), first·ai.j
+sums       ao.acc − ai.acc − Σ_q m_q·P_q      ao.s{r} − ai.s{r} − Σ_q b{r}_q (r < 3)
            ao.sb − ai.sb − w·Σ_q 2^q·sg_q      ao.last − c_6      ao.j − ai.j − Σ_q t_q
 read       (RX, call, stamp + 1, ai.acc0, ai.acc1), (+2, ai.s0, ai.s1), (+3, ai.s2, ai.sb), (+4, ai.last, ai.j) under rdacc
 write      (RX, call, stamp + K + 1, ao.acc0, ao.acc1), … the same four under pick
