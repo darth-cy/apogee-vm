@@ -7,17 +7,21 @@
 //! - [`Native`] evaluates a program on values, reading the advice from a
 //!   [`Tape`], and fails at the first false assertion with the class of the
 //!   native step it mirrors ([`Fail`], §6.2);
-//! - the RX back end, to come, records it as `.apogee.rx` records (§6.3)
-//!   through the same trait.
+//! - [`Emit`] records it as `.apogee.rx` records through the same trait and
+//!   refuses, as a compiler error, a program that breaks rx.md §3.3 or the
+//!   ledger's rules L3–L5 ([`EmitError`], §6.3).
 //!
-//! Here: the builder ([`builder`]), the native back end ([`native`]) and the
-//! programs written so far ([`programs`]: the phase programs' frame and
-//! `OPEN`, §4.2). The other programs (§5), the node and its run (§3, §4), the
-//! tables, the image and the plan (§2, §6.4, §6.5) build on them.
+//! Here: the builder ([`builder`]), its native and RX back ends ([`native`],
+//! [`emit`]), and the programs written so far ([`programs`]: the phase
+//! programs' frame and `OPEN`, §4.2). The other programs (§5), the node and
+//! its run (§3, §4), the tables, the image and the plan (§2, §6.4, §6.5)
+//! build on them.
 
 pub mod builder;
+pub mod emit;
 pub mod native;
 pub mod programs;
 
 pub use builder::{At, Builder, Class, Lane, Ledger, Saved};
+pub use emit::{Emit, EmitError, Limits, Program, Spec, Stores, Target};
 pub use native::{Duplex, Fail, Native, Powers, Tape};
