@@ -62,7 +62,7 @@ only at `s ∈ {0, 1}`. At any other `s` a scaled tuple is looked up instead: on
 | `GENERIC` | 2 | table, committed | the packed table (§9) | 3 | 0 |
 | `DECODER` | 3 | table, committed | the family's decoded table (§10) | 7 or 6 | 0 |
 | `RX_VALUE` | 5 | table, witness | the family's own `(stamp, call, value)` columns ([rx.md](rx.md) §4.3) | 4 | 0 |
-| `RX_BINOMIAL` | 6 | table, committed | `RX_CHAL`'s binomial table ([rx.md](rx.md) §4.3) | 3 | 0 |
+| `RX_BINOMIAL` | 6 | table, committed | `RX_CHAL`'s binomial table ([rx.md](rx.md) §4.3) | 4 | 0 |
 
 Channel 4 is retired, never to be reassigned. Channels 5 and 6 are RX's, specified and not yet
 built; `RX_VALUE`'s table is the one a prover writes, sound by [rx.md](rx.md) §6.2 and not by
@@ -263,7 +263,7 @@ under the same selector.
   the GKR pass. The error is at most
   fractions/`|Fp2|` for `g`, plus looked-up tuples × table rows × (width − 1)/`|Fp2|` for a `β`
   collision, which only the decoder, generic and RX channels have: below `2^−79` a shard at every
-  menu height, but `2^−78.7` for `RX_CHAL` at `2^22` ([rx.md](rx.md) §4.3).
+  menu height, but `2^−78.4` for `RX_CHAL` at `2^22` ([rx.md](rx.md) §4.3).
 - **A lookup answers from its own sub-table**: one width per channel (§11), disjoint key ranges and
   the `+ 1` (§9), and its family's bound on the key (§4).
 - **A switched-off row costs nothing**: its neutral tuple is a table row the multiplicity counts
