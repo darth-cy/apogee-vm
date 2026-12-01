@@ -1,0 +1,174 @@
+//! A deployment (`docs/spec/orchestration.md` §1.2, §1.5): each class's menu
+//! its classes' node shapes, then its own profiles'; what it refuses before
+//! it builds anything; and, heavy, each class's image deriving its config,
+//! three classes three identities, the reference deployment's admitted list
+//! and the input every node takes, and its cost at a class it runs.
+
+use loader::load_elf;
+use recursion::class::{Class, Menu};
+use recursion::native::Refusal;
+use recursion::node::NOTHING;
+use recursion::PlanError;
+use tree::{Deployment, DeploymentError};
+use verifier_core::{fam_digest, NodeInput, Profile};
+
+/// **A class's menu is every class's node shape, then its own profiles'**
+/// (`docs/spec/orchestration.md` §1.2): the reference deployment's are
+/// `Menu::reference`'s, whatever order the classes are named in; with all
+/// three classes, every class joins every class and `N20` alone verifies
+/// the reference profile.
+#[test]
+fn each_class_menu_is_the_node_shapes_then_its_own_profiles() {
+    let reference = [(Profile::reference(), Class::N20)];
+    let classes = [Class::N20, Class::N22];
+    for class in classes {
+        assert_eq!(
+            Deployment::menu(&classes, &reference, class),
+            Menu::reference(class),
+            "{}",
+            class.name()
+        );
+    }
+    assert_eq!(
+        Deployment::menu(
+            &[Class::N22, Class::N20, Class::N22],
+            &reference,
+            Class::N20
+        ),
+        Menu::reference(Class::N20),
+        "each class once, smallest first"
+    );
+
+    let nodes: Vec<_> = Class::ALL
+        .iter()
+        .map(|c| c.shape().expect("a node shape"))
+        .collect();
+    let shape = Profile::reference().shape().expect("the reference shape");
+    for class in Class::ALL {
+        let mut want = nodes.clone();
+        if class == Class::N20 {
+            want.push(shape.clone());
+        }
+        assert_eq!(
+            Deployment::menu(&Class::ALL, &reference, class).shapes(),
+            want,
+            "{}",
+            class.name()
+        );
+    }
+}
+
+/// **A deployment refuses** naming no class, and a profile whose leaf class
+/// it does not run, before it builds any table.
+#[test]
+fn a_deployment_refuses_no_class_and_a_leaf_class_it_does_not_run() {
+    assert_eq!(
+        Deployment::new(&[], &[]).err(),
+        Some(DeploymentError::NoClass)
+    );
+    let leaf = |class: Class| (Profile::reference(), class);
+    assert_eq!(
+        Deployment::new(&[Class::N22], &[leaf(Class::N20)]).err(),
+        Some(DeploymentError::LeafNotDeployed {
+            profile: 0,
+            class: Class::N20
+        })
+    );
+    assert_eq!(
+        Deployment::new(
+            &[Class::N20, Class::N22],
+            &[leaf(Class::N20), leaf(Class::N18)]
+        )
+        .err(),
+        Some(DeploymentError::LeafNotDeployed {
+            profile: 1,
+            class: Class::N18
+        })
+    );
+}
+
+/// **Each class's image derives its config, and three classes have three
+/// identities** (`docs/spec/orchestration.md` §1.5, `docs/spec/program.md`
+/// §8): each class deployed alone, its menu its own node shape; its image,
+/// emitted again from its table, loads and derives the class's R-profile, the
+/// deployment's program, and the deployment's identity; its admitted list
+/// that identity, and its input at layer 1 that list, round-tripping its
+/// 1,032 bytes, its `fam` the list's digest.
+#[test]
+#[ignore = "heavy: commits every setup column of three node images, twice"]
+fn each_class_derives_its_config_and_three_classes_three_identities() {
+    let mut ids = Vec::new();
+    for class in Class::ALL {
+        let name = class.name();
+        let d = Deployment::new(&[class], &[]).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(d.classes.len(), 1);
+        let node = d.get(class).expect("its one class");
+        assert_eq!(node.menu(), &Menu::new(&[class], &[]), "{name}");
+
+        let img = load_elf(&recursion::image(&node.table)).expect("the image loads");
+        let (tables, config) =
+            program::decode_program(&img, &class.params()).expect("the image derives");
+        assert_eq!(config.families, class.config(), "{name}: its R-profile");
+        assert_eq!(config, node.program.config, "{name}: the deployment's");
+        let id = program::program_identity(&img, &tables, &config).expect("an identity");
+        assert_eq!(id, node.identity, "{name}: one identity");
+
+        assert_eq!(d.admitted(), [id]);
+        let input = d.input(1);
+        assert_eq!(
+            input,
+            NodeInput {
+                layer: 1,
+                admitted: vec![id]
+            }
+        );
+        assert_eq!(NodeInput::from_bytes(&input.to_bytes()), Ok(input.clone()));
+        assert_eq!(input.fam(), fam_digest(&[id]));
+        ids.push(id);
+    }
+    assert!(
+        ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2],
+        "three classes, three identities"
+    );
+}
+
+/// **The reference deployment admits `N20` and `N22`**
+/// (`docs/spec/orchestration.md` §1.2, §1.5): its classes in order at
+/// `Menu::reference`'s menus, each deriving its R-profile; its admitted list
+/// their two identities, `N22`'s not that of `N22` deployed alone, whose menu
+/// differs; the input at any layer that list and its digest; no cost at a
+/// class it does not run, and a node of no item refused at `FINISH`.
+#[test]
+#[ignore = "heavy: commits every setup column of three node images"]
+fn the_reference_deployment_admits_n20_and_n22() {
+    let d = Deployment::reference().unwrap_or_else(|e| panic!("{e}"));
+    let classes: Vec<Class> = d.classes.iter().map(|n| n.class).collect();
+    assert_eq!(classes, [Class::N20, Class::N22]);
+    assert_eq!(d.profiles, [(Profile::reference(), Class::N20)]);
+    for node in &d.classes {
+        assert_eq!(node.menu(), &Menu::reference(node.class));
+        assert_eq!(node.program.config.families, node.class.config());
+    }
+    let admitted = d.admitted();
+    assert_eq!(admitted, [d.classes[0].identity, d.classes[1].identity]);
+    assert_ne!(admitted[0], admitted[1]);
+    let alone = Deployment::new(&[Class::N22], &[]).unwrap_or_else(|e| panic!("{e}"));
+    assert_ne!(
+        alone.admitted(),
+        [admitted[1]],
+        "a class's identity is its menu's"
+    );
+    for layer in [1, 2, 255] {
+        let input = d.input(layer);
+        assert_eq!((input.layer, &input.admitted), (layer, &admitted));
+        assert_eq!(input.fam(), fam_digest(&admitted));
+        assert_eq!(NodeInput::from_bytes(&input.to_bytes()), Ok(input.clone()));
+    }
+
+    assert!(d.get(Class::N18).is_none());
+    assert!(d.cost(Class::N18, 1, &[]).is_none());
+    match d.cost(Class::N20, 1, &[]) {
+        Some(Err(PlanError::Refused(Refusal::Call(f)))) => assert_eq!(f.class, NOTHING),
+        other => panic!("a node of nothing: {other:?}"),
+    }
+}
