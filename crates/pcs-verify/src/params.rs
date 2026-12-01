@@ -115,8 +115,10 @@ pub struct Level {
     pub fold_digits: usize,
     /// Blocks per outer slice.
     pub slice_blocks: usize,
-    /// Blocks per opening slice, `blocks.min(OPEN_SLICE)`: the width at which
-    /// `n_d` is ranked.
+    /// Blocks per opening slice, the width at which `n_d` is ranked: the
+    /// fold's blocks, at most [`OPEN_SLICE`] — `blocks.min(OPEN_SLICE)` after
+    /// the root, and at a root group the batch's, every group's together
+    /// ([`Group::level`]), not the group's own.
     pub open_blocks: usize,
     /// Whether this level's input payloads and opening payloads are compressed.
     pub compress: bool,

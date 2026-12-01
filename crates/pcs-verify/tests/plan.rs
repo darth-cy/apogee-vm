@@ -2,8 +2,8 @@
 //! shapes and its grouping. The menu's shapes are `verifier-core`'s
 //! `tests/plan.rs`; these are synthetic, to reach every case.
 
-use pcs_verify::params::{successor_len, Level, OPEN_SLICE};
-use pcs_verify::relation::Layout;
+use pcs_verify::params::{successor_len, try_linf_rank, Level, D_C, OPEN_SLICE};
+use pcs_verify::relation::{open_width, Layout};
 use pcs_verify::{setup_need, Commitment, Grouping, Schedule, Shape, SETUP_LEN};
 
 const GROUPINGS: [Grouping; 2] = [Grouping::Shard, Grouping::Commitment];
@@ -13,6 +13,19 @@ fn shape(num_vars: u32, columns: &[usize]) -> Shape {
         num_vars,
         columns: columns.to_vec(),
     }
+}
+
+/// The menu's family kinds side by side, the five shards `crates/pcs`'s
+/// batch suites open: `M`, `W` and `S` twice, `M` and `S` at two heights, and
+/// `M` and `W`.
+fn five() -> Vec<Shape> {
+    vec![
+        shape(13, &[3, 1, 2]),
+        shape(12, &[2, 1]),
+        shape(12, &[4, 6]),
+        shape(13, &[3, 1, 2]),
+        shape(16, &[2, 1]),
+    ]
 }
 
 /// A batch of every kind the planner meets: one shard, shards of one, two and
@@ -32,6 +45,7 @@ fn batches() -> Vec<Vec<Shape>> {
             shape(12, &[4, 2]),
         ],
         vec![shape(16, &[164, 130]), shape(16, &[2, 1]), shape(12, &[3])],
+        five(),
     ]
 }
 
@@ -200,6 +214,36 @@ fn the_root_opens_in_slices_of_the_batchs_blocks() {
                 .iter()
                 .all(|g| g.level.open_blocks == blocks.min(OPEN_SLICE)));
         }
+    }
+}
+
+/// Every level's `n_d` is the table's rank at one opening slice's width:
+/// each root group's at the batch's `open_blocks`, and each later level's.
+/// The batch `five()` has 37 root blocks, a slice of 3,256 elements of
+/// `R_64`, which needs rank 2 where its first shard alone, 6 blocks, needs 1:
+/// this test fails under the mutant that keeps the first group's own `n_d`
+/// (`n_d := first.n_d` in `Schedule::new`), which leaves that batch's opening
+/// matrix below the 128-bit floor.
+#[test]
+fn every_n_d_is_the_tables_rank_at_one_opening_slice() {
+    for batch in batches() {
+        for g in GROUPINGS {
+            let s = Schedule::new(&batch, g).unwrap();
+            for l in s.groups.iter().map(|g| &g.level).chain(&s.levels) {
+                let eta = (1 << l.log_b) - 1;
+                let rank = try_linf_rank(D_C, eta, open_width(l));
+                assert_eq!(Some(l.n_d), rank, "{batch:?}, {g:?}");
+            }
+        }
+    }
+    let five = five();
+    let alone = five[0].root().expect("a root level");
+    assert_eq!((alone.blocks, open_width(&alone), alone.n_d), (6, 528, 1));
+    for g in GROUPINGS {
+        let s = Schedule::new(&five, g).unwrap();
+        let root = &s.groups[0].level;
+        assert_eq!((root.open_blocks, open_width(root)), (37, 3256), "{g:?}");
+        assert!(s.groups.iter().all(|g| g.level.n_d == 2), "{g:?}");
     }
 }
 
