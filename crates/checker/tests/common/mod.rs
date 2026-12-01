@@ -212,7 +212,7 @@ use gkr::{
 };
 use loader::{load_elf, ProgramImage};
 use poly::{MultilinearPoly, PolyBacking};
-use program::{decode_program, ProgramParams, VmConfig};
+use program::{decode_program, ProgramError, ProgramParams, VmConfig};
 use sumcheck::{absorb_witness_digest, witness_digest};
 use trace::{
     build_init_teardown_columns, build_value_window_columns, init_windows, CycleProfile,
@@ -273,14 +273,19 @@ pub fn traced_exiting(name: &str, input: u32, status: i32) -> Traced {
 /// [`traced_exiting`] at a height of the caller's choosing.
 ///
 /// A decoded table's row `i` is pc `2i`, so a guest whose `.text` outgrows
-/// `2·HEIGHT` needs a taller one.
+/// `2·HEIGHT` needs a taller one. `ADD_SUB_LUI_AUIPC` takes `2^18` where
+/// `height` is its compact height and the guest has a word form, which
+/// derivation refuses there (`docs/spec/program.md` §5).
 pub fn traced_exiting_at(name: &str, input: u32, status: i32, height: u32) -> Traced {
     let image =
         load_elf(&test_support::guest_elf(name)).unwrap_or_else(|e| panic!("{name}: {e:?}"));
-    let params = ProgramParams {
+    let mut params = ProgramParams {
         heights: [height; family::COUNT as usize],
         ..ProgramParams::defaults()
     };
+    if let Err(ProgramError::CompactWordForm { .. }) = decode_program(&image, &params) {
+        params.heights[family::ADD_SUB_LUI_AUIPC as usize] = 1 << 18;
+    }
     let (tables, config) =
         decode_program(&image, &params).unwrap_or_else(|e| panic!("{name}: {e}"));
     // The guests this helper traces read their argument out of the public

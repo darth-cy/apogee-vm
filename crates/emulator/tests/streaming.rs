@@ -23,7 +23,7 @@ mod common;
 
 use std::collections::BTreeMap;
 
-use common::{advice_of, image, input_of, uniform, with_advice};
+use common::{advice_of, for_word_forms, image, input_of, uniform, with_advice};
 use constants::delegation::Per;
 use emulator::{trace_run, ShardChunk, StreamingRun};
 use program::{decode_program, family_name, FamilyId, ProgramParams};
@@ -57,10 +57,12 @@ const GUESTS: [(&str, u32); 11] = [
 ];
 
 /// Every family at `2^height`; for `precompiles`, the delegation families at
-/// `2^12`, but Falcon's at `2^16`, its `RANGE16` table's floor.
+/// `2^12`, but Falcon's at `2^16`, its `RANGE16` table's floor. A guest with
+/// a word form has `ADD_SUB_LUI_AUIPC` at `2^18` where `height` is 16, its
+/// compact height, which refuses them (`docs/spec/program.md` §5).
 fn params(name: &str, height: u32) -> ProgramParams {
     use constants::family::{FALCON, FALCON_PRODUCT, FALCON_SPLIT};
-    let mut p = uniform(1 << height);
+    let mut p = for_word_forms(&image(name), uniform(1 << height));
     if name == "precompiles" {
         for (family, ..) in constants::delegation::TYPES {
             p.heights[family as usize] = match family {

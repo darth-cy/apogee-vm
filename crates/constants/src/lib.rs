@@ -724,13 +724,24 @@ pub mod family {
     /// challenge, are far fewer (`docs/spec/rx.md` §4.3).
     pub const RX_CHAL_MAX_HEIGHT: u32 = 1 << 20;
 
+    /// The one height [`ADD_SUB_LUI_AUIPC`] has its **compact form** at, below
+    /// the `TIMESTAMP` floor of `2^20` that closes every other height under
+    /// `2^20` to the instruction families (`docs/spec/add-sub.md` §6): each
+    /// gap is two `RANGE16` chunks, and the channels are `RANGE16` and
+    /// `DECODER`. `constraints::family_circuit` builds it here and at no
+    /// other height, and derivation refuses `addiw`, `addw` and `subw` where
+    /// the family's height is this one (`docs/spec/program.md` §5).
+    pub const ADD_SUB_COMPACT_HEIGHT: u32 = 1 << 16;
+
     /// The default trace height of every family, indexed by `FamilyId`.
     ///
     /// **No execution family defaults below `2^20`.** A circuit carrying a
     /// timestamp gap obligation needs `lookup_channel::BITS[TIMESTAMP] = 19`
     /// variables (`docs/spec/lookup.md` §3), and `2^20` is the first height
     /// of [`HEIGHT_MENU`] that has them, so it is the floor for every family
-    /// that runs cycles.
+    /// that runs cycles, but for `ADD_SUB_LUI_AUIPC`'s compact form at
+    /// [`ADD_SUB_COMPACT_HEIGHT`], which has no timestamp obligation and is
+    /// chosen, never defaulted.
     pub const DEFAULT_HEIGHTS: [u32; COUNT as usize] = [
         1 << 22, // ADD_SUB_LUI_AUIPC
         1 << 22, // JUMP_BRANCH_SLT

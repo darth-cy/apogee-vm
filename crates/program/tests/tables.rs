@@ -470,7 +470,7 @@ fn each_instruction_family_binds_the_fields_its_instructions_use() {
 #[test]
 fn every_row_kind_is_one_hot_and_names_exactly_one_mnemonic() {
     let image = loader::load_elf(&common::isa_vector("isa_corpus.elf")).unwrap();
-    let (tables, _) = decode_program(&image, &common::smallest()).unwrap();
+    let (tables, _) = decode_program(&image, &common::smallest_for(&image)).unwrap();
 
     let mut kinds: BTreeMap<(FamilyId, u32, Option<u32>), &'static str> = BTreeMap::new();
     let mut bits: BTreeMap<FamilyId, BTreeSet<u32>> = BTreeMap::new();
@@ -668,7 +668,8 @@ fn the_narrowest_backing_is_chosen_at_each_boundary() {
 #[test]
 fn each_column_is_stored_in_the_narrowest_backing() {
     for name in ["fib", "atomics"] {
-        let (tables, _) = decode_program(&common::guest(name), &common::smallest()).unwrap();
+        let image = common::guest(name);
+        let (tables, _) = decode_program(&image, &common::smallest_for(&image)).unwrap();
         for table in &tables.families {
             for (c, (field, backing)) in table.columns.iter().enumerate() {
                 let max = (0..table.height as usize)

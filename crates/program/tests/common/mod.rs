@@ -12,7 +12,7 @@ use std::process::Command;
 
 use constants::family;
 use loader::{load_elf, ProgramImage, Segment, Slot};
-use program::{decode_program, ProgramParams};
+use program::{decode_program, ProgramError, ProgramParams};
 
 /// Every guest, in `guests/Cargo.toml`'s order.
 pub const GUESTS: [&str; 13] = [
@@ -89,18 +89,34 @@ pub fn smallest() -> ProgramParams {
 /// A table's rows are absolute pcs, one per halfword, so a family's height has
 /// to reach past its last instruction — and the heights are per family, which
 /// makes the *smallest* family's the binding one. A test that is not *about*
-/// the heights takes the ones that fit.
+/// the heights takes the ones that fit. `ADD_SUB_LUI_AUIPC` alone takes the
+/// next menu height where its compact one, `2^16`, refuses the image's word
+/// forms ([`smallest_for`]).
 pub fn fitting(image: &ProgramImage) -> ProgramParams {
     for &height in &family::HEIGHT_MENU {
-        let params = ProgramParams {
+        let mut params = ProgramParams {
             heights: [height; family::COUNT as usize],
             ..ProgramParams::defaults()
         };
+        if let Err(ProgramError::CompactWordForm { .. }) = decode_program(image, &params) {
+            params.heights[family::ADD_SUB_LUI_AUIPC as usize] = 1 << 18;
+        }
         if decode_program(image, &params).is_ok() {
             return params;
         }
     }
     panic!("no menu height holds this image's code")
+}
+
+/// [`smallest`] for `image`: every family at `2^16`, but `ADD_SUB_LUI_AUIPC`
+/// at `2^18` where the image has a word form, which derivation refuses at the
+/// family's compact height (`docs/spec/program.md` §5).
+pub fn smallest_for(image: &ProgramImage) -> ProgramParams {
+    let mut params = smallest();
+    if let Err(ProgramError::CompactWordForm { .. }) = decode_program(image, &params) {
+        params.heights[family::ADD_SUB_LUI_AUIPC as usize] = 1 << 18;
+    }
+    params
 }
 
 /// A one-segment image of 32-bit `words` at `at`, built by hand.

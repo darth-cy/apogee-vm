@@ -544,6 +544,12 @@ pub enum ProgramError {
         pc: u32,
         height: u32,
     },
+    /// An `addiw`, `addw` or `subw`, compressed or not, at `pc`, where
+    /// `ADD_SUB_LUI_AUIPC`'s height is `family::ADD_SUB_COMPACT_HEIGHT`: its
+    /// compact form there has no sign for the result's high word
+    /// (`docs/spec/add-sub.md` §6, `docs/spec/program.md` §5). The lowest
+    /// such pc.
+    CompactWordForm { pc: u32, word: u32 },
     /// The image's file-backed bytes reach past RAM window 0: `end`, one past
     /// the highest file-backed byte, is above `4 * height`, `height` being
     /// `INIT_TEARDOWN`'s. `docs/spec/memory.md` §3.4.
@@ -598,6 +604,13 @@ impl fmt::Display for ProgramError {
                 "the {} table of height {height} cannot hold the instruction at pc={pc:#010x}: \
                  its height must exceed its last live row by at least one",
                 family_name(family)
+            ),
+            ProgramError::CompactWordForm { pc, word } => write!(
+                f,
+                "pc={pc:#010x}, word {word:#010x}, is a word form (addiw, addw or subw), which \
+                 {}'s compact height {} cannot prove: give the family a taller height",
+                family_name(family::ADD_SUB_LUI_AUIPC),
+                family::ADD_SUB_COMPACT_HEIGHT
             ),
             ProgramError::ImageOutsideWindow { end, height } => write!(
                 f,
@@ -848,13 +861,24 @@ pub fn decode_program_detaching(
             word,
             reason: e.reason,
         })?;
-        let (family, _) = row_kind(&instr);
+        let (family, kind) = row_kind(&instr);
         if detached.contains(&family) {
             return Err(ProgramError::NotAllOpcodesSupported {
                 pc,
                 word,
                 reason: "the family that owns this instruction is detached",
             });
+        }
+        // The compact form holds `rd_lo_sign` 0, so a W kind's sign extension
+        // rests on no row of its table being one: the table is bound by the
+        // identity, and this is what keeps the W kinds out of it
+        // (`docs/spec/add-sub.md` §6). Slots are swept in address order, so
+        // the pc named is the lowest.
+        if family == family::ADD_SUB_LUI_AUIPC
+            && height_of(family, params) == family::ADD_SUB_COMPACT_HEIGHT
+            && matches!(kind, alu::ADDIW | alu::ADDW | alu::SUBW)
+        {
+            return Err(ProgramError::CompactWordForm { pc, word });
         }
         claims[family as usize].push(((pc / 2) as usize, row_values(&instr, pc, compressed)));
     }

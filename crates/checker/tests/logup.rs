@@ -143,6 +143,9 @@ fn toy() -> Toy {
     let image = load_elf(&test_support::guest_elf("fib")).expect("fib loads");
     let mut heights = [HEIGHT; family::COUNT as usize];
     heights[FAMILY as usize] = 1 << VARS;
+    // fib has word forms, which `ADD_SUB_LUI_AUIPC`'s compact height refuses
+    // (`docs/spec/program.md` §5): that family takes the next menu height.
+    heights[family::ADD_SUB_LUI_AUIPC as usize] = 1 << 18;
     let params = ProgramParams {
         heights,
         ..ProgramParams::defaults()

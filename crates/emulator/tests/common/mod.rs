@@ -13,7 +13,7 @@ use constants::family;
 use emulator::{trace_run, Execution, GuestIo};
 use isa::{decode, Instr};
 use loader::{load_elf, ProgramImage, Slot};
-use program::{decode_program, DecodedTables, ProgramParams, VmConfig};
+use program::{decode_program, DecodedTables, ProgramError, ProgramParams, VmConfig};
 use trace::{CycleProfile, FamilyTraces, MemoryEventLog};
 
 pub fn vectors() -> PathBuf {
@@ -66,12 +66,22 @@ pub fn uniform(height: u32) -> ProgramParams {
 pub fn preprocess(image: &ProgramImage) -> (DecodedTables, VmConfig) {
     let mut refused = None;
     for &height in &family::HEIGHT_MENU {
-        match decode_program(image, &uniform(height)) {
+        match decode_program(image, &for_word_forms(image, uniform(height))) {
             Ok(decoded) => return decoded,
             Err(e) => refused = Some(e),
         }
     }
     panic!("{}", refused.expect("the height menu is not empty"))
+}
+
+/// `params`, but `ADD_SUB_LUI_AUIPC` at `2^18` where its height is its compact
+/// one, `2^16`, and `image` has a word form, which derivation refuses there
+/// (`docs/spec/program.md` §5).
+pub fn for_word_forms(image: &ProgramImage, mut params: ProgramParams) -> ProgramParams {
+    if let Err(ProgramError::CompactWordForm { .. }) = decode_program(image, &params) {
+        params.heights[family::ADD_SUB_LUI_AUIPC as usize] = 1 << 18;
+    }
+    params
 }
 
 /// The instruction at `pc`.
