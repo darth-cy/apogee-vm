@@ -60,7 +60,8 @@ order is not ascending by id. A family with count 0 has no entry.
 
 `verifier_core::BlockProof { config, statement, shards, openings }` is one execution closed: the
 static `VmConfig`, the statement, one proof per statement shard in statement order, and one
-`OpeningBatch`, a range `[a, b)` and its opening, per opening batch in order (§5.1). The config and
+`OpeningBatch`, a range `[a, b)`, its shape if it has one (§5.3) and its opening, per opening batch
+in order (§5.1). The config and
 counts are public data of the proof, absorbed at G2 and G3, so the block carries both and check B1
 holds them to the key's and the verifier's.
 
@@ -68,7 +69,7 @@ holds them to the key's and the verifier's.
 config family; the counts' total, summed in `u64` before any list is built from them, equal to the
 numbers of proofs and root pairs; the proofs naming `statement_shards` in order. No
 `(family, index)` is missing, repeated or extra. The same check holds the batches to a partition of
-the shards (§5.1).
+the shards (§5.1), and a batch's shape, where it has one, to its shards (§5.3).
 
 `BlockProof::reconciliation` is the cross-shard record set, a `BlockReconciliation` of one
 `ShardRecord { family, shard_index, ts_window, roots }` per statement shard, assembled from the
@@ -199,10 +200,10 @@ the prover's ([streaming.md](streaming.md) §2). Three things bound it:
 - **Every batch within it plans.** A batch's root successor grows with its shards, and the planner
   plans only while the terminal it weighs at the root successor has a rank: its Euclidean bound
   `η² = 64·‖c‖₁²·S_max` within the rank table's last row, `⌈log2 η²⌉ = 66` ([pcs.md](pcs.md) §6),
-  so at most about `8.9·10^10` entries. The menu's costliest shard, `POSEIDON2` at `2^22`, adds
-  `1.02·10^8` under `Grouping::Shard` and `1.44·10^8` under `Grouping::Commitment`: 256 of it are
-  `2.6·10^10` and `3.7·10^10`, twice as many still plan, and four times as many do not
-  (`crates/verifier-core/tests/plan.rs`). `n_D` is ranked at one opening slice's width and every
+  so at most about `8.9·10^10` entries. The height menu's costliest shard, `POSEIDON2` at
+  `2^22`, adds `1.02·10^8` under `Grouping::Shard` and `1.44·10^8` under `Grouping::Commitment`:
+  256 of it are `2.6·10^10` and `3.7·10^10`, twice as many still plan, and four times as many do
+  not (`crates/verifier-core/tests/plan.rs`). `n_D` is ranked at one opening slice's width and every
   view lies in `SETUP_LEN` whatever the batch ([pcs.md](pcs.md) §5, §6).
 - **The verifier's work for one batch** is its shards' steps 4–10c and one opening, whose root
   draws a challenge a block and holds them at once: at most 256 shards of 1,176 root blocks, about
@@ -211,9 +212,10 @@ the prover's ([streaming.md](streaming.md) §2). Three things bound it:
   of its classes, holds about 262,000 permutations, and a shard costs it its GKR pass, 780 to
   1,350, and a permutation a root block, 200 to 1,180: about 150 to 250 shards at `2^20` and 100
   to 170 at `2^22` (estimates, design §2.3, §3.4). 256 is about the most one leaf takes; a block
-  bound for recursion is cut to its leaf by the prover's `per`, `prover::BatchCut::for_leaf`, and
-  a node's own block is one batch, `prover::BatchCut::WHOLE` ([orchestration.md](orchestration.md)
-  §1, §4; [streaming.md](streaming.md) §2).
+  bound for recursion is cut by its leaf class's menu of batch shapes, each batch opened under one
+  (§5.3), `prover::BatchCut::for_leaf`, and a node's own block is one batch under its class's
+  shape, `prover::BatchCut::for_node` ([orchestration.md](orchestration.md) §1, §4;
+  [streaming.md](streaming.md) §2).
 
 ### 5.2 The batch transcript
 
@@ -225,18 +227,69 @@ order:
 | --- | --- | --- | --- |
 | O1 | absorb | `OPENING_BATCH` | `[digest.c0, digest.c1, a, b]`, the global state digest first |
 | O2 | absorb, per shard | `SHARD_DIGEST` | shard `s`'s digest (S5), for `s` from `a` to `b − 1` |
+| O2a | absorb, under a shape | `BATCH_SHAPE` | `[G, the mask's ⌈G/32⌉ lanes, each position's kind]` (§5.3) |
 | O3 | | | the batched opening ([pcs.md](pcs.md) §7) |
 
 O3 opens every claim of the batch at once: Akita's batched opening over its shards in order, each
 with its commitments `M`, `W`, `S` in that order — the statement's for its position, its proof's,
 the key's for its family — and their column counts, a group of no column left out, its point and
-its values in layout order. [pcs.md](pcs.md) §7 makes of those alone the opening's groups and its
-schedule, a function of the batch's families and heights. Its refusal is step 11's.
+its values in layout order. Under a shape it runs over the shape's positions in order, each marked
+one the next shard's and every other a padding shard's (§5.3). [pcs.md](pcs.md) §7 makes of those
+alone the opening's groups and its schedule, a function of the batch's families and heights, or of
+its shape. Its refusal is step 11's.
+
+O2a's mask lane `j` is `Σ_{i<32} m_{32j+i}·2^i`, `m` the mask, 0 past `G`; a kind is four lanes,
+`[v, |M|, |W|, |S|]`. A batch under no shape absorbs no O2a.
 
 Every commitment and claim O3 reads precedes its first challenge, as [pcs.md](pcs.md) §7 requires
-of the sponge it runs in: each in the digest that absorbed it, every digest at O2. O1 binds the
-batch to one statement and one range, O2 each shard to its place in it, so an opening moved to
-another statement, range or order proves nothing there.
+of the sponge it runs in: each in the digest that absorbed it, every digest at O2, and a padding
+shard's in its shape at O2a. O1 binds the batch to one statement and one range, O2 each shard to
+its place in it, O2a its shape and padding, so an opening moved to another statement, range, order
+or shape proves nothing there.
+
+### 5.3 Batch shapes and padding
+
+A shard's **kind** is `κ = (v, |M|, |W|, |S|)`, `verifier_core::Kind`: its trace variables and its
+circuit's `M`, `W` and `S` column counts, 0 for a group it has not. A family at a height has one,
+and the kind alone fixes the shard's commitments' shapes and root level (§3, [pcs.md](pcs.md) §5).
+A **batch shape** is a list of kinds, `𝔰 = [κ_0, …, κ_{G−1}]`, `G ≤ MAX_BATCH_SHARDS`. A batch
+`[a, b)` may be opened **under** a shape with a **mask** `m ∈ {0, 1}^G` of `b − a` ones: its shards,
+in order, at the marked positions, each of the kind there, and at every unmarked position a
+**padding shard** of its kind:
+
+- its commitments are the kind's, each to its columns at `2^v` rows, all zero, under the kind's
+  root level: every payload is 16 zero lanes, a zero image's digits and maps being zero
+  ([pcs.md](pcs.md) §3);
+- its point is `0^v`, and every value is 0.
+
+The shape **embeds** the batch: the batch's kinds, in order, are the kinds at the marked positions.
+A batch a recursion node verifies is opened under a shape of its class's menu
+([recursion.md](recursion.md) §5.1, [orchestration.md](orchestration.md) §1.2), and any other
+batch, `verify_shard`'s among them, under none. The shape and its mask are O2a's message (§5.2) and
+the wire's (§9). B3 refuses, as `Statement`, a shape of more than `MAX_BATCH_SHARDS` positions, a
+mask without exactly `b − a` ones, and a marked position whose kind is not its shard's.
+
+**Padding is sound.** A padding shard is a group of the batched fold whose commitments, point and
+values are constants of the shape, which O2a binds before O3's first challenge, as
+[pcs.md](pcs.md) §7 asks of every group. Its claims hold of the zero vector, and its commitments
+bind it to that vector: an opening of one to any other is, slice by slice, a collision of the
+slice's map ([pcs.md](pcs.md) §6, Lemma 4.3). So the batch's extraction (Thm. 10.21) gives zero at
+every padding position and each shard's columns at its marked one, as with no padding, and a
+padding position neither proves nor hides a shard's claim, every claim being on its own group's
+commitments. The batch's bounds are those of `G` groups in place of `b − a`: the honest nonce's
+failure, `G·2^−40` ([pcs.md](pcs.md) §7.2), grows with the groups and the batching weight's
+soundness term with the claims; nothing else moves.
+
+**What padding costs.** The prover forms nothing at a padding position — its commitments, partials,
+images and response are zero — but its places lengthen the root's successor: the root's range and
+fused sumchecks run over the shape's class `2^μ`, and the tail is that class's (R10). A node pays a
+padding position as a marked one, less the shard's own work (no `SHARD` call, GKR pass, record or
+link): its `GROUP` call, each of its `n(κ)` root blocks' two challenges, 12 `RX_CHAL` rows and 2
+permutations, and its terms ([recursion.md](recursion.md) §5.1). Under the reference shape
+([orchestration.md](orchestration.md) §1.2) a block of five `ZERO_WINDOWS` shards in place of six
+pads one at `2^16`, 8 blocks, 0.14% of the root's: 16 permutations and 96 challenge rows in its
+leaf. One of three `FALCON_DECODE` shards in place of four pads 181 blocks, 3.2% of them: 362
+permutations, against about 1,134 for the shard verified (its GKR pass's 772 and its challenges).
 
 ## 6. Verification
 
@@ -261,7 +314,7 @@ otherwise the batch's setup claim, which step 12 has held:
 | 10a | `MemoryArgument` | the proof's two roots are the statement's for its position |
 | 10c | `MemoryArgument` | a `PUBLIC_INPUT` or `PUBLIC_OUTPUT` shard's value column is the statement's string ([public-values.md](public-values.md) §5) |
 | 10b | `MemoryArgument` | every boundary timestamp below `2^38`; `v_10 = exit_status`; `gkr_verify::reconciles` over every shard's roots and `boundary_factors(challenges, vk.entry_pc, boundary)` ([memory.md](memory.md) §4.2) |
-| 11 | `Opening` | the batch's opening of its column claims: O1–O3 (§5.2), which returns the batch's setup claim `(ρ*, s*)` unchecked ([pcs.md](pcs.md) §7.3) |
+| 11 | `Opening` | the batch's opening of its column claims: O1–O3 (§5.2), O2a and its padding shards under a shape (§5.3), which returns the batch's setup claim `(ρ*, s*)` unchecked ([pcs.md](pcs.md) §7.3) |
 | 12 | `Opening` | the setup claim holds: `S̃(ρ*) = s*` over the key's setup prefix |
 
 **Only an execution that exits 0 has a proof.** Any other status is a failed execution: a panic
@@ -313,7 +366,7 @@ claim and the node proof's own.
 | --- | --- | --- |
 | B1 | `Statement` | `block.config` is `vk.config`, and `block.statement` is `public` |
 | B2 | `NonzeroExit`, `Statement` | `derive_global_phase` at `layer`, once |
-| B3 | `Statement` | `BlockProof::shape` (§1.3): shard-set exactness and the batches' partition (§5.1) |
+| B3 | `Statement` | `BlockProof::shape` (§1.3): shard-set exactness, the batches' partition (§5.1) and each batch's shape (§5.3) |
 | B4 | `Statement` | `check_ts_windows` over the records (§8) |
 | B5 | `MemoryArgument` | `verify_global_memory`, once |
 | B6 | as `verify_shard` | per batch, in order: `verify_shard_local` on each of its shards in statement order, then `verify_opening_batch`, its setup claim kept |
@@ -459,8 +512,10 @@ Rounds         list<list<Fp2>>
 BlockProof     config bytes                        VmConfig, program.md §7
                statement bytes                     PublicInputs
                shards list<bytes>                  each a ShardProof
-               openings list<(a u32, b u32, opening bytes)>
+               openings list<(a u32, b u32, shape opt<BatchShape>, opening bytes)>
                                                    each an Opening; then BlockProof::shape
+BatchShape     list<(v u32, m u32, w u32, s u32, marked u8)>
+                                                   a position's kind and mask bit, 0 or 1, §5.3
 
 VerifyingKey   code_version u32, config bytes, entry_pc u32, identity Fp[8],
                setup_commitments list<Commitment>,
@@ -484,9 +539,9 @@ before its `n` halving ones, that is
 
 which [circuits.md](circuits.md) §1 tabulates per family. The witness commitment adds
 `4 + s·(4 + 8ℓ)` bytes for its schedule's `s` payloads of `ℓ` lanes. A block's `openings` are a
-4-byte count, then per batch 12 bytes and its `Opening`: [pcs.md](pcs.md) §7's messages in
-transcript order, a fold's `opening` one payload an opening slice, every length the batch's
-schedule's but the Rice-coded response's.
+4-byte count, then per batch 13 bytes, `4 + 17·G` more for a shape of `G` positions, and its
+`Opening`: [pcs.md](pcs.md) §7's messages in transcript order, a fold's `opening` one payload an
+opening slice, every length the batch's schedule's but the Rice-coded response's.
 
 **The proof archive.** `verifier::proof_archive::write_proof(dir, stem, vk, block)`, re-exported
 as `host::proof_archive`, writes four files, each a bare `to_bytes` with no header of its own:

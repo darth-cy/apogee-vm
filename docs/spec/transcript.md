@@ -138,7 +138,7 @@ chunks) or
 
 ## 4. Tags
 
-`Tag = u64`: `constants::transcript_tags`, 39 tags numbered from 1 to 41 and named by
+`Tag = u64`: `constants::transcript_tags`, 40 tags numbered from 1 to 42 and named by
 `transcript_tags::NAMES[tag − 1]`; 0 is not a tag, and 13 and 30 are retired, never to be
 reassigned.
 Kinds: **S** scalars, `Fp` or `Fp2` (†† marks `Fp2`, two lanes a value), **B** bytes, **C**
@@ -192,6 +192,7 @@ tag on no proof path.
 | 39 | `SEGMENT` | S | a node journal's segments chain: `[g_j, the segment]` |
 | 40 | `NODE_SEAL` | S | a node's seals and chains: `[kind, lanes]` ([recursion.md](recursion.md) §3.2) |
 | 41 | `CLAIM_MERGE` | S | a node's merge sponge: `[ρ_a, s_a, ρ_b, s_b]` ([recursion.md](recursion.md) §4.5) |
+| 42 | `BATCH_SHAPE` | S | batch, O2a: `[G, the mask's lanes, each position's kind]`, under a batch shape only ([proof.md](proof.md) §5.3) |
 
 ## 5. Security
 
