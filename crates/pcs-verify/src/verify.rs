@@ -17,11 +17,12 @@ use crate::proof::{Commitment, Fold, Proof, Round, Tensor};
 use crate::relation::{view, Claim, Layout, Opening, PackGroup, Pat, Patterns, Public, CHUNK};
 use crate::ring::{embed_mul, fp, mul, trace_weights, Sparse};
 use crate::sample::fold_challenges;
+use crate::setup::{scan, setup_eval, sigma, weight_at, SetupClaim};
 
 /// Why an opening was refused: the check that failed.
 pub type Error = &'static str;
 
-fn check(ok: bool, why: Error) -> Result<(), Error> {
+pub(crate) fn check(ok: bool, why: Error) -> Result<(), Error> {
     if ok {
         Ok(())
     } else {
@@ -68,7 +69,11 @@ pub fn absorb_round(t: &mut Transcript, round: &Round) -> Fp2 {
 
 /// Absorb `rounds` of degree `degree`, drawing the point. A round's
 /// challenge reads its message alone, so the claims can be replayed after.
-fn absorb_rounds(t: &mut Transcript, rounds: &[Round], degree: usize) -> Result<Vec<Fp2>, Error> {
+pub(crate) fn absorb_rounds(
+    t: &mut Transcript,
+    rounds: &[Round],
+    degree: usize,
+) -> Result<Vec<Fp2>, Error> {
     check(
         rounds.iter().all(|r| r.len() == degree),
         "a sumcheck round has the wrong degree",
@@ -77,7 +82,7 @@ fn absorb_rounds(t: &mut Transcript, rounds: &[Round], degree: usize) -> Result<
 }
 
 /// The final claim of `rounds` from `claim` at `point`.
-fn replay(rounds: &[Round], point: &[Fp2], mut claim: Fp2) -> Fp2 {
+pub(crate) fn replay(rounds: &[Round], point: &[Fp2], mut claim: Fp2) -> Fp2 {
     for (r, &x) in rounds.iter().zip(point) {
         claim = interpolate(&round_values(r, claim), x);
     }
@@ -415,15 +420,16 @@ pub fn kappa_at(lay: &Layout, r_virt: &[Fp2], r2: &[Fp2], gamma: Fp2, zeta: Fp2)
 }
 
 /// Verify fold `h`, whose groups' claims are `inc`, one a part of
-/// [`Schedule::parts`]`(h)`; returns the claim it passes on: `(r₂, w̃(r₂))`.
+/// [`Schedule::parts`]`(h)`, reading no setup; returns the claim it passes
+/// on, `(r₂, w̃(r₂))`, and its setup claim, unchecked
+/// (`docs/spec/pcs.md` §4.1).
 fn fold(
     t: &mut Transcript,
-    setup: &[Fp],
     s: &Schedule,
     h: usize,
     inc: &[Incoming],
     f: &Fold,
-) -> Result<(Vec<Fp2>, Fp2), Error> {
+) -> Result<(Vec<Fp2>, Fp2, SetupClaim), Error> {
     let parts = s.parts(h);
     // Every field the fold's groups share is the first's.
     let l = parts[0].0;
@@ -544,38 +550,45 @@ fn fold(
         .flat_map(|g| g.payloads.iter().map(|p| p.to_vec()))
         .collect();
     payloads.extend(f.opening.iter().cloned());
+    // The verifier reads no setup: the rows' setup part is the prover's `σ_S`,
+    // proved by the scan (`docs/spec/pcs.md` §4.1).
     let public = Public {
         parts: &parts,
         layout: &lay,
-        setup,
+        setup: &[],
         challenges: &chal,
         alpha,
         opening: &opening,
         payloads: &payloads,
     };
     // The fused sumcheck (paper (125), (93)): its challenges first, then the
-    // relation's target and its weight at r₂, contracted run by run.
+    // relation's target and its local weight at r₂, contracted run by run.
     check(
         f.fused.len() == mu,
         "the fused sumcheck has the wrong rounds",
     )?;
     let r2 = absorb_rounds(t, &f.fused, 3)?;
     t.append_ext(PCS_MESSAGE, &[f.value]);
+    // 5. `σ_S`, absorbed before the check that reads it and before the scan's
+    // first challenge (§4.1).
+    let sigma_s = sigma(t, &f.setup);
     let eq_rows = eq_table(&tau1);
     let norm = l.s_max.map(|_| (eta_norm, rg.point.as_slice()));
-    let (weight, targets) = contract(&public, &eq_rows, &r2, norm);
+    let (local, targets) = contract(&public, &eq_rows, &r2, norm);
     let kappa = kappa(&lay, &rg.point, &r2, gamma, zeta_bin);
-    // A debug build holds both to the walk, their reference.
+    // A debug build holds both to the walk's local terms, their reference.
     #[cfg(debug_assertions)]
     {
         let mut walk = Contraction::new(&public, norm.map(|(_, r)| r), &r2);
-        let walked = crate::relation::relation(&public, &mut |row, c, p, w| {
-            walk.add(eq_rows[row] * w, c, p)
+        let walked = crate::relation::terms(&public, &mut |row, c, p, w, kind| {
+            if kind == crate::relation::Kind::Local {
+                walk.add(eq_rows[row] * w, c, p)
+            }
         });
         if let Some((eta, r)) = norm {
             crate::relation::norm_binding(l, &lay, eta, r, &mut |c, p, w| walk.add(w, c, p));
         }
-        assert_eq!((walk.value(), &walked), (weight, &targets), "the runs walk");
+        assert_eq!((walk.value(), &walked), (local, &targets), "the runs walk");
         assert_eq!(kappa_at(&lay, &rg.point, &r2, gamma, zeta_bin), kappa);
     }
     let target = targets
@@ -586,10 +599,13 @@ fn fold(
     let fin = replay(&f.fused, &r2, claim);
     let v = f.value;
     check(
-        fin == v * weight + kappa * v * (v + Fp2::ONE),
+        fin == v * (local + sigma_s) + kappa * v * (v + Fp2::ONE),
         "the fused sumcheck does not close",
     )?;
-    Ok((r2, v))
+    // 6. The scan: `σ_S = Σ_p S[p]·ω(p)` to the setup claim `S̃(ρ) = s`, `ω̃`
+    // at `ρ` from the rows' public inputs alone.
+    let setup_claim = scan(t, &f.setup, |rho| weight_at(&public, &eq_rows, &r2, rho))?;
+    Ok((r2, v, setup_claim))
 }
 
 /// The walk's sink, the reference of [`contract`], which the verifier runs:
@@ -630,8 +646,13 @@ impl Contraction {
 
     /// Add `w` times chunk `chunk` weighed by `p`.
     pub fn add(&mut self, w: Fp2, chunk: usize, p: Pat) {
+        self.acc += w * self.at(chunk, p);
+    }
+
+    /// Chunk `chunk` weighed by `p` at `r₂`: `Σ_k p(k)·eq(r₂, chunk·64 + k)`.
+    pub fn at(&self, chunk: usize, p: Pat) -> Fp2 {
         let eq = self.lo[chunk & ((1 << self.bits) - 1)] * self.hi[chunk >> self.bits];
-        self.acc += w * eq * self.g[p.index()];
+        eq * self.g[p.index()]
     }
 
     /// Everything added so far.
@@ -989,9 +1010,12 @@ pub fn verify_grouped(
             }
         })
         .collect();
+    // Every fold's setup claim, in transcript order (`docs/spec/pcs.md` §7.3).
+    let mut claims = Vec::with_capacity(proof.folds.len());
     let mut len = 0;
     for (h, f) in proof.folds.iter().enumerate() {
-        let (r2, v) = fold(t, setup, &s, h, &inc, f)?;
+        let (r2, v, claim) = fold(t, &s, h, &inc, f)?;
+        claims.push(claim);
         len = Layout::new(&s.parts(h)).class();
         inc = vec![Incoming {
             point: r2,
@@ -1017,6 +1041,13 @@ pub fn verify_grouped(
         &last.successor,
         digest,
         &proof.terminal,
+    )?;
+    // Until the merge (§7.3) returns one claim for the caller's acceptance to
+    // check, each fold's is checked here, against the prefix the terminal
+    // still reads, after every message: a scan binds its fold only with it.
+    check(
+        claims.iter().all(|c| setup_eval(setup, &c.rho) == c.s),
+        "a setup claim does not hold",
     )
 }
 

@@ -66,8 +66,8 @@ fn a_full_schedule_verifies() {
 }
 
 /// Every message the verifier reads is bound: changing any one field of an
-/// honest proof — a payload, a round, a claim, a partial, the response — is
-/// refused.
+/// honest proof — a payload, a round, a claim, a partial, the response, a
+/// fold's `σ_S`, a setup round or `s` — is refused.
 #[test]
 fn every_proof_field_is_bound() {
     let c = case(3, 12, &[4, 2]);
@@ -75,7 +75,7 @@ fn every_proof_field_is_bound() {
     let commitments: Vec<Commitment> = c.openers.iter().map(|o| o.commitment.clone()).collect();
     let refused = |p: &pcs::Proof| check(&c, &commitments, &c.values, p).is_err();
     type Edit = fn(&mut pcs::Proof);
-    let cases: [(&str, Edit); 15] = [
+    let cases: [(&str, Edit); 21] = [
         ("opening payload", |p| p.folds[0].opening[0][0] += Fp::ONE),
         ("nonce", |p| p.folds[0].nonce ^= 1),
         ("successor image", |p| p.folds[0].successor[0][0] += Fp::ONE),
@@ -91,6 +91,18 @@ fn every_proof_field_is_bound() {
         ("range claim", |p| p.folds[0].range[0].claims[0] += Fp2::ONE),
         ("fused round", |p| p.folds[0].fused[0][0] += Fp2::ONE),
         ("fused value", |p| p.folds[0].value += Fp2::ONE),
+        ("setup σ_S", |p| p.folds[0].setup.sigma += Fp2::ONE),
+        ("setup round", |p| p.folds[0].setup.rounds[0][0] += Fp2::ONE),
+        ("last setup round", |p| {
+            p.folds[0].setup.rounds.last_mut().unwrap()[1] += Fp2::ONE
+        }),
+        ("setup s", |p| p.folds[0].setup.s += Fp2::ONE),
+        ("last fold's setup σ_S", |p| {
+            p.folds.last_mut().unwrap().setup.sigma += Fp2::ONE
+        }),
+        ("last fold's setup s", |p| {
+            p.folds.last_mut().unwrap().setup.s += Fp2::ONE
+        }),
         ("terminal column partial", |p| {
             p.terminal.tensor.partials[1] += Fp2::ONE
         }),

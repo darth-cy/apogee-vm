@@ -21,7 +21,7 @@ use constraints::memory::check_memory;
 use constraints::{CircuitArtifact, FamilyCircuit, PolyAddress, VirtualKind};
 use field::{Fp, Fp2};
 use gkr_verify::{BoundaryFinals, GkrProof, SumcheckProof};
-use pcs_verify::proof::{Fold, Stage, Tensor, Terminal};
+use pcs_verify::proof::{Fold, Scan, Stage, Tensor, Terminal};
 use pcs_verify::{Commitment, Setup, Shape};
 use transcript::{Digest, Transcript};
 
@@ -383,6 +383,9 @@ pub fn write_opening(w: &mut Writer, p: &Opening) {
         }
         write_rounds(w, &f.fused);
         w.fp2(f.value);
+        w.fp2(f.setup.sigma);
+        write_rounds(w, &f.setup.rounds);
+        w.fp2(f.setup.s);
     }
     let t = &p.terminal;
     write_tensor(w, &t.tensor);
@@ -394,9 +397,9 @@ pub fn write_opening(w: &mut Writer, p: &Opening) {
 
 /// [`write_opening`]'s reader.
 pub fn read_opening(r: &mut Reader) -> Read<Opening> {
-    // A fold's fixed part: three presence bytes, four counts, the nonce, the
-    // value.
-    let n = r.count(3 + 4 * 4 + 4 + 16)?;
+    // A fold's fixed part: three presence bytes, five counts, the nonce, the
+    // value, and its scan's `σ` and `s`.
+    let n = r.count(3 + 5 * 4 + 4 + 3 * 16)?;
     let mut folds = Vec::new();
     for _ in 0..n {
         let tensor = if r.flag()? {
@@ -424,6 +427,11 @@ pub fn read_opening(r: &mut Reader) -> Read<Opening> {
             .collect::<Read<Vec<_>>>()?;
         let fused = read_rounds(r)?;
         let value = r.fp2()?;
+        let setup = Scan {
+            sigma: r.fp2()?,
+            rounds: read_rounds(r)?,
+            s: r.fp2()?,
+        };
         folds.push(Fold {
             tensor,
             opening,
@@ -434,6 +442,7 @@ pub fn read_opening(r: &mut Reader) -> Read<Opening> {
             range,
             fused,
             value,
+            setup,
         });
     }
     let terminal = Terminal {

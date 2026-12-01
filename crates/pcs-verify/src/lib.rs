@@ -9,8 +9,10 @@
 //!   packing;
 //! - [`sample`]: lane streams, the public setup, folding challenges;
 //! - [`params`]: shapes and schedules, from the shapes of a batch's shards;
-//! - [`relation`]: a fold's witness layout and its quotient-lifted rows;
-//! - [`contract`]: those rows contracted against `eq(r₂, ·)` run by run;
+//! - [`relation`]: a fold's witness layout and its quotient-lifted rows, each
+//!   term local or the setup's;
+//! - [`contract`]: the local terms contracted against `eq(r₂, ·)` run by run;
+//! - [`setup`]: the setup's part, its weight, its scan and the setup claim;
 //! - [`proof`]: the messages;
 //! - [`verify`]: the verifier of an opening batch.
 //!
@@ -30,10 +32,12 @@ pub mod proof;
 pub mod relation;
 pub mod ring;
 pub mod sample;
+pub mod setup;
 mod table;
 pub mod verify;
 
-pub use params::{Grouping, Schedule, Shape, GROUPING, SETUP_LEN};
+pub use params::{Grouping, Schedule, Shape, GROUPING, SETUP_LEN, SETUP_VARS};
 pub use proof::{Commitment, Proof};
 pub use sample::Setup;
+pub use setup::SetupClaim;
 pub use verify::{setup_need, verify, verify_grouped, Error, Shard};

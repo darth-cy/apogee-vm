@@ -1,9 +1,11 @@
 //! The verifier's sink against the prover's (`docs/spec/pcs.md` §4): a fold's
 //! relation, its terms expanded entry by entry into the fused sumcheck's dense
 //! weights as `pcs::prove` expands them, has at a random `r₂` the value the
-//! verifier's contraction gives — on a batched root of three groups under two
-//! root levels whose opening slices cross a group boundary, on a packing level
-//! and on a trace level, each over more than `OPEN_SLICE` blocks. And every row
+//! verifier's contraction gives, and the value of its local terms' contraction
+//! plus the setup's part, `Σ_p S[p]·ω(p)` (§4.1) — on a batched root of three
+//! groups under two root levels whose opening slices cross a group boundary,
+//! on a packing level and on a trace level, each over more than `OPEN_SLICE`
+//! blocks. And every row
 //! reads exactly its own group's, slice's or opening slice's runs, and of them
 //! only a value's `δ` digit places, never its `δ̂ − δ` padding (R10): the
 //! groups' runs tile their regions, each response at a multiple of its plane,
@@ -18,9 +20,11 @@ use std::ops::Range;
 use field::{Fp, Fp2};
 use pcs_verify::params::{Level, Method, D_C, D_F2, FAMILY_128, FAMILY_64, OPEN_SLICE};
 use pcs_verify::relation::{
-    norm_binding, relation, setup_len, Layout, Opening, Pat, Patterns, Public, Seg, CHUNK,
+    norm_binding, relation, setup_len, terms, Kind, Layout, Opening, Pat, Patterns, Public, Seg,
+    CHUNK,
 };
 use pcs_verify::sample::fold_challenges;
+use pcs_verify::setup::weight_dense;
 use pcs_verify::verify::{log2_ceil, pack_claims, Contraction};
 use poly::eq_table;
 
@@ -227,10 +231,33 @@ fn check(groups: &[(Level, Vec<usize>)], columns: &[usize], seed: u64) {
         norm_binding(l, &lay, eta, r, &mut |c, p, w| sink.add(w, c, p));
     }
     assert_eq!(targets, expanded, "one relation, one set of targets");
+    let dense = mle(m, &r2);
     assert_eq!(
-        mle(m, &r2),
+        dense,
         sink.value(),
         "the contraction is the dense weights at r₂"
+    );
+    // The weight as the verifier splits it: the local terms, contracted, and
+    // the setup's part, `σ_S = Σ_p S[p]·ω(p)` over the setup's weight.
+    let mut local = Contraction::new(&public, r_virt, &r2);
+    terms(&public, &mut |row, c, p, w, kind| {
+        if kind == Kind::Local {
+            local.add(eq_rows[row] * w, c, p)
+        }
+    });
+    if let Some(r) = r_virt {
+        norm_binding(l, &lay, eta, r, &mut |c, p, w| local.add(w, c, p));
+    }
+    let omega = weight_dense(&public, &eq_rows, &r2);
+    assert!(omega.len() <= setup.len(), "ω lies in the setup");
+    let sigma = omega
+        .iter()
+        .zip(&setup)
+        .fold(Fp2::ZERO, |a, (&w, &s)| a + w * s);
+    assert_eq!(
+        local.value() + sigma,
+        dense,
+        "m_local + σ_S is the dense weights at r₂"
     );
     reads_own_runs(&public);
 }

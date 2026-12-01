@@ -4,7 +4,7 @@
 //! `eq(τ, ·)` factor computed on the fly from two half-size tables.
 //! `docs/spec/pcs.md` §7.
 
-use field::Fp2;
+use field::{Fp, Fp2};
 use pcs_verify::proof::Round;
 use pcs_verify::ring::fp;
 use pcs_verify::verify::absorb_round;
@@ -15,6 +15,9 @@ use transcript::Transcript;
 /// A table's entries.
 pub enum Vals {
     Small(Vec<i16>),
+    /// Base-field entries: the setup prefix a scan reads (`docs/spec/pcs.md`
+    /// §4.1), at half an extension table's size until its first binding.
+    Base(Vec<Fp>),
     Ext(Vec<Fp2>),
 }
 
@@ -40,9 +43,17 @@ impl Table {
         }
     }
 
+    pub fn base(start: usize, v: Vec<Fp>) -> Table {
+        Table {
+            start,
+            vals: Vals::Base(v),
+        }
+    }
+
     fn len(&self) -> usize {
         match &self.vals {
             Vals::Small(v) => v.len(),
+            Vals::Base(v) => v.len(),
             Vals::Ext(v) => v.len(),
         }
     }
@@ -54,6 +65,7 @@ impl Table {
         }
         match &self.vals {
             Vals::Small(v) => Fp2::from(fp(v[i - self.start] as i64)),
+            Vals::Base(v) => Fp2::from(v[i - self.start]),
             Vals::Ext(v) => v[i - self.start],
         }
     }

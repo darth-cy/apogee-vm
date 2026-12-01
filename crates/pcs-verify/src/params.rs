@@ -53,7 +53,12 @@ pub const OPEN_SLICE: usize = 256;
 /// key carries, whatever its families and however its shards are batched
 /// (`docs/spec/pcs.md` §2, §5). The root's widest `A` view on the menu, at
 /// `m = 512`, is exactly this long.
-pub const SETUP_LEN: usize = 1 << 22;
+pub const SETUP_LEN: usize = 1 << SETUP_VARS;
+
+/// The variables of `S̃`, the setup prefix's multilinear extension: every
+/// setup claim's point, and every setup sumcheck's rounds
+/// (`docs/spec/pcs.md` §4.1, §7.3).
+pub const SETUP_VARS: usize = 22;
 
 /// The packing family at the root and level 1, and the trace family of every
 /// later fold and the terminal (`log2 |C|` = 129.6 and 128.1).
@@ -742,6 +747,6 @@ fn level_bytes(l: &Level) -> usize {
     } else {
         (l.n_b + opens * l.n_d) * D_C
     };
-    let setup = 2 + 2 * 22;
+    let setup = 2 + 2 * SETUP_VARS;
     16 * (mu as usize * (range + 3) + tensor + setup) + 8 * payload
 }

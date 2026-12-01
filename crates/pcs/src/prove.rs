@@ -15,6 +15,7 @@ use pcs_verify::relation::{
 };
 use pcs_verify::ring::{digit_top, digits, embed_mul, fp, full_digits, lift, Sparse};
 use pcs_verify::sample::fold_challenges;
+use pcs_verify::setup::{setup_eval, weight_dense, SetupClaim};
 use pcs_verify::verify::{
     batch_weights, challenges, digest, eq_at, leaves, levels, log2_ceil, node_sum, pack_claims,
     rice_k, successor_shape, tree,
@@ -99,6 +100,9 @@ pub fn open_grouped(
         })
         .collect();
     let mut folds = Vec::new();
+    // Every fold's setup claim, in transcript order: what the merge reads
+    // (`docs/spec/pcs.md` §7.3).
+    let mut claims: Vec<SetupClaim> = Vec::new();
     let (mut point, mut value) = (Vec::new(), Fp2::ZERO);
     let mut owned: Option<(Opener, Vec<i8>)> = None;
     let mut last: Option<(Vec<Vec<Fp>>, Vec<i8>)> = None;
@@ -117,6 +121,7 @@ pub fn open_grouped(
             }
         };
         folds.push(next.proof);
+        claims.push(next.claim);
         (point, value) = (next.point, next.value);
         match next.successor {
             Successor::Commit(o) => owned = Some((o, next.witness)),
@@ -126,6 +131,10 @@ pub fn open_grouped(
     let (images, w) = last.expect("the final fold binds the terminal state");
     let _ = images;
     let terminal = terminal(t, &s.terminal, &point, &w);
+    debug_assert!(
+        claims.iter().all(|c| setup_eval(setup, &c.rho) == c.s),
+        "every setup claim holds"
+    );
     Proof { folds, terminal }
 }
 
@@ -156,6 +165,8 @@ struct Next {
     proof: Fold,
     point: Vec<Fp2>,
     value: Fp2,
+    /// The fold's setup claim, which its scan leaves.
+    claim: SetupClaim,
     witness: Vec<i8>,
     successor: Successor,
 }
@@ -804,6 +815,23 @@ fn fold(t: &mut Transcript, setup: &[Fp], s: &Schedule, h: usize, groups: &[Inpu
     });
     let value = tables[0].get(0);
     t.append_ext(PCS_MESSAGE, &[value]);
+    // 8. `σ_S`, the setup's part of the weight at r₂, and its scan
+    // (`docs/spec/pcs.md` §4.1): `ω` from the rows' public inputs, then the
+    // sumcheck over the prefix and `ω`.
+    let omega = weight_dense(&public, &eq_rows, &r2);
+    let (scan, claim) = crate::setup::scan(t, setup, omega);
+    // A debug build holds `m_local + σ_S` to the walk's weight at r₂: the
+    // dense table every term of the relation filled, bound there.
+    #[cfg(debug_assertions)]
+    {
+        let binding = l.s_max.map(|_| (eta_norm, r_virt.as_slice()));
+        let (local, _) = pcs_verify::contract::contract(&public, &eq_rows, &r2, binding);
+        assert_eq!(
+            local + scan.sigma,
+            tables[1].get(0),
+            "m_local + σ_S is the walk's weight at r₂"
+        );
+    }
     Next {
         proof: Fold {
             tensor: tensor_proof,
@@ -815,9 +843,11 @@ fn fold(t: &mut Transcript, setup: &[Fp], s: &Schedule, h: usize, groups: &[Inpu
             range: range_stages,
             fused,
             value,
+            setup: scan,
         },
         point: r2,
         value,
+        claim,
         witness: w,
         successor,
     }

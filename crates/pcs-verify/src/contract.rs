@@ -1,25 +1,26 @@
-//! A fold's relation contracted against `eq(r₂, ·)` run by run
-//! (`docs/spec/pcs.md` §4): the value [`relation`] handed to the walk's
-//! [`Contraction`] gives, without visiting the successor's chunks.
+//! A fold's relation's local part contracted against `eq(r₂, ·)` run by run
+//! (`docs/spec/pcs.md` §4): `m_local(r₂)`, the value [`terms`]' local terms
+//! handed to the walk's [`Contraction`] give, without visiting the
+//! successor's chunks and without reading the setup, whose part `σ_S` the
+//! prover sends and proves ([`crate::setup`], §4.1).
 //!
-//! Every loop of [`relation`] that reads consecutive chunks lays one fixed
+//! Every loop of [`terms`] that reads consecutive chunks lays one fixed
 //! vector of weights — a block's partial or inner-image digits against their
-//! base and `α` powers, a response digit's ring element, a view's row — on a
-//! **run** of chunks, under one scalar. A chunk's `eq(r₂[6..], c)` is the table
-//! of its index's low six bits times the table of the rest, so a run's sum is
-//! its weights' **bucket sums**, each bucket of 64 chunks' weights against the
-//! low table, against the high table at the buckets the run covers. A run's
-//! bucket sums depend on where it starts only through the start's low six
-//! bits, and the aligned layout (R10) starts a vector's runs at one offset or
-//! a few — a block's inner image is `32·δ̂` chunks at the root, a response
-//! digit's ring element 32, every run at a multiple of its length — so they
-//! are formed once an offset, and a run costs one product a bucket. A vector
-//! over a value's digits is laid in its `δ̂` places, zero on the padding; a
-//! setup view's row, in its commitment's `δ` geometry, is spread to them. The
-//! value is the walk's exactly: the same terms, summed in another order in a
-//! field.
+//! base and `α` powers, a response digit's ring element, a row's quotient —
+//! on a **run** of chunks, under one scalar. A chunk's `eq(r₂[6..], c)` is the
+//! table of its index's low six bits times the table of the rest, so a run's
+//! sum is its weights' **bucket sums**, each bucket of 64 chunks' weights
+//! against the low table, against the high table at the buckets the run
+//! covers. A run's bucket sums depend on where it starts only through the
+//! start's low six bits, and the aligned layout (R10) starts a vector's runs
+//! at one offset or a few — a block's inner image is `32·δ̂` chunks at the
+//! root, a response digit's ring element 32, every run at a multiple of its
+//! length — so they are formed once an offset, and a run costs one product a
+//! bucket. A vector over a value's digits is laid in its `δ̂` places, zero on
+//! the padding. The value is the walk's exactly: the same terms, summed in
+//! another order in a field.
 //!
-//! [`relation`]: crate::relation::relation
+//! [`terms`]: crate::relation::terms
 //! [`Contraction`]: crate::verify::Contraction
 
 use alloc::vec;
@@ -29,10 +30,7 @@ use field::{Fp, Fp2};
 use poly::{eq_eval, eq_table};
 
 use crate::params::{D_C, D_F1, D_F2, Q_BITS};
-use crate::relation::{
-    base_powers, open_width, pow, slice_width, view_at, Layout, Opening, Pat, Patterns, Public,
-    Seg, Views, BETA, CHUNK,
-};
+use crate::relation::{base_powers, pow, Layout, Opening, Pat, Patterns, Public, Seg, BETA, CHUNK};
 use crate::ring::{embed_eval, eval, powers};
 
 /// The chunks of a bucket, `2^LOW`: the low table's.
@@ -139,83 +137,6 @@ impl Runs {
     }
 }
 
-/// The setup prefix a fold's `A`, `B` and `D` views read, at `α`, one value an
-/// element of `R_64`: `e[k] = Σ_{i < 64} setup[64k + i]·α^i`. Every entry of
-/// those views starts on a multiple of 64 coefficients, so an entry of `R_d`,
-/// `d = 64·s`, is `Σ_{i < s} α^(64i)·e[entry·s + i]` and a row of `B` or `D` is a
-/// run of `e` itself: one pass over the prefix gives what `view_at` gives view
-/// by view.
-struct Prefix(Vec<Fp2>);
-
-impl Prefix {
-    /// The first `units` elements of `R_64`, `alpha` at least 64 powers.
-    fn new(setup: &[Fp], alpha: &[Fp2], units: usize) -> Prefix {
-        let e = setup[..units * CHUNK]
-            .chunks_exact(CHUNK)
-            .map(|c| dot(c, &alpha[..CHUNK]))
-            .collect();
-        Prefix(e)
-    }
-
-    /// The view `M ∈ R_d^{rows×width}`'s entries at `α`, row-major, `a64` the
-    /// powers `α^(64i)`.
-    fn view(&self, a64: &[Fp2], (rows, width, d): (usize, usize, usize)) -> Vec<Fp2> {
-        let s = d / CHUNK;
-        self.0[..rows * width * s]
-            .chunks_exact(s)
-            .map(|e| {
-                e.iter()
-                    .zip(a64)
-                    .fold(Fp2::ZERO, |acc, (&x, &w)| acc + w * x)
-            })
-            .collect()
-    }
-}
-
-/// `Σ_i x_i·w_i` for base `x` and extension `w`: each coordinate's 128-bit
-/// products summed with their carries out of 128 bits counted, a carry being
-/// `2^128 ≡ 59² = 3481`, and reduced once.
-fn dot(x: &[Fp], w: &[Fp2]) -> Fp2 {
-    let mut acc = [(0u128, 0u64); 2];
-    for (&a, w) in x.iter().zip(w) {
-        let a = a.to_u64() as u128;
-        for (lane, c) in acc.iter_mut().zip([w.c0, w.c1]) {
-            let (s, carry) = lane.0.overflowing_add(a * c.to_u64() as u128);
-            *lane = (s, lane.1 + carry as u64);
-        }
-    }
-    let r = |(s, k): (u128, u64)| Fp::from_u128(s) + Fp::from_u64(3481 * k);
-    Fp2 {
-        c0: r(acc[0]),
-        c1: r(acc[1]),
-    }
-}
-
-/// The runs of one row of a `B` or `D` view, `width` wide: a run of the
-/// prefix, formed once a view and row, its columns `p·δ + u` spread to the
-/// witness's places `p·δ̂ + u` (`delta`, `places`), zero on the padding.
-fn row_runs(
-    cache: &mut Vec<((usize, usize), Runs)>,
-    e: &Prefix,
-    width: usize,
-    r: usize,
-    (delta, places): (usize, usize),
-) -> usize {
-    if let Some(i) = cache.iter().position(|(k, _)| *k == (width, r)) {
-        return i;
-    }
-    debug_assert!(width.is_multiple_of(delta));
-    let mut w = vec![Fp2::ZERO; width / delta * places];
-    for (p, piece) in e.0[r * width..(r + 1) * width]
-        .chunks_exact(delta)
-        .enumerate()
-    {
-        w[p * places..p * places + delta].copy_from_slice(piece);
-    }
-    cache.push(((width, r), Runs::new(w)));
-    cache.len() - 1
-}
-
 /// `f(y, u)` over a run of `pieces` values' digits in their `δ̂` places,
 /// `y·δ̂ + u`, zero at a padding place `u ≥ δ`.
 fn spread(
@@ -235,12 +156,14 @@ fn spread(
         .collect()
 }
 
-/// What [`relation`]`(p)` into the walk's [`Contraction`] at `r₂`, under the
-/// row weights `eq_rows`, gives — with, on the Euclidean route, [`norm_binding`]
-/// at `norm = (η_norm, r_virt)` into the same, as is: the contraction, and
-/// every row's target. Formed run by run (the module's docs); the same value.
+/// What [`terms`]`(p)`'s local terms into the walk's [`Contraction`] at `r₂`,
+/// under the row weights `eq_rows`, give — with, on the Euclidean route,
+/// [`norm_binding`] at `norm = (η_norm, r_virt)` into the same, as is: the
+/// contraction `m_local(r₂)`, and every row's target. Formed run by run (the
+/// module's docs); the same value. Reads no setup: the setup terms are
+/// `σ_S`'s ([`crate::setup`]).
 ///
-/// [`relation`]: crate::relation::relation
+/// [`terms`]: crate::relation::terms
 /// [`Contraction`]: crate::verify::Contraction
 /// [`norm_binding`]: crate::relation::norm_binding
 // The loops index by the layout's own variables, as `relation`'s do.
@@ -274,19 +197,6 @@ pub fn contract(
         let ladder = powers(pow(p.alpha, l.stride()), l.family.dim);
         p.challenges.iter().map(|c| c.eval(&ladder)).collect()
     };
-    // `A`, `B` and `D` from one pass over the prefix they read; the
-    // compression maps, in `R_32` and `R_16`, view by view.
-    let units = p
-        .parts
-        .iter()
-        .flat_map(|(g, _)| {
-            let a = g.n_a * g.m * g.src_digits * g.d_a / CHUNK;
-            [a, g.n_b * slice_width(g)]
-        })
-        .fold(l.n_d * open_width(l), usize::max);
-    let prefix = Prefix::new(p.setup, &alpha, units);
-    let mut a_views: Vec<((usize, usize, usize), Vec<Fp2>)> = Vec::new();
-    let mut views: Views = Vec::new();
     // Each pattern against eq(r₂[..6], ·), as the walk's sink holds it.
     let g: Vec<Fp2> = {
         let pats = Patterns::new(p, norm.map(|(_, r)| r));
@@ -376,37 +286,16 @@ pub fn contract(
         }
         row += 1;
 
-        // Its n_A inner rows (paper (104), (114)): every row reads each
-        // response digit's ring element, whose run sums are found once.
-        let key = (gl.n_a, m_a, gl.d_a);
-        let at_a = match a_views.iter().position(|(k, _)| *k == key) {
-            Some(i) => i,
-            None => {
-                a_views.push((key, prefix.view(&a64, key)));
-                a_views.len() - 1
-            }
-        };
-        let mut ring = Runs::new(a64[..s_a].to_vec());
-        let response: Vec<Fp2> = (0..m_a)
-            .map(|xp| {
-                (0..fd).fold(Fp2::ZERO, |acc, u| {
-                    acc + ring.sum(&eq, at(ga.z) + (u * m_a + xp) * s_a, s_a) * b[u]
-                })
-            })
-            .collect();
+        // Its n_A inner rows (paper (104), (114)): the challenge side and the
+        // quotient; `A` on the response is the setup's part.
         let len = s_a * places;
         for a in 0..gl.n_a {
             let mut t = Fp2::ZERO;
             for (lam, &c) in chal[blocks.clone()].iter().enumerate() {
                 t += c * inner.sum(&eq, at(ga.t) + (lam * gl.n_a + a) * len, len);
             }
-            let a_eval = &a_views[at_a].1[a * m_a..(a + 1) * m_a];
-            let z = a_eval
-                .iter()
-                .zip(&response)
-                .fold(Fp2::ZERO, |acc, (&ae, &s)| acc + ae * s);
             let q = wrap(gl.d_a) * inner.sum(&eq, at(ga.q_inner) + a * len, len);
-            total += eq_rows[row] * gp(Pat::Alpha) * (t - z - q);
+            total += eq_rows[row] * gp(Pat::Alpha) * (t - q);
             row += 1;
         }
     }
@@ -437,51 +326,35 @@ pub fn contract(
             .sum(&eq, at(lay.c1) + first / CHUNK, rank * Q_BITS)
     };
 
-    // Outer rows (paper (105)): each slice's inner images against its group's
-    // `B`, a prefix of the view's row spread to the places.
-    let mut b_runs: Vec<((usize, usize), Runs)> = Vec::new();
+    // Outer rows (paper (105)): each slice's image and quotient; `B` on its
+    // inner images is the setup's part.
     for ((gl, _), ga) in p.parts.iter().zip(&lay.groups) {
-        let width = slice_width(gl);
-        let per_block = gl.n_a * s_a * places;
         for sl in ga.slices.clone() {
-            let (first, blocks) = lay.slices[sl];
-            let within = first - ga.first;
             for r in 0..gl.n_b {
-                let start = at(ga.t) + within * per_block;
-                let k = row_runs(&mut b_runs, &prefix, width, r, geometry);
-                let t = b_runs[k].1.sum(&eq, start, blocks * per_block);
                 let img = image(sl, r, row, &mut targets);
                 let q_at = at(lay.q_outer) + (lay.outer_row(sl) + r) * places;
                 let q = wrap(D_C) * digits.sum(&eq, q_at, delta);
-                total += eq_rows[row] * gp(Pat::Alpha) * (t + img - q);
+                total += eq_rows[row] * gp(Pat::Alpha) * (img - q);
                 row += 1;
             }
         }
     }
 
-    // Opening rows (paper (106)): each opening slice's partials against `D`,
-    // a prefix of the view's row spread to the places.
-    let d_width = open_width(l);
-    let per_block = s_op * places;
-    let mut d_runs: Vec<((usize, usize), Runs)> = Vec::new();
-    for (o, &(first, blocks)) in lay.opens.iter().enumerate() {
-        debug_assert!(blocks * s_op * delta <= d_width);
+    // Opening rows (paper (106)): each opening slice's image and quotient;
+    // `D` on its partials is the setup's part.
+    for o in 0..lay.opens.len() {
         for r in 0..l.n_d {
-            let start = at(lay.e) + first * per_block;
-            let k = row_runs(&mut d_runs, &prefix, d_width, r, geometry);
-            let e = d_runs[k].1.sum(&eq, start, blocks * per_block);
             let img = image(lay.slices.len() + o, r, row, &mut targets);
             let q_at = at(lay.q_open) + (o * l.n_d + r) * places;
             let q = wrap(D_C) * digits.sum(&eq, q_at, delta);
-            total += eq_rows[row] * gp(Pat::Alpha) * (e + img - q);
+            total += eq_rows[row] * gp(Pat::Alpha) * (img - q);
             row += 1;
         }
     }
 
     // Compression (paper (47)), per chain: F1·û₁ = G(û₂), then F2·û₂ =
-    // payload. A chunk of `c1` holds two of the first map's terms, halves of
-    // one `R_64` element; a chunk of `c2` two digit planes' recompositions
-    // and four of the second map's terms.
+    // payload. A chunk of `c2` holds two digit planes' recompositions; the
+    // maps on the chains' digits are the setup's part.
     if l.compress {
         let chains = lay.chains();
         let half = [gp(Pat::Half(0)), gp(Pat::Half(1))];
@@ -492,24 +365,8 @@ pub fn contract(
                 .map(|k| -(two(2 * k) * half[0] + two(2 * k + 1) * half[1]))
                 .collect(),
         );
-        let mut first_map: Vec<(usize, Runs)> = Vec::new();
         for ch in 0..chains {
-            let (first, rank) = lay.chain(ch);
-            let m1 = rank * D_C * Q_BITS / D_F1;
-            let at_f1 = view_at(&mut views, p.setup, &alpha, (1, m1, D_F1));
-            let i = match first_map.iter().position(|(m, _)| *m == m1) {
-                Some(i) => i,
-                None => {
-                    let fe = &views[at_f1].1;
-                    let w = (0..m1 / 2)
-                        .map(|c| fe[2 * c] * half[0] + fe[2 * c + 1] * half[1])
-                        .collect();
-                    first_map.push((m1, Runs::new(w)));
-                    first_map.len() - 1
-                }
-            };
-            let mut s = first_map[i].1.sum(&eq, at(lay.c1) + first / CHUNK, m1 / 2);
-            s += recompose.sum(&eq, at(lay.c2) + ch * c2_len, c2_len);
+            let mut s = recompose.sum(&eq, at(lay.c2) + ch * c2_len, c2_len);
             for u in 0..delta {
                 let k = ch * places + u;
                 let c = (lay.q1.start + k * D_F1) / CHUNK;
@@ -518,17 +375,9 @@ pub fn contract(
             total += eq_rows[row] * s;
             row += 1;
         }
-        let m2 = D_F1 * Q_BITS / D_F2;
-        let at_f2 = view_at(&mut views, p.setup, &alpha, (1, m2, D_F2));
         let quarter: [Fp2; 4] = core::array::from_fn(|i| gp(Pat::Quarter(i)));
-        let mut second_map = Runs::new({
-            let fe = &views[at_f2].1;
-            (0..m2 / 4)
-                .map(|c| (0..4).fold(Fp2::ZERO, |a, i| a + fe[4 * c + i] * quarter[i]))
-                .collect()
-        });
         for ch in 0..chains {
-            let mut s = second_map.sum(&eq, at(lay.c2) + ch * c2_len, m2 / 4);
+            let mut s = Fp2::ZERO;
             targets[row] = eval(&p.payloads[ch], &alpha);
             for u in 0..delta {
                 let k = ch * places + u;

@@ -52,6 +52,30 @@ pub struct Fold {
     pub fused: Vec<Round>,
     /// `w̃(r₂)`, the claim passed on.
     pub value: Fp2,
+    /// `σ_S`, the setup's part of the fused sumcheck's weight, and its scan.
+    pub setup: Scan,
+}
+
+/// A scan (`docs/spec/pcs.md` §4.1), the wire's `Setup`: `σ`, a sum over the
+/// setup prefix under a public weight, `Σ_p S[p]·ω(p)`; the setup sumcheck's
+/// [`crate::params::SETUP_VARS`] rounds of degree 2, round `j` binding
+/// variable `j` of `S̃`; and `s`, which claims `S̃(ρ) = s` at their point.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scan {
+    pub sigma: Fp2,
+    pub rounds: Vec<Round>,
+    pub s: Fp2,
+}
+
+/// The empty scan: zero `σ` and `s`, no round.
+impl Default for Scan {
+    fn default() -> Scan {
+        Scan {
+            sigma: Fp2::ZERO,
+            rounds: Vec::new(),
+            s: Fp2::ZERO,
+        }
+    }
 }
 
 /// The terminal (paper §8.2): every partial but the last in the clear, the

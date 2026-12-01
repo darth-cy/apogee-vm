@@ -4,7 +4,7 @@
 //! can, so the first refusal must win.
 
 use field::{Fp, Fp2};
-use pcs_verify::proof::{Fold, Proof};
+use pcs_verify::proof::{Fold, Proof, Scan};
 use pcs_verify::{setup_need, verify_grouped, Commitment, Grouping, Schedule, Shape, Shard};
 use transcript::Transcript;
 
@@ -36,6 +36,7 @@ fn empty() -> Fold {
         range: Vec::new(),
         fused: Vec::new(),
         value: Fp2::ZERO,
+        setup: Scan::default(),
     }
 }
 

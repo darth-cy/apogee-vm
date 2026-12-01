@@ -4,6 +4,7 @@
 pub mod commit;
 mod ntt;
 mod prove;
+pub mod setup;
 mod sumcheck;
 
 pub use commit::{commit, Opener, Source};

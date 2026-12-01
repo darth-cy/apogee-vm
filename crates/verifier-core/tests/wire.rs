@@ -10,7 +10,7 @@ use common::{jbs_vk, shell, statement, vk, ADD, JBS};
 use constants::{family, lookup_channel};
 use field::{Fp, Fp2};
 use gkr_verify::{GkrProof, SumcheckProof};
-use pcs_verify::proof::Fold;
+use pcs_verify::proof::{Fold, Scan};
 use pcs_verify::SETUP_LEN;
 use verifier_core::wire::{Reader, Writer};
 use verifier_core::{
@@ -52,8 +52,9 @@ fn round_trip_proof() -> ShardProof {
     p
 }
 
-/// An opening of one fold whose opening is two payloads, every other field
-/// empty or zero: enough that its bytes are not the empty opening's.
+/// An opening of one fold whose opening is two payloads and whose scan is one
+/// round, every other field empty or zero: enough that its bytes are not the
+/// empty opening's, and that a fold's scan round-trips.
 fn one_fold_opening() -> Opening {
     let payload = |v: u64| vec![Fp::from_u64(v); 16];
     let mut proof = Opening::default();
@@ -67,6 +68,11 @@ fn one_fold_opening() -> Opening {
         range: Vec::new(),
         fused: Vec::new(),
         value: x(5),
+        setup: Scan {
+            sigma: x(6),
+            rounds: vec![vec![x(7), x(8)]],
+            s: x(9),
+        },
     });
     proof
 }

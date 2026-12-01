@@ -179,7 +179,9 @@ integers modulo `X^d + 1`. Last is the scalar row ((84), (98)): every claim's pa
 its group's point, under the claims' weights, against their weighted values. `relation::relation`
 gives every row's terms as `(row, chunk, pattern, weight)`, a 64-entry chunk of the witness weighed
 by a scalar times one of a few fixed patterns, a group's own point fixing its own; the prover
-expands them into the fused sumcheck's dense weights. The verifier needs their contraction against
+expands them into the fused sumcheck's dense weights. `relation::terms` gives the same terms, each
+tagged local or the setup's, a setup term's weight as its view entry and the scalar that entry
+multiplies, and reads no setup (§4.1). The verifier needs their contraction against
 `eq(r₂, ·)` at the fused sumcheck's end, `m_{τ₁}(r₂)`; it takes the setup's part from the prover
 and proves it (§4.1) and evaluates the rest, and the setup's weight, from their factors (§4.2).
 The chunk by chunk contraction (`verify::Contraction`) is the reference of both, and stage A's run

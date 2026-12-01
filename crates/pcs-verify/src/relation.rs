@@ -3,11 +3,18 @@
 //!
 //! The witness is a sequence of 64-entry chunks. Every ring row, reduced at
 //! `α` by quotient lifting (paper (111)–(115)), weighs each chunk it reads by
-//! a scalar times one of a few fixed 64-entry patterns; [`relation`] walks the
-//! rows and hands each `(row, chunk, pattern, weight)` to a sink. The prover's
-//! sink expands them into the dense weight table of the fused sumcheck;
-//! `verify::Contraction` contracts them against `eq(r₂, ·)`, the reference of
-//! [`crate::contract`], which the verifier runs: the same value, run by run.
+//! a scalar times one of a few fixed 64-entry patterns; [`terms`] walks the
+//! rows and hands each `(row, chunk, pattern, weight, kind)` to a sink. A
+//! term is **local**, its weight reading no setup coefficient, or a **setup**
+//! term, whose weight is one entry of a setup view at `α` — `A` on a response,
+//! `B` on inner images, `D` on partials, `F₁` and `F₂` on the chains — times
+//! the scale handed over (`docs/spec/pcs.md` §4.1). [`relation`] is the same
+//! walk with every term's whole weight, each view entry read from the setup.
+//! The prover's sink expands them into the dense weight table of the fused
+//! sumcheck; `verify::Contraction` contracts the local terms against
+//! `eq(r₂, ·)`, the reference of [`crate::contract`], which the verifier runs:
+//! the same value, run by run. The setup terms are the weight `ω` of
+//! [`crate::setup`], which the verifier never contracts against the setup.
 //!
 //! A fold's input is one or more **groups** (`docs/spec/pcs.md` §7.1): at the
 //! root a batch's, each under its shard's root level, after it the one
@@ -349,6 +356,39 @@ pub fn view(setup: &[Fp], m: usize, d: usize, i: usize, j: usize) -> &[Fp] {
     &setup[at..at + d]
 }
 
+/// What a term's weight reads (`docs/spec/pcs.md` §4.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A local row's: the weight is the scalar handed over, and reads no
+    /// setup coefficient.
+    Local,
+    /// A setup view's: the weight is this entry of the view at `α` times the
+    /// scalar handed over.
+    Setup(Entry),
+}
+
+/// Entry `(i, j)` of a setup view `M ∈ R_d^{rows×width}` (paper (35)): its
+/// `d` coefficients from `(i·width + j)·d`, read as [`view`] reads them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// The view's `(rows, width, d)`.
+    pub view: (usize, usize, usize),
+    pub i: usize,
+    pub j: usize,
+}
+
+impl Entry {
+    /// Its index among the view's entries, row-major.
+    pub fn index(&self) -> usize {
+        self.i * self.view.1 + self.j
+    }
+
+    /// Its first coefficient in the setup.
+    pub fn at(&self) -> usize {
+        self.index() * self.view.2
+    }
+}
+
 /// A 64-entry weight pattern.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pat {
@@ -446,6 +486,8 @@ pub struct Public<'a> {
     /// first.
     pub parts: &'a [(&'a Level, Vec<usize>)],
     pub layout: &'a Layout,
+    /// The setup prefix, which only [`relation`]'s whole weights read: the
+    /// verifier, which reads no setup (`docs/spec/pcs.md` §4.1), gives none.
     pub setup: &'a [Fp],
     /// One per block of the fold, in its order: at the root, the batch's.
     pub challenges: &'a [Sparse],
@@ -584,11 +626,37 @@ pub(crate) fn view_at(
 }
 
 /// Walk every row of the relation, handing `(row, chunk, pattern, weight)` to
-/// `sink`; returns every row's public target `Y_r(α)`, zero where none.
+/// `sink`, every weight whole: a setup term's ([`terms`]) its scale times its
+/// view entry, read from `p.setup` at `α`, each distinct view once. Returns
+/// every row's public target `Y_r(α)`, zero where none. What the prover's
+/// fused sumcheck weighs, and the walk every other evaluation of the rows is
+/// held to.
+pub fn relation(p: &Public, sink: &mut impl FnMut(usize, usize, Pat, Fp2)) -> Vec<Fp2> {
+    // A view's ring is `R_dA` (`A`), `R_64` (`B`, `D`), `R_32` (`F₁`) or
+    // `R_16` (`F₂`), and a fold's groups share `d_A`.
+    let l = p.parts[0].0;
+    let alpha = powers(p.alpha, l.d_a.max(D_C));
+    let mut views: Views = Vec::new();
+    terms(p, &mut |row, chunk, pat, w, kind| {
+        let w = match kind {
+            Kind::Local => w,
+            Kind::Setup(e) => {
+                let v = view_at(&mut views, p.setup, &alpha, e.view);
+                w * views[v].1[e.index()]
+            }
+        };
+        sink(row, chunk, pat, w)
+    })
+}
+
+/// Walk every row of the relation, handing `(row, chunk, pattern, weight,
+/// kind)` to `sink`, a setup term's weight its scale alone; reads no setup.
+/// Returns every row's public target `Y_r(α)`, zero where none.
 // The loops index by the layout's own variables, each an index of a weight and
 // a term of an offset formula at once.
 #[allow(clippy::needless_range_loop)]
-pub fn relation(p: &Public, sink: &mut impl FnMut(usize, usize, Pat, Fp2)) -> Vec<Fp2> {
+pub fn terms(p: &Public, sink: &mut impl FnMut(usize, usize, Pat, Fp2, Kind)) -> Vec<Fp2> {
+    use Kind::Local;
     // Every field the fold's groups share is the first's.
     let l = p.parts[0].0;
     let lay = p.layout;
@@ -612,7 +680,6 @@ pub fn relation(p: &Public, sink: &mut impl FnMut(usize, usize, Pat, Fp2)) -> Ve
         let ladder = powers(pow(p.alpha, l.stride()), l.family.dim);
         p.challenges.iter().map(|c| c.eval(&ladder)).collect()
     };
-    let mut views: Views = Vec::new();
     let mut row = 0;
 
     for (g, ((gl, _), ga)) in p.parts.iter().zip(&lay.groups).enumerate() {
@@ -636,7 +703,7 @@ pub fn relation(p: &Public, sink: &mut impl FnMut(usize, usize, Pat, Fp2)) -> Ve
                             for h in 0..halves {
                                 let y = t * halves + h;
                                 let off = ((lam * s_op + y) * places + u) * CHUNK;
-                                sink(row, at(lay.e, off), Pat::Alpha, c * bt * bu * a64[h]);
+                                sink(row, at(lay.e, off), Pat::Alpha, c * bt * bu * a64[h], Local);
                             }
                         }
                     }
@@ -651,7 +718,7 @@ pub fn relation(p: &Public, sink: &mut impl FnMut(usize, usize, Pat, Fp2)) -> Ve
                             let base = u * plane + (gl.src_digits * x + lc) * gl.d_a;
                             for i in 0..s_a {
                                 let chunk = at(ga.z, base + i * CHUNK);
-                                sink(row, chunk, Pat::Pack(g), w * shift[i]);
+                                sink(row, chunk, Pat::Pack(g), w * shift[i], Local);
                             }
                         }
                     }
@@ -666,6 +733,7 @@ pub fn relation(p: &Public, sink: &mut impl FnMut(usize, usize, Pat, Fp2)) -> Ve
                                 at(ga.q_fold, off),
                                 Pat::Alpha,
                                 -(wrap(dc) * bt * b[u] * a64[h]),
+                                Local,
                             );
                         }
                     }
@@ -680,44 +748,54 @@ pub fn relation(p: &Public, sink: &mut impl FnMut(usize, usize, Pat, Fp2)) -> Ve
                 for lam in blocks.clone() {
                     for (u, &bu) in b[..delta].iter().enumerate() {
                         let off = (lam * places + u) * CHUNK;
-                        sink(row, at(lay.e, off), Pat::Alpha, chal[lam] * bu);
+                        sink(row, at(lay.e, off), Pat::Alpha, chal[lam] * bu, Local);
                     }
                 }
                 for x in 0..gl.m {
                     let ax = embed_eval(eq_pos[x], q1, q3);
                     for u in 0..gl.fold_digits {
                         let off = u * plane + x * CHUNK;
-                        sink(row, at(ga.z, off), Pat::Alpha, -(ax * b[u]));
+                        sink(row, at(ga.z, off), Pat::Alpha, -(ax * b[u]), Local);
                     }
                 }
                 for u in 0..delta {
                     let off = u * CHUNK;
-                    sink(row, at(ga.q_fold, off), Pat::Alpha, -(wrap(l.d_a) * b[u]));
+                    sink(
+                        row,
+                        at(ga.q_fold, off),
+                        Pat::Alpha,
+                        -(wrap(l.d_a) * b[u]),
+                        Local,
+                    );
                 }
             }
         }
         row += 1;
 
         // Its n_A inner rows: Σ ι(c_λ)·t_λ = A·z (paper (104), (114)), `A` its
-        // commitments' and `λ` its blocks, numbered within it in `t`.
-        let at_a = view_at(&mut views, p.setup, &alpha, (gl.n_a, m_a, gl.d_a));
-        let a_eval = &views[at_a].1;
+        // commitments' and `λ` its blocks, numbered within it in `t`; `A` on
+        // the response is the setup's part.
+        let a_view = (gl.n_a, m_a, gl.d_a);
         for a in 0..gl.n_a {
             for (lam, &c) in chal[blocks.clone()].iter().enumerate() {
                 for y in 0..s_a {
                     for u in 0..delta {
                         let off = (((lam * gl.n_a + a) * s_a + y) * places + u) * CHUNK;
-                        sink(row, at(ga.t, off), Pat::Alpha, c * b[u] * a64[y]);
+                        sink(row, at(ga.t, off), Pat::Alpha, c * b[u] * a64[y], Local);
                     }
                 }
             }
             for xp in 0..m_a {
-                let ae = a_eval[a * m_a + xp];
+                let entry = Kind::Setup(Entry {
+                    view: a_view,
+                    i: a,
+                    j: xp,
+                });
                 for u in 0..gl.fold_digits {
                     let base = u * plane + xp * gl.d_a;
                     for i in 0..s_a {
                         let chunk = at(ga.z, base + i * CHUNK);
-                        sink(row, chunk, Pat::Alpha, -(ae * b[u] * a64[i]));
+                        sink(row, chunk, Pat::Alpha, -(a64[i] * b[u]), entry);
                     }
                 }
             }
@@ -729,6 +807,7 @@ pub fn relation(p: &Public, sink: &mut impl FnMut(usize, usize, Pat, Fp2)) -> Ve
                         at(ga.q_inner, off),
                         Pat::Alpha,
                         -(wrap(gl.d_a) * b[u] * a64[i]),
+                        Local,
                     );
                 }
             }
@@ -739,23 +818,29 @@ pub fn relation(p: &Public, sink: &mut impl FnMut(usize, usize, Pat, Fp2)) -> Ve
     // Outer rows: every slice's B·t̂ equals its image (paper (105)), `B` its
     // group's, the view its commitment was formed under: its column
     // `p·δ + u`, piece `p` of the slice's blocks, is the place `p·δ̂ + u`.
+    // `B` on the images is the setup's part.
     for ((gl, _), ga) in p.parts.iter().zip(&lay.groups) {
         let width = slice_width(gl);
         let pieces = gl.n_a * s_a;
-        let at_b = view_at(&mut views, p.setup, &alpha, (gl.n_b, width, D_C));
-        let b_eval = &views[at_b].1;
+        let b_view = (gl.n_b, width, D_C);
         for sl in ga.slices.clone() {
             let (first, blocks) = lay.slices[sl];
             let within = first - ga.first;
             for r in 0..gl.n_b {
                 for j in 0..blocks * pieces * delta {
                     let off = (within * pieces * places + placed(j)) * CHUNK;
-                    sink(row, at(ga.t, off), Pat::Alpha, b_eval[r * width + j]);
+                    let entry = Kind::Setup(Entry {
+                        view: b_view,
+                        i: r,
+                        j,
+                    });
+                    sink(row, at(ga.t, off), Pat::Alpha, Fp2::ONE, entry);
                 }
                 image(p, sl, r, row, &mut targets, sink);
                 for u in 0..delta {
                     let off = ((lay.outer_row(sl) + r) * places + u) * D_C;
-                    sink(row, at(lay.q_outer, off), Pat::Alpha, -(wrap(D_C) * b[u]));
+                    let w = -(wrap(D_C) * b[u]);
+                    sink(row, at(lay.q_outer, off), Pat::Alpha, w, Local);
                 }
                 row += 1;
             }
@@ -765,37 +850,48 @@ pub fn relation(p: &Public, sink: &mut impl FnMut(usize, usize, Pat, Fp2)) -> Ve
     // Opening rows: every opening slice's D·ê_σ equals its own image (paper
     // (106)), each slice's rows its own. One view serves every slice, its
     // columns read from the first, column `p·δ + u` the place `p·δ̂ + u`:
-    // the last slice is zero-padded.
+    // the last slice is zero-padded. `D` on the partials is the setup's part.
     let d_width = open_width(l);
     let per_block = s_op * delta;
-    let at_d = view_at(&mut views, p.setup, &alpha, (l.n_d, d_width, D_C));
-    let d_eval = &views[at_d].1;
+    let d_view = (l.n_d, d_width, D_C);
     for (o, &(first, blocks)) in lay.opens.iter().enumerate() {
         debug_assert!(blocks * per_block <= d_width);
         for r in 0..l.n_d {
             for j in 0..blocks * per_block {
                 let off = (first * s_op * places + placed(j)) * CHUNK;
-                sink(row, at(lay.e, off), Pat::Alpha, d_eval[r * d_width + j]);
+                let entry = Kind::Setup(Entry {
+                    view: d_view,
+                    i: r,
+                    j,
+                });
+                sink(row, at(lay.e, off), Pat::Alpha, Fp2::ONE, entry);
             }
             image(p, lay.slices.len() + o, r, row, &mut targets, sink);
             for u in 0..delta {
                 let off = ((o * l.n_d + r) * places + u) * D_C;
-                sink(row, at(lay.q_open, off), Pat::Alpha, -(wrap(D_C) * b[u]));
+                let w = -(wrap(D_C) * b[u]);
+                sink(row, at(lay.q_open, off), Pat::Alpha, w, Local);
             }
             row += 1;
         }
     }
 
     // Compression (paper (47)), per chain: F1·û₁ = G(û₂), then F2·û₂ = payload.
-    // Chains of one rank share their first map, and every chain the second.
+    // Chains of one rank share their first map, and every chain the second:
+    // the maps on the chains' digits are the setup's part.
     if l.compress {
         let chains = lay.chains();
         for ch in 0..chains {
             let (first, rank) = lay.chain(ch);
             let m1 = rank * D_C * Q_BITS / D_F1;
-            let at_f1 = view_at(&mut views, p.setup, &alpha, (1, m1, D_F1));
-            for (j, &fe) in views[at_f1].1.iter().enumerate() {
-                sink(row, at(lay.c1, first + j * D_F1), Pat::Half(j % 2), fe);
+            for j in 0..m1 {
+                let entry = Kind::Setup(Entry {
+                    view: (1, m1, D_F1),
+                    i: 0,
+                    j,
+                });
+                let chunk = at(lay.c1, first + j * D_F1);
+                sink(row, chunk, Pat::Half(j % 2), Fp2::ONE, entry);
             }
             for i in 0..Q_BITS {
                 let off = (ch * Q_BITS + i) * D_F1;
@@ -804,6 +900,7 @@ pub fn relation(p: &Public, sink: &mut impl FnMut(usize, usize, Pat, Fp2)) -> Ve
                     at(lay.c2, off),
                     Pat::Half(i % 2),
                     -Fp2::from(Fp::from_u64(1 << i)),
+                    Local,
                 );
             }
             for u in 0..delta {
@@ -813,16 +910,21 @@ pub fn relation(p: &Public, sink: &mut impl FnMut(usize, usize, Pat, Fp2)) -> Ve
                     at(lay.q1, k * D_F1),
                     Pat::Half(k % 2),
                     -(wrap(D_F1) * b[u]),
+                    Local,
                 );
             }
             row += 1;
         }
         let m2 = D_F1 * Q_BITS / D_F2;
-        let at_f2 = view_at(&mut views, p.setup, &alpha, (1, m2, D_F2));
         for ch in 0..chains {
-            for (j, &fe) in views[at_f2].1.iter().enumerate() {
+            for j in 0..m2 {
+                let entry = Kind::Setup(Entry {
+                    view: (1, m2, D_F2),
+                    i: 0,
+                    j,
+                });
                 let off = ch * D_F1 * Q_BITS + j * D_F2;
-                sink(row, at(lay.c2, off), Pat::Quarter(j % 4), fe);
+                sink(row, at(lay.c2, off), Pat::Quarter(j % 4), Fp2::ONE, entry);
             }
             targets[row] = eval(&p.payloads[ch], &alpha);
             for u in 0..delta {
@@ -832,6 +934,7 @@ pub fn relation(p: &Public, sink: &mut impl FnMut(usize, usize, Pat, Fp2)) -> Ve
                     at(lay.q2, k * D_F2),
                     Pat::Quarter(k % 4),
                     -(wrap(D_F2) * b[u]),
+                    Local,
                 );
             }
             row += 1;
@@ -854,7 +957,7 @@ pub fn relation(p: &Public, sink: &mut impl FnMut(usize, usize, Pat, Fp2)) -> Ve
                                 for (h, &eh) in hi.iter().enumerate() {
                                     let off = ((lam * s_op + 2 * t + h) * places + u) * CHUNK;
                                     let w = cl.weight * eq_blk[lb] * bt * bu * eh;
-                                    sink(row, at(lay.e, off), Pat::Tail(g), w);
+                                    sink(row, at(lay.e, off), Pat::Tail(g), w, Local);
                                 }
                             }
                         }
@@ -873,7 +976,8 @@ pub fn relation(p: &Public, sink: &mut impl FnMut(usize, usize, Pat, Fp2)) -> Ve
             for lam in 0..lay.blocks {
                 for (u, &bu) in b[..delta].iter().enumerate() {
                     let off = (lam * places + u) * CHUNK;
-                    sink(row, at(lay.e, off), Pat::Trace, *theta * eq_blk[lam] * bu);
+                    let w = *theta * eq_blk[lam] * bu;
+                    sink(row, at(lay.e, off), Pat::Trace, w, Local);
                 }
             }
             targets[row] = *value;
@@ -886,7 +990,7 @@ pub fn relation(p: &Public, sink: &mut impl FnMut(usize, usize, Pat, Fp2)) -> Ve
 /// The image of chain `ch` (an outer slice, or opening slice `ch − slices`),
 /// its row `r`: with compression the recomposition `G(û₁)` of its first binary
 /// digits, a witness term (paper L.1: digit `i` of coefficient `v` at
-/// `v + rank·64·i`); without, its raw payload, a target.
+/// `v + rank·64·i`), local; without, its raw payload, a target.
 #[allow(clippy::needless_range_loop)]
 fn image(
     p: &Public,
@@ -894,14 +998,15 @@ fn image(
     r: usize,
     row: usize,
     targets: &mut [Fp2],
-    sink: &mut impl FnMut(usize, usize, Pat, Fp2),
+    sink: &mut impl FnMut(usize, usize, Pat, Fp2, Kind),
 ) {
     let lay = p.layout;
     if p.parts[0].0.compress {
         let (first, rank) = lay.chain(ch);
         for i in 0..Q_BITS {
             let chunk = (lay.c1.start + first + (r + rank * i) * D_C) / CHUNK;
-            sink(row, chunk, Pat::Alpha, -Fp2::from(Fp::from_u64(1 << i)));
+            let w = -Fp2::from(Fp::from_u64(1 << i));
+            sink(row, chunk, Pat::Alpha, w, Kind::Local);
         }
     } else {
         let alpha = powers(p.alpha, D_C);

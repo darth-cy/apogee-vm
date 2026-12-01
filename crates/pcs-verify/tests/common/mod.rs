@@ -1,19 +1,26 @@
 //! The run-by-run contraction against its reference, the walk
-//! (`docs/spec/pcs.md` §4): a fold's relation, each of its terms contracted
-//! chunk by chunk by `verify::Contraction`, against `contract::contract`, at
-//! random public inputs of the fold's real shape; and the aligned layout
-//! (R10) it walks: every local run a power of two at a multiple of itself,
-//! every segment inside the class `2^μ`, and no term on a padding entry.
-//! Shared by this crate's `tests/contract.rs` and `tests/plan.rs`, on
-//! synthetic levels and shapes, and `verifier-core`'s, on the menu.
+//! (`docs/spec/pcs.md` §4): a fold's relation, each of its local terms
+//! contracted chunk by chunk by `verify::Contraction`, against
+//! `contract::contract`, and its setup terms, each weighed by its view entry
+//! read from a random setup, against `Σ_p S[p]·ω(p)` over
+//! `setup::weight_dense`'s `ω` (§4.1), at random public inputs of the fold's
+//! real shape; and the aligned layout (R10) it walks: every local run a power
+//! of two at a multiple of itself, every segment inside the class `2^μ`, and
+//! no term on a padding entry. Shared by this crate's `tests/contract.rs`,
+//! `tests/plan.rs` and `tests/scan.rs`, on synthetic levels and shapes, and
+//! `verifier-core`'s, on the menu.
 
 #![allow(dead_code)]
 
 use field::{Fp, Fp2};
 use pcs_verify::contract::{contract, kappa};
 use pcs_verify::params::{Level, Method, D_C, D_F1, D_F2, Q_BITS};
-use pcs_verify::relation::{norm_binding, relation, Layout, Opening, Pat, Public, Seg, CHUNK};
+use pcs_verify::relation::{
+    norm_binding, terms, view, Entry, Kind, Layout, Opening, Pat, Public, Seg, CHUNK,
+};
+use pcs_verify::ring::{eval, powers};
 use pcs_verify::sample::fold_challenges;
+use pcs_verify::setup::weight_dense;
 use pcs_verify::verify::{kappa_at, log2_ceil, pack_claims, Contraction};
 use pcs_verify::{setup_need, Schedule};
 use poly::eq_table;
@@ -218,10 +225,60 @@ pub enum Claims {
     After(usize),
 }
 
+/// A setup's views at `α`, read directly: each distinct view's entries
+/// evaluated from the setup once, the first time a term asks for one.
+pub struct Views<'a> {
+    setup: &'a [Fp],
+    alpha: Vec<Fp2>,
+    views: Vec<((usize, usize, usize), Vec<Fp2>)>,
+}
+
+impl<'a> Views<'a> {
+    /// The views of fold `p` over `setup`: every ring up to `R_dA`.
+    pub fn new(p: &Public, setup: &'a [Fp]) -> Views<'a> {
+        let alpha = powers(p.alpha, p.parts[0].0.d_a.max(D_C));
+        Views {
+            setup,
+            alpha,
+            views: Vec::new(),
+        }
+    }
+
+    /// Entry `e` of its view at `α`.
+    pub fn entry(&mut self, e: Entry) -> Fp2 {
+        let (rows, width, d) = e.view;
+        let v = match self.views.iter().position(|(k, _)| *k == e.view) {
+            Some(v) => v,
+            None => {
+                let entries = (0..rows * width)
+                    .map(|x| {
+                        eval(
+                            view(self.setup, width, d, x / width, x % width),
+                            &self.alpha,
+                        )
+                    })
+                    .collect();
+                self.views.push((e.view, entries));
+                self.views.len() - 1
+            }
+        };
+        self.views[v].1[e.index()]
+    }
+}
+
+/// `Σ_p S[p]·ω(p)`, `S` zero past `setup`.
+pub fn setup_sum(setup: &[Fp], omega: &[Fp2]) -> Fp2 {
+    omega
+        .iter()
+        .zip(setup)
+        .fold(Fp2::ZERO, |a, (&w, &s)| a + w * s)
+}
+
 /// Check fold `parts`, `claims` its input's, at one random draw of its public
 /// inputs from `seed`: its layout is aligned, the walk puts no term on a
-/// padding entry, and the walk and the runs give one contraction, one set of
-/// row targets and one `κ̃`.
+/// padding entry, the walk's local terms and the runs give one contraction,
+/// one set of row targets and one `κ̃`, and its setup terms over `setup` are
+/// `Σ_p S[p]·ω(p)`, `ω` within the setup.
 pub fn check_fold(parts: &[(&Level, Vec<usize>)], claims: &Claims, setup: &[Fp], seed: u64) {
     let mut rng = Rng(seed);
     let lay = Layout::new(parts);
@@ -290,14 +347,21 @@ pub fn check_fold(parts: &[(&Level, Vec<usize>)], claims: &Claims, setup: &[Fp],
     let (r2, r_virt, eta) = (rng.fp2s(mu), rng.fp2s(mu), rng.fp2());
     let norm = l.s_max.map(|_| (eta, r_virt.as_slice()));
 
-    // The walk: every term, chunk by chunk, each on entries a row binds.
+    // The walk: every term, chunk by chunk, each on entries a row binds; the
+    // local terms contracted, and the setup terms each weighed by its view
+    // entry, read from the setup — the views' direct scan.
     let mut walk = Contraction::new(&public, norm.map(|(_, r)| r), &r2);
-    let walked = relation(&public, &mut |row, c, p, w| {
+    let mut direct = Contraction::new(&public, None, &r2);
+    let mut views = Views::new(&public, setup);
+    let walked = terms(&public, &mut |row, c, p, w, kind| {
         assert!(
             data.holds(c, p),
             "row {row}: a term on padding, chunk {c}, {p:?}"
         );
-        walk.add(eq_rows[row] * w, c, p)
+        match kind {
+            Kind::Local => walk.add(eq_rows[row] * w, c, p),
+            Kind::Setup(e) => direct.add(eq_rows[row] * w * views.entry(e), c, p),
+        }
     });
     if let Some((eta, r)) = norm {
         norm_binding(l, &lay, eta, r, &mut |c, p, w| {
@@ -309,6 +373,14 @@ pub fn check_fold(parts: &[(&Level, Vec<usize>)], claims: &Claims, setup: &[Fp],
     let (value, targets) = contract(&public, &eq_rows, &r2, norm);
     assert_eq!(targets, walked, "one relation, one set of targets");
     assert_eq!(value, walk.value(), "the runs give the walk's contraction");
+    // The setup's part: its weight, within the setup, against the views.
+    let omega = weight_dense(&public, &eq_rows, &r2);
+    assert!(omega.len() <= setup.len(), "ω lies in the setup");
+    assert_eq!(
+        setup_sum(setup, &omega),
+        direct.value(),
+        "Σ S·ω is the views' direct scan"
+    );
     let (gamma, zeta) = (rng.fp2(), rng.fp2());
     assert_eq!(
         kappa(&lay, &r_virt, &r2, gamma, zeta),
