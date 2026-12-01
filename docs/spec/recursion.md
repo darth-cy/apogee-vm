@@ -296,7 +296,7 @@ does ([proof.md](proof.md) §6, steps 0–3, G1–G9) and with the identity reco
    (message 5), and `identity = digest()` ([program.md](program.md) §8). `ADMIT` reads the
    admitted list, holds it to `fam`, and asserts `identity` outside it (`BASE`) or at an index the
    advice gives (`NODE`).
-3. G1 `[3, layer]`, G2–G6 (step 1, B1, B2's statement part).
+3. `GLOBAL`: G1 `[3, layer]`, G2–G6 (step 1; B1 and B2's statement part).
 4. `FAMILY(f)` and `POSITION(f, h)`, the statement walk in statement order
    ([proof.md](proof.md) §1.2): a `FAMILY` call reads the next key table entry, which must follow
    the last in statement order with the last family's count used up; a `POSITION` call takes one
@@ -383,7 +383,7 @@ claim, from the `BATCH` of its block, is merged there.
 | phase | entered by | the next phase programs |
 | --- | --- | --- |
 | `IDLE` | `START`, `STATEMENT_END`, `BATCH_END`, `CLOSE` of a `BASE`, the last `TAKE_SEGMENTS` | `HEADER`, `BATCH_BEGIN`, `CLOSE`, `FINISH` |
-| `OPEN_k` | `HEADER` | `IDENTITY`, `ADMIT`, `FAMILY`, `POSITION`, `STATEMENT_END`, in §4.2's order, by counters in `ctx_k` |
+| `OPEN_k` | `HEADER` | `IDENTITY`, `ADMIT`, `GLOBAL`, `FAMILY`, `POSITION`, `STATEMENT_END`, in §4.2's order, by counters in `ctx_k` |
 | `BATCH` | `BATCH_BEGIN` | `SHARD` while `s < b`; `ROOT` at `s = b`; then `GROUP`, `ROOT_END`, `FOLD`, `TERMINAL`, `MERGE`, `BATCH_END` by counters in the batch blob |
 | `TAKE` | `CLOSE` of a `NODE` | `TAKE`, `MERGE`, `TAKE_CLAIMS`, `TAKE_SEGMENTS` |
 
