@@ -136,7 +136,8 @@ fn check(groups: &[(Level, Vec<usize>)], columns: &[usize], seed: u64) {
     let l = parts[0].0;
     let need = groups.iter().map(|(l, _)| setup_len(l)).max().unwrap();
     let setup: Vec<Fp> = (0..need).map(|_| rng.fp()).collect();
-    let challenges = fold_challenges(rng.fp2(), 0, l.family, lay.blocks);
+    let challenges = fold_challenges(rng.fp2(), 0, l.family, lay.blocks)
+        .expect("a coordinate refuses below 2^-62");
     let opening = match l.method {
         Method::Pack => {
             let weights = rng.fp2s(columns.iter().sum());

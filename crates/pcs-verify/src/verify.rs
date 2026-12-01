@@ -497,7 +497,8 @@ fn fold(
     check(f.nonce < crate::params::NONCES, "the nonce is out of range")?;
     t.append_scalar(PCS_MESSAGE, Fp::from_u64(f.nonce as u64));
     let root = t.challenge(PCS_CHALLENGE);
-    let chal = fold_challenges(root, f.nonce, l.family, lay.blocks);
+    let chal = fold_challenges(root, f.nonce, l.family, lay.blocks)
+        .ok_or("a challenge coordinate refuses the nonce")?;
     // 3. The successor.
     let (count, each) = successor_shape(s, h, lay.len);
     check(
@@ -773,7 +774,8 @@ fn terminal(
     check(p.nonce < crate::params::NONCES, "the nonce is out of range")?;
     t.append_scalar(PCS_MESSAGE, Fp::from_u64(p.nonce as u64));
     let root = t.challenge(PCS_CHALLENGE);
-    let chal = fold_challenges(root, p.nonce, FAMILY_64, blocks);
+    let chal = fold_challenges(root, p.nonce, FAMILY_64, blocks)
+        .ok_or("a challenge coordinate refuses the nonce")?;
     // The response, and its Euclidean bound (paper Lemma 10.34, terminal).
     let n = tm.m * d;
     let k = rice_k(tm);

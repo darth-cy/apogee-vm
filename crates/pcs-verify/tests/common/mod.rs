@@ -59,7 +59,8 @@ pub fn check_fold(parts: &[(&Level, Vec<usize>)], claims: &Claims, setup: &[Fp],
     let mut rng = Rng(seed);
     let lay = Layout::new(parts);
     let l = parts[0].0;
-    let challenges = fold_challenges(rng.fp2(), rng.u64() as u32 % 256, l.family, lay.blocks);
+    let challenges = fold_challenges(rng.fp2(), rng.u64() as u32 % 256, l.family, lay.blocks)
+        .expect("a coordinate refuses below 2^-62");
     let opening = match (l.method, claims) {
         (Method::Pack, Claims::Root(groups)) => {
             let n: usize = groups.iter().map(|g| g.1).sum();

@@ -5,12 +5,17 @@
 //! keyed by `key` is the rate of one permutation of
 //! `[key₀ … key₃, j, domain, 0, …]`, so every lane is a uniform residue mod
 //! `q` in the ideal-permutation model. The setup is one stream; each folding
-//! challenge coordinate reads its own (paper §10.1, "coordinate streams").
+//! challenge coordinate reads its own (paper §10.1, "coordinate streams"):
+//! lanes 0–2 of its block 0 are a uniform index into its family's whole
+//! shell, which a [`Shell`] unranks (R8, the paper's sampler of p. 86).
 
 use alloc::sync::Arc;
+use alloc::vec;
 use alloc::vec::Vec;
+use core::cmp::Ordering;
+use core::ops::Shr;
 
-use field::Fp;
+use field::{Fp, Fp2, A64_C5};
 use transcript::{poseidon2_permute, RATE, WIDTH};
 
 use crate::params::SETUP_LEN;
@@ -72,18 +77,6 @@ impl Stream {
         self.used += 1;
         self.buf[self.used - 1]
     }
-
-    /// A uniform integer below `n`, by rejection on lanes: a lane below
-    /// `n·⌊q/n⌋` is accepted, mod `n`.
-    pub fn below(&mut self, n: u64) -> u64 {
-        let limit = (field::A64_C5 / n) * n;
-        loop {
-            let v = self.lane().to_u64();
-            if v < limit {
-                return v % n;
-            }
-        }
-    }
 }
 
 /// The setup's coefficient `i`: lane `i % RATE` of block `i / RATE` of the
@@ -103,10 +96,13 @@ pub fn setup_block(j: u64) -> [Fp; RATE] {
     Stream::block(seed_key(), SETUP_DOMAIN, j)
 }
 
-/// A folding-challenge family (paper §3.2): `ones` coefficients `±1` and
-/// `twos` coefficients `±2` on a uniform support in `R_dim`, each sign
-/// uniform. Every member has `‖c‖_1 = ones + 2·twos`, and every difference of
-/// two members is a unit (norm at most 4, below `√q/√2`).
+/// A folding-challenge family, its raw shell `C_0` (paper §3.2,
+/// `docs/spec/pcs.md` §2): every element of `R_dim` with `s = ones + twos`
+/// nonzero coefficients, `twos` of them `±2` and the rest `±1`. Every member
+/// has `‖c‖_1 = ones + 2·twos`, every difference of two members is a unit
+/// (norm at most 4, below `√q/√2`), and the shell holds
+/// `|C_0| = 2^s·C(dim, s)·C(s, twos)` members, which a [`Shell`] draws
+/// uniformly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Family {
     pub dim: usize,
@@ -115,6 +111,11 @@ pub struct Family {
 }
 
 impl Family {
+    /// `s`, a member's positions.
+    pub fn s(&self) -> usize {
+        self.ones + self.twos
+    }
+
     /// `‖c‖_1`, the `ω` of the response and collision bounds.
     pub fn l1(&self) -> u64 {
         (self.ones + 2 * self.twos) as u64
@@ -125,44 +126,436 @@ impl Family {
         (self.ones + 4 * self.twos) as u64
     }
 
-    /// One member, uniform, from `stream`: a partial Fisher–Yates shuffle
-    /// draws the support, its first `twos` positions take magnitude 2, and
-    /// every position takes an independent sign.
-    pub fn sample(&self, stream: &mut Stream) -> Sparse {
-        let s = self.ones + self.twos;
-        let mut perm: Vec<u32> = (0..self.dim as u32).collect();
-        for i in 0..s {
-            let j = i + stream.below((self.dim - i) as u64) as usize;
-            perm.swap(i, j);
-        }
-        let pos = perm[..s].to_vec();
-        let coef = (0..s)
-            .map(|i| {
-                let mag = if i < self.twos { 2 } else { 1 };
-                if stream.below(2) == 1 {
-                    -mag
-                } else {
-                    mag
-                }
-            })
-            .collect();
-        Sparse { pos, coef }
+    /// `B = C(dim, s)·C(s, twos)`, the ranks: a member's support and the
+    /// places of its twos among its positions, `|C_0|/2^s`.
+    pub fn ranks(&self) -> u128 {
+        binomial(self.dim, self.s())
+            .zip(binomial(self.s(), self.twos))
+            .and_then(|(a, b)| a.checked_mul(b))
+            .expect("a family has fewer than 2^128 ranks")
+    }
+
+    /// `|C_0| = 2^s·B`, the whole shell.
+    pub fn size(&self) -> U192 {
+        U192::from(self.ranks())
+            .checked_shl(self.s() as u32)
+            .expect("a shell has fewer than 2^192 members")
+    }
+
+    /// `K = ⌊p³/|C_0|⌋`: an index `N < p³` is accepted while
+    /// `N < K·|C_0|`. Below `2^64` for a shell of at least `2^128` members,
+    /// as both of `params`' are.
+    pub fn k(&self) -> U192 {
+        U192::p_cubed().div_rem(self.size()).0
     }
 }
 
-/// The folding challenges of one round: coordinate `i` from its own stream,
-/// keyed by the round's root challenge, the nonce and `i`.
-pub fn fold_challenges(root: field::Fp2, nonce: u32, family: Family, count: usize) -> Vec<Sparse> {
+/// `C(n, k)`, by `C(n, j + 1) = C(n, j)·(n − j)/(j + 1)`, exact at each step;
+/// `None` if a step passes `2^128`.
+pub fn binomial(n: usize, k: usize) -> Option<u128> {
+    if k > n {
+        return Some(0);
+    }
+    let mut c: u128 = 1;
+    for j in 0..k.min(n - k) {
+        c = c.checked_mul((n - j) as u128)? / (j + 1) as u128;
+    }
+    Some(c)
+}
+
+/// A non-negative integer below `2^192`, three 64-bit limbs, least
+/// significant first: a shell's index arithmetic (`docs/spec/pcs.md` §2),
+/// exact, by hand.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct U192(pub [u64; 3]);
+
+impl From<u64> for U192 {
+    fn from(x: u64) -> U192 {
+        U192([x, 0, 0])
+    }
+}
+
+impl From<u128> for U192 {
+    fn from(x: u128) -> U192 {
+        U192([x as u64, (x >> 64) as u64, 0])
+    }
+}
+
+impl Ord for U192 {
+    fn cmp(&self, other: &U192) -> Ordering {
+        self.0.iter().rev().cmp(other.0.iter().rev())
+    }
+}
+
+impl PartialOrd for U192 {
+    fn partial_cmp(&self, other: &U192) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// `⌊x/2^n⌋`.
+impl Shr<u32> for U192 {
+    type Output = U192;
+
+    fn shr(self, n: u32) -> U192 {
+        let (w, b) = ((n / 64) as usize, n % 64);
+        let mut out = [0u64; 3];
+        for (i, o) in out.iter_mut().enumerate().take(3usize.saturating_sub(w)) {
+            *o = self.0[i + w] >> b;
+            if b > 0 && i + w + 1 < 3 {
+                *o |= self.0[i + w + 1] << (64 - b);
+            }
+        }
+        U192(out)
+    }
+}
+
+impl U192 {
+    pub const ZERO: U192 = U192([0; 3]);
+
+    /// `p³`, above every index three lanes give.
+    pub fn p_cubed() -> U192 {
+        let p = U192::from(A64_C5);
+        p.mul_add(A64_C5, 0)
+            .and_then(|p2| p2.mul_add(A64_C5, 0))
+            .expect("p³ is below 2^192")
+    }
+
+    /// `N = L0 + p·L1 + p²·L2` for canonical lanes: an integer below `p³`.
+    pub fn from_lanes(lanes: [Fp; 3]) -> U192 {
+        let [l0, l1, l2] = lanes.map(Fp::to_u64);
+        U192::from(l2)
+            .mul_add(A64_C5, l1)
+            .and_then(|n| n.mul_add(A64_C5, l0))
+            .expect("three canonical lanes are below p³")
+    }
+
+    /// The canonical lanes of an `N` below `p³`, the inverse of
+    /// [`U192::from_lanes`]; `None` from `p³`.
+    pub fn to_lanes(self) -> Option<[Fp; 3]> {
+        let (q, l0) = self.div_rem_u64(A64_C5);
+        let (q, l1) = q.div_rem_u64(A64_C5);
+        let l2 = q.to_u64().filter(|&l2| l2 < A64_C5)?;
+        Some([l0, l1, l2].map(Fp::from_u64))
+    }
+
+    pub fn to_u64(self) -> Option<u64> {
+        (self.0[1] == 0 && self.0[2] == 0).then_some(self.0[0])
+    }
+
+    pub fn to_u128(self) -> Option<u128> {
+        (self.0[2] == 0).then_some((self.0[0] as u128) | ((self.0[1] as u128) << 64))
+    }
+
+    /// The bit length: 0 for zero.
+    pub fn bits(self) -> u32 {
+        match self.0.iter().rposition(|&l| l != 0) {
+            Some(i) => 64 * i as u32 + 64 - self.0[i].leading_zeros(),
+            None => 0,
+        }
+    }
+
+    /// `self·m + a`; `None` from `2^192`.
+    pub fn mul_add(self, m: u64, a: u64) -> Option<U192> {
+        let mut out = [0u64; 3];
+        let mut carry = a as u128;
+        for (o, &x) in out.iter_mut().zip(&self.0) {
+            let v = x as u128 * m as u128 + carry;
+            *o = v as u64;
+            carry = v >> 64;
+        }
+        (carry == 0).then_some(U192(out))
+    }
+
+    /// `self + other`; `None` from `2^192`.
+    pub fn checked_add(self, other: U192) -> Option<U192> {
+        let mut out = [0u64; 3];
+        let mut carry = false;
+        for ((o, &x), &y) in out.iter_mut().zip(&self.0).zip(&other.0) {
+            let (v, c1) = x.overflowing_add(y);
+            let (v, c2) = v.overflowing_add(carry as u64);
+            *o = v;
+            carry = c1 || c2;
+        }
+        (!carry).then_some(U192(out))
+    }
+
+    /// `self − other`; `None` below zero.
+    pub fn checked_sub(self, other: U192) -> Option<U192> {
+        let mut out = [0u64; 3];
+        let mut borrow = false;
+        for ((o, &x), &y) in out.iter_mut().zip(&self.0).zip(&other.0) {
+            let (v, b1) = x.overflowing_sub(y);
+            let (v, b2) = v.overflowing_sub(borrow as u64);
+            *o = v;
+            borrow = b1 || b2;
+        }
+        (!borrow).then_some(U192(out))
+    }
+
+    /// `self·2^n`; `None` if a set bit would pass bit 191.
+    pub fn checked_shl(self, n: u32) -> Option<U192> {
+        if self == U192::ZERO {
+            return Some(self);
+        }
+        if self.bits() + n > 192 {
+            return None;
+        }
+        let (w, b) = ((n / 64) as usize, n % 64);
+        let mut out = [0u64; 3];
+        for (i, o) in out.iter_mut().enumerate().skip(w) {
+            *o = self.0[i - w] << b;
+            if b > 0 && i > w {
+                *o |= self.0[i - w - 1] >> (64 - b);
+            }
+        }
+        Some(U192(out))
+    }
+
+    /// `(⌊self/d⌋, self mod d)` for a nonzero `d`: restoring division, one
+    /// quotient bit a step, from the highest the quotient can have.
+    pub fn div_rem(self, d: U192) -> (U192, U192) {
+        assert!(d != U192::ZERO, "a division by zero");
+        if self < d {
+            return (U192::ZERO, self);
+        }
+        let shift = self.bits() - d.bits();
+        let mut step = d
+            .checked_shl(shift)
+            .expect("d·2^shift has self's bit length");
+        let (mut q, mut r) = (U192::ZERO, self);
+        for i in (0..=shift).rev() {
+            if r >= step {
+                r = r.checked_sub(step).expect("r is at least the step");
+                q.0[(i / 64) as usize] |= 1 << (i % 64);
+            }
+            step = step >> 1;
+        }
+        (q, r)
+    }
+
+    /// `(⌊self/d⌋, self mod d)` for a nonzero `u64` divisor, limb by limb.
+    pub fn div_rem_u64(self, d: u64) -> (U192, u64) {
+        assert!(d != 0, "a division by zero");
+        let mut q = [0u64; 3];
+        let mut r = 0u64;
+        for (o, &x) in q.iter_mut().zip(&self.0).rev() {
+            let v = ((r as u128) << 64) | (x as u128);
+            *o = (v / d as u128) as u64;
+            r = (v % d as u128) as u64;
+        }
+        (U192(q), r)
+    }
+}
+
+/// One member of a shell, by its index's parts (`docs/spec/pcs.md` §2).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Member {
+    /// `c_1 < … < c_s < dim`, the member's positions.
+    pub support: Vec<u32>,
+    /// `e_1 < … < e_twos < s`: position `k`, counted from 1 in the support's
+    /// order, has magnitude 2 where `k − 1` is an `e_j`, 1 elsewhere.
+    pub twos: Vec<u32>,
+    /// Bit `k − 1` is position `k`'s sign, 1 negative.
+    pub signs: u64,
+}
+
+impl Member {
+    /// `Σ_k (−1)^{b_k}·m_k·X^{c_k}`, positions increasing.
+    pub fn sparse(&self) -> Sparse {
+        let mut twos = self.twos.iter().peekable();
+        let coef = (0..self.support.len())
+            .map(|k| {
+                let m = if twos.next_if_eq(&&(k as u32)).is_some() {
+                    2
+                } else {
+                    1
+                };
+                if (self.signs >> k) & 1 == 1 {
+                    -m
+                } else {
+                    m
+                }
+            })
+            .collect();
+        Sparse {
+            pos: self.support.clone(),
+            coef,
+        }
+    }
+}
+
+/// A family's whole shell, ready to draw from (`docs/spec/pcs.md` §2, R8):
+/// the paper's sampler (p. 86), a uniform index into `C_0` unranked to its
+/// member. An index below `|C_0|` is `2^s·rank + signs`, and a rank is
+/// `C(s, twos)·r_S + r_T`, `r_T < C(s, twos)`: `r_S` names the support
+/// (`Σ_k C(c_k, k) = r_S`) and `r_T` the places of the twos
+/// (`Σ_j C(e_j, j) = r_T`), both in the combinatorial number system, so each
+/// index names one member and each member one index. `RX_CHAL` holds a
+/// node's check of the same unranking to the integers (`docs/spec/rx.md`
+/// §2.4).
+#[derive(Clone, Debug)]
+pub struct Shell {
+    family: Family,
+    size: U192,
+    k: U192,
+    /// `C(n, j)` at `n·(s + 1) + j` for `n ≤ dim`, `j ≤ s`: Pascal's
+    /// triangle, zero where `j > n`.
+    binomials: Vec<u128>,
+}
+
+impl Shell {
+    /// `family`'s shell: from 1 to 63 positions, the signs being a `u64`, and
+    /// at most `dim`, in a ring below `2^16`.
+    pub fn new(family: Family) -> Shell {
+        let s = family.s();
+        assert!(
+            (1..64).contains(&s) && s <= family.dim && family.dim < 1 << 16,
+            "a family has 1 to 63 positions in a ring below 2^16"
+        );
+        let cols = s + 1;
+        let mut binomials = vec![0u128; (family.dim + 1) * cols];
+        for n in 0..=family.dim {
+            binomials[n * cols] = 1;
+            for j in 1..=s.min(n) {
+                binomials[n * cols + j] = binomials[(n - 1) * cols + j - 1]
+                    .checked_add(binomials[(n - 1) * cols + j])
+                    .expect("a family's binomials are below 2^128");
+            }
+        }
+        Shell {
+            family,
+            size: family.size(),
+            k: family.k(),
+            binomials,
+        }
+    }
+
+    pub fn family(&self) -> Family {
+        self.family
+    }
+
+    /// `|C_0|`.
+    pub fn size(&self) -> U192 {
+        self.size
+    }
+
+    /// `K = ⌊p³/|C_0|⌋` ([`Family::k`]).
+    pub fn k(&self) -> U192 {
+        self.k
+    }
+
+    /// `C(n, j)` for `n ≤ dim` and `j ≤ s`.
+    pub fn binomial(&self, n: usize, j: usize) -> u128 {
+        let s = self.family.s();
+        assert!(
+            n <= self.family.dim && j <= s,
+            "C({n}, {j}) is past the table"
+        );
+        self.binomials[n * (s + 1) + j]
+    }
+
+    /// `N = k·|C_0| + index` with `index < |C_0|`: `Some((k, index))` while
+    /// `N < K·|C_0|`, that is `k < K`; `None` where the coordinate refuses
+    /// its nonce.
+    pub fn split(&self, n: U192) -> Option<(U192, U192)> {
+        let (k, index) = n.div_rem(self.size);
+        (k < self.k).then_some((k, index))
+    }
+
+    /// The member `index` names, for an index below `|C_0|`: the signs its
+    /// low `s` bits, the rank the rest, `r_S` and `r_T` the rank's quotient
+    /// and remainder by `C(s, twos)`.
+    pub fn unrank(&self, index: U192) -> Member {
+        assert!(index < self.size, "an index is below |C_0|");
+        let (s, twos) = (self.family.s(), self.family.twos);
+        let rank = (index >> s as u32)
+            .to_u128()
+            .expect("a rank is below B < 2^128");
+        let places = self.binomial(s, twos);
+        Member {
+            support: self.combination(rank / places, s, self.family.dim),
+            twos: self.combination(rank % places, twos, s),
+            signs: index.0[0] & ((1u64 << s) - 1),
+        }
+    }
+
+    /// `c_1 < … < c_k < n` with `Σ_j C(c_j, j) = r`, for `r < C(n, k)`:
+    /// greedily from `c_k` down, each `c_j` the largest below `c_{j+1}`
+    /// whose `C(c_j, j)` is at most what remains.
+    fn combination(&self, mut r: u128, k: usize, n: usize) -> Vec<u32> {
+        let mut out = vec![0u32; k];
+        let mut c = n;
+        for j in (1..=k).rev() {
+            c -= 1;
+            while self.binomial(c, j) > r {
+                c -= 1;
+            }
+            r -= self.binomial(c, j);
+            out[j - 1] = c as u32;
+        }
+        debug_assert_eq!(r, 0, "r is below C(n, k)");
+        out
+    }
+
+    /// The index of `member`, the inverse of [`Shell::unrank`]; `None` for a
+    /// member not of this shell.
+    pub fn index(&self, member: &Member) -> Option<U192> {
+        let (s, twos) = (self.family.s(), self.family.twos);
+        let increasing = |v: &[u32], below: usize| {
+            v.windows(2).all(|w| w[0] < w[1]) && v.last().is_none_or(|&c| (c as usize) < below)
+        };
+        let fits = member.support.len() == s
+            && member.twos.len() == twos
+            && member.signs >> s == 0
+            && increasing(&member.support, self.family.dim)
+            && increasing(&member.twos, s);
+        if !fits {
+            return None;
+        }
+        let sum = |v: &[u32]| -> u128 {
+            v.iter()
+                .enumerate()
+                .map(|(j, &c)| self.binomial(c as usize, j + 1))
+                .sum()
+        };
+        let rank = self.binomial(s, twos) * sum(&member.support) + sum(&member.twos);
+        U192::from(rank)
+            .checked_shl(s as u32)?
+            .checked_add(U192::from(member.signs))
+    }
+
+    /// The member three canonical lanes name: [`Shell::unrank`] of
+    /// `N mod |C_0|`, `N = L0 + p·L1 + p²·L2`; `None` where `N ≥ K·|C_0|`.
+    pub fn draw(&self, lanes: [Fp; 3]) -> Option<Member> {
+        let (_, index) = self.split(U192::from_lanes(lanes))?;
+        Some(self.unrank(index))
+    }
+
+    /// Coordinate `i`'s challenge at a fold's `root` and `nonce`:
+    /// [`Shell::draw`] of lanes 0–2 of block 0 of the domain-2 stream keyed
+    /// `[root.c0, root.c1, nonce, i]`; `None` where it refuses the nonce.
+    pub fn coordinate(&self, root: Fp2, nonce: u32, i: usize) -> Option<Sparse> {
+        let key = [
+            root.c0,
+            root.c1,
+            Fp::from_u64(nonce as u64),
+            Fp::from_u64(i as u64),
+        ];
+        let block = Stream::block(key, CHALLENGE_DOMAIN, 0);
+        self.draw([block[0], block[1], block[2]])
+            .map(|m| m.sparse())
+    }
+}
+
+/// The folding challenges of one round, coordinate `i` from its own stream
+/// ([`Shell::coordinate`]); `None` if any coordinate refuses the nonce, which
+/// the prover then passes over and the verifier refuses
+/// (`docs/spec/pcs.md` §7.2).
+pub fn fold_challenges(root: Fp2, nonce: u32, family: Family, count: usize) -> Option<Vec<Sparse>> {
+    let shell = Shell::new(family);
     (0..count)
-        .map(|i| {
-            let key = [
-                root.c0,
-                root.c1,
-                Fp::from_u64(nonce as u64),
-                Fp::from_u64(i as u64),
-            ];
-            family.sample(&mut Stream::new(key, CHALLENGE_DOMAIN))
-        })
+        .map(|i| shell.coordinate(root, nonce, i))
         .collect()
 }
 

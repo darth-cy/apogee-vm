@@ -443,7 +443,9 @@ fn fold(t: &mut Transcript, setup: &[Fp], s: &Schedule, h: usize, groups: &[Inpu
         .find_map(|nonce| {
             let mut tt = Transcript::restore(&snap);
             tt.append_scalar(PCS_MESSAGE, Fp::from_u64(nonce as u64));
-            let chal = fold_challenges(tt.challenge(PCS_CHALLENGE), nonce, l.family, lay.blocks);
+            // A nonce at which a coordinate refuses is passed over
+            // (`docs/spec/pcs.md` §2).
+            let chal = fold_challenges(tt.challenge(PCS_CHALLENGE), nonce, l.family, lay.blocks)?;
             // One nonce for every group: taken only if every group's
             // response lies in its own digits' interval, the first
             // coefficient outside one ending the try (`docs/spec/pcs.md` §7.2).
@@ -1044,7 +1046,8 @@ fn terminal(t: &mut Transcript, tm: &TerminalParams, point: &[Fp2], w: &[i8]) ->
         .find_map(|nonce| {
             let mut tt = Transcript::restore(&snap);
             tt.append_scalar(PCS_MESSAGE, Fp::from_u64(nonce as u64));
-            let chal = fold_challenges(tt.challenge(PCS_CHALLENGE), nonce, tm.family, l.blocks);
+            // A nonce at which a coordinate refuses is passed over.
+            let chal = fold_challenges(tt.challenge(PCS_CHALLENGE), nonce, tm.family, l.blocks)?;
             let z: Vec<i64> = (0..tm.m)
                 .into_par_iter()
                 .flat_map(|x| {
