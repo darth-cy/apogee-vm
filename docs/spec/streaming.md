@@ -10,32 +10,39 @@ and how the same witness is checked against its circuits without a proof (§7).
 `prover::prove_block_streaming(setup, io, max_in_flight)` proves every block: `host::prove` wraps
 it over the `ProverSetup` that `host::setup` builds from an ELF. Beside the block it returns a
 `StreamingReport`: each pass's wall clock and the executor's time inside it, the cycle and shard
-counts, the most shards held at once, and the opening batches' count, the bytes held for them and
-their wall clock.
+counts, the most shards held at once, the cut (§2), and the opening batches' count, the most bytes
+held for them at once, their wall clock and the part of it after the last shard was proved.
 
 Its working memory follows the shards in flight, not the shard or cycle count: a partial buffer
 per family (§4), the last-access tables (§3), at most `max_in_flight` shards being worked and one
 filled shard's rows per family waiting (§5), and the output, the `ShardProof`s. Beside it, pass 2
-holds every proved shard's committed columns until its opening batch is opened (§2), which follows
-the block's committed entries, and an opening works over its batch's root successor, which the
-cut bounds (§2). The executor's whole output, `emulator::trace_run`'s buffers and
-event log at about 300 bytes a cycle, never exists; executing twice (§2) costs time instead.
+holds each proved shard's committed columns until its opening batch is opened, as soon as the
+batch's last shard is proved (§2), and one opening at a time works over its batch's root
+successor, which the cut bounds (§2). The executor's whole output, `emulator::trace_run`'s buffers
+and event log at about 300 bytes a cycle, never exists; executing twice (§2) costs time instead.
 
 A shard costs its height times its circuit's width ([circuits.md](circuits.md) §1), however few
 of its rows are live. `gkr::forward` holds every inner layer as `Fp2` elements,
 `16·Σ_{k≥1} w_k·2^{n_k}` bytes over layer `k`'s width and variable count (4.2 GiB for a `2^20`
-`MUL_DIV` shard, 16.4 GiB for a `2^22` `MEM_SUBWORD` one), and `gkr::prove` adds a copy of the layer it reduces and an `eq` table.
+`MUL_DIV` shard, 16.4 GiB for a `2^22` `MEM_SUBWORD` one), and `gkr::prove` adds a copy of the
+layer it reduces and an `eq` table. `ProverSetup::shard_bytes` is that bound, beside the committed
+columns at 8 bytes an entry:
+
+```text
+shard_bytes = 8·w_0·2^{n_0} + 16·(Σ_{k≥1} w_k·2^{n_k} + max_{k≥1} w_k·2^{n_k} + 2^{n_0})
+```
 
 ## 2. The two passes
 
 ```text
-pass 1                                       pass 2
+pass 1                                       pass 2, under the cut fixed after pass 1
   execute; for each shard as it fills:         execute again; for each shard as it fills:
     fill it, commit its M columns,               fill every column, commit M and W, prove it,
-    keep the commitment, drop the rest           keep its proof, its columns and its openers
-  at exit: the window shards' M commitments,   at exit: the window families' shards, the
-    the statement, then G1–G9                    statement's roots, each opening batch opened,
-                                                 the BlockProof
+    keep the commitment, drop the rest           keep its proof, its columns and its openers;
+                                                 open its batch if it was the batch's last
+  at exit: the window shards' M commitments,   at exit: the window families' shards, each
+    the statement, then G1–G9                    opening the batch it closes, the statement's
+                                                 roots, the BlockProof
 ```
 
 Each pass drives a fresh `emulator::StreamingRun`, which hands over a family's buffer as a
@@ -60,33 +67,81 @@ transcript and the GKR proof, ending in the shard digest ([proof.md](proof.md) �
 to their statement positions, and `prover::public_inputs` copies each shard's two memory roots
 into the statement.
 
-**The opening batches** ([proof.md](proof.md) §5.1). `prover::opening_batches` cuts the
-statement's shards in order, greedily: a batch takes the next shard while it holds fewer than
-`verifier_core::MAX_BATCH_SHARDS`, 64, and its root successor, the witness its root fold commits,
-stays within the prover's budget, `prover::DEFAULT_BATCH_BUDGET`, `2^30` entries; it is the
-longest such run the planner plans ([pcs.md](pcs.md) §5), a run it refuses passed over rather
-than ending the batch, and a shard alone is always a batch. The successor's
-tables, about 16 bytes an entry, are an opening's working memory: 64 `POSEIDON2` shards at `2^22`
-plan at 6.5e9 entries, which no worker holds, and the reference block's 43 shards at 4.4e8, one
-batch. The bound is the protocol's and the budget the prover's, which the verifier never sees;
-`prover::BatchCut` carries both, `prover::prove_block_streaming_batched` takes one in place of the
-default, and a smaller bound is a test's way to several batches. The cut is
-a function of the shards' shapes alone, their families' heights and column groups, which pass 1
-fixed, so the block stays independent of the schedule (§5), and no shard's proof depends on its
-batch. At exit, after the window families' shards, `prover::open_batch` opens the batches in
-order, each over rayon: its batch transcript from the global state digest and its shards' digests,
-then one Akita proof of every claim of its shards ([pcs.md](pcs.md) §7). The opening is the last
-use of a batch's columns, which are dropped with it.
+**The opening batches** ([proof.md](proof.md) §5.1). `prover::opening_batches(shapes, cut)` cuts
+the statement's shards in order, greedily: a batch takes the next shard while it holds fewer than
+`cut.per` and its root successor, the witness its root fold commits, stays within `cut.budget`
+entries; it is the longest such run the planner plans ([pcs.md](pcs.md) §5), a run it refuses
+passed over rather than ending the batch, and a shard alone is always a batch. The successor's
+tables, about 16 bytes an entry, are an opening's working memory: 256 `POSEIDON2` shards at `2^22`
+plan at 2.6·10^10 entries, about 420 GB of tables, and the reference block's 43 shards at
+4.4·10^8. The cut is a function of the shards' shapes alone, their families' heights and column
+groups, which pass 1 fixed, and of `cut`, so the block stays independent of the schedule (§5),
+and no shard's proof depends on its batch.
+
+**The cut**, `prover::BatchCut { per, budget }`, is the prover's, which the verifier never sees:
+it holds a block only to `MAX_BATCH_SHARDS` ([proof.md](proof.md) §5.1). `prove_block_streaming`
+fixes it after pass 1, when the statement is known, from the machine
+(`ProverSetup::machine_cut`), by a pure function of three inputs, `BatchCut::for_machine`:
+
+```text
+memory   bytes: /proc/meminfo's MemTotal, lowered to the process's cgroup
+         memory.max (Linux); sysctl hw.memsize (macOS)          prover::machine_memory
+cores    std::thread::available_parallelism                     prover::machine_cores
+window   the max_in_flight largest shard_bytes among the
+         statement's shards (§1)                                ProverSetup::window_bytes
+
+per      = clamp(4·cores, 64, MAX_BATCH_SHARDS)
+budget   = max(2^26, ⌊(memory − ⌊memory/8⌋ − window) / 32⌋)  entries, the subtraction stopping at 0
+```
+
+An eighth of the memory is left to the system, the executor's tables and the allocator. What the
+window leaves goes to one running opening's tables, 16 bytes an entry of its root successor, and
+as much again to the held shards' columns and openers: about 7.5 bytes an entry of a batch's
+successor (measured: 1.99 GB held for 2.84·10^8 entries, 3.36 GB for 4.40·10^8), for the batch
+being opened and the one filling behind it. `per` follows the cores because a batch that closes
+only at exit is opened after the last shard is proved, on every core: at 0.36 CPU-µs an entry of
+its root successor (stage A), about 9 CPU-s a `2^20` execution shard, four shards a core hold
+that tail to about one wall clock on any machine; 64, the ceiling until 2026-11-30, is the floor.
+A machine whose window leaves nothing cuts at `2^26` entries, a few shards a batch. Where the
+memory cannot be read, the cut is `BatchCut::DEFAULT`: `per` the ceiling and `budget`
+`prover::DEFAULT_BATCH_BUDGET`, `2^30`. No dependency reads any of it: the probe is two files on
+Linux and one `sysctl` call on macOS.
+
+**The overrides.** `APOGEE_BATCH_CUT`, `per=<shards>` and `budget=<entries>` separated by a comma,
+either alone, replaces what it names of the derived cut; it is read before pass 1, and one that
+does not parse is `ProverError::Cut`, before any work. `prover::prove_block_streaming_batched`
+takes a whole cut in place of both, and a smaller `per` is a test's way to several batches from a
+small statement.
+
+**The partition depends on the machine.** Two machines, or one at two values of `max_in_flight`,
+may cut one statement differently: other openings, the same statement and shard proofs, and
+blocks the verifier accepts all the same ([proof.md](proof.md) §5.1). Under one cut the block is
+the same at any schedule (§5), and the archived path's (§6), so on one machine the two are equal.
+
+**Eager openings.** A batch is opened as soon as its last shard is proved, by the worker, or the
+window round's task, whose shard closed it, before that worker claims its next shard.
+`prover::open_batch` runs over rayon beside the shards in flight: its batch transcript from the
+global state digest and its shards' digests, then one Akita proof of every claim of its shards
+([pcs.md](pcs.md) §7). No batch waits for another: each opens in its own transcript
+([proof.md](proof.md) §5.2), and the block places the openings in batch order, which is all the
+wire asks ([proof.md](proof.md) §9). One opening runs at a time, so the memory is the window, the
+held shards and one batch's tables; a batch that closes while another is opened waits, and
+batches waiting together open in batch order. The opening is the last use of a batch's columns,
+which are dropped with it.
 
 **What pass 2 holds.** From its GKR pass to its batch's opening a shard keeps its committed
 columns in their compact backing, at most 8 bytes an entry, its `M` and `W` openers, and its
 point, values and digest; its inner layers go with its GKR pass, and no third execution is needed.
-A batch closes when its last shard is proved, but shards are proved in fill order and a batch is a
-range of statement order: the first holds `INIT_TEARDOWN`'s shard, which exists only at exit (§3),
-and a range of one family's shards closes only with its last fill. Pass 2 opens every batch at
-exit, and so holds, beside the shards in flight, every committed entry of the block and the
-openers: at most 8.4 GiB of columns for the reference block's 1.13 billion entries, 43 shards in
-one batch. `StreamingReport::held_bytes` is that peak, measured.
+Shards are proved in fill order and a batch is a range of statement order, so a batch closes
+mid-run only if all its shards fill mid-run, as a range of one family's full shards does with the
+last of them. The first batch holds `INIT_TEARDOWN`'s shard, which exists only at exit (§3), and
+any batch holding a window family's shard or a family's last, partial one closes at exit too:
+those are opened in the tail. A long execution's middle batches open as they close, so their
+columns are held only while their batch fills and opens; a statement whose batches all close at
+exit holds, as before, every committed entry of the block: at most 8.4 GiB of columns for the
+reference block's 1.13 billion entries, 43 shards in one batch. `StreamingReport::held_bytes` is
+the most held at once, measured, and `open_tail_ns` the openings' wall clock after the last shard
+was proved.
 
 **The opening holds pass 2's columns to pass 1's.** A batch's opening takes each shard's `M`
 commitment from the statement, pass 1's, and its polynomials from pass 2's columns, so columns that
@@ -149,17 +204,22 @@ order, and pass 1 asserts that each family's count is the plan's.
 filled shards no worker has claimed, and the counts. Under the lock a worker gives back its shard
 and claims the next: a waiting one, or else it steps the executor itself until a buffer fills
 (`Source::claim`, the only place the guest runs). Outside the lock it builds the shard's columns,
-works it and drops all of it but what its batch's opening reads (§2). These are the prover's only
-threads and only lock; within a shard, parallelism is rayon over data.
+works it and drops all of it but what its batch's opening reads (§2), and opens the batch its
+shard closes before it gives the shard back. These are the prover's only threads. Beside the
+pipeline's lock, pass 2 places a proved shard and takes a closed batch under one more,
+`prover::eager`'s, which is never held while a shard is worked or a batch opened, nor together
+with the pipeline's. Within a shard, parallelism is rayon over data.
 
 | held | bound | by |
 | --- | --- | --- |
 | claimed shards, and all built from them | `max_in_flight` | one a worker; asserted in `Source::claim` |
 | filled, unclaimed shards | rows only, one per family | the executor steps only for a claim with nothing waiting, a step fills at most one buffer a family (§4) and the exit one; asserted in `Source::admit` |
-| proved shards' committed columns and openers | the block's committed entries | held from a shard's GKR pass to its batch's opening, at exit (§2) |
+| proved shards' committed columns and openers | the block's committed entries | held from a shard's GKR pass to its batch's opening, as soon as the batch closes (§2) |
+| openings running | one, its root successor within `budget` | `prover::eager`: a batch that closes while another is opened waits for it (§2) |
 
 The executor never runs ahead of demand, and no worker waits for another: a slow shard holds one
-worker. The workers are not rayon threads. A shard's forward pass and sumchecks run on rayon's
+worker, and an opening the worker that runs it, its place in the window held until the opening
+ends. The workers are not rayon threads. A shard's forward pass and sumchecks run on rayon's
 global pool, so `RAYON_NUM_THREADS` sets the cores the shards share, and a worker blocked in that
 work cannot take a second shard as a rayon thread waiting in a nested join would. Fills run on the
 workers' own threads, one each, so up to `RAYON_NUM_THREADS + max_in_flight` threads are runnable.
@@ -167,10 +227,11 @@ Fork-join cannot express this: below one shard per core, a round waits for its s
 
 - **The block is independent of the schedule.** A shard's proof is a function of the global state
   and its own columns, its transcript a fresh sponge seeded with the digest ([proof.md](proof.md)
-  §4), and a batch's opening of its shards' digests, columns and points, the batches cut from the
-  statement alone (§2); no proof depends on the thread count ([gkr.md](gkr.md) §5); proofs are
-  placed by statement position. `crates/prover/tests/streaming.rs` compares the bytes at 1 and 8 in
-  flight.
+  §4), and a batch's opening of its shards' digests, columns and points, in a sponge of its own,
+  the batches cut from the statement and the cut (§2), so the order batches are opened in reaches
+  nothing; no proof depends on the thread count ([gkr.md](gkr.md) §5); proofs and openings are
+  placed by statement position and batch. `crates/prover/tests/streaming.rs` compares the bytes at
+  1 and 8 in flight.
 - **The failure returned is the earliest in fill order**, at any worker count: claims follow fill
   order, a claimed shard is worked to its end, a failure stops later claims (`Source::fail`), and
   an executor failure ranks after every shard it filled.
@@ -180,7 +241,8 @@ Fork-join cannot express this: below one shard per core, a round waits for its s
   poisoned lock; the shards in flight finish, and the panic is re-raised as itself.
 
 The window families' shards follow the pipeline, built from the final state in rayon rounds of
-at most `max_in_flight`, which are all that a `ThreadPool::install` around the call bounds.
+at most `max_in_flight`, which are all that a `ThreadPool::install` around the call bounds; a
+round's task whose shard closes a batch opens it, as a worker does.
 
 **The knob.** `max_in_flight`, at least 1, is an argument because only the caller knows the
 machine; `host::prove` takes it from its caller. `prover::DEFAULT_MAX_IN_FLIGHT`, 8, is what every
@@ -205,14 +267,21 @@ every challenge.
 
 `prover::prove_block(setup, archive, plan, cut)`, `advance(setup, archive, until, cut)` and
 `finish(archive)` prove a block from an archive, its batches `cut`'s (§2): under the same cut, the
-streaming path's block over the same execution, byte for byte. `crates/prover/tests/block.rs`
-holds the two equal, and nothing else calls them. `prove_block` refuses a plan that is not
-`plan_shards` of the archive's profile.
+streaming path's block over the same execution, byte for byte, and `ProverSetup::machine_cut`
+gives both paths one machine's cut. `crates/prover/tests/block.rs` holds the two equal, and
+nothing else calls them. `prove_block` refuses a plan that is not `plan_shards` of the archive's
+profile.
 `advance` fills the archive's four later phase sections in order, timing each, and decodes any it
 already holds, so an imported archive resumes; a stopped streaming run starts again. No column is
-stored: a phase rebuilds them from the archive, and to open a batch recommits its shards' groups,
-one batch at a time, under the batches of §2. The sections, in [proof.md](proof.md) §9's
-encodings, each refusing a byte too many or too few:
+stored: a phase rebuilds them from the archive. Its batches open by §2's rule: where `advance`
+makes both the GKR passes and the openings, a batch is opened as soon as its shards' GKR passes
+are done, beside the later shards', by the rayon task whose shard closed it, one opening at a
+time, its shards' groups recommitted from columns rebuilt from the archive. `PostGkr` is filled
+when the last GKR pass is done and `PostOpening` when the last opening is, each timed over its own
+span of that region. An archive resumed after `PostGkr` has every batch closed, and opens them one
+at a time in batch order: the openings at the end, which `tests/block.rs` holds to the eager ones
+byte for byte. The sections, in [proof.md](proof.md) §9's encodings, each refusing a byte too many
+or too few:
 
 | section | content |
 | --- | --- |
@@ -294,5 +363,5 @@ families at `2^20`, 22 statement shards:
 
 The peaks include the setup. A check's time is the prover's fill of every shard and one
 evaluation of every row; its memory is the shards' committed columns, where a proof of the same
-shards holds their forward passes too (§1), and every proved shard's columns until its batch is
+shards holds their forward passes too (§1), and each proved shard's columns until its batch is
 opened (§2).

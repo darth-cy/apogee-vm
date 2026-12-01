@@ -86,14 +86,18 @@ the workers wait on the executor. `fill_ms` is the one-thread fill, `ms` a wall 
 the shards in flight. Every shard forks from the `apogee commit` line's values, so two runs that
 should agree diverge there or inside a shard.
 
-**The openings.** `apogee stream begin` gives the cut: `per=`, a batch's most shards, and
-`budget=`, its root successor's most entries ([streaming.md](spec/streaming.md) §2). Pass 2 opens
-the batches at exit, after its last shard is proved, each between two `apogee open` lines,
+**The openings.** `apogee stream cut`, after pass 1, gives the cut
+([streaming.md](spec/streaming.md) §2): `per=`, a batch's most shards, `budget=`, its root
+successor's most entries, `batches=`, and `by=`, `given` for a caller's cut, `machine` for one
+derived, with `env` when `APOGEE_BATCH_CUT` overrode it, or `default` where the memory does not
+read; a derived cut adds its inputs, `memory=`, `cores=` and `window=` in bytes. Pass 2 opens each
+batch as soon as its last shard is proved, mid-run or at exit, between two `apogee open` lines,
 `[a, b) begin shards=` and `[a, b) done bytes= ms=`: `bytes=` is its `Opening`'s encoding, without
 the 12 bytes of range and length the block adds, and `ms=` its wall clock. `pass 2 done` gives
-`batches=`, `held_bytes=`, the columns and openers held as the openings began, and `open_ms=`, the
-cut and every opening, a part of its `ms=`; the archived path's `apogee block openings done` gives
-`shards=` and `batches=`. A shard's `done bytes=` is its proof alone, which carries no opening.
+`batches=`, `held_bytes=`, the most columns and openers held at once, `open_ms=`, every opening's
+wall clock summed, and `tail_ms=`, the openings' wall clock after the last shard was proved, both
+parts of its `ms=`; the archived path's `apogee block openings done` gives `shards=` and
+`batches=`. A shard's `done bytes=` is its proof alone, which carries no opening.
 
 **`self_check`** recomputes every gate on every row before the backward pass, a second forward
 pass ([gkr.md](spec/gkr.md) §5). `gkr::explain_self_check` turns a failure into the row's first

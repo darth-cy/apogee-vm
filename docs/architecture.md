@@ -60,16 +60,17 @@ How the core coordinates with the other Apogee components is canonical in apogee
    column is claimed; the shard's transcript ends in its digest, which binds the claims, and the
    proof leaves them to its opening batch ([proof.md](spec/proof.md) §4, §5).
 5. **The block.** A `BlockProof` is the statement, its shard proofs and its **opening batches**:
-   ranges of at most 64 shards in statement order, which partition them, each with one Akita proof
+   ranges of at most 256 shards in statement order, which partition them, each with one Akita proof
    opening every claim of its shards against the columns' commitments ([proof.md](spec/proof.md)
    §5.1, [pcs.md](spec/pcs.md) §7). `verify_block` runs the global transcript and the memory
    reconciliation over every shard's roots once, then batch by batch each shard's checks and the
    batch's opening ([proof.md](spec/proof.md) §6).
 
 The prover executes the guest twice: once to fix the statement and its challenges, and once to
-prove each shard as it fills, opening the batches at exit. Its working memory is bounded by the
-shards in flight, not by the execution; beside that, it holds every proved shard's committed
-columns until its batch is opened ([streaming.md](spec/streaming.md) §1, §2).
+prove each shard as it fills, opening each batch as soon as its last shard is proved, its batches
+cut to the machine's memory and cores. Its working memory is bounded by the shards in flight, not
+by the execution; beside that, it holds each proved shard's committed columns until its batch is
+opened, and one opening at a time ([streaming.md](spec/streaming.md) §1, §2).
 
 Before proving, `host::check` runs the same execution under a cycle cap, builds every shard's
 witness through the prover's own fills, and holds it natively to everything the proof would
@@ -127,7 +128,7 @@ too and absorbs its shards' digests before the opening's first challenge ([proof
 | code is static | the instruction stream is the image decoded at load; one undecodable word in an executable segment refuses the program ([program.md](spec/program.md)) |
 | code size | `.text` within a decoded table's reach of its load address, 7.94 MiB at `2^22`, and the image within `bytecode_size_words`, 4 MiB by default ([program.md](spec/program.md) §5, §7) |
 | execution length | timestamps are 38 bits: `2^36 − 1` cycles ([execution-trace.md](spec/execution-trace.md) §1); a caller's cap stops a run sooner, `CycleLimit` ([execution-trace.md](spec/execution-trace.md) §10) |
-| prover memory | set by the shards in flight, and by every proved shard's committed columns, held until its batch is opened at exit ([streaming.md](spec/streaming.md) §2, §5) |
+| prover memory | set by the shards in flight, by each proved shard's committed columns, held until its batch is opened as soon as it closes, and by one opening, its batch cut to fit the machine's memory ([streaming.md](spec/streaming.md) §2, §5) |
 
 ## 6. How the code is checked
 

@@ -181,19 +181,40 @@ decode and at B3, any `openings` but
 
 ```text
 [a_0, b_0), [a_1, b_1), …      a_0 = 0, a_{i+1} = b_i, the last b the shard count
-0 < b − a ≤ MAX_BATCH_SHARDS   every batch; verifier_core::MAX_BATCH_SHARDS = 64
+0 < b − a ≤ MAX_BATCH_SHARDS   every batch; verifier_core::MAX_BATCH_SHARDS = 256
 ```
 
 so no batch is empty, none skips or repeats a shard, and a block of no shard has none. The prover
-chooses the partition ([streaming.md](streaming.md) §2); 64 shards are 64 groups at one group a
-shard ([pcs.md](pcs.md) §7). No shard proof depends on it: a shard's transcript ends at S5, before
-any batch is formed. A shard verified alone, by `verify_shard`, comes with the opening of the batch
-`[p, p + 1)`, `p` its position.
+chooses the partition from its machine ([streaming.md](streaming.md) §2); 256 shards are 256
+groups at one group a shard ([pcs.md](pcs.md) §7). No shard proof depends on it: a shard's
+transcript ends at S5, before any batch is formed. A shard verified alone, by `verify_shard`, comes
+with the opening of the batch `[p, p + 1)`, `p` its position.
+
+**The ceiling**, 256, is the protocol's one bound on a batch; what the prover's machine allows is
+the prover's ([streaming.md](streaming.md) §2). Three things bound it:
+
+- **Every batch within it plans.** A batch's root successor grows with its shards, and the planner
+  plans only while the terminal it weighs at the root successor has a rank: its Euclidean bound
+  `η² = 64·‖c‖₁²·S_max` within the rank table's last row, `⌈log2 η²⌉ = 66` ([pcs.md](pcs.md) §6),
+  so at most about `8.9·10^10` entries. The menu's costliest shard, `POSEIDON2` at `2^22`, adds
+  `1.02·10^8` under `Grouping::Shard` and `1.44·10^8` under `Grouping::Commitment`: 256 of it are
+  `2.6·10^10` and `3.7·10^10`, twice as many still plan, and four times as many do not
+  (`crates/verifier-core/tests/plan.rs`). `n_D` is ranked at one opening slice's width and every
+  view lies in `SETUP_LEN` whatever the batch ([pcs.md](pcs.md) §5, §6).
+- **The verifier's work for one batch** is its shards' steps 4–10c and one opening, whose root
+  draws a challenge a block and holds them at once: at most 256 shards of 1,176 root blocks, about
+  `3·10^5` challenges, against the reference block's 5,587.
+- **A recursion leaf verifies one batch** (the recursion design's §3.2, §7.3). `N22`, the largest
+  of its classes, holds about 262,000 permutations, and a shard costs it its GKR pass, 780 to
+  1,350, and a permutation a root block, 200 to 1,180: about 150 to 250 shards at `2^20` and 100
+  to 170 at `2^22` (estimates, design §2.3, §3.4). 256 is about the most one leaf takes; a block
+  bound for recursion is cut to its leaf by the prover's `per` ([streaming.md](streaming.md) §2).
 
 ### 5.2 The batch transcript
 
 Batch `[a, b)` runs a fresh sponge (`verifier_core::batch_transcript`), neither a shard's nor a
-restored global one:
+restored global one, so no batch's opening reads another's and the prover may open them in any
+order:
 
 | # | op | tag | message |
 | --- | --- | --- | --- |
