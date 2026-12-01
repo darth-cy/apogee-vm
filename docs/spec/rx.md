@@ -17,9 +17,8 @@ ecall, the family ids 29 to 32, the address spaces 11 and 12, the channels 5 and
 `loader::load_elf` reads the section (§3.1), and `program::rx` builds the program tables and the
 binomial table (§3.2, §4.3) and lays out the masks and the carries (§5, §7). The executor runs a
 call, `Machine::rx_run` (§2, §4.1), drawing each challenge's member as a native verifier does
-(§2.4, §9), and records its entries (§7). `RX_IO`, `RX_ARITH`
-and `RX_ROUNDS` have their circuits and fills (§5.2, §5.3, §5.5); until `RX_CHAL`'s is built, an
-image declaring `0x0518` has no identity (`NoCircuit`).
+(§2.4, §9), and records its entries (§7). All four families have their circuits and fills
+(§5.2–§5.5), `RX_CHAL`'s at `2^16` to `2^20` alone (§4.3).
 
 **Not here.** `SETUP_EVAL`, family 33, serves only the Groth16 wrap and waits for that pathway's
 decision. The sampler `RX_CHAL` proves, the paper's own unranking of a uniform index into the whole

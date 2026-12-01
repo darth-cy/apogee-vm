@@ -183,6 +183,7 @@ pub fn family_fill(family: FamilyId) -> Option<Fill> {
         family::MPT_ROUNDS => Some(mpt_rounds),
         family::RX_IO => Some(rx::io),
         family::RX_ARITH => Some(rx::arith),
+        family::RX_CHAL => Some(rx::chal),
         family::RX_ROUNDS => Some(rx::rounds),
         _ => None,
     }

@@ -1,6 +1,7 @@
 //! RX's fills (`docs/spec/rx.md` §5.3, §5.5, §7): `RX_ARITH`'s op rows and
 //! `RX_ROUNDS`' permutations, each from its entries' carries in
-//! `program::rx`'s layouts, [`ArithCarry`] and [`RoundsCarry`].
+//! `program::rx`'s layouts, [`ArithCarry`] and [`RoundsCarry`]; `RX_IO`'s
+//! in `io`, `RX_CHAL`'s in `chal`.
 //!
 //! **The seam.** A fill reads its shard's entries through [`RxEntries`]
 //! alone, each entry's requesting cycle and carried values, and takes them
@@ -26,8 +27,10 @@ use trace::FrameSlice;
 use super::{ShardSource, Witness};
 use crate::Program;
 
+mod chal;
 mod io;
 
+pub(super) use chal::chal;
 pub(super) use io::io;
 
 /// One shard's entries of one RX family, as a fill reads them: each entry's
