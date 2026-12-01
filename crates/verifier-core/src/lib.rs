@@ -8,11 +8,14 @@
 //! through `gkr-verify`, the LogUp root checks, the memory argument's
 //! reconciliation, the block and its opening batches, and the opening of
 //! every committed column, a batch at a time, through `pcs-verify`;
-//! [`reduce_shard`] runs them in order for one shard.
+//! [`reduce_shard`] runs them in order for one shard. [`node`] holds a
+//! recursion node's formats and the digests its records and lists are chained
+//! by (`docs/spec/recursion.md` §1, `docs/spec/proof.md` §10).
 
 extern crate alloc;
 
 mod block;
+pub mod node;
 mod reduce;
 mod statement;
 mod types;
@@ -20,6 +23,12 @@ pub mod wire;
 
 pub use block::{
     check_ts_windows, BlockProof, BlockReconciliation, OpeningBatch, ShardRecord, MAX_BATCH_SHARDS,
+};
+pub use node::{
+    blocks_chain, blocks_link, commitment_digest, fam_digest, read_claims, read_segment,
+    record_chain, record_link, seal, segment_link, segments_chain, statement_records,
+    string_digest, write_claims, write_segment, BlockClaim, NodeInput, NodeJournal, NodeLists,
+    Record, Segment, SETUP_VARS, ZERO_DIGEST,
 };
 pub use reduce::{
     derive_global_phase, reduce_shard, verify_global_memory, verify_opening_batch,
