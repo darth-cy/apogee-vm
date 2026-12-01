@@ -71,14 +71,19 @@ into the statement.
 
 **The opening batches** ([proof.md](proof.md) §5.1). `prover::opening_batches(shapes, cut)` cuts
 the statement's shards in order, greedily: a batch takes the next shard while it holds fewer than
-`cut.per` and its root successor, the witness its root fold commits, stays within `cut.budget`
-entries; it is the longest such run the planner plans ([pcs.md](pcs.md) §5), a run it refuses
-passed over rather than ending the batch, and a shard alone is always a batch. The successor's
+`cut.per` and its root successor's class stays within `cut.budget` entries; it is the longest such
+run the planner plans ([pcs.md](pcs.md) §5), a run it refuses passed over rather than ending the
+batch, and a shard alone is always a batch. The **class** is the root successor's `2^μ` entries
+([pcs.md](pcs.md) §4): the witness the root fold commits, its layout's end padded to a power of
+two, which is what the prover allocates (`prover::root_successor`). It grows with a batch's shards
+in steps and never falls: the first shard that carries it past the budget ends the batch, and a
+shard that leaves it in its class is taken, so a shard more need not cost more. The class's
 tables, about 16 bytes an entry, are an opening's working memory: 256 `POSEIDON2` shards at `2^22`
-plan at 2.6·10^10 entries, about 420 GB of tables, and the reference block's 43 shards at
-4.4·10^8. The cut is a function of the shards' shapes alone, their families' heights and column
-groups, which pass 1 fixed, and of `cut`, so the block stays independent of the schedule (§5),
-and no shard's proof depends on its batch.
+lay out about 2.6·10^10 entries before alignment, a class of at least `2^35`, 550 GB of tables,
+and the reference block's 43 shards about 4.4·10^8, a class of at most `2^30`. The cut is a
+function of the shards' shapes alone, their families' heights and column groups, which pass 1
+fixed, and of `cut`, so the block stays independent of the schedule (§5), and no shard's proof
+depends on its batch.
 
 **The cut**, `prover::BatchCut { per, budget }`, is the prover's, which the verifier never sees:
 it holds a block only to `MAX_BATCH_SHARDS` ([proof.md](proof.md) §5.1). `prove_block_streaming`
@@ -97,10 +102,10 @@ budget   = max(2^26, ⌊(memory − ⌊memory/8⌋ − window) / 32⌋)  entries
 ```
 
 An eighth of the memory is left to the system, the executor's tables and the allocator. What the
-window leaves goes to one running opening's tables, 16 bytes an entry of its root successor, and
-as much again to the held shards' columns and openers: about 7.5 bytes an entry of a batch's
-successor (measured: 1.99 GB held for 2.84·10^8 entries, 3.36 GB for 4.40·10^8), for the batch
-being opened and the one filling behind it. `per` follows the cores because a batch that closes
+window leaves goes to one running opening's tables, 16 bytes an entry of its root successor's
+class, and as much again to the held shards' columns and openers: about 7.5 bytes an entry of a
+batch's successor before alignment (measured: 1.99 GB held for 2.84·10^8 entries, 3.36 GB for
+4.40·10^8), for the batch being opened and the one filling behind it. `per` follows the cores because a batch that closes
 only at exit is opened after the last shard is proved, on every core: at 0.36 CPU-µs an entry of
 its root successor (stage A), about 9 CPU-s a `2^20` execution shard, four shards a core hold
 that tail to about one wall clock on any machine; 64, the ceiling until 2026-11-30, is the floor.
@@ -217,7 +222,7 @@ with the pipeline's. Within a shard, parallelism is rayon over data.
 | claimed shards, and all built from them | `max_in_flight` | one a worker; asserted in `Source::claim` |
 | filled, unclaimed shards | rows only, one per family | the executor steps only for a claim with nothing waiting, a step fills at most one buffer a family (§4) and the exit one; asserted in `Source::admit` |
 | proved shards' committed columns and openers | the block's committed entries | held from a shard's GKR pass to its batch's opening, as soon as the batch closes (§2) |
-| openings running | one, its root successor within `budget` | `prover::eager`: a batch that closes while another is opened waits for it (§2) |
+| openings running | one, its root successor's class within `budget` | `prover::eager`: a batch that closes while another is opened waits for it (§2) |
 
 The executor never runs ahead of demand, and no worker waits for another: a slow shard holds one
 worker, and an opening the worker that runs it, its place in the window held until the opening

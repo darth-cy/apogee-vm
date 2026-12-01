@@ -149,10 +149,10 @@ fn a1_the_streamed_block_does_not_depend_on_max_in_flight() {
 }
 
 /// **A block cut by the budget verifies** (`docs/spec/streaming.md` §2). The
-/// addsub statement under a budget of its two public windows' root successor:
-/// `INIT_TEARDOWN` and the add/sub shard each exceed it alone and are batches
-/// alone, the two windows are one batch at the budget exactly — where the
-/// shard bound alone makes the four one batch — and the block verifies.
+/// addsub statement under a budget of its two public windows' root successor
+/// class: `INIT_TEARDOWN` and the add/sub shard each exceed it alone and are
+/// batches alone, the two windows are one batch at the budget exactly — where
+/// the shard bound alone makes the four one batch — and the block verifies.
 #[test]
 #[ignore = "proves the addsub statement"]
 fn a3_a_block_cut_by_the_budget_verifies() {

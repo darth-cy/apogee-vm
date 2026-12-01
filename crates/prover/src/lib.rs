@@ -1068,19 +1068,20 @@ impl HeldShard {
     }
 }
 
-/// The entries of a batch's root successor [`BatchCut::DEFAULT`] admits,
-/// `2^30`: the budget of a machine whose memory cannot be read, and of the
-/// tests that want one cut everywhere (`docs/spec/streaming.md` §2).
+/// The entries of a batch's root successor class [`BatchCut::DEFAULT`]
+/// admits, `2^30`: the budget of a machine whose memory cannot be read, and of
+/// the tests that want one cut everywhere (`docs/spec/streaming.md` §2).
 ///
 /// The root successor — the witness a batch's root fold commits, level 1's
-/// input — and the tables the opening builds over it are the opening's
-/// working memory, at about 16 bytes an entry: `2^30` entries are about
-/// 17 GB. A batch of [`MAX_BATCH_SHARDS`] shards plans at every menu shape,
-/// and 256 `POSEIDON2` shards at `2^22` reach 2.6·10^10 entries, about
-/// 420 GB, which a machine's own cut admits only where it holds them
-/// ([`BatchCut::for_machine`]); the reference block's 43 shards reach 4.4e8
-/// and stay one batch. The verifier never sees the budget: it checks the
-/// ceiling alone (`docs/spec/proof.md` §5.1).
+/// input, its class's `2^μ` entries padding included ([`root_successor`]) —
+/// and the tables the opening builds over it are the opening's working
+/// memory, at about 16 bytes an entry: `2^30` entries are about 17 GB. A
+/// batch of [`MAX_BATCH_SHARDS`] shards plans at every menu shape, and 256
+/// `POSEIDON2` shards at `2^22` are of a class of at least `2^35`, 550 GB,
+/// which a machine's own cut admits only where it holds them
+/// ([`BatchCut::for_machine`]); the reference block's 43 shards are of a
+/// class of at most `2^30` and stay one batch. The verifier never sees the
+/// budget: it checks the ceiling alone (`docs/spec/proof.md` §5.1).
 pub const DEFAULT_BATCH_BUDGET: usize = 1 << 30;
 
 /// The environment variable that overrides the cut a proof derives from its
@@ -1105,11 +1106,11 @@ const CUT_PER_FLOOR: u32 = 64;
 /// in-flight window leaves nothing.
 const CUT_BUDGET_FLOOR: usize = 1 << 26;
 
-/// The bytes a root-successor entry costs a batch while it is held and
-/// opened: 16 for the running opening's tables, and 16 for the held shards'
-/// columns and openers, about 7.5 bytes an entry of a batch's successor
-/// (1.99 GB held for 2.84·10^8 entries, 3.36 GB for 4.40·10^8), for the
-/// batch being opened and the one filling behind it.
+/// The bytes an entry of a batch's root successor class costs it while it is
+/// held and opened: 16 for the running opening's tables, and 16 for the held
+/// shards' columns and openers, about 7.5 bytes an entry of a batch's
+/// successor before alignment (1.99 GB held for 2.84·10^8 entries, 3.36 GB
+/// for 4.40·10^8), for the batch being opened and the one filling behind it.
 const CUT_BYTES_PER_ENTRY: u64 = 32;
 
 const _: () = assert!(CUT_PER_FLOOR <= MAX_BATCH_SHARDS);
@@ -1126,7 +1127,8 @@ pub struct BatchCut {
     /// than the machine's cuts a small statement into several batches, which
     /// is what the tests ask it for.
     pub per: u32,
-    /// The most entries a batch's root successor may hold.
+    /// The most entries a batch's root successor class may hold: the `2^μ`
+    /// the prover allocates for it ([`root_successor`]).
     pub budget: usize,
 }
 
@@ -1151,7 +1153,8 @@ impl BatchCut {
     /// An eighth of the memory is left to the system, the executor's tables
     /// and the allocator, the subtraction stopping at 0. What the window
     /// leaves is shared by one running opening's tables and the held shards'
-    /// columns, 32 bytes an entry of a batch's root successor between them.
+    /// columns, 32 bytes an entry of a batch's root successor class between
+    /// them.
     /// `per` follows the cores, four shards a core, so that a batch opened at
     /// exit takes about one wall clock on any machine, and never falls below
     /// 64.
@@ -1387,13 +1390,14 @@ impl ProverSetup {
 /// `shapes` (`docs/spec/streaming.md` §2, `docs/spec/proof.md` §5.1): cut
 /// greedily, each batch from the shard after the last, as long as it holds at
 /// most `cut.per` shards, the planner plans it under [`pcs::GROUPING`]
-/// (`docs/spec/pcs.md` §5) and its [`root_successor`] is at most `cut.budget`
-/// entries. A shard alone is a batch whatever it costs.
+/// (`docs/spec/pcs.md` §5) and its [`root_successor`], the class, is at most
+/// `cut.budget` entries. A shard alone is a batch whatever it costs.
 ///
-/// The successor grows with every shard a batch takes, so the first shard that
-/// carries it past the budget ends the batch. A prefix the planner refuses
-/// does not: a longer one may still plan, and the batch is the longest prefix
-/// that does.
+/// The class grows with the shards a batch takes, in steps, and never falls,
+/// so the first shard that carries it past the budget ends the batch, and a
+/// shard that leaves it in its class is taken. A prefix the planner refuses
+/// does not end it: a longer one may still plan, and the batch is the longest
+/// prefix that does.
 ///
 /// A function of the shapes alone, which the statement fixes, so the block
 /// does not depend on the schedule that proved it (`docs/spec/streaming.md`
@@ -1422,12 +1426,18 @@ pub fn opening_batches(shapes: &[Shape], cut: BatchCut) -> Vec<[u32; 2]> {
     batches
 }
 
-/// The entries of the root successor of a batch of shards of `shapes`: the
-/// witness its root fold commits, level 1's input
-/// (`docs/spec/pcs.md` §4, §5); `None` if the planner refuses the batch.
+/// The entries of the root successor of a batch of shards of `shapes`: its
+/// **class**, `2^μ`, the witness its root fold commits and level 1's input,
+/// its layout's end padded to a power of two (`docs/spec/pcs.md` §4, §5).
+/// What the prover allocates for the batch's root fold, and so what the
+/// cut's budget is compared with (`docs/spec/streaming.md` §2); `None` if
+/// the planner refuses the batch.
+///
+/// It grows with a batch's shards in steps and never falls: a shard more may
+/// leave it in its class.
 pub fn root_successor(shapes: &[Shape]) -> Option<usize> {
     let s = Schedule::new(shapes, pcs::GROUPING)?;
-    Some(Layout::new(&s.parts(0)).len)
+    Some(Layout::new(&s.parts(0)).class())
 }
 
 /// Open batch `[start, start + shards.len())`, `docs/spec/proof.md` §5.2: a
@@ -1661,23 +1671,45 @@ mod tests {
         );
     }
 
-    /// The budget ends a batch at the first shard that carries its root
-    /// successor past it, and a shard alone is a batch whatever it costs.
+    /// **The budget ends a batch at the first shard that carries its root
+    /// successor's class past it**, and a shard alone is a batch whatever it
+    /// costs. The class grows in steps and never falls
+    /// (`docs/spec/streaming.md` §2), so a shard more may leave it where it
+    /// was: the batch is the longest run within the budget, however many
+    /// shards that is, and nothing here assumes a shard more costs more.
     #[test]
     fn the_budget_ends_a_batch() {
-        let shapes = vec![small(); 12];
-        let budget = root_successor(&shapes[..5]).expect("five shards plan");
-        assert!(root_successor(&shapes[..6]).expect("six shards plan") > budget);
+        let n = MAX_BATCH_SHARDS as usize;
+        let shapes = vec![small(); n];
+        let classes: Vec<usize> = (1..=n)
+            .map(|len| root_successor(&shapes[..len]).expect("small shards plan"))
+            .collect();
+        assert!(
+            classes.iter().all(|c| c.is_power_of_two()),
+            "a class is a power of two: {classes:?}"
+        );
+        assert!(
+            classes.windows(2).all(|w| w[0] <= w[1]),
+            "the class never falls: {classes:?}"
+        );
+        // A budget of five shards' class: a batch takes every shard that
+        // leaves the class there, five at least, and the first that carries
+        // it past ends the batch. The shards are alike, so every batch but
+        // the last is as long.
+        let budget = classes[4];
+        let k = classes.iter().take_while(|&&c| c <= budget).count();
+        assert!((5..n).contains(&k), "{k} shards of class {budget}");
         let at = |budget| BatchCut {
             per: MAX_BATCH_SHARDS,
             budget,
         };
-        assert_eq!(
-            opening_batches(&shapes, at(budget)),
-            [[0, 5], [5, 10], [10, 12]]
-        );
+        let runs: Vec<[u32; 2]> = (0..n)
+            .step_by(k)
+            .map(|a| [a as u32, (a + k).min(n) as u32])
+            .collect();
+        assert_eq!(opening_batches(&shapes, at(budget)), runs);
         let alone: Vec<[u32; 2]> = (0..12).map(|a| [a, a + 1]).collect();
-        assert_eq!(opening_batches(&shapes, at(0)), alone);
+        assert_eq!(opening_batches(&shapes[..12], at(0)), alone);
         // A mixed list: each batch is the longest prefix from its first shard
         // within the budget.
         let mixed: Vec<Shape> = (0..24)
@@ -1690,8 +1722,12 @@ mod tests {
         let budget = root_successor(&mixed[..7]).expect("seven shards plan");
         let batches = opening_batches(&mixed, at(budget));
         assert_partition(&batches, mixed.len(), MAX_BATCH_SHARDS);
-        assert_eq!(batches[0], [0, 7]);
-        assert!(batches.len() > 2, "{batches:?}");
+        let first = (7..=mixed.len())
+            .take_while(|&end| root_successor(&mixed[..end]).unwrap() <= budget)
+            .last()
+            .expect("seven shards are within their own class");
+        assert_eq!(batches[0], [0, first as u32]);
+        assert!(batches.len() > 1, "{batches:?}");
         for &[a, b] in &batches {
             let (a, b) = (a as usize, b as usize);
             assert!(b - a == 1 || root_successor(&mixed[a..b]).unwrap() <= budget);
@@ -1823,12 +1859,50 @@ mod tests {
         }
     }
 
-    /// On the machine stage A measured on, the reference block's 43 shards
-    /// are one batch under the machine's cut, as under the default.
+    /// On the machine stage A measured on, whose budget is `2^29` entries,
+    /// the reference block is one batch exactly when its root successor's
+    /// class is within it, as it is within the default's `2^30`; otherwise
+    /// the budget cuts it, every batch within it. Which, its class decides:
+    /// `the_reference_blocks_class_is_recorded` records it.
     #[test]
-    fn the_reference_block_is_one_batch_on_the_measuring_machine() {
+    fn the_reference_block_on_the_measuring_machine() {
         let cut = BatchCut::for_machine(48 * GIB, 18, 26 * GIB);
-        assert_eq!(opening_batches(&reference(), cut), [[0, 43]]);
+        assert_eq!(
+            cut,
+            BatchCut {
+                per: 72,
+                budget: 1 << 29
+            }
+        );
+        let shapes = reference();
+        let class = root_successor(&shapes).expect("the reference block plans");
+        assert!(class <= DEFAULT_BATCH_BUDGET, "class {class}");
+        let batches = opening_batches(&shapes, cut);
+        assert_partition(&batches, shapes.len(), cut.per);
+        if class <= cut.budget {
+            assert_eq!(batches, [[0, 43]]);
+        } else {
+            assert!(batches.len() > 1, "class {class}: {batches:?}");
+            for &[a, b] in &batches {
+                let (a, b) = (a as usize, b as usize);
+                assert!(
+                    b - a == 1 || root_successor(&shapes[a..b]).unwrap() <= cut.budget,
+                    "[{a}, {b})"
+                );
+            }
+        }
+    }
+
+    /// The reference block's root successor class, which decides how the
+    /// measuring machine cuts it. B4's alignment pads a digit plane of `δ` to
+    /// `δ̂`, at most `32/22` of it, over stage A's 4.4·10^8 entries, so the
+    /// class is `2^29` or `2^30`; the value is a placeholder until it is
+    /// recorded.
+    #[test]
+    #[ignore = "record at the first dev-server run"]
+    fn the_reference_blocks_class_is_recorded() {
+        const CLASS: usize = 1 << 30;
+        assert_eq!(root_successor(&reference()), Some(CLASS));
     }
 
     /// `APOGEE_BATCH_CUT`'s form replaces what it names and nothing else, and

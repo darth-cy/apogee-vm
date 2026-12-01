@@ -87,8 +87,8 @@ the shards in flight. Every shard forks from the `apogee commit` line's values, 
 should agree diverge there or inside a shard.
 
 **The openings.** `apogee stream cut`, after pass 1, gives the cut
-([streaming.md](spec/streaming.md) §2): `per=`, a batch's most shards, `budget=`, its root
-successor's most entries, `batches=`, and `by=`: `given`, a caller's cut; `machine`, one derived
+([streaming.md](spec/streaming.md) §2): `per=`, a batch's most shards, `budget=`, the most
+entries of its root successor's class, `batches=`, and `by=`: `given`, a caller's cut; `machine`, one derived
 from the machine, or `default` where its memory does not read, either with `+env` where
 `APOGEE_BATCH_CUT` replaced some of it. A derived cut adds its inputs, `memory=` (`unread` for
 `default`), `cores=` and `window=`, in bytes. Pass 2 opens each
