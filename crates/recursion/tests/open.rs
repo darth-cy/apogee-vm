@@ -20,8 +20,9 @@ use constants::guest_memory::ADVICE_ORIGIN;
 use constants::transcript_tags as tags;
 use field::{Fp, Fp2};
 use recursion::programs::frame::{self, Context, BASE, BLOB, LEDGER, ORDER};
+use recursion::programs::open;
 use recursion::programs::open::run::{open, plan, recomputed_identity, Refusal, Runner, Step};
-use recursion::programs::open::{lanes, position, walk, Frame};
+use recursion::programs::open::{lanes, position, stage, walk, Frame, HAND_LANES};
 use transcript::io_digest;
 use verifier_core::{
     committed_groups, derive_global_phase, identity_digest, memory_slots, opening_shape,
@@ -761,4 +762,308 @@ fn a_call_on_another_record_blob_or_variant_is_refused() {
         VerifyError::Statement("the window ids are strictly increasing")
     );
     assert_eq!(out(&r), sigma);
+}
+
+// -- the walk shared across positions and contexts (§4.2, §6.4 item 4) -------------
+
+/// [`frame`] opening `ctx_k`.
+fn frame_at(k: usize) -> Frame {
+    Frame { ctx: k, ..frame() }
+}
+
+/// **The split walk gives the whole walk's values, in either context**: on
+/// every case, `OPEN(0)` and `OPEN(1)` open the context `verifier_core`
+/// derives, the same one, sealed into `ctx_0` or `ctx_1` alone, `R.batch`
+/// cleared; and the walk between `HEADER` and `STATEMENT_END` is the same
+/// programs, whose names carry no context.
+#[test]
+fn the_split_walk_opens_either_context_as_verifier_core_derives() {
+    for (i, (vk, public)) in cases().into_iter().enumerate() {
+        let steps = plan(&vk, &public, &input().admitted).expect("the plan lays it out");
+        let mut opened = Vec::new();
+        for k in 0..2 {
+            let what = format!("case {i}, ctx{k}");
+            let mut r = Runner::new(frame_at(k), &input());
+            let ctx = r.run(&steps).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            assert_derived(&ctx, &vk, &public, &what);
+            let sealed = verifier_core::seal(
+                constants::recursion::seal::CONTEXT,
+                &frame::native_lanes(&ctx.lanes()),
+            );
+            assert_eq!(r.record.ctx[k], sealed, "{what}: ctx_{k} sealed");
+            assert_eq!(r.record.ctx[1 - k], ZERO_DIGEST, "{what}: the other closed");
+            assert_eq!(r.record.batch, ZERO_DIGEST, "{what}: R.batch cleared");
+            assert!(r.walk.is_empty() && r.work.is_empty() && r.hand.is_empty());
+            opened.push(ctx);
+        }
+        assert_eq!(opened[0], opened[1], "case {i}: one context");
+        for s in &steps[1..steps.len() - 1] {
+            let name = s.program(0, [1, 2, 3]);
+            assert_eq!(name, s.program(1, [1, 2, 3]), "{name}: no context");
+            assert!(!name.contains("ctx"), "{name}: no context");
+        }
+    }
+}
+
+/// The steps of [`walked`] run up to, not including, step `upto`: the
+/// runner as the walk leaves it there.
+fn walked_to(steps: &[Step], upto: usize) -> Runner {
+    let mut r = Runner::new(frame(), &input());
+    for s in &steps[..upto] {
+        r.step(s).expect("the honest walk");
+    }
+    r
+}
+
+/// **A shard's `COMMITMENT` and `POSITION` are one shard** (§4.2 item 6):
+/// a `POSITION` with no `COMMITMENT` before it, or after one of another
+/// length than its family's `M` shape, is refused; two `COMMITMENT`s in a row
+/// are; and a commitment's lanes moved move G6a and `h_star` alike, the
+/// same `d_M`, so the context is no longer the statement's.
+#[test]
+fn a_shards_commitment_and_position_are_one_shard() {
+    let (vk, public, steps) = walked();
+    let class_of = |steps: &[Step]| run(steps, &input()).expect_err("refused").class;
+    let p = shard(&steps, ADD);
+
+    // A POSITION with no COMMITMENT: the stage is WALK.
+    let mut s = steps.clone();
+    s.remove(p.start);
+    assert_eq!(class_of(&s), ORDER);
+
+    // A COMMITMENT twice: the second finds COMMITTED.
+    let mut s = steps.clone();
+    s.insert(p.start, s[p.start].clone());
+    assert_eq!(class_of(&s), ORDER);
+
+    // A COMMITMENT of 16 lanes more: COMMITTED(ℓ + 16) is not POSITION's.
+    let mut s = steps.clone();
+    if let Step::Commitment { lanes } = &mut s[p.start] {
+        lanes.extend([Fp::ZERO; 16]);
+    }
+    assert_eq!(class_of(&s), ORDER);
+    let mut r = walked_to(&steps, p.start);
+    r.step(&s[p.start])
+        .expect("a COMMITMENT of any length absorbs");
+    assert_eq!(
+        r.walk[walk::STAGE],
+        Fp::from_u64(stage::committed(steps[p.start].data().len() + 16))
+    );
+
+    // A commitment's lane moved: G6a and the record take the same lanes, so
+    // glob and h_star both move, and closing's C3 refuses the shards.
+    let mut s = steps.clone();
+    if let Step::Commitment { lanes } = &mut s[p.start] {
+        lanes[0] += Fp::ONE;
+    }
+    let honest = run(&steps, &input()).expect("opens");
+    let moved = run(&s, &input()).expect("the walk cannot see it");
+    assert_ne!(moved.h_star, honest.h_star);
+    assert_ne!(moved.glob, honest.glob);
+    assert_derived(&honest, &vk, &public, "honest");
+
+    // The hand-off is the commitment's digest, cleared by its POSITION.
+    let mut r = walked_to(&steps, p.start);
+    r.step(&steps[p.start]).unwrap();
+    let lanes = steps[p.start].data();
+    let d_m = verifier_core::commitment_digest(tags::MEMORY_COMMITMENT, &Commitment(vec![lanes]));
+    assert_eq!(r.walk[walk::HAND..walk::HAND + 8], d_m);
+    r.step(&steps[p.start + 1]).unwrap();
+    assert_eq!(r.walk[walk::HAND..walk::HAND + 8], ZERO_DIGEST);
+    assert_eq!(r.walk[walk::STAGE], Fp::from_u64(stage::WALK));
+}
+
+/// **`BOUNDARY` hands `glob` to `STATEMENT_END`** (§4.2 item 7): with no
+/// `BOUNDARY`, or with one before the walk's last family, the walk is
+/// refused; a hand-off not the one sealed is; and a boundary `derive` refuses
+/// is refused at `STATEMENT_END`, after the walk's checks, with its class.
+#[test]
+fn the_boundary_hands_glob_to_statement_end() {
+    let (_, _, steps) = walked();
+    let class_of = |steps: &[Step]| run(steps, &input()).expect_err("refused").class;
+    let boundary = index(&steps, |s| matches!(s, Step::Boundary { .. }));
+    assert!(
+        matches!(steps[boundary + 1], Step::End),
+        "BOUNDARY, then the end"
+    );
+
+    // No BOUNDARY: STATEMENT_END finds the stage WALK.
+    let mut s = steps.clone();
+    s.remove(boundary);
+    assert_eq!(class_of(&s), ORDER);
+
+    // BOUNDARY before the last family: that FAMILY finds BOUNDED.
+    let mut s = steps.clone();
+    let b = s.remove(boundary);
+    s.insert(index(&s, is_family(POSEIDON2)), b);
+    assert_eq!(class_of(&s), ORDER);
+
+    // The hand-off moved beside the walk blob: not its seal.
+    let mut r = walked_to(&steps, boundary + 1);
+    assert_eq!(r.hand.len(), HAND_LANES);
+    r.hand[0] += Fp::ONE;
+    assert_eq!(r.step(&Step::End).unwrap_err().class, BLOB);
+
+    // A timestamp at 2^38: STATEMENT_END refuses it, as derive does.
+    let mut s = steps.clone();
+    if let Step::Boundary { data } = &mut s[boundary] {
+        data[0] = Fp::from_u64(1 << 38);
+    }
+    assert_eq!(
+        class_of(&s),
+        VerifyError::MemoryArgument("a boundary timestamp is not below 2^38")
+    );
+}
+
+/// **`GLOBAL` digests the output where it ends** (§4.2 items 4–5): with the
+/// output's last piece missing `GLOBAL` is refused; an output piece at
+/// another position than `io`'s is; and a string whose lanes are whole rate
+/// blocks ends with the empty last piece, which no position names.
+#[test]
+fn global_digests_the_output_where_it_ends() {
+    let (_, _, steps) = walked();
+    let class_of = |steps: &[Step]| run(steps, &input()).expect_err("refused").class;
+    let last = steps
+        .iter()
+        .rposition(|s| matches!(s, Step::Output { .. }))
+        .expect("an output piece");
+    assert!(matches!(steps[last], Step::Output { last: true, .. }));
+    assert!(matches!(steps[last + 1], Step::Global));
+
+    // The last piece dropped: GLOBAL finds the stage OUTPUT.
+    let mut s = steps.clone();
+    s.remove(last);
+    assert_eq!(class_of(&s), ORDER);
+
+    // An output piece at another position of io's sponge.
+    let first = index(&steps, |s| matches!(s, Step::Output { .. }));
+    let mut r = walked_to(&steps, first);
+    let [a, c, g] = recursion::programs::open::run::positions(&r.walk);
+    let wrong = [a % 8 + 1, c, g];
+    assert_eq!(
+        r.step_at(&steps[first], Some(wrong)).unwrap_err().class,
+        ORDER
+    );
+
+    // Whole rate blocks: 8 lanes of output, then the empty last piece.
+    let vk = key();
+    let public = statement(&vk, &counts(&[]), vec![], vec![], bytes(56, 3));
+    let steps = plan(&vk, &public, &input().admitted).unwrap();
+    let pieces: Vec<&Step> = steps
+        .iter()
+        .filter(|s| matches!(s, Step::Output { .. }))
+        .collect();
+    assert_eq!(pieces.len(), 2);
+    assert_eq!(pieces[1].program(0, [5, 2, 7]), "STRING(output, 0, true)");
+    assert_eq!(
+        pieces[1].program(0, [3, 2, 7]),
+        pieces[1].program(1, [6, 2, 1])
+    );
+    let ctx = run(&steps, &input()).expect("opens");
+    assert_derived(&ctx, &vk, &public, "whole blocks");
+}
+
+/// **Only `HEADER` and `STATEMENT_END` are a context's** (§4.2): a walk
+/// opened into `ctx_0` cannot end in `ctx_1`; a walk program run outside
+/// `OPEN` is refused; and `HEADER` needs `R.batch` 0.
+#[test]
+fn the_walk_names_no_context_but_its_ends() {
+    let (_, _, steps) = walked();
+    let end = steps.len() - 1;
+
+    // OPEN_0's walk ended as ctx_1's: the phase is OPEN_0.
+    let mut r = walked_to(&steps, end);
+    r.frame = frame_at(1);
+    assert_eq!(r.step(&steps[end]).unwrap_err().class, ORDER);
+
+    // A walk program after STATEMENT_END: the phase is IDLE.
+    let mut r = walked_to(&steps, end + 1);
+    let global = index(&steps, |s| matches!(s, Step::Global));
+    assert_eq!(r.step(&steps[global]).unwrap_err().class, ORDER);
+
+    // HEADER(1) while OPEN_0 runs: the phase, and R.batch, are OPEN's.
+    let mut r = walked_to(&steps, 1);
+    r.frame = frame_at(1);
+    assert_eq!(r.step(&steps[0]).unwrap_err().class, ORDER);
+}
+
+/// **Every program of the split walk is emitted under its spec**
+/// (`docs/spec/recursion.md` §6.3, §6.4 item 4): each walk blob program at
+/// every position — the input's bulk pieces, the output's pieces,
+/// `COMMITMENT` of each length the reference profile's memory commitments
+/// have, `BOUNDARY` — and each body — `GLOBAL` at every position, `POSITION`
+/// and `FAMILY` of a window family and another, `HEADER` and `STATEMENT_END`
+/// of both contexts — is admitted under the phase programs' spec within
+/// `N20`'s limits: one store, its last, at `LEDGER_OUT`, every stored lane
+/// from op 0, op 0 the ledger's load.
+#[test]
+fn every_split_program_is_emitted_under_its_spec() {
+    use recursion::class::Class;
+    use recursion::emit::{self, Spec};
+    use recursion::table::BULK;
+
+    let ledger = frame().ledger;
+    let spec = Spec {
+        limits: Class::N20.limits(),
+        ..recursion::node::specs::phase(&ledger)
+    };
+    let ok = |name: String, body: &dyn Fn(&mut emit::Emit)| {
+        emit::program(&name, &spec, |b| body(b)).unwrap_or_else(|e| panic!("{name}: {e}"));
+    };
+    for at in 1..=8u8 {
+        for &n in &BULK {
+            ok(format!("STRING(output, {n}, {at}, 2)"), &|b| {
+                open::string_out(b, &ledger, n, at, 2, false);
+            });
+        }
+        for r in 1..8 {
+            ok(format!("STRING(output, {r}, {at}, 2, last)"), &|b| {
+                open::string_out(b, &ledger, r, at, 2, true);
+            });
+        }
+        for lanes in [16, 32, 48, 64, 80, 96, 112, 160] {
+            ok(format!("COMMITMENT({lanes}, {at})"), &|b| {
+                open::commitment(b, &ledger, lanes, at);
+            });
+        }
+        ok(format!("BOUNDARY({at})"), &|b| {
+            open::boundary(b, &ledger, at);
+        });
+        ok(format!("GLOBAL({at})"), &|b| {
+            open::global(b, &ledger, at);
+        });
+    }
+    ok("STRING(output, 0, last)".into(), &|b| {
+        open::string_out(b, &ledger, 0, 1, 2, true);
+    });
+    for &n in &BULK {
+        ok(format!("STRING(input, {n}, 2)"), &|b| {
+            open::string_in(b, &ledger, n, 2, false);
+        });
+    }
+    for r in 0..8 {
+        ok(format!("STRING(input, {r}, 2, last)"), &|b| {
+            open::string_in(b, &ledger, r, 2, true);
+        });
+    }
+    let vk = key();
+    for c in &vk.circuits {
+        let c = recursion::programs::open::Circuit::of(c);
+        ok(format!("POSITION({}, {})", c.family, c.height), &|b| {
+            open::position_shard(b, &ledger, &c);
+        });
+        ok(format!("FAMILY({})", c.family), &|b| {
+            open::family(b, &ledger, c.family);
+        });
+    }
+    let m = vk.config.families.len();
+    for k in 0..2 {
+        let fr = frame_at(k);
+        ok(format!("HEADER(ctx{k}, {m})"), &|b| {
+            open::header(b, &fr, BASE, m);
+        });
+        ok(format!("STATEMENT_END(ctx{k})"), &|b| {
+            open::statement_end(b, &fr);
+        });
+    }
 }

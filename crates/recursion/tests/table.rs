@@ -179,6 +179,96 @@ fn only_a_class_with_a_profile_closes() {
     assert!(header(&n20, 0) && header(&n22, 0));
 }
 
+/// **`OPEN`'s walk is shared across positions and contexts**
+/// (`docs/spec/recursion.md` §4.2, §6.4 item 4): in `N20`'s table, which
+/// opens the reference profile into `ctx0` and `ctx1` and two node classes'
+/// configs into `ctx0`, only `HEADER` and `STATEMENT_END` name a context; the
+/// output's pieces are the six bulk sizes and seven last ones at each of
+/// eight positions and the empty last piece; `GLOBAL`, `BOUNDARY` and a
+/// `COMMITMENT` of each of the profile's memory commitment lengths at every
+/// position, a `POSITION` a `(f, h)`; and all of `OPEN`'s programs are fewer
+/// than one context's walk was with a program at every position (D8's
+/// table at 1c8f5c3).
+#[test]
+fn opens_walk_is_shared_across_positions_and_contexts() {
+    use recursion::programs::open::run::WINDOWS_MAX;
+    use recursion::table::BULK;
+
+    const OPEN: [&str; 11] = [
+        "HEADER",
+        "WINDOW",
+        "IDENTITY",
+        "ADMIT",
+        "STRING",
+        "GLOBAL",
+        "FAMILY",
+        "COMMITMENT",
+        "POSITION",
+        "BOUNDARY",
+        "STATEMENT_END",
+    ];
+    let t = reference(Class::N20);
+    let kind = |name: &str| name.split('(').next().unwrap_or_default().to_string();
+    let open: Vec<&str> = t
+        .entries
+        .iter()
+        .map(|e| e.program.name.as_str())
+        .filter(|name| OPEN.contains(&kind(name).as_str()))
+        .collect();
+    for name in &open {
+        let k = kind(name);
+        let ends = k == "HEADER" || k == "STATEMENT_END";
+        assert_eq!(name.contains("ctx"), ends, "{name}");
+    }
+    for k in 0..2 {
+        assert!(
+            t.get(&names::statement_end(k)).is_some(),
+            "STATEMENT_END(ctx{k})"
+        );
+    }
+    let outputs = open
+        .iter()
+        .filter(|n| n.starts_with("STRING(output"))
+        .count();
+    assert_eq!(outputs, 8 * (BULK.len() + 7) + 1, "the output's pieces");
+    assert!(
+        t.get(&names::output(0, 3, 2, true)).is_some(),
+        "the empty last piece"
+    );
+
+    let profile = verifier_core::Profile::reference();
+    for &(f, h, _) in &profile.families {
+        let lanes = t.circuits[&(f, h)].memory_lanes;
+        assert!(
+            t.get(&names::position(f, h)).is_some(),
+            "POSITION({f}, {h})"
+        );
+        for g in 1..=8 {
+            assert!(
+                t.get(&names::commitment(lanes, g)).is_some(),
+                "COMMITMENT({lanes}, {g})"
+            );
+        }
+    }
+    for g in 1..=8 {
+        assert!(t.get(&names::global(g)).is_some(), "GLOBAL({g})");
+        assert!(t.get(&names::boundary(g)).is_some(), "BOUNDARY({g})");
+    }
+
+    // One context's walk as D8 emitted it: HEADER, ADMIT, an IDENTITY and a
+    // FAMILY a family, the window pieces, 14 input pieces, and at each of
+    // eight positions 14 output pieces, GLOBAL, STATEMENT_END and a POSITION
+    // a (f, h).
+    let m = profile.families.len();
+    let one_context = 2 + 2 * m + WINDOWS_MAX + 14 + 8 * (14 + 2 + m);
+    assert_eq!(one_context, 362);
+    assert!(
+        open.len() < one_context,
+        "{} OPEN programs; one context's walk was {one_context}",
+        open.len()
+    );
+}
+
 // -- the image ---------------------------------------------------------------------
 
 /// **The image loads and derives its class** (`docs/spec/recursion.md`
@@ -419,7 +509,7 @@ fn a_plan_refuses_beyond_the_table_and_the_slots() {
 fn each_tables_rows_against_the_spec() {
     // (RX_IO, RX_ARITH, RX_CHAL) estimated, §6.4 and orchestration.md §1.3.
     let estimates = [
-        (Class::N20, [210_000u64, 950_000, 131_500]),
+        (Class::N20, [210_000u64, 1_030_000, 131_500]),
         (Class::N22, [80_000, 400_000, 51_300]),
     ];
     // orchestration.md §1.1: a node shape's GROUP calls' RX_CHAL ops.
