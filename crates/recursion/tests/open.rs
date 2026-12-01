@@ -938,7 +938,7 @@ fn global_digests_the_output_where_it_ends() {
     // An output piece at another position of io's sponge.
     let first = index(&steps, |s| matches!(s, Step::Output { .. }));
     let mut r = walked_to(&steps, first);
-    let [a, c, g] = recursion::programs::open::run::positions(&r.walk);
+    let [a, c, g] = recursion::programs::open::run::positions(&r.walk, &r.work);
     let wrong = [a % 8 + 1, c, g];
     assert_eq!(
         r.step_at(&steps[first], Some(wrong)).unwrap_err().class,
@@ -1000,7 +1000,7 @@ fn the_walk_names_no_context_but_its_ends() {
 fn every_split_program_is_emitted_under_its_spec() {
     use recursion::class::Class;
     use recursion::emit::{self, Spec};
-    use recursion::table::BULK;
+    use recursion::table::{names, BULK, OUTPUT_BULK};
 
     let ledger = frame().ledger;
     let spec = Spec {
@@ -1011,7 +1011,7 @@ fn every_split_program_is_emitted_under_its_spec() {
         emit::program(&name, &spec, |b| body(b)).unwrap_or_else(|e| panic!("{name}: {e}"));
     };
     for at in 1..=8u8 {
-        for &n in &BULK {
+        for &n in &OUTPUT_BULK {
             ok(format!("STRING(output, {n}, {at}, 2)"), &|b| {
                 open::string_out(b, &ledger, n, at, 2, false);
             });
@@ -1049,10 +1049,10 @@ fn every_split_program_is_emitted_under_its_spec() {
     let vk = key();
     for c in &vk.circuits {
         let c = recursion::programs::open::Circuit::of(c);
-        ok(format!("POSITION({}, {})", c.family, c.height), &|b| {
+        ok(names::position(c.family, c.height), &|b| {
             open::position_shard(b, &ledger, &c);
         });
-        ok(format!("FAMILY({})", c.family), &|b| {
+        ok(names::family(c.family), &|b| {
             open::family(b, &ledger, c.family);
         });
     }

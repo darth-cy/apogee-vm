@@ -416,12 +416,31 @@ pub trait Builder {
         class: Class,
     ) -> Self::V {
         let seal = self.seal(ledger.tag, ledger.kind, record);
-        let mut anchor = None;
-        for (&s, &t) in seal.iter().zip(sigma) {
-            let d = self.sub(s, t);
-            anchor = Some(self.assert_zero(d, class));
-        }
-        anchor.expect("a seal has eight lanes")
+        anchor(self, &seal, sigma, class)
+    }
+
+    /// [`Builder::ledger_check`] of the record whose `n` lanes lie at `at`,
+    /// absorbed into its seal where they lie (`docs/spec/recursion.md` §6.4
+    /// item 5): each word touched once, and an op a lane fewer than loading
+    /// the lanes and sealing the values. The same message as
+    /// [`Builder::seal`]'s; returns the record's lanes, as base values, and
+    /// the anchor.
+    fn ledger_check_at(
+        &mut self,
+        ledger: &Ledger,
+        sigma: &[Self::V; RATE],
+        at: At,
+        n: usize,
+        class: Class,
+    ) -> (Vec<Self::V>, Self::V) {
+        let mut sp = self.fresh();
+        let mut lanes = frame(ledger.tag, 1 + n);
+        lanes.push(Lane::Const(Fp::from_u64(ledger.kind)));
+        self.absorb(&mut sp, &lanes);
+        let record = self.absorb_load(&mut sp, at, n);
+        let seal = self.digest(sp);
+        let anchor = anchor(self, &seal, sigma, class);
+        (record, anchor)
     }
 
     /// The ledger's store (L3, L4, L5): `Σ′ = seal(LEDGER, record)` at
@@ -432,6 +451,22 @@ pub trait Builder {
         let lanes: Vec<_> = seal.iter().map(|&s| self.add(s, anchor)).collect();
         self.store(ledger.output, &lanes);
     }
+}
+
+/// The ledger check's assertions (L2): `seal = Σ`, lane by lane. Returns the
+/// anchor (L5), the last zero asserted, computed from `Σ` and so from op 0.
+fn anchor<B: Builder + ?Sized>(
+    b: &mut B,
+    seal: &[B::V; RATE],
+    sigma: &[B::V; RATE],
+    class: Class,
+) -> B::V {
+    let mut anchor = None;
+    for (&s, &t) in seal.iter().zip(sigma) {
+        let d = b.sub(s, t);
+        anchor = Some(b.assert_zero(d, class));
+    }
+    anchor.expect("a seal has eight lanes")
 }
 
 /// A message's frame, `tag` then its length, as constant lanes.

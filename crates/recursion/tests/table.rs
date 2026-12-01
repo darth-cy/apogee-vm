@@ -246,16 +246,16 @@ fn a_profile_opens_every_family_of_its_config() {
 /// (`docs/spec/recursion.md` §4.2, §6.4 item 4): in `N20`'s table, which
 /// opens the reference profile into `ctx0` and `ctx1` and two node classes'
 /// configs into `ctx0`, only `HEADER` and `STATEMENT_END` name a context; the
-/// output's pieces are the six bulk sizes and seven last ones at each of
+/// output's pieces are its two bulk sizes and seven last ones at each of
 /// eight positions and the empty last piece; `GLOBAL`, `BOUNDARY` and a
 /// `COMMITMENT` of each of the profile's memory commitment lengths at every
-/// position, a `POSITION` a `(f, h)`; and all of `OPEN`'s programs are fewer
-/// than one context's walk was with a program at every position (D8's
+/// position, a `POSITION` for each `(f, h)`; and all of `OPEN`'s programs are
+/// fewer than one context's walk was with a program at every position (D8's
 /// table at 1c8f5c3).
 #[test]
 fn opens_walk_is_shared_across_positions_and_contexts() {
     use recursion::programs::open::run::WINDOWS_MAX;
-    use recursion::table::BULK;
+    use recursion::table::OUTPUT_BULK;
 
     const OPEN: [&str; 11] = [
         "HEADER",
@@ -293,7 +293,11 @@ fn opens_walk_is_shared_across_positions_and_contexts() {
         .iter()
         .filter(|n| n.starts_with("STRING(output"))
         .count();
-    assert_eq!(outputs, 8 * (BULK.len() + 7) + 1, "the output's pieces");
+    assert_eq!(
+        outputs,
+        8 * (OUTPUT_BULK.len() + 7) + 1,
+        "the output's pieces"
+    );
     assert!(
         t.get(&names::output(0, 3, 2, true)).is_some(),
         "the empty last piece"

@@ -3,7 +3,8 @@
 //! and the program's entry and exit.
 //!
 //! A phase program's op 0 loads `Σ` from `LEDGER_IN`, it reads `R` at its
-//! `dp` and holds it to `Σ` ([`enter`], L1 and L2); it reads each blob it
+//! `dp`, absorbed into its seal where it lies, and holds it to `Σ`
+//! ([`enter`], L1 and L2); it reads each blob it
 //! touches beside `R`, held to the seal `R` keeps of it ([`blob`]); and its
 //! last op stores `Σ′ = seal(LEDGER, R′)` at `LEDGER_OUT`, every lane through
 //! the anchor the check returned ([`leave`], L3 to L5). `START`, `FINISH` and
@@ -271,11 +272,12 @@ pub struct Entered<V> {
 }
 
 /// A phase program's entry (L1, L2): op 0 loads `Σ`, then `R` is read at
-/// `dp` and held to it.
+/// `dp` and held to it, absorbed into its seal where it lies as [`held`]
+/// absorbs a blob (`docs/spec/recursion.md` §6.4 item 5).
 pub fn enter<B: Builder>(b: &mut B, ledger: &Ledger) -> Entered<B::V> {
     let sigma = b.ledger_load(ledger);
-    let lanes = b.load(At::Dp(0), Record::<B::V>::LANES);
-    let anchor = b.ledger_check(ledger, &sigma, &lanes, LEDGER);
+    let (lanes, anchor) =
+        b.ledger_check_at(ledger, &sigma, At::Dp(0), Record::<B::V>::LANES, LEDGER);
     Entered {
         record: Record::from_lanes(&lanes),
         anchor,

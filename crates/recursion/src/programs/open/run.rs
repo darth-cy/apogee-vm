@@ -28,7 +28,7 @@ use verifier_core::{
     ZERO_DIGEST,
 };
 
-use super::{position, walk, Circuit, Frame, Left, WALK_LANES};
+use super::{lanes, parked, position, walk, Circuit, Frame, Left, WALK_LANES};
 use crate::builder::LANE_BYTES;
 use crate::native::{Fail, Native, Tape};
 use crate::programs::frame::{
@@ -36,9 +36,9 @@ use crate::programs::frame::{
 };
 use constants::guest_memory::ADVICE_ORIGIN;
 
-/// The input's and output's bulk pieces: 7-byte lanes in runs of `8·2^j`,
-/// up to this many, which keep each sponge's position; the rest is the last
-/// piece.
+/// The input's bulk pieces: 7-byte lanes in runs of `8·2^j`, up to this
+/// many, which keep each sponge's position; the rest is the last piece. The
+/// output's are `crate::table::OUTPUT_BULK`'s.
 pub const PIECE_MAX: usize = 256;
 
 /// Window ids a `WINDOW` call takes at most.
@@ -78,6 +78,9 @@ pub enum Step {
         last: bool,
     },
     Global,
+    /// `FAMILY(f)` of `INIT_TEARDOWN` or `ZERO_WINDOWS`, no data; or the one
+    /// `FAMILY` of any other family, its data the key table's entry
+    /// `[f, h, v, ℓ, d_S, count]`.
     Family {
         family: u32,
         data: Vec<Fp>,
@@ -86,8 +89,8 @@ pub enum Step {
     Commitment {
         lanes: Vec<Fp>,
     },
-    /// `POSITION(f, h)`: the shard's roots and, for `ZERO_WINDOWS`, its
-    /// window id.
+    /// `POSITION(f, h)` of a window family, or the one `POSITION` of any
+    /// other: the shard's roots and, for `ZERO_WINDOWS`, its window id.
     Position {
         circuit: Circuit,
         data: Vec<Fp>,
@@ -243,11 +246,17 @@ impl Step {
 }
 
 /// The positions of the sponges `A`, `C` and `G` the walk blob `walk`
-/// carries, which pick a call's variant; 0 where no walk blob is.
-pub fn positions(walk: &[Fp]) -> [u8; 3] {
-    match walk.len() {
-        WALK_LANES => [walk::SP_A, walk::SP_C, walk::SP_G].map(|s| position(walk, s)),
-        _ => [0; 3],
+/// carries, which pick a call's variant: `G`'s in the work blob `work` while
+/// it is parked there and `C` holds its slot, and `C`'s 0 while it does not
+/// (`docs/spec/recursion.md` §4.2); 0 where no walk blob is.
+pub fn positions(walk: &[Fp], work: &[Fp]) -> [u8; 3] {
+    if walk.len() != WALK_LANES {
+        return [0; 3];
+    }
+    let a = position(walk, walk::SP_A);
+    match parked(walk) {
+        true => [a, position(walk, walk::SP_C), position(work, lanes::PARK)],
+        false => [a, 0, position(walk, walk::SP_G)],
     }
 }
 
@@ -279,7 +288,7 @@ fn commitment_lanes(c: &Commitment, lanes: usize) -> Option<Vec<Fp>> {
     (flat.len() == lanes && even).then_some(flat)
 }
 
-/// The pieces of a string of `lanes`: bulk runs of `8·2^j` lanes, at most
+/// The pieces of the input's `lanes`: bulk runs of `8·2^j` lanes, at most
 /// [`PIECE_MAX`], then the last piece, the remainder below 8.
 fn pieces(lanes: &[Fp]) -> Vec<(Vec<Fp>, bool)> {
     let mut out = Vec::new();
@@ -294,6 +303,20 @@ fn pieces(lanes: &[Fp]) -> Vec<(Vec<Fp>, bool)> {
     }
     out.push((rest.to_vec(), true));
     out
+}
+
+/// The pieces of the output's `lanes`, as `crate::table::output_pieces` cuts
+/// them: bulk runs of 64 and 8 lanes, then the last piece, below 8.
+fn output_pieces(lanes: &[Fp]) -> Vec<(Vec<Fp>, bool)> {
+    let mut rest = lanes;
+    crate::table::output_pieces(lanes.len())
+        .into_iter()
+        .map(|(n, last)| {
+            let (piece, tail) = rest.split_at(n);
+            rest = tail;
+            (piece.to_vec(), last)
+        })
+        .collect()
 }
 
 /// The steps of `OPEN(k, BASE)` for statement `public` under `vk`, in a node
@@ -479,7 +502,7 @@ fn plan_of(
             words: words(&public.input, super::INPUT_WORDS),
         }),
     }
-    for (lanes, last) in pieces(&super::byte_lanes(&public.output)) {
+    for (lanes, last) in output_pieces(&super::byte_lanes(&public.output)) {
         steps.push(Step::Output { lanes, last });
     }
 
@@ -491,15 +514,24 @@ fn plan_of(
     for j in order {
         let (f, _) = families[j];
         let count = public.shard_counts[j];
-        let data = match f {
-            family::INIT_TEARDOWN | family::ZERO_WINDOWS => Vec::new(),
-            _ => {
-                let mut e = vec![u(families[j].1.into())];
+        // The key table's entry, (f, h, v, ℓ, d_S, count), but for the two
+        // families whose entries the work blob keeps.
+        let data = match super::is_kept(f) {
+            true => Vec::new(),
+            false => {
+                let h = families[j].1;
+                let mut e = vec![
+                    u(f.into()),
+                    u(h.into()),
+                    u(h.trailing_zeros().into()),
+                    u(circuits[j].memory_lanes as u64),
+                ];
                 e.extend(digest_lanes(&commitment_digest(
                     tags::SETUP_COMMITMENT,
                     &vk.setup_commitments[j],
                 )));
                 e.push(u(count.into()));
+                debug_assert_eq!(e.len(), super::ENTRY_LANES);
                 e
             }
         };
@@ -609,7 +641,7 @@ impl Runner {
         tape.dp = ADVICE_ORIGIN;
 
         let fr = self.frame;
-        let [a, c, g] = at.unwrap_or(positions(&self.walk));
+        let [a, c, g] = at.unwrap_or(positions(&self.walk, &self.work));
         let out: Left<Fp2> = self
             .native
             .call(step.name(), ADVICE_ORIGIN, |b| step.run(b, &fr, [a, c, g]))?;

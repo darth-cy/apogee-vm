@@ -781,7 +781,7 @@ impl Runner {
             &self.node,
             &self.hand,
         );
-        let [a, c, g] = open::run::positions(&self.batch);
+        let [a, c, g] = open::run::positions(&self.batch, &self.work);
         let fr = Frame {
             ledger: self.layout.ledger,
             ctx: k,

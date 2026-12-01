@@ -14,19 +14,24 @@
 //! ADMIT(m)             message 5 from the circuit chain; identity; not admitted
 //! STRING(…)*           input and output: io's, d_in's and d_out's sponges; d_in
 //! GLOBAL               io and d_out; G5, G6
-//! FAMILY(f), then COMMITMENT(ℓ) and POSITION(f, h) a shard
-//!                      the statement walk: G6a, d_M, the records, h_star
+//! FAMILY, then COMMITMENT(ℓ) and POSITION a shard
+//!                      the statement walk: G6a, d_M, the records, h_star; FAMILY(f) for
+//!                      INIT_TEARDOWN and ZERO_WINDOWS, POSITION(f, h) for a window family
 //! BOUNDARY             G7–G9: the boundary, glob
 //! STATEMENT_END(k)     the chains; 10b's ranges; factors; the context into ctx_k
 //! ```
 //!
 //! While the step runs, `R.batch` seals its **walk blob** ([`walk`]): the
 //! stage, which orders the walks, the seal of the **work blob** ([`lanes`]:
-//! the counters, the chains, the fields already known), a hand-off, and the
-//! sponges carried between calls. `ctx_k` stays closed until
+//! the counters, the chains, the fields already known), a hand-off, and two
+//! slots for the sponges carried between calls, the global one parked in the
+//! work blob while the strings run. `ctx_k` stays closed until
 //! `STATEMENT_END(k)` seals §4.1's [`Context`] into it, so only `HEADER(k)`
 //! and `STATEMENT_END(k)` name a context: every other program asserts the
-//! phase `OPEN_0` or `OPEN_1`, one walk for both contexts.
+//! phase `OPEN_0` or `OPEN_1`, one walk for both contexts. Nor does the
+//! statement walk name a family the key table holds: [`family`] and
+//! [`position_shard`] are one program each for all of them, which take the
+//! family's constants from its key table entry.
 //!
 //! A program that absorbs where the statement moves a sponge reads and
 //! writes the walk blob alone (§6.4 item 4): the input's bulk pieces, the
@@ -150,9 +155,11 @@ pub mod stage {
 }
 
 /// The walk blob's lanes (`docs/spec/recursion.md` §4.2): the stage, the
-/// work blob's seal, the hand-off, then the carried sponges, each its
-/// `absorbed` count then its 16 lanes: `A` (the identity's, then the
-/// input's and `io`'s), `C` (`d_out`'s) and `G` (the global one).
+/// work blob's seal, the hand-off, then two slots for the carried sponges,
+/// each its `absorbed` count then its 16 lanes: `A` (the identity's, then
+/// the input's and `io`'s) and `G` (the global one). While the strings run,
+/// from `ADMIT` to `GLOBAL`, `C` (`d_out`'s) takes `G`'s slot and `G` is
+/// parked in the work blob ([`lanes::PARK`]).
 pub mod walk {
     use transcript::{RATE, WIDTH};
 
@@ -163,14 +170,16 @@ pub mod walk {
     /// `BOUNDARY`; 0 otherwise.
     pub const HAND: usize = WORK + RATE;
     pub const SP_A: usize = HAND + RATE;
-    pub const SP_C: usize = SP_A + 1 + WIDTH;
-    pub const SP_G: usize = SP_C + 1 + WIDTH;
+    pub const SP_G: usize = SP_A + 1 + WIDTH;
+    /// `C`'s slot, `G`'s while `G` is parked.
+    pub const SP_C: usize = SP_G;
     pub const COUNT: usize = SP_G + 1 + WIDTH;
 }
 
-/// The work blob's lanes: scalars, then digests.
+/// The work blob's lanes: scalars, then digests, then the three fields over
+/// which `G` is parked while the strings run.
 pub mod lanes {
-    use transcript::RATE;
+    use transcript::{RATE, WIDTH};
 
     pub const KIND: usize = 0;
     pub const LAYER: usize = 1;
@@ -186,27 +195,28 @@ pub mod lanes {
     pub const LEN_OUT: usize = 7;
     /// Windows the window walk has still to absorb.
     pub const W_LEFT: usize = 8;
-    /// The last window absorbed, 0 before the first.
-    pub const W_LAST: usize = 9;
     /// The statement walk's next position.
-    pub const POS: usize = 10;
+    pub const POS: usize = 9;
     /// The current family's next shard index.
-    pub const INDEX: usize = 11;
+    pub const INDEX: usize = 10;
     /// The current family's shards left.
-    pub const REMAINING: usize = 12;
+    pub const REMAINING: usize = 11;
     /// The last family's statement rank, 0 before the first.
-    pub const RANK: usize = 13;
-    pub const CUR_F: usize = 14;
-    pub const CUR_H: usize = 15;
-    pub const CUR_DS: usize = 16;
+    pub const RANK: usize = 12;
+    pub const CUR_F: usize = 13;
+    pub const CUR_H: usize = 14;
+    /// The current family's `log h` and the lanes of its memory
+    /// commitments, from its key table entry: what the one `POSITION` of
+    /// the families the key table holds takes for its constants.
+    pub const CUR_V: usize = 15;
+    pub const CUR_L: usize = 16;
+    pub const CUR_DS: usize = 17;
     /// `INIT_TEARDOWN`'s and `ZERO_WINDOWS`' `d_S`, which statement order
     /// reads first and the key table does not hold.
     pub const DS_INIT: usize = CUR_DS + RATE;
     pub const DS_ZERO: usize = DS_INIT + RATE;
-    pub const IO: usize = DS_ZERO + RATE;
-    pub const D_IN: usize = IO + RATE;
-    pub const D_OUT: usize = D_IN + RATE;
-    pub const IDENTITY: usize = D_OUT + RATE;
+    pub const D_IN: usize = DS_ZERO + RATE;
+    pub const IDENTITY: usize = D_IN + RATE;
     pub const H_STAR: usize = IDENTITY + RATE;
     /// The header chain, produced and consumed.
     pub const HEAD_P: usize = H_STAR + RATE;
@@ -216,7 +226,18 @@ pub mod lanes {
     pub const KEYS_C: usize = KEYS_P + RATE;
     /// The circuit digests' chain.
     pub const CIRC: usize = KEYS_C + RATE;
-    pub const COUNT: usize = CIRC + RATE;
+    /// The last window absorbed, 0 before the first.
+    pub const W_LAST: usize = CIRC + RATE;
+    pub const IO: usize = W_LAST + 1;
+    pub const D_OUT: usize = IO + RATE;
+    pub const COUNT: usize = D_OUT + RATE;
+
+    /// Where `G` is parked from `ADMIT` to `GLOBAL`, its position then its
+    /// 16 lanes (`docs/spec/recursion.md` §4.2): over `W_LAST`, `IO` and
+    /// `D_OUT`, which nothing reads then, the window walk being over and
+    /// `GLOBAL` writing `io` and `d_out` once it has taken `G` back.
+    pub const PARK: usize = W_LAST;
+    const _: () = assert!(PARK + 1 + WIDTH == COUNT);
 }
 
 use lanes as w;
@@ -230,6 +251,36 @@ pub const BOUNDARY_LANES: usize = 95;
 /// The hand-off `BOUNDARY` seals: the boundary's scalars, then `glob`'s six
 /// values, two lanes each.
 pub const HAND_LANES: usize = BOUNDARY_LANES + 12;
+/// A key table entry, `(f, h, v, ℓ, d_S, count)` (`docs/spec/recursion.md`
+/// §4.2 item 3): `FAMILY`'s data.
+pub const ENTRY_LANES: usize = 4 + RATE + 1;
+
+/// Whether `f` is a window family (`docs/spec/recursion.md` §4.2 item 6):
+/// `INIT_TEARDOWN`, `ZERO_WINDOWS`, `PUBLIC_INPUT`, `PUBLIC_OUTPUT` or
+/// `ADVICE_WINDOWS`, whose shards' windows their family fixes. Each has its
+/// `POSITION(f, h)`; every other family's shards run one `POSITION`.
+pub fn is_window(f: u32) -> bool {
+    (family::INIT_TEARDOWN..=family::ADVICE_WINDOWS).contains(&f)
+}
+
+/// Whether `f`'s entry is kept in the work blob, not the key table:
+/// `INIT_TEARDOWN` and `ZERO_WINDOWS`, which statement order reads first.
+/// Each has its `FAMILY(f)`; every other family runs one `FAMILY`.
+pub fn is_kept(f: u32) -> bool {
+    f == family::INIT_TEARDOWN || f == family::ZERO_WINDOWS
+}
+
+/// Whether the walk blob's stage is one the strings run in, from `ADMIT` to
+/// `GLOBAL`: `G` parked in the work blob, `C` in its slot.
+pub fn parked(walk: &[Fp]) -> bool {
+    [
+        stage::INPUT,
+        stage::OUTPUT,
+        stage::GLOBAL,
+        stage::CHILD_INPUT,
+    ]
+    .contains(&walk[walk::STAGE].to_u64())
+}
 
 /// Where a call's blobs and data lie past `R`: the walk blob, then a walk
 /// blob program's data or a body's work blob, then a body's data.
@@ -305,15 +356,19 @@ impl Circuit {
 }
 
 /// A family's rank in statement order (`docs/spec/proof.md` §1.2):
-/// `INIT_TEARDOWN`, `ZERO_WINDOWS`, then every other family ascending. Ranks
-/// start at 1, so the walk's first family follows rank 0.
+/// `INIT_TEARDOWN`, `ZERO_WINDOWS`, then every other family ascending, at
+/// `f + 3`. Ranks start at 1, so the walk's first family follows rank 0.
 pub fn rank(f: u32) -> u64 {
     match f {
         family::INIT_TEARDOWN => 1,
         family::ZERO_WINDOWS => 2,
-        f => u64::from(f) + 3,
+        f => u64::from(f) + KEYED_RANK,
     }
 }
+
+/// What a family the key table holds adds to its id for its rank: the one
+/// `FAMILY` computes it from the entry's `f`.
+const KEYED_RANK: u64 = 3;
 
 // The window families are consecutive ids, so `HEADER` finds them at one
 // index the advice gives.
@@ -709,8 +764,10 @@ pub fn window<B: Builder>(b: &mut B, ledger: &Ledger, n: usize, g_at: u8) -> Lef
 /// It consumes the family's header entry `(f, h, count)`; absorbs the setup
 /// commitment as message 4 and takes its digest `d_S`; keeps `d_S` for
 /// `INIT_TEARDOWN` and `ZERO_WINDOWS` and extends the key table with
-/// `(f, h, d_S, count)` for every other family; and extends the circuit chain
-/// with the family's circuit digest, a constant.
+/// `(f, h, v, ℓ, d_S, count)` for every other family, `v = log h` and `ℓ` its
+/// memory commitments' lanes, constants which the one `FAMILY` and
+/// `POSITION` of those families take from the entry; and extends the circuit
+/// chain with the family's circuit digest, a constant.
 pub fn identity<B: Builder>(b: &mut B, ledger: &Ledger, c: &Circuit, at: u8) -> Left<B::V> {
     let mut call = resume_body(b, ledger, None);
     let (walk, work) = call.parts();
@@ -744,9 +801,12 @@ pub fn identity<B: Builder>(b: &mut B, ledger: &Ledger, c: &Circuit, at: u8) -> 
         family::INIT_TEARDOWN => work.set_digest(w::DS_INIT, &d_s),
         family::ZERO_WINDOWS => work.set_digest(w::DS_ZERO, &d_s),
         _ => {
-            let mut entry = vec![f, h];
+            let v = b.base(c.height.trailing_zeros().into());
+            let l = b.base(c.memory_lanes as u64);
+            let mut entry = vec![f, h, v, l];
             entry.extend_from_slice(&d_s);
             entry.push(count);
+            debug_assert_eq!(entry.len(), ENTRY_LANES);
             let keys = link(b, seal::KEY, &work.digest(w::KEYS_P), &entry);
             work.set_digest(w::KEYS_P, &keys);
         }
@@ -766,7 +826,8 @@ pub fn identity<B: Builder>(b: &mut B, ledger: &Ledger, c: &Circuit, at: u8) -> 
 /// `IDENTITY` calls extended with their constants, and takes
 /// `identity = digest()`; holds the admitted list to the node blob's `fam`;
 /// and asserts `identity` none of its 16 slots: at the lane the advice names
-/// a slot, the difference has an inverse. It then begins the strings' sponges.
+/// a slot, the difference has an inverse. It then parks `G` in the work blob
+/// and begins the strings' sponges, `C` in `G`'s slot.
 ///
 /// `ADMIT(m, NODE)`, of a context `HEADER` opened as `NODE`, reads one hint
 /// for the 16, the slot the identity is at, and asserts each of its lanes
@@ -828,6 +889,11 @@ pub fn admit<B: Builder>(b: &mut B, ledger: &Ledger, kind: u64, m: usize, at: u8
     }
     work.set_digest(w::IDENTITY, &identity);
 
+    // G is parked in the work blob while the strings run, and C takes its
+    // slot (`docs/spec/recursion.md` §4.2).
+    for j in 0..=WIDTH {
+        work.set(w::PARK + j, walk.get(walk::SP_G + j));
+    }
     let mut input = b.fresh();
     b.begin(
         &mut input,
@@ -990,8 +1056,9 @@ pub fn string_out<B: Builder>(
 // -- GLOBAL ---------------------------------------------------------------------
 
 /// `GLOBAL`, the global sponge at `g_at`: `io` and `d_out`, the digests of
-/// the sponges the output's last piece left, wherever they end; then G5, the
-/// identity, and G6, `io`.
+/// the sponges the output's last piece left, wherever they end; then `G`
+/// taken back from the work blob, where it was parked, into its slot, and
+/// `io` and `d_out` written over it; then G5, the identity, and G6, `io`.
 pub fn global<B: Builder>(b: &mut B, ledger: &Ledger, g_at: u8) -> Left<B::V> {
     let mut call = resume_body(b, ledger, Some(stage::GLOBAL));
     let (walk, work) = call.parts();
@@ -999,11 +1066,11 @@ pub fn global<B: Builder>(b: &mut B, ledger: &Ledger, g_at: u8) -> Left<B::V> {
     let io = b.digest(sp);
     let sp = ended(b, walk, walk::SP_C);
     let d_out = b.digest(sp);
+    let mut g = resume(b, work, w::PARK, g_at);
+    clear(b, work, w::PARK);
     work.set_digest(w::IO, &io);
     work.set_digest(w::D_OUT, &d_out);
     clear(b, walk, walk::SP_A);
-    clear(b, walk, walk::SP_C);
-    let mut g = resume(b, walk, walk::SP_G, g_at);
     b.append_scalars(&mut g, tags::PROGRAM_IDENTITY, &work.digest(w::IDENTITY));
     b.append_scalars(&mut g, tags::PUBLIC_INPUTS, &io);
     park(b, walk, walk::SP_G, g);
@@ -1013,39 +1080,72 @@ pub fn global<B: Builder>(b: &mut B, ledger: &Ledger, g_at: u8) -> Left<B::V> {
 
 // -- the statement walk -----------------------------------------------------------
 
-/// `FAMILY(f)`: the statement walk's next family. The last family's count is
-/// used up and `f` follows it in statement order. `INIT_TEARDOWN` and
-/// `ZERO_WINDOWS` take the entry the work blob kept; any other family the key
-/// table's next, from the data `[h, d_S, count]`.
+/// The `FAMILY` program family `f`'s call runs (`docs/spec/recursion.md`
+/// §4.2 item 6): [`family_kept`] for `INIT_TEARDOWN` and `ZERO_WINDOWS`, and
+/// for every other family [`family_keyed`], one program, which reads `f`
+/// from its key table entry.
 pub fn family<B: Builder>(b: &mut B, ledger: &Ledger, f: u32) -> Left<B::V> {
-    let mut call = resume_body(b, ledger, Some(stage::WALK));
-    let entry = match f {
-        family::INIT_TEARDOWN | family::ZERO_WINDOWS => None,
-        _ => Some(b.load(Cursor(PAST_WORK).take(RATE + 2), RATE + 2)),
-    };
-    let (_, work) = call.parts();
+    match is_kept(f) {
+        true => family_kept(b, ledger, f),
+        false => family_keyed(b, ledger),
+    }
+}
+
+/// The checks every `FAMILY` makes as it starts family rank `r`: the last
+/// family's count used up, `r` past its rank.
+fn next_family<B: Builder>(b: &mut B, work: &mut Lanes<B::V>, r: B::V) {
     b.assert_zero(work.get(w::REMAINING), COUNT_UNUSED);
-    let r = b.base(rank(f));
     let step = b.sub(r, work.get(w::RANK));
     decrement(b, step, FAMILY_ORDER);
     work.set(w::RANK, r);
-    let fv = b.base(f.into());
-    let (h, d_s, count) = match (f, entry) {
-        (family::INIT_TEARDOWN, _) => (work.get(w::HW), work.digest(w::DS_INIT), b.one()),
-        (family::ZERO_WINDOWS, _) => (work.get(w::HW), work.digest(w::DS_ZERO), work.get(w::NZERO)),
-        (_, Some(e)) => {
-            let mut lanes = vec![fv];
-            lanes.extend_from_slice(&e);
-            let keys = link(b, seal::KEY, &work.digest(w::KEYS_C), &lanes);
-            work.set_digest(w::KEYS_C, &keys);
-            (e[0], core::array::from_fn(|j| e[1 + j]), e[1 + RATE])
-        }
-        (_, None) => unreachable!("every other family reads its entry"),
+}
+
+/// `FAMILY(f)` of `INIT_TEARDOWN` or `ZERO_WINDOWS`, the statement walk's next
+/// family: the last family's count is used up and `f` follows it in
+/// statement order; it takes the entry the work blob kept, at the window
+/// families' height, its count 1 or `count(ZERO_WINDOWS)`.
+pub fn family_kept<B: Builder>(b: &mut B, ledger: &Ledger, f: u32) -> Left<B::V> {
+    assert!(is_kept(f), "FAMILY(f) is INIT_TEARDOWN's or ZERO_WINDOWS'");
+    let mut call = resume_body(b, ledger, Some(stage::WALK));
+    let (_, work) = call.parts();
+    let r = b.base(rank(f));
+    next_family(b, work, r);
+    let (d_s, count) = match f {
+        family::INIT_TEARDOWN => (work.digest(w::DS_INIT), b.one()),
+        _ => (work.digest(w::DS_ZERO), work.get(w::NZERO)),
     };
+    let fv = b.base(f.into());
     work.set(w::CUR_F, fv);
-    work.set(w::CUR_H, h);
+    work.set(w::CUR_H, work.get(w::HW));
     work.set_digest(w::CUR_DS, &d_s);
     work.set(w::REMAINING, count);
+    let z = b.zero();
+    work.set(w::INDEX, z);
+    finish(b, ledger, call)
+}
+
+/// `FAMILY`, one program for every family the key table holds: the
+/// statement walk's next family, its data the key table's next entry,
+/// `[f, h, v, ℓ, d_S, count]`. The last family's count is used up and `f`,
+/// at rank `f + 3`, follows it in statement order. The entry extends the
+/// consumed key table chain, which `STATEMENT_END` holds to the one the
+/// `IDENTITY` calls produced, so each of its lanes is one `IDENTITY(f, h)`
+/// made of its constants, or computed.
+pub fn family_keyed<B: Builder>(b: &mut B, ledger: &Ledger) -> Left<B::V> {
+    let mut call = resume_body(b, ledger, Some(stage::WALK));
+    let e = b.load(Cursor(PAST_WORK).take(ENTRY_LANES), ENTRY_LANES);
+    let (_, work) = call.parts();
+    let past = b.base(KEYED_RANK);
+    let r = b.add(e[0], past);
+    next_family(b, work, r);
+    let keys = link(b, seal::KEY, &work.digest(w::KEYS_C), &e);
+    work.set_digest(w::KEYS_C, &keys);
+    work.set(w::CUR_F, e[0]);
+    work.set(w::CUR_H, e[1]);
+    work.set(w::CUR_V, e[2]);
+    work.set(w::CUR_L, e[3]);
+    work.set_digest(w::CUR_DS, &core::array::from_fn(|j| e[4 + j]));
+    work.set(w::REMAINING, e[4 + RATE]);
     let z = b.zero();
     work.set(w::INDEX, z);
     finish(b, ledger, call)
@@ -1074,19 +1174,72 @@ pub fn commitment<B: Builder>(b: &mut B, ledger: &Ledger, lanes: usize, g_at: u8
     finish(b, ledger, call)
 }
 
-/// `POSITION(f, h)`: one statement shard of the current family, after the
-/// `COMMITMENT` of a commitment of the `M` shape of `(f, h)`, whose `d_M` it
-/// takes from the hand-off. Its data: the two roots, and for `ZERO_WINDOWS`
-/// the window id, the header chain's next. `h_star` extends with the
-/// position's record (`docs/spec/proof.md` §10.1).
+/// The `POSITION` program a shard of `c`'s family runs
+/// (`docs/spec/recursion.md` §4.2 item 6): [`position_window`], one a
+/// `(f, h)`, for a window family, whose window its family fixes, and for
+/// every other family [`position_keyed`], one program, which takes the
+/// family's constants from its key table entry.
 pub fn position_shard<B: Builder>(b: &mut B, ledger: &Ledger, c: &Circuit) -> Left<B::V> {
-    let mut call = resume_body(b, ledger, Some(stage::committed(c.memory_lanes)));
-    let mut cur = Cursor(PAST_WORK);
-    let (walk, work) = call.parts();
+    match is_window(c.family) {
+        true => position_window(b, ledger, c),
+        false => position_keyed(b, ledger),
+    }
+}
+
+/// What a `POSITION` call starts from: the hand-off's `d_M`, the hand-off
+/// cleared and the stage back to the walk's.
+fn take_commitment<B: Builder>(b: &mut B, walk: &mut Lanes<B::V>) -> Digest<B::V> {
     let d_m = walk.digest(walk::HAND);
     let z = zeros(b);
     walk.set_digest(walk::HAND, &z);
     set_stage(b, walk, stage::WALK);
+    d_m
+}
+
+/// A `POSITION` call's shard, `[f, v, window]` its family, `log h` and
+/// window, with its `d_M` and roots: `h_star` extended with its record
+/// (`docs/spec/proof.md` §10.1), the walk's position and the family's index
+/// moved on, `remaining` the family's shards left.
+fn shard_record<B: Builder>(
+    b: &mut B,
+    work: &mut Lanes<B::V>,
+    [f, v, window]: [B::V; 3],
+    d_m: &Digest<B::V>,
+    roots: &[B::V],
+    remaining: B::V,
+) {
+    let index = work.get(w::INDEX);
+    let mut record = vec![work.get(w::POS), f, v, index, window];
+    record.extend_from_slice(d_m);
+    record.extend_from_slice(&work.digest(w::CUR_DS));
+    record.extend_from_slice(roots);
+    let mut message = work.digest(w::H_STAR).to_vec();
+    message.extend_from_slice(&record);
+    let mut sp = b.fresh();
+    b.append_scalars(&mut sp, tags::SHARD_RECORD, &message);
+    let h_star = b.digest(sp);
+
+    work.set_digest(w::H_STAR, &h_star);
+    let one = b.one();
+    let pos = b.add(work.get(w::POS), one);
+    work.set(w::POS, pos);
+    let next = b.add(index, one);
+    work.set(w::INDEX, next);
+    work.set(w::REMAINING, remaining);
+}
+
+/// `POSITION(f, h)` of a window family: one statement shard of the current
+/// family, after the `COMMITMENT` of a commitment of the `M` shape of
+/// `(f, h)`, whose `d_M` it takes from the hand-off. Its data: the two
+/// roots, and for `ZERO_WINDOWS` the window id, the header chain's next.
+/// `h_star` extends with the position's record (`docs/spec/proof.md`
+/// §10.1), its window the family's.
+pub fn position_window<B: Builder>(b: &mut B, ledger: &Ledger, c: &Circuit) -> Left<B::V> {
+    assert!(is_window(c.family), "POSITION(f, h) is a window family's");
+    let mut call = resume_body(b, ledger, Some(stage::committed(c.memory_lanes)));
+    let mut cur = Cursor(PAST_WORK);
+    let (walk, work) = call.parts();
+    let d_m = take_commitment(b, walk);
     assert_is(b, work.get(w::CUR_F), c.family.into(), ORDER);
     assert_is(b, work.get(w::CUR_H), c.height.into(), ORDER);
     let remaining = decrement(b, work.get(w::REMAINING), COUNT_PAST);
@@ -1108,29 +1261,44 @@ pub fn position_shard<B: Builder>(b: &mut B, ledger: &Ledger, c: &Circuit) -> Le
         }
         _ => b.zero(),
     };
-    let mut record = vec![
-        work.get(w::POS),
-        b.base(c.family.into()),
-        b.base(c.height.trailing_zeros().into()),
-        index,
-        window,
-    ];
-    record.extend_from_slice(&d_m);
-    record.extend_from_slice(&work.digest(w::CUR_DS));
-    record.extend_from_slice(&roots);
-    let mut message = work.digest(w::H_STAR).to_vec();
-    message.extend_from_slice(&record);
-    let mut sp = b.fresh();
-    b.append_scalars(&mut sp, tags::SHARD_RECORD, &message);
-    let h_star = b.digest(sp);
+    let f = b.base(c.family.into());
+    let v = b.base(c.height.trailing_zeros().into());
+    shard_record(b, work, [f, v, window], &d_m, &roots, remaining);
+    finish(b, ledger, call)
+}
 
-    work.set_digest(w::H_STAR, &h_star);
-    let one = b.one();
-    let pos = b.add(work.get(w::POS), one);
-    work.set(w::POS, pos);
-    let next = b.add(index, one);
-    work.set(w::INDEX, next);
-    work.set(w::REMAINING, remaining);
+/// `POSITION`, one program for every family but the window families: one
+/// statement shard of the current family, after the `COMMITMENT` of a
+/// commitment of its `M` shape, `ℓ` lanes, whose `d_M` it takes from the
+/// hand-off. Its data: the two roots. The family's id, `v` and `ℓ` are its
+/// key table entry's, which `FAMILY` left in the work blob: the stage is
+/// `COMMITTED(ℓ)`, the family no window family, whose windows the record
+/// would not carry, and the record's window 0 (`docs/spec/proof.md` §10.1).
+pub fn position_keyed<B: Builder>(b: &mut B, ledger: &Ledger) -> Left<B::V> {
+    let mut call = resume_body(b, ledger, None);
+    let mut cur = Cursor(PAST_WORK);
+    let (walk, work) = call.parts();
+    let committed = b.base(stage::committed(0));
+    let s = b.add(work.get(w::CUR_L), committed);
+    b.assert_eq(walk.get(walk::STAGE), s, ORDER);
+    let d_m = take_commitment(b, walk);
+    // No window family: the product of the differences has an inverse.
+    let f = work.get(w::CUR_F);
+    let mut product = None;
+    for t in family::INIT_TEARDOWN..=family::ADVICE_WINDOWS {
+        let k = b.base(t.into());
+        let d = b.sub(f, k);
+        product = Some(match product {
+            None => d,
+            Some(p) => b.mul(p, d),
+        });
+    }
+    b.inv(product.expect("five window families"), ORDER);
+    let remaining = decrement(b, work.get(w::REMAINING), COUNT_PAST);
+    let roots = b.load(cur.take(4), 4);
+    let window = b.zero();
+    let v = work.get(w::CUR_V);
+    shard_record(b, work, [f, v, window], &d_m, &roots, remaining);
     finish(b, ledger, call)
 }
 

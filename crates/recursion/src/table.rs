@@ -15,8 +15,11 @@
 //!   HEADER(k), STATEMENT_END(k)             a context's; the walk between them is both's
 //!   IDENTITY, ADMIT, WINDOW                 at the positions the config fixes
 //!   STRING, GLOBAL, COMMITMENT, BOUNDARY    a base block's at every position its counts and
-//!                                           strings may put them; a node's at its one
-//!   FAMILY, POSITION                        one a config family; one a (f, h)
+//!                                           strings may put them; a node's at its one; the
+//!                                           output's bulk pieces of 64 and 8 lanes alone
+//!   FAMILY, POSITION                        one each for the families the key table holds;
+//!                                           FAMILY(f) of INIT_TEARDOWN and ZERO_WINDOWS, and
+//!                                           POSITION(f, h) a window family's (f, h)
 //! BATCH_BEGIN, SHARD(f, h), SHARD_END(at)   a SHARD a (f, h) of the menu's shapes; at 2, 4, 6, 8
 //! WORDS(string, n, last)                    both public strings, every piece
 //! ROOT, PROFILE, GROUP, ROOT_END            a shape's (§5.1), ROOT at 2, 4, 6, 8
@@ -56,6 +59,7 @@ use crate::programs::terminal::Term;
 /// program names; a position is a carried sponge's `absorbed` count, 1 to 8.
 pub mod names {
     use super::{Sink, BASE};
+    use crate::programs::open::{is_kept, is_window};
 
     pub const START: &str = "START";
     pub const FINISH: &str = "FINISH";
@@ -117,9 +121,13 @@ pub mod names {
         format!("GLOBAL({g})")
     }
 
-    /// `FAMILY(f)`.
+    /// `FAMILY(f)` of `INIT_TEARDOWN` or `ZERO_WINDOWS`, and `FAMILY`, the one
+    /// program of every other family (`docs/spec/recursion.md` §4.2 item 6).
     pub fn family(f: u32) -> String {
-        format!("FAMILY({f})")
+        match is_kept(f) {
+            true => format!("FAMILY({f})"),
+            false => "FAMILY".into(),
+        }
     }
 
     /// `COMMITMENT(ℓ)`, a memory commitment of `ℓ` lanes, the global sponge
@@ -128,9 +136,13 @@ pub mod names {
         format!("COMMITMENT({lanes}, {g})")
     }
 
-    /// `POSITION(f, h)`, which absorbs nothing.
+    /// `POSITION(f, h)` of a window family, and `POSITION`, the one program
+    /// of every other family; neither absorbs, so neither has a position.
     pub fn position(f: u32, h: u32) -> String {
-        format!("POSITION({f}, {h})")
+        match is_window(f) {
+            true => format!("POSITION({f}, {h})"),
+            false => "POSITION".into(),
+        }
     }
 
     /// `BOUNDARY`, the global sponge at `g`.
@@ -264,12 +276,29 @@ pub fn position(t: usize) -> u8 {
     ((t - 1) % RATE + 1) as u8
 }
 
-/// A string of `lanes` lanes as `OPEN` and `WORDS` cut it: bulk pieces,
-/// largest first, then the last, below 8.
-pub fn string_pieces(mut lanes: usize) -> Vec<(usize, bool)> {
+/// The output's bulk pieces in `OPEN` (`docs/spec/recursion.md` §4.2 item
+/// 4, §6.4 item 4): 64 and 8 lanes alone, since its programs are at eight
+/// positions; a long output takes more calls.
+pub const OUTPUT_BULK: [usize; 2] = [64, 8];
+
+/// A string of `lanes` lanes as `OPEN`'s input and `WORDS` cut it: bulk
+/// pieces, largest first, then the last, below 8.
+pub fn string_pieces(lanes: usize) -> Vec<(usize, bool)> {
+    pieces_of(lanes, &BULK)
+}
+
+/// The output of `lanes` lanes as `OPEN` cuts it: bulk pieces of
+/// [`OUTPUT_BULK`], largest first, then the last, below 8.
+pub fn output_pieces(lanes: usize) -> Vec<(usize, bool)> {
+    pieces_of(lanes, &OUTPUT_BULK)
+}
+
+/// `lanes` cut into the largest of `bulk` that fit, the last 8, then the
+/// last piece, below 8.
+fn pieces_of(mut lanes: usize, bulk: &[usize]) -> Vec<(usize, bool)> {
     let mut out = Vec::new();
     while lanes >= 8 {
-        let n = *BULK.iter().find(|&&n| n <= lanes).expect("8 fits");
+        let n = *bulk.iter().find(|&&n| n <= lanes).expect("8 fits");
         out.push((n, false));
         lanes -= n;
     }
@@ -678,8 +707,18 @@ pub fn table(class: Class, menu: &Menu) -> Result<Table, TableError> {
 
 /// Every piece of a string: each bulk size, then each last size.
 fn every_piece() -> impl Iterator<Item = (usize, bool)> {
-    BULK.into_iter()
-        .map(|n| (n, false))
+    every_piece_of(&BULK)
+}
+
+/// Every piece of `OPEN`'s output: each of [`OUTPUT_BULK`], then each last
+/// size.
+fn every_output_piece() -> impl Iterator<Item = (usize, bool)> {
+    every_piece_of(&OUTPUT_BULK)
+}
+
+fn every_piece_of(bulk: &'static [usize]) -> impl Iterator<Item = (usize, bool)> {
+    bulk.iter()
+        .map(|&n| (n, false))
         .chain((0..8).map(|n| (n, true)))
 }
 
@@ -750,7 +789,7 @@ fn open_programs(t: &mut Emitted, phase: &Spec, fr: &Frame, o: &Opened) -> Resul
             t.add(names::child_input(2), phase, |b| {
                 open::child_input(b, &ledger, 2);
             })?;
-            for (n, last) in string_pieces(NODE_JOURNAL_BYTES.div_ceil(7)) {
+            for (n, last) in output_pieces(NODE_JOURNAL_BYTES.div_ceil(7)) {
                 t.add(names::output(n, a_out, out_c, last), phase, |b| {
                     open::string_out(b, &ledger, n, a_out, out_c, last);
                 })?;
@@ -788,7 +827,7 @@ fn open_programs(t: &mut Emitted, phase: &Spec, fr: &Frame, o: &Opened) -> Resul
                 })?;
             }
             for a in POSITIONS {
-                for (n, last) in every_piece() {
+                for (n, last) in every_output_piece() {
                     t.add(names::output(n, a, out_c, last), phase, |b| {
                         open::string_out(b, &ledger, n, a, out_c, last);
                     })?;
