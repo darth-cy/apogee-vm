@@ -10,8 +10,9 @@ and what they check (§4, §5), and the compiler (§6). Segments and closing, th
 between them, are [proof.md](proof.md) §10; classes, joins and the scheduler are
 [orchestration.md](orchestration.md). The node's numbers are `constants::recursion` and tags 36 to
 41 ([transcript.md](transcript.md) §4), and its formats and digests `verifier_core::node`; of
-`crates/recursion` (§6), the builder, its back ends, the programs and the node's run are built,
-and the tables, the image and the plan, §2's constants with them, are to come.
+`crates/recursion` (§6), the builder, its back ends, the programs and the node's run, segments,
+children and closings among them, are built, and the tables, the image and the plan, §2's
+constants with them, are to come.
 
 A node of layer `ℓ` verifies only proofs of lower layers, its own proof is made at `ℓ`
 ([proof.md](proof.md) §2), and the pathway that ends at a top node is post-quantum: its final
@@ -291,7 +292,7 @@ next       u32, Fp[8]             the cursor: the next position and the chain th
 products   Fp2, Fp2               P_read, P_write over the segments taken; 1, 1 at open
 factors    Fp2, Fp2               boundary_factors(challenges, entry_pc, boundary) (proof.md §6, 10b)
 d_in, d_out                       the strings' digests (proof.md §10.2); seen_in, seen_out
-child      Fp[8]                  NODE: the child journal's digest, read at CLOSE (§4.4)
+child      Fp[8]                  0; a NODE context's journal is read at TAKE, held to d_out (§4.4)
 ```
 
 ### 4.2 `OPEN`: a statement
@@ -304,8 +305,9 @@ does ([proof.md](proof.md) §6, steps 0–3, G1–G9) and with the identity reco
    the advice gives, at their heights (`window_height`), their counts and the advice windows' fit (step 2,
    `check_memory_windows`); `input` and `output` at most 16,380 bytes; the counts' total `n`,
    below `2^32`. It absorbs identity messages 1–3 and G1–G3 with G4's frame, and starts the header
-   chain with each family's `(f, h, count)`. For `NODE`, the child's public input parsed (§1.1):
-   its `layer` below `ℓ`, its `fam` the node's.
+   chain with each family's `(f, h, count)`. For `NODE`, only into `ctx0`: the child's layer from
+   the advice, absorbed at G1 where a base block has 0, and the strings' lengths a `NodeInput`'s
+   and a `NodeJournal`'s, 1,032 and 572 bytes; `STRING` parses the input (item 4).
 2. `WINDOW`, the window walk: absorbs the window ids into G4, each strictly above the last and in
    `[1, 2^29/h − 1]`, exactly `count(ZERO_WINDOWS)` of them, extending the header chain.
 3. `IDENTITY(f, h)`, one call a family in config order: consumes the family's header entry;
@@ -316,10 +318,15 @@ does ([proof.md](proof.md) §6, steps 0–3, G1–G9) and with the identity reco
    constant of the program. `ADMIT`, again one a count `m`, absorbs the circuit digests from the
    advice, held to that chain (message 5), takes `identity = digest()` ([program.md](program.md) §8), reads the
    admitted list, holds it to `fam`, and asserts `identity` outside it (`BASE`, each slot by a lane
-   the advice names, an `INV`) or at an index the advice gives (`NODE`).
+   the advice names, an `INV`) or at an index the advice gives, below `count` (`NODE`).
 4. `STRING`, the strings' walk: `input` and `output` absorbed into `io` and into their digests
    `d_in`, `d_out` ([proof.md](proof.md) §10.2), 7-byte lanes from the advice that closing's C4
-   holds to the shards' strings.
+   holds to the shards' strings. A `NODE`'s input is one call, `STRING(input, NODE)`, over the
+   child's public input as its 258 words from the advice: packed into its lanes as `WORDS` packs a
+   window's (§4.3), each word below `2^32`; its first word the header's layer, from 1 to `ℓ − 1`;
+   and the `ADMITTED` digest of its count and identities, an identity's lane a pair of words, the
+   node blob's `fam`. So the child admits the node's list at a lower layer (§1.4). Its output, the
+   child's journal, is a string like any, which `TAKE` reads again (§4.4).
 5. `GLOBAL`: G5 and G6, the global sponge `HEADER` began and `WINDOW` continued (step 1; B1 and B2's
    statement part).
 6. `FAMILY(f)` and `POSITION(f, h)`, the statement walk in statement order
@@ -411,25 +418,34 @@ and makes a segment of it ([proof.md](proof.md) §10.2):
 4. `BATCH_END`: the segment, then its **sink**, the advice's choice, held by the sink's checks:
    into `ctx0` or `ctx1` ([proof.md](proof.md) §10.3's per-segment checks — C2 the context's
    `identity` and `glob`, C3 its cursor at `(a, h_a)`, moved to `(b, h_b)`, C4 each string carried
-   at most once and its digest, C5 the products multiplied in), or appended to the node's `segs`.
+   at most once and its digest, C5 the products multiplied in), or appended to the node's `segs`
+   as its 60 lanes ([proof.md](proof.md) §10.2), `nsegs` and `items` counting it.
 
 A child's block is one batch ([orchestration.md](orchestration.md) §1): its `BATCH` sinks into
 `ctx0`, opened for it as `NODE`.
 
 ### 4.4 `CLOSE` and the takeover
 
-`CLOSE(k)` closes `ctx_k` ([proof.md](proof.md) §10.3): the cursor at `(n, h_star)`; both public
-strings seen; `reconciles(P_read, P_write, factors)` (step 10b). Then:
+`CLOSE(k, kind)` closes `ctx_k` of its kind ([proof.md](proof.md) §10.3): the cursor at
+`(n, h_star)`; both public strings seen; `reconciles(P_read, P_write, factors)` (step 10b). Then:
 
 - `BASE`: `(identity, io)` is appended to `blocks`.
-- `NODE`: the **takeover**. `TAKE` reads the child's journal from the advice and holds it to the
-  child's `d_out`; its `fam` the node's and its `layer` the context's. `MERGE` takes its setup claim.
-  `TAKE_CLAIMS` walks its claims list, held to its `blocks` and `nblocks`, appending each to the
-  node's `blocks`; `TAKE_SEGMENTS` walks its segments, held to its `segs` and `nsegs`, each sunk
-  as `BATCH_END` sinks one, into `ctx1` or the node's `segs`. Walks run in calls of up to 32
-  entries.
+- `NODE`, `CLOSE(0, NODE)`: the **takeover**. `ctx0` becomes the **takeover form**
+  (`recursion::node::take::Take`, 45 lanes): a stage, the child's layer and `d_out`, the journal's
+  claim seal, counts and chains once `TAKE` has read them, and the running walk's count and
+  consumer chain; the phase becomes `TAKE`. `TAKE` reads the child's journal from the advice as its
+  143 words, packs them as `STRING(input, NODE)` packs the input and holds their digest to the
+  child's `d_out`; its `fam` the node's and its `layer` the context's. `MERGE` takes its setup claim,
+  held to the form's seal of it. `TAKE_CLAIMS(n, last)` walks its claims list, appending each to the
+  node's `blocks`; `TAKE_SEGMENTS(n, sink, last)` walks its segments, each sunk as `BATCH_END` sinks
+  one, into `ctx1` with the per-segment checks or appended to the node's `segs`. Each walk extends
+  a consumer chain of the child's links (§1.2), and its last call holds the chain and its count to
+  the journal's (`blocks` and `nblocks`, `segs` and `nsegs`); the last `TAKE_SEGMENTS` clears `ctx0`
+  and returns to `IDLE`. Walks run in calls of up to 32 entries, an empty one in one call; a call's
+  sink is its program's, so the plan cuts a walk where the sink changes.
 
-`items` counts each `CLOSE` and each `BATCH` sunk into `segs`.
+`items` counts each `CLOSE` and each `BATCH` sunk into `segs`. A `NODE` context is `ctx0`'s and a
+`BASE` block closed from segments `ctx1`'s, so `OPEN(1, NODE)` and `CLOSE(1, NODE)` do not exist.
 
 ### 4.5 Merges
 
@@ -479,7 +495,7 @@ are `constants::recursion::seal`.
 | `WINDOW` | ids a call, position | 1 a piece of the window list | step 2's window rules; G4 |
 | `IDENTITY` | `(f, h)`, position | 1 a config family | `identity_digest`, message 4 |
 | `ADMIT` | `kind`, the family count | 1 | message 5; §1.4 |
-| `STRING` | string, lanes a call, positions, last | 1 a piece of a string | `io_digest`, `string_digest` |
+| `STRING` | string, lanes a call, positions, last; `(input, NODE)` | 1 a piece of a string; 1 | `io_digest`, `string_digest`; §1.1 |
 | `GLOBAL` | position | 1 | G5, G6 |
 | `FAMILY`, `POSITION` | `f`; `(f, h)`, position | 1 a family; 1 a shard | step 3, G6a; [proof.md](proof.md) §10.1 |
 | `STATEMENT_END` | position | 1 | G7–G9; 10b's ranges; `factors` |
@@ -490,8 +506,8 @@ are `constants::recursion::seal`.
 | `GROUP` | `(f, h)` | 1 a group | a group's terms (R8, R9) |
 | `FOLD`, `TERMINAL` | level class; terminal class | 1 a level; 1 | the tail (R10); §7.2's terminal (R5–R7) |
 | `MERGE` | first | 1 a claim | [pcs.md](pcs.md) §7.3 |
-| `CLOSE` | `k` | 1 a context | 10b; [proof.md](proof.md) §10.3 |
-| `TAKE`, `TAKE_CLAIMS`, `TAKE_SEGMENTS` | entries a call | 1; walks | §4.4 |
+| `CLOSE` | `k`, kind | 1 a context | 10b; [proof.md](proof.md) §10.3 |
+| `TAKE`, `TAKE_CLAIMS`, `TAKE_SEGMENTS` | —; entries a call, last; entries a call, sink, last | 1; walks | §4.4 |
 
 A parameter `(f, h)` ranges over the families and heights the class's table supports
 ([orchestration.md](orchestration.md) §1): every registered circuit at every menu height for a
@@ -530,6 +546,12 @@ the first false assertion with the class of the native step it mirrors (`VerifyE
 runs §4's steps over the items in their plan's order (§6.5), the ledger included, and returns the
 journal, the lists and every call's data and record, or the refusal, which names the class and,
 at a call, the program and op: it is the node's verifier without the VM, and the plan's source.
+Its items: a base block verified whole (`OPEN(0, BASE)`, its batches into `ctx0`, `CLOSE(0)`); one
+opening batch of a base block, its segment sunk into `ctx1` or `segs` (a leaf's); a child node's
+proof and its lists (`OPEN(0, NODE)`, its batch into `ctx0`, `CLOSE(0, NODE)` and the takeover,
+each segment sunk into `ctx1` or `segs`); and a closing's `OPEN(1, BASE)` from a statement and its
+key, and its `CLOSE(1)`. Unless the item names its sinks, a segment sinks into `ctx1` when `ctx1`
+is open for its `identity` and `glob`, and into `segs` otherwise.
 
 ### 6.3 The RX back end
 
