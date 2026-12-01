@@ -5,12 +5,14 @@
 //! read from a random setup, against `Σ_p S[p]·ω(p)` over
 //! `setup::weight_dense`'s `ω` (§4.1), at random public inputs of the fold's
 //! real shape; the local terms' factors (§4.2, `local::local`) against the
-//! walk's local terms run family by run family, and against the runs; and
-//! the aligned layout (R10) it walks: every local run a power of two at a
-//! multiple of itself, every segment inside the class `2^μ`, and no term on a
-//! padding entry. Shared by this crate's `tests/contract.rs`,
-//! `tests/local.rs`, `tests/plan.rs` and `tests/scan.rs`, on synthetic levels
-//! and shapes, and `verifier-core`'s, on the menu.
+//! walk's local terms run family by run family, and against the runs; `ω̃(ρ)`
+//! from its factors (§4.2, `setup::weights`) against `ω`'s extension and,
+//! use by use, against each use's terms; and the aligned layout (R10) it
+//! walks: every local run a power of two at a multiple of itself, every
+//! segment inside the class `2^μ`, and no term on a padding entry. Shared by
+//! this crate's `tests/contract.rs`, `tests/local.rs`, `tests/plan.rs`,
+//! `tests/scan.rs` and `tests/weight.rs`, on synthetic levels and shapes, and
+//! `verifier-core`'s, on the menu.
 
 #![allow(dead_code)]
 
@@ -23,9 +25,9 @@ use pcs_verify::relation::{
 };
 use pcs_verify::ring::{eval, powers};
 use pcs_verify::sample::fold_challenges;
-use pcs_verify::setup::weight_dense;
+use pcs_verify::setup::{extension, weight_at, weight_dense, weights, Use};
 use pcs_verify::verify::{kappa_at, log2_ceil, pack_claims, Contraction};
-use pcs_verify::{setup_need, Schedule};
+use pcs_verify::{setup_need, Schedule, SETUP_VARS};
 use poly::eq_table;
 
 /// SplitMix64, for test randomness without a dependency.
@@ -404,18 +406,151 @@ pub fn check_local(
     m
 }
 
-/// Check fold `parts`, `claims` its input's, at one random draw of its public
-/// inputs from `seed`: its layout is aligned, the walk puts no term on a
-/// padding entry, the walk's local terms and the runs give one contraction,
-/// one set of row targets and one `κ̃`, the factors give the walk's local
-/// terms family by family ([`check_local`]), which it returns, and its setup
-/// terms over `setup` are `Σ_p S[p]·ω(p)`, `ω` within the setup.
+/// `ω̃(ρ)` from its factors (`setup::weight_at`, `docs/spec/pcs.md` §4.2) at
+/// the public inputs `public` and `ρ`: `ω`'s extension at `ρ`, `ω`
+/// `setup::weight_dense`'s table; and use by use (`setup::weights`) — every
+/// group's `A`, every outer slice's `B`, every opening slice's `D` and, with
+/// compression, every chain's `F₁` and `F₂`, in row order and each once —
+/// the use's own setup terms of the walk, each its chunk under its pattern at
+/// `r₂` times its entry's coefficients under `α^ℓ` at `ρ`. No use weighs
+/// zero, so a weight that leaves one out — a `B` slice, a `D` slice, a
+/// compression map — is another weight (the review packet's §3d, item 2).
+/// The same over no setup, which it never reads. Returns the uses' parts.
+pub fn check_weight(
+    public: &Public,
+    eq_rows: &[Fp2],
+    r2: &[Fp2],
+    omega: Vec<Fp2>,
+    rho: &[Fp2],
+) -> Vec<(Use, Fp2)> {
+    let (l, lay) = (public.parts[0].0, public.layout);
+    // Every use in row order, and the use whose view a row's setup terms
+    // read: per group its fold row (none) and its n_A inner rows, per outer
+    // slice its rows, per opening slice its n_D, with compression a
+    // first-map row a chain and then a second-map row a chain, and last the
+    // scalar row (none).
+    let mut uses = Vec::new();
+    let mut of_row: Vec<Option<usize>> = Vec::with_capacity(lay.rows());
+    let mut add = |u: Use, rows: usize, of_row: &mut Vec<Option<usize>>| {
+        of_row.extend(std::iter::repeat_n(Some(uses.len()), rows));
+        uses.push(u);
+    };
+    for (g, (gl, _)) in public.parts.iter().enumerate() {
+        of_row.push(None);
+        add(Use::A(g), gl.n_a, &mut of_row);
+    }
+    for sl in 0..lay.slices.len() {
+        add(Use::B(sl), lay.chain(sl).1, &mut of_row);
+    }
+    for o in 0..lay.opens.len() {
+        add(Use::D(o), l.n_d, &mut of_row);
+    }
+    if l.compress {
+        for ch in 0..lay.chains() {
+            add(Use::F1(ch), 1, &mut of_row);
+        }
+        for ch in 0..lay.chains() {
+            add(Use::F2(ch), 1, &mut of_row);
+        }
+    }
+    of_row.push(None);
+    assert_eq!(of_row.len(), lay.rows(), "every row named");
+
+    // Each use's terms at ρ. An entry's d coefficients from d·index under
+    // α^ℓ weigh Σ_ℓ α^ℓ·eq(ρ, d·index + ℓ) =
+    // (Σ_ℓ α^ℓ·eq(ρ_{<log d}, ℓ))·eq(ρ_{≥log d}, index): per ring, the first
+    // factor and a table of the second.
+    let chunks = Contraction::new(public, None, r2);
+    let mut rings: Vec<(usize, Fp2, Vec<Fp2>)> = Vec::new();
+    let mut direct = vec![Fp2::ZERO; uses.len()];
+    terms(public, &mut |row, c, p, w, kind| {
+        if let Kind::Setup(e) = kind {
+            let u =
+                of_row[row].unwrap_or_else(|| panic!("row {row}: a setup term outside every use"));
+            let d = e.view.2;
+            let k = match rings.iter().position(|r| r.0 == d) {
+                Some(k) => k,
+                None => {
+                    let ld = d.trailing_zeros() as usize;
+                    let low = eq_table(&rho[..ld]);
+                    let coefficients = powers(public.alpha, d)
+                        .iter()
+                        .zip(&low)
+                        .fold(Fp2::ZERO, |a, (&x, &y)| a + x * y);
+                    rings.push((d, coefficients, eq_table(&rho[ld..])));
+                    rings.len() - 1
+                }
+            };
+            let (_, coefficients, high) = &rings[k];
+            let entry = high
+                .get(e.index())
+                .copied()
+                .expect("every view inside the setup");
+            direct[u] += eq_rows[row] * w * chunks.at(c, p) * *coefficients * entry;
+        }
+    });
+
+    // The factors, use by use, and together.
+    let mut parts = Vec::with_capacity(uses.len());
+    weights(public, eq_rows, r2, rho, &mut |u, w| parts.push((u, w)));
+    let named: Vec<Use> = parts.iter().map(|&(u, _)| u).collect();
+    assert_eq!(named, uses, "every use of every view, in row order, once");
+    for (&(u, part), &want) in parts.iter().zip(&direct) {
+        assert_eq!(part, want, "{u:?}: the factors give its terms at ρ");
+        assert_ne!(
+            part,
+            Fp2::ZERO,
+            "{u:?} weighs nothing: a weight without it would be the same weight"
+        );
+    }
+    let total = direct.iter().fold(Fp2::ZERO, |a, &x| a + x);
+    assert_eq!(
+        extension(omega, rho),
+        total,
+        "the uses' terms are ω's extension at ρ"
+    );
+    assert_eq!(
+        weight_at(public, eq_rows, r2, rho),
+        total,
+        "ω̃(ρ) from its factors is ω's extension"
+    );
+    let bare = Public {
+        setup: &[],
+        ..*public
+    };
+    assert_eq!(
+        weight_at(&bare, eq_rows, r2, rho),
+        total,
+        "ω̃ reads no setup coefficient"
+    );
+    parts
+}
+
+/// [`check_fold_weights`]' checks of fold `parts`, returning its local
+/// factors.
 pub fn check_fold(
     parts: &[(&Level, Vec<usize>)],
     claims: &Claims,
     setup: &[Fp],
     seed: u64,
 ) -> Local {
+    check_fold_weights(parts, claims, setup, seed).0
+}
+
+/// Check fold `parts`, `claims` its input's, at one random draw of its public
+/// inputs from `seed`: its layout is aligned, the walk puts no term on a
+/// padding entry, the walk's local terms and the runs give one contraction,
+/// one set of row targets and one `κ̃`, the factors give the walk's local
+/// terms family by family ([`check_local`]), its setup terms over `setup` are
+/// `Σ_p S[p]·ω(p)`, `ω` within the setup, and `ω̃` at a random `ρ` is its
+/// factors, use by use ([`check_weight`]). Returns the local factors and the
+/// uses' parts.
+pub fn check_fold_weights(
+    parts: &[(&Level, Vec<usize>)],
+    claims: &Claims,
+    setup: &[Fp],
+    seed: u64,
+) -> (Local, Vec<(Use, Fp2)>) {
     let mut rng = Rng(seed);
     let lay = Layout::new(parts);
     check_aligned(parts, &lay);
@@ -526,13 +661,14 @@ pub fn check_fold(
         direct.value(),
         "Σ S·ω is the views' direct scan"
     );
+    let uses = check_weight(&public, &eq_rows, &r2, omega, &rng.fp2s(SETUP_VARS));
     let (gamma, zeta) = (rng.fp2(), rng.fp2());
     assert_eq!(
         kappa(&lay, &r_virt, &r2, gamma, zeta),
         kappa_at(&lay, &r_virt, &r2, gamma, zeta),
         "κ̃ in closed form is the chunks' sum"
     );
-    m
+    (m, uses)
 }
 
 /// Every fold of `s`, each at `draws` random draws of its public inputs, over
