@@ -8,13 +8,21 @@
 //! the worker count cannot reach one — and that is the claim here.
 //!
 //! Pass 1 commits each shard's `M` columns as the shard fills, and the global
-//! transcript absorbs the ordered list before the memory challenges.
+//! transcript absorbs the ordered list before the memory challenges. Pass 2
+//! holds every proved shard's committed columns to the exit, and opens the
+//! statement's opening batches there, in order.
 //!
 //! # What holds the streamed block
 //!
-//! No test runs `prover::prove_block`, so no test holds a whole streamed block
-//! equal to an independently assembled one, and a change that moved the prover
-//! and the verifier together would pass. What holds it is every other oracle:
+//! A block assembled another way: `crates/prover/tests/block.rs` proves one
+//! execution through the archived path, `prover::prove_block`, which builds
+//! every column from a `TraceArchive` and every shard in rayon's fork-join,
+//! and holds it to the streamed block byte for byte — at three cuts in
+//! `the_cut_moves_the_openings_and_nothing_else`, on one thread in
+//! `the_block_does_not_depend_on_the_thread_count`. The two share the
+//! per-shard component and the opening, so a change that moved the prover and
+//! the verifier together would still pass; what holds those is every other
+//! oracle:
 //!
 //! - `verify_block` on every statement every proving suite proves, which is a
 //!   self-consistency check over the whole of `docs/spec/proof.md`;
@@ -22,13 +30,7 @@
 //!   `trace_run`'s buffers, row for row, and its final state against the log's;
 //! - `crates/checker/tests/memory.rs`'
 //!   `the_row_reading_and_the_log_reading_of_a_frame_agree`, the two column
-//!   readings compared over eight guests;
-//! - `crates/prover/tests/block.rs`'s `a7` and
-//!   `the_block_does_not_depend_on_the_thread_count`, which rebuild the global
-//!   commit phase from a `TraceArchive` and hold its digest — and, in the
-//!   second, every shard's proof made from the archive — to the **streamed**
-//!   block's: where an archived construction and a streamed one are held to
-//!   the same bytes.
+//!   readings compared over eight guests.
 //!
 //! The three `ShardRows` arms are each proved and verified by the suites that
 //! are about them: `tests/block.rs` and `tests/acceptance.rs` the `Cycles` arm,
@@ -43,19 +45,35 @@ mod common;
 
 use common::{empty_io, setup};
 use emulator::GuestIo;
-use prover::{prove_block_streaming, ProverSetup, StreamingReport};
+use prover::{
+    opening_batches, prove_block_streaming, prove_block_streaming_batched, root_successor,
+    BatchCut, ProverSetup, StreamingReport,
+};
+use verifier_core::{BlockProof, MAX_BATCH_SHARDS};
 
-/// The same statement at one shard in flight and at eight is the same block.
+/// Every batch's range, in order.
+fn ranges(block: &BlockProof) -> Vec<[u32; 2]> {
+    block.openings().iter().map(|o| [o.start, o.end]).collect()
+}
+
+/// The same statement at one shard in flight and at eight is the same block,
+/// under one cut.
 ///
-/// Shards are placed by their statement position and each proof is a function
-/// of the global state and its own columns, so the schedule cannot reach a
-/// challenge — the same argument `docs/spec/streaming.md` §5 makes about
-/// the thread count, and the same one that makes `max_in_flight` safe to tune.
+/// Shards are placed by their statement position, each proof is a function
+/// of the global state and its own columns, and the batches are cut from the
+/// statement and opened at exit in order, so the schedule cannot reach a
+/// challenge — the same argument `docs/spec/streaming.md` §5 makes about the
+/// thread count, and the same one that makes `max_in_flight` safe to tune.
 /// `tests/block.rs`'s `the_block_does_not_depend_on_the_thread_count` is the
 /// other half: this one varies the worker count, that one the pool.
-fn same_at_one_and_eight(label: &str, setup: &ProverSetup, io: &GuestIo) -> StreamingReport {
-    let (one, r1) = prove_block_streaming(setup, io, 1).expect("one at a time");
-    let (eight, r8) = prove_block_streaming(setup, io, 8).expect("eight at a time");
+fn same_at_one_and_eight(
+    label: &str,
+    setup: &ProverSetup,
+    io: &GuestIo,
+    cut: BatchCut,
+) -> (BlockProof, StreamingReport) {
+    let (one, r1) = prove_block_streaming_batched(setup, io, 1, cut).expect("one at a time");
+    let (eight, r8) = prove_block_streaming_batched(setup, io, 8, cut).expect("eight at a time");
     assert_eq!(
         one.to_bytes(),
         eight.to_bytes(),
@@ -77,22 +95,74 @@ fn same_at_one_and_eight(label: &str, setup: &ProverSetup, io: &GuestIo) -> Stre
         one.shard_proofs().len(),
         "{label}: the report's shard count is the block's"
     );
-    r8
+    // The openings' measures: one batch per opening, every held column a
+    // function of the statement, the openings a part of pass 2.
+    for r in [&r1, &r8] {
+        assert_eq!(r.batches, one.openings().len(), "{label}: the batch count");
+        assert!(
+            r.held_bytes > 0 && r.open_ns > 0 && r.open_ns <= r.pass2_ns,
+            "{label}: {r:?}"
+        );
+    }
+    assert_eq!(
+        r1.held_bytes, r8.held_bytes,
+        "{label}: the held columns are the statement's"
+    );
+    (one, r8)
 }
 
 /// `guests/addsub`'s statement: `INIT_TEARDOWN`, one add/sub shard and the two
-/// public windows — the `Cycles` arm, and the cheapest real statement there is.
+/// public windows — the `Cycles` arm, and the cheapest real statement there is
+/// — under the default cut, its four shards one batch, and at two shards a
+/// batch, whose batches each close on a shard proved at another time.
 #[test]
-#[ignore = "proves the addsub statement twice"]
+#[ignore = "proves the addsub statement four times"]
 fn a1_the_streamed_block_does_not_depend_on_max_in_flight() {
-    let r8 = same_at_one_and_eight("addsub", &setup(), &empty_io());
+    let (block, r8) = same_at_one_and_eight("addsub", &setup(), &empty_io(), BatchCut::DEFAULT);
+    assert_eq!(ranges(&block), [[0, 4]], "addsub: one batch");
     // Its one add/sub shard is a partial buffer, proved alone at exit, and its
-    // three window shards are one batch after it — so the peak is the window
-    // batch, which `peak_in_flight` counts.
+    // three window shards are one round after it — so the peak is the window
+    // round, which `peak_in_flight` counts.
     assert_eq!(
         r8.peak_in_flight, 3,
-        "addsub: the window families' batch is the largest"
+        "addsub: the window families' round is the largest"
     );
+    let two = BatchCut {
+        per: 2,
+        ..BatchCut::DEFAULT
+    };
+    let (block, _) = same_at_one_and_eight("addsub, two a batch", &setup(), &empty_io(), two);
+    assert_eq!(ranges(&block), [[0, 2], [2, 4]], "addsub: two batches");
+}
+
+/// **A block cut by the budget verifies** (`docs/spec/streaming.md` §2). The
+/// addsub statement under a budget of its two public windows' root successor:
+/// `INIT_TEARDOWN` and the add/sub shard each exceed it alone and are batches
+/// alone, the two windows are one batch at the budget exactly — where the
+/// shard bound alone makes the four one batch — and the block verifies.
+#[test]
+#[ignore = "proves the addsub statement"]
+fn a3_a_block_cut_by_the_budget_verifies() {
+    let setup = setup();
+    let archive = common::archive(&setup.program);
+    let counts = prover::statement_inputs(&setup, &archive)
+        .expect("the statement")
+        .shard_counts;
+    let shapes = setup.statement_shapes(&counts);
+    let budget = root_successor(&shapes[2..]).expect("the two windows plan");
+    let cut = BatchCut {
+        per: MAX_BATCH_SHARDS,
+        budget,
+    };
+    assert_eq!(opening_batches(&shapes, BatchCut::DEFAULT), [[0, 4]]);
+    assert_eq!(opening_batches(&shapes, cut), [[0, 1], [1, 2], [2, 4]]);
+
+    let (block, report) =
+        prove_block_streaming_batched(&setup, &empty_io(), common::IN_FLIGHT, cut)
+            .expect("it proves");
+    assert_eq!(ranges(&block), [[0, 1], [1, 2], [2, 4]]);
+    assert_eq!(report.batches, 3);
+    verifier::verify_block(&setup.vk, &block, block.statement()).expect("it verifies");
 }
 
 /// `guests/precompiles`' statement: five of the six precompiles it declares,

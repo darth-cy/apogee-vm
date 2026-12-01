@@ -7,9 +7,10 @@
 //!   a worker with no shard claims one:     a worker with no shard claims one:
 //!     it steps the guest until a buffer      it steps the guest until a buffer
 //!     fills, and drops the shard             fills, fills that shard's
-//!                                            columns, proves it, opens its
-//!                                            batch, drops it
-//!                                          at exit: the window shards
+//!                                            columns, proves it, and holds
+//!                                            its columns for its batch
+//!                                          at exit: the window shards, then
+//!                                            each opening batch, in order
 //!   the statement, then G1-G9              the block
 //! ```
 //!
@@ -22,10 +23,9 @@
 //!
 //! What differs from the archived path (`docs/spec/streaming.md` §6) is
 //! **when** a column exists. Every absorption, every challenge and every proof
-//! byte is what [`crate::prove_block`] produces over the same execution, by
-//! construction; `crates/prover/tests/block.rs` holds the global commit phase
-//! and every shard's proof, rebuilt from an archive, to the streamed block's
-//! bytes.
+//! byte is what [`crate::prove_block`] produces over the same execution under
+//! the same cut, by construction; `crates/prover/tests/block.rs` holds the
+//! block it makes from an archive to the streamed block's bytes.
 //!
 //! What it buys is a peak that does not grow with the shard or cycle count.
 //! `emulator::trace_run`'s output, about 300 bytes a cycle between the memory
@@ -39,9 +39,12 @@
 //! shard claims the next one, and only then — and only if no shard the executor
 //! already filled is waiting — does it step the guest, under the pipeline's one
 //! lock, until a buffer fills. Everything a shard grows into —
-//! its columns, its forward pass, its proof and its opening — is built by
-//! the worker that claimed it, after it claimed it, so `max_in_flight` bounds
-//! every shard heavier than rows. And no worker waits on another: there is no
+//! its columns, its forward pass and its proof — is built by the worker that
+//! claimed it, after it claimed it, so `max_in_flight` bounds every shard
+//! heavier than rows. What outlives the worker is what its opening batch
+//! reads, the shard's committed columns and openers, held to the exit: a batch
+//! is a range of statement order and the shards are proved in fill order
+//! (`docs/spec/streaming.md` §2). And no worker waits on another: there is no
 //! fork-join round, so no barrier for the slowest shard of one to hold the
 //! rest behind.
 
@@ -62,8 +65,8 @@ use program::FamilyId;
 use crate::debug;
 use crate::{
     global_commit_of, memory_commitment, open_batch, opening_batches, public_inputs, shard_counts,
-    window_of, GlobalCommitState, HeldShard, ProverError, ProverSetup, ProvingContext, ShardRows,
-    ShardSource, BATCH_SHARDS,
+    window_of, BatchCut, GlobalCommitState, HeldShard, ProverError, ProverSetup, ProvingContext,
+    ShardRows, ShardSource,
 };
 
 /// What a streaming run measured about itself.
@@ -81,15 +84,26 @@ pub struct StreamingReport {
     pub shards: usize,
     /// The most shards held at once in either pass, each claimed by a worker —
     /// or in one of the window families' rounds — and not yet finished: its
-    /// rows, and whatever columns, forward pass, proof and opening it had grown
-    /// into so far. At most `max_in_flight`, which is what the peak is a
-    /// function of.
+    /// rows, and whatever columns, forward pass and proof it had grown into
+    /// so far. At most `max_in_flight`, which is what the peak is a function
+    /// of.
     ///
     /// It does not count a shard the executor has filled and no worker has
     /// claimed yet. That is rows and nothing else, at most one shard of them
-    /// per family — the executor's own buffers, under a new owner.
+    /// per family — the executor's own buffers, under a new owner. Nor a
+    /// proved shard held for its opening batch, which is `held_bytes`.
     pub peak_in_flight: usize,
     pub max_in_flight: usize,
+    /// How many opening batches the statement's shards were cut into.
+    pub batches: usize,
+    /// The bytes pass 2 held for the openings at their peak, the moment they
+    /// begin: every proved shard's committed columns and `M` and `W` openers
+    /// ([`HeldShard::bytes`]), none dropped before its batch is opened, at
+    /// exit (`docs/spec/streaming.md` §2).
+    pub held_bytes: u64,
+    /// The openings' wall clock: every batch opened in turn, at exit. A part
+    /// of `pass2_ns`.
+    pub open_ns: u64,
     /// Pass 1's wall clock: the execution, the statement and G1-G9.
     pub pass1_ns: u64,
     /// The executor's time in pass 1, summed over every step any worker took.
@@ -132,8 +146,14 @@ pub const DEFAULT_MAX_IN_FLIGHT: usize = 8;
 ///
 /// The block does not depend on it. Shards are placed by their statement
 /// position, each proof is a function of the global state and its own columns
-/// alone, and `tests/streaming.rs` proves the bytes equal at `max_in_flight` 1
-/// and 8.
+/// alone, the opening batches are cut from the statement, and
+/// `tests/streaming.rs` proves the bytes equal at `max_in_flight` 1 and 8.
+///
+/// **The openings come last.** Each proved shard's committed columns and
+/// openers are held until the execution is over and every shard proved; then
+/// the shards are opened in the opening batches of [`BatchCut::DEFAULT`]
+/// ([`crate::opening_batches`]), one batch at a time, in order, each batch's
+/// columns dropped with its opening (`docs/spec/streaming.md` §2).
 ///
 /// **Only an execution that exits 0 is proved.** Any other status is
 /// [`ProverError::NonzeroExit`], the moment pass 1's execution ends and before
@@ -144,20 +164,36 @@ pub fn prove_block_streaming(
     io: &GuestIo,
     max_in_flight: usize,
 ) -> Result<(BlockProof, StreamingReport), ProverError> {
+    prove_block_streaming_batched(setup, io, max_in_flight, BatchCut::DEFAULT)
+}
+
+/// [`prove_block_streaming`], its shards opened in the batches `cut` makes
+/// rather than the default's: the same shard proofs and the same statement,
+/// other openings, a block the verifier accepts all the same
+/// (`docs/spec/proof.md` §5.1). A test's way to a block of several batches
+/// from a small statement, or to the batches a smaller budget cuts.
+pub fn prove_block_streaming_batched(
+    setup: &ProverSetup,
+    io: &GuestIo,
+    max_in_flight: usize,
+    cut: BatchCut,
+) -> Result<(BlockProof, StreamingReport), ProverError> {
     assert!(max_in_flight >= 1, "max_in_flight must be at least 1");
     debug_only!(debug::banner("prove_block_streaming"));
     dlog!(
         Phase,
-        "apogee stream   begin max_in_flight={} families={}",
+        "apogee stream   begin max_in_flight={} families={} per={} budget={}",
         max_in_flight,
-        setup.families.len()
+        setup.families.len(),
+        cut.per,
+        cut.budget
     );
     let mut report = StreamingReport {
         max_in_flight,
         ..StreamingReport::default()
     };
     let (global, done) = pass1(setup, io, max_in_flight, &mut report)?;
-    let (proofs, openings) = pass2(setup, io, &global, &done, max_in_flight, &mut report)?;
+    let (proofs, openings) = pass2(setup, io, &global, &done, max_in_flight, cut, &mut report)?;
     let statement = public_inputs(&global, &proofs);
     let block = BlockProof {
         config: setup.program.config.clone(),
@@ -330,8 +366,10 @@ fn chunk_source<'a>(
 /// this pass's columns to pass 1's memory commitments, so a pass which built
 /// different columns produces a proof that fails verification.
 ///
-/// Each shard is its own opening batch (`crate::BATCH_SHARDS`), opened by the
-/// worker that proved it as soon as its GKR pass ends; the proofs and the
+/// Each proved shard is held — its committed columns and openers
+/// ([`HeldShard`]) — until every shard is proved; then the statement's shards
+/// are opened in `cut`'s batches ([`opening_batches`]), one batch at a time,
+/// in order, each batch's shards dropped with its opening. The proofs and the
 /// batches come back in statement order.
 fn pass2(
     setup: &ProverSetup,
@@ -339,6 +377,7 @@ fn pass2(
     global: &GlobalCommitState,
     pass1: &StreamedExecution,
     max_in_flight: usize,
+    cut: BatchCut,
     report: &mut StreamingReport,
 ) -> Result<(Vec<ShardProof>, Vec<OpeningBatch>), ProverError> {
     let started = Instant::now();
@@ -354,14 +393,12 @@ fn pass2(
     let piped = pipeline(2, run, max_in_flight, |chunk| {
         let height = setup.registration(chunk.family).height;
         let source = chunk_source(setup, io, chunk, height);
-        let (proof, held) = prove_source(&ctx, chunk.family, chunk.index, &source)?;
-        Ok((proof, open_alone(&ctx, &order, held)))
+        prove_source(&ctx, chunk.family, chunk.index, &source)
     })?;
     report.pass2_execute_ns = piped.execute_ns;
     let mut peak = piped.peak_in_flight;
     let done = piped.done;
-    let mut proved: Vec<Option<(ShardProof, OpeningBatch)>> =
-        (0..order.len()).map(|_| None).collect();
+    let mut proved: Vec<Option<(ShardProof, HeldShard)>> = (0..order.len()).map(|_| None).collect();
     for ((family, index), shard) in piped.results {
         let at = position(&order, family, index);
         assert!(
@@ -416,8 +453,7 @@ fn pass2(
                 .par_iter()
                 .map(|&(family, index)| {
                     let source = window_source(setup, io, &done, &windows, family, index);
-                    let (proof, held) = prove_source(&ctx, family, index, &source)?;
-                    Ok((proof, open_alone(&ctx, &order, held)))
+                    prove_source(&ctx, family, index, &source)
                 })
                 .collect(),
         )?;
@@ -428,7 +464,7 @@ fn pass2(
     }
     report.peak_in_flight = report.peak_in_flight.max(peak);
 
-    let (proofs, openings): (Vec<ShardProof>, Vec<OpeningBatch>) = order
+    let (proofs, held): (Vec<ShardProof>, Vec<HeldShard>) = order
         .iter()
         .zip(proved)
         .map(|((family, index), shard)| {
@@ -442,20 +478,33 @@ fn pass2(
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
         .unzip();
-    assert!(
-        openings
-            .iter()
-            .map(|o| [o.start, o.end])
-            .eq(opening_batches(proofs.len(), BATCH_SHARDS)),
-        "streaming: the opening batches are not the prover's cut"
-    );
+
+    // The openings, at exit: every shard is proved and held, and nothing has
+    // been dropped yet, so this is pass 2's peak of held columns. Each batch
+    // takes its shards off the front, in statement order, and drops them with
+    // its opening, which runs over rayon.
+    let opened = Instant::now();
+    report.held_bytes = held.iter().map(|h| h.bytes(setup) as u64).sum();
+    let shapes = setup.statement_shapes(&global.statement.shard_counts);
+    let mut held = held.into_iter();
+    let openings: Vec<OpeningBatch> = opening_batches(&shapes, cut)
+        .into_iter()
+        .map(|[start, end]| {
+            let batch: Vec<HeldShard> = held.by_ref().take((end - start) as usize).collect();
+            open_batch(&ctx, start, batch).0
+        })
+        .collect();
+    report.batches = openings.len();
+    report.open_ns = opened.elapsed().as_nanos() as u64;
     report.pass2_ns = started.elapsed().as_nanos() as u64;
     dlog!(
         Phase,
-        "apogee stream   pass 2 done shards={} batches={} ms={:.1} execute_ms={:.1} \
-         peak_in_flight={}/{}",
+        "apogee stream   pass 2 done shards={} batches={} held_bytes={} open_ms={:.1} ms={:.1} \
+         execute_ms={:.1} peak_in_flight={}/{}",
         proofs.len(),
         openings.len(),
+        report.held_bytes,
+        report.open_ns as f64 / 1e6,
         report.pass2_ns as f64 / 1e6,
         report.pass2_execute_ns as f64 / 1e6,
         peak,
@@ -510,14 +559,6 @@ fn prove_source(
         clock.ms()
     );
     Ok((proof, held))
-}
-
-/// `held`'s opening batch: the shard alone, at its statement position, opened
-/// while the worker that proved it still holds its columns.
-fn open_alone(ctx: &ProvingContext, order: &[ShardId], held: HeldShard) -> OpeningBatch {
-    let (family, index) = held.shard();
-    let at = position(order, family, index) as u32;
-    open_batch(ctx, at, vec![held]).0
 }
 
 fn position(order: &[(FamilyId, u32)], family: FamilyId, index: u32) -> usize {

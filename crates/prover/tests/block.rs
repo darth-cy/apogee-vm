@@ -13,20 +13,23 @@
 //! `INIT_TEARDOWN` in one, and `ZERO_WINDOWS` in none, because nothing in the
 //! guest touches RAM. `PUBLIC_INPUT` and `PUBLIC_OUTPUT` each prove one shard in
 //! every statement and `ADVICE_WINDOWS` proves none without advice, so the
-//! block is **six** shards: three `2^20`, one `2^16` and two `2^12`.
+//! block is **six** shards: three `2^20`, one `2^16` and two `2^12`. The
+//! default cut opens them as one batch; the tests that verify a shard alone
+//! prove the statement at one shard a batch ([`common::ALONE`]).
 
 mod common;
 
 use constants::family;
 use field::{Fp, Fp2};
 use prover::{
-    global_commit_phase, open_batch, prove_shard_columns, public_inputs, shard_columns,
-    statement_inputs, ProverSetup, ProvingContext,
+    advance, global_commit_phase, open_batch, opening_batches, prove_block, prove_shard_columns,
+    public_inputs, shard_columns, statement_inputs, BatchCut, ProverSetup, ProvingContext,
 };
-use trace::TraceArchive;
+use trace::{plan_shards, Phase, TraceArchive};
 use verifier::{verify_block, verify_shard};
 use verifier_core::{
-    statement_shards, BlockProof, Opening, OpeningBatch, ShardProof, VerifyError, TRIVIAL_TS_WINDOW,
+    statement_shards, BlockProof, Opening, OpeningBatch, ShardProof, VerifyError, MAX_BATCH_SHARDS,
+    TRIVIAL_TS_WINDOW,
 };
 
 const ADD: u32 = family::ADD_SUB_LUI_AUIPC;
@@ -34,19 +37,31 @@ const JBS: u32 = family::JUMP_BRANCH_SLT;
 const INIT: u32 = family::INIT_TEARDOWN;
 const ZERO: u32 = family::ZERO_WINDOWS;
 
-/// The honest block, and the execution it was proved from.
+/// The honest block under the default cut, and the execution it was proved
+/// from.
 ///
-/// The block comes from the one proving path, `prove_block_streaming`. The
-/// archive beside it is **not** proved from: it is the execution, held so that
-/// the tests below can read its cycle profile and build one shard's columns
-/// for the tamper twin — `statement_inputs` and `shard_columns` are the
-/// per-shard component `checker::TamperHarness` is built on, and they are
-/// path-neutral (`docs/spec/streaming.md` §6).
+/// The block comes from the proving path, `prove_block_streaming`. The
+/// archive beside it is the execution, held so that the tests below can read
+/// its cycle profile and build one shard's columns for the tamper twin —
+/// `statement_inputs` and `shard_columns` are the per-shard component
+/// `checker::TamperHarness` is built on, and they are path-neutral — and
+/// prove the block again through the archived path, `prove_block`
+/// (`docs/spec/streaming.md` §6).
 fn proved() -> (ProverSetup, TraceArchive, BlockProof) {
+    proved_at(BatchCut::DEFAULT)
+}
+
+/// [`proved`], its shards opened in `cut`'s batches.
+fn proved_at(cut: BatchCut) -> (ProverSetup, TraceArchive, BlockProof) {
     let setup = common::shards_setup();
     let archive = common::shards_archive(&setup.program);
-    let block = common::streamed(&setup, &common::empty_io());
+    let block = common::streamed_cut(&setup, &common::empty_io(), cut);
     (setup, archive, block)
+}
+
+/// Every batch's range, in order.
+fn ranges(block: &BlockProof) -> Vec<[u32; 2]> {
+    block.openings().iter().map(|o| [o.start, o.end]).collect()
 }
 
 /// Where shard `p`'s opening is in `block`: the batch `[p, p + 1)`, the shard
@@ -140,19 +155,12 @@ fn a1_a3_a8_a9_the_two_shard_block_proves_and_verifies() {
         "records in statement order"
     );
 
-    // The two-shard block verifies.
+    // The two-shard block verifies, its six shards opened as one batch: the
+    // default cut takes up to 64 shards a batch, and six shards of these
+    // shapes are far inside its budget. That every shard also verifies alone,
+    // through `verify_shard`, is `the_cut_moves_the_openings_and_nothing_else`'s.
     assert_eq!(verify_block(&setup.vk, &block, block.statement()), Ok(()));
-
-    // Every shard of the block also verifies alone through `verify_shard`,
-    // whose steps `verify_block` composes, with its batch's opening: the
-    // prover cuts one shard a batch.
-    assert_eq!(block.openings().len(), 6, "one batch per shard");
-    for (p, shard) in block.shard_proofs().iter().enumerate() {
-        assert_eq!(
-            verify_shard(&setup.vk, shard, opening(&block, p), block.statement()),
-            Ok(())
-        );
-    }
+    assert_eq!(ranges(&block), [[0, 6]], "the six shards are one batch");
 
     // A family in the VmConfig with zero occurrences proves zero shards, and
     // the count reads 0 through the stable API.
@@ -261,11 +269,12 @@ fn a1_a3_a8_a9_the_two_shard_block_proves_and_verifies() {
 }
 
 /// Every statement-binding twin and the swapped-window twin is refused, each
-/// with the class the check that caught it names.
+/// with the class the check that caught it names. Proved at one shard a
+/// batch, so that a shard's own opening goes with it through `verify_shard`.
 #[test]
 #[ignore]
 fn a4_a6_every_block_twin_is_refused() {
-    let (setup, _, block) = proved();
+    let (setup, _, block) = proved_at(common::ALONE);
     let honest = block.statement().clone();
     let statement = |e: &'static str| Err(VerifyError::Statement(e));
 
@@ -436,11 +445,12 @@ fn a5_a_block_missing_a_shard_does_not_reconcile() {
 /// Re-prove one shard with ONE corrupted trace cell and reassemble the
 /// block. The cell is in the **second** add/sub shard, so what
 /// the block catches is a defect in a shard the first one says nothing about.
-/// The honest twin passes.
+/// The honest twin passes. Proved at one shard a batch, so that the twin
+/// reopens the tampered shard's batch alone.
 #[test]
 #[ignore]
 fn a7_a_corrupted_cell_in_the_second_shard_refuses_the_block() {
-    let (setup, archive, honest) = proved();
+    let (setup, archive, honest) = proved_at(common::ALONE);
     assert_eq!(verify_block(&setup.vk, &honest, honest.statement()), Ok(()));
 
     // A witness column is not part of the statement, so tampering one leaves
@@ -516,52 +526,136 @@ fn a7_a_corrupted_cell_in_the_second_shard_refuses_the_block() {
 /// threads of any pool a caller installs — their rayon work runs on the global
 /// pool — so a one-thread `ThreadPool::install` around `prove_block_streaming`
 /// would vary the thread count of the window batches and nothing else, and
-/// still pass. The claim is two claims, and both are run inside the one-thread
-/// pool here: the global commit phase, rebuilt from the archive as `a7`
-/// rebuilds it, whose digest must be the streamed block's; and every shard's
-/// proof and its opening, made by the per-shard component the pipeline's
-/// workers run, which must be the streamed block's byte for byte.
-/// `tests/streaming.rs` makes the companion claim over `max_in_flight`, the
-/// other half of the schedule.
+/// still pass. The archived path is rayon's alone: the global commit phase,
+/// every shard's GKR pass and every batch's opening run on the pool a caller
+/// installs. So the block is proved through it inside a one-thread pool, and
+/// must be the streamed block — proved on the global pool, under the same
+/// default cut — byte for byte. `tests/streaming.rs` makes the companion
+/// claim over `max_in_flight`, the other half of the schedule.
 #[test]
 #[ignore]
 fn the_block_does_not_depend_on_the_thread_count() {
-    let (setup, archive, reference) = proved();
-    let order = statement_shards(&setup.program.config, reference.shard_counts());
+    let (setup, mut archive, reference) = proved();
+    let plan = plan_shards(archive.cycle_profile(), &setup.program.config);
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(1)
         .build()
         .expect("a one-thread pool");
-    let serial: Vec<(ShardProof, OpeningBatch)> = pool.install(|| {
-        let inputs = statement_inputs(&setup, &archive).expect("the statement");
-        let mut global = global_commit_phase(&setup.vk, &inputs);
-        assert_eq!(
-            global.digest,
-            reference.shard_proofs()[0].global_digest,
-            "the global commit phase on one thread is the streamed block's"
-        );
-        global.statement = reference.statement().clone();
-        let ctx = ProvingContext {
-            setup: &setup,
-            global,
-        };
-        (0..order.len())
-            .map(|at| prove_alone(&ctx, &archive, at))
-            .collect()
-    });
-    assert_eq!(serial.len(), reference.shard_proofs().len());
-    for (at, ((family, index), (one, opened))) in order.iter().zip(&serial).enumerate() {
-        assert_eq!(
-            one.to_bytes(),
-            reference.shard_proofs()[at].to_bytes(),
-            "shard ({family}, {index}): proved on one thread from the archive, it is not \
-             the streamed block's -- the thread count reached a proof, or the archive's \
-             columns and the stream's disagree"
-        );
+    let serial = pool
+        .install(|| prove_block(&setup, &mut archive, &plan, BatchCut::DEFAULT))
+        .expect("the block proves on one thread");
+    assert_eq!(
+        serial.shard_proofs()[0].global_digest,
+        reference.shard_proofs()[0].global_digest,
+        "the global commit phase on one thread is the streamed block's"
+    );
+    for (at, (one, streamed)) in serial
+        .shard_proofs()
+        .iter()
+        .zip(reference.shard_proofs())
+        .enumerate()
+    {
         assert!(
-            *opened == reference.openings()[alone(&reference, at)],
-            "shard ({family}, {index}): opened on one thread from the archive, its batch is \
-             not the streamed block's"
+            one.to_bytes() == streamed.to_bytes(),
+            "shard {at}: proved on one thread from the archive, it is not the streamed \
+             block's -- the thread count reached a proof, or the archive's columns and the \
+             stream's disagree"
+        );
+    }
+    assert!(
+        serial.to_bytes() == reference.to_bytes(),
+        "opened on one thread from the archive, the batches are not the streamed block's"
+    );
+}
+
+/// **The cut moves the openings and nothing else** (`docs/spec/proof.md`
+/// §5.1, `docs/spec/streaming.md` §2, §6). The one execution proved at one
+/// shard a batch, two, and the default cut, which opens its six shards as one
+/// batch: the same statement and shard proofs, byte for byte, other openings,
+/// and every block verifies — the smaller the more shards a batch. At each cut
+/// the archived path's block is the streamed one's, byte for byte. And at one
+/// shard a batch every shard verifies alone through `verify_shard`, whose
+/// steps `verify_block` composes, with its batch's opening.
+#[test]
+#[ignore]
+fn the_cut_moves_the_openings_and_nothing_else() {
+    let setup = common::shards_setup();
+    let io = common::empty_io();
+    let blocks: Vec<BlockProof> = [1, 2, MAX_BATCH_SHARDS]
+        .into_iter()
+        .map(|per| {
+            let cut = BatchCut {
+                per,
+                ..BatchCut::DEFAULT
+            };
+            let block = common::streamed_cut(&setup, &io, cut);
+            let shapes = setup.statement_shapes(block.shard_counts());
+            assert_eq!(ranges(&block), opening_batches(&shapes, cut), "per {per}");
+            assert_eq!(
+                verify_block(&setup.vk, &block, block.statement()),
+                Ok(()),
+                "per {per}"
+            );
+            let mut archive = common::shards_archive(&setup.program);
+            let plan = plan_shards(archive.cycle_profile(), &setup.program.config);
+            let archived =
+                prove_block(&setup, &mut archive, &plan, cut).expect("the archived block proves");
+            assert!(
+                archived.to_bytes() == block.to_bytes(),
+                "per {per}: the archived block is not the streamed one"
+            );
+            // Resumed, at a cut of several batches: an archive exported after
+            // its post-GKR phase, or after its post-opening one, and imported,
+            // finishes to the same block.
+            if per == 2 {
+                for until in [Phase::PostGkr, Phase::PostOpening] {
+                    let mut first = common::shards_archive(&setup.program);
+                    advance(&setup, &mut first, until, cut).expect("the phases prove");
+                    let mut bytes = Vec::new();
+                    first.export(&mut bytes).expect("exporting into memory");
+                    let mut back = TraceArchive::import(&bytes[..]).expect("the archive imports");
+                    let resumed =
+                        prove_block(&setup, &mut back, &plan, cut).expect("the block resumes");
+                    assert!(
+                        resumed.to_bytes() == block.to_bytes(),
+                        "per {per}: resumed after {until:?}, the block is not the streamed one"
+                    );
+                }
+            }
+            block
+        })
+        .collect();
+    let [one, two, all] = &blocks[..] else {
+        unreachable!("three cuts")
+    };
+    assert_eq!(ranges(one), (0..6).map(|p| [p, p + 1]).collect::<Vec<_>>());
+    assert_eq!(ranges(two), [[0, 2], [2, 4], [4, 6]]);
+    assert_eq!(ranges(all), [[0, 6]]);
+    for other in [two, all] {
+        assert_eq!(other.statement(), one.statement(), "the statement");
+        assert!(
+            other
+                .shard_proofs()
+                .iter()
+                .map(ShardProof::to_bytes)
+                .eq(one.shard_proofs().iter().map(ShardProof::to_bytes)),
+            "the shard proofs, byte for byte"
+        );
+        assert!(other.openings() != one.openings(), "the openings");
+    }
+    let size = |b: &BlockProof| b.to_bytes().len();
+    assert!(
+        size(all) < size(two) && size(two) < size(one),
+        "a block of fewer batches is smaller: {} {} {}",
+        size(one),
+        size(two),
+        size(all)
+    );
+    for (p, shard) in one.shard_proofs().iter().enumerate() {
+        assert_eq!(
+            verify_shard(&setup.vk, shard, opening(one, p), one.statement()),
+            Ok(()),
+            "shard {p} alone"
         );
     }
 }

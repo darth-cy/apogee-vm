@@ -9,13 +9,15 @@ not depend on the schedule; this page fixes when each column exists, and so what
 `prover::prove_block_streaming(setup, io, max_in_flight)` proves every block: `host::prove` wraps
 it over the `ProverSetup` that `host::setup` builds from an ELF. Beside the block it returns a
 `StreamingReport`: each pass's wall clock and the executor's time inside it, the cycle and shard
-counts, and the most shards held at once.
+counts, the most shards held at once, and the opening batches' count, the bytes held for them and
+their wall clock.
 
 Its working memory follows the shards in flight, not the shard or cycle count: a partial buffer
 per family (§4), the last-access tables (§3), at most `max_in_flight` shards being worked and one
 filled shard's rows per family waiting (§5), and the output, the `ShardProof`s. Beside it, pass 2
 holds every proved shard's committed columns until its opening batch is opened (§2), which follows
-the block's committed entries. The executor's whole output, `emulator::trace_run`'s buffers and
+the block's committed entries, and an opening works over its batch's root successor, which the
+cut bounds (§2). The executor's whole output, `emulator::trace_run`'s buffers and
 event log at about 300 bytes a cycle, never exists; executing twice (§2) costs time instead.
 
 A shard costs its height times its circuit's width ([circuits.md](circuits.md) §1), however few
@@ -58,13 +60,21 @@ to their statement positions, and `prover::public_inputs` copies each shard's tw
 into the statement.
 
 **The opening batches** ([proof.md](proof.md) §5.1). `prover::opening_batches` cuts the
-statement's shards, in order, into batches of `verifier_core::MAX_BATCH_SHARDS`, 64, the last
-taking the rest: a function of the shard count alone, which pass 1 fixed, so the block stays
-independent of the schedule (§5), and no shard's proof depends on its batch. At exit, after the
-window families' shards, `prover::open_batch` opens the batches in order, each over rayon: its
-batch transcript from the global state digest and its shards' digests, then one Akita proof of
-every claim of its shards ([pcs.md](pcs.md) §7). The opening is the last use of a batch's columns,
-which are dropped with it.
+statement's shards in order, greedily: a batch takes the next shard while it holds fewer than
+`verifier_core::MAX_BATCH_SHARDS`, 64, the planner plans it ([pcs.md](pcs.md) §5), and its root
+successor, the witness its root fold commits, stays within the prover's budget,
+`prover::DEFAULT_BATCH_BUDGET`, `2^30` entries; a shard alone is always a batch. The successor's
+tables, about 16 bytes an entry, are an opening's working memory: 64 `POSEIDON2` shards at `2^22`
+plan at 6.5e9 entries, which no worker holds, and the reference block's 43 shards at 4.4e8, one
+batch. The bound is the protocol's and the budget the prover's, which the verifier never sees;
+`prover::BatchCut` carries both, `prover::prove_block_streaming_batched` takes one in place of the
+default, and a smaller bound is a test's way to several batches. The cut is
+a function of the shards' shapes alone, their families' heights and column groups, which pass 1
+fixed, so the block stays independent of the schedule (§5), and no shard's proof depends on its
+batch. At exit, after the window families' shards, `prover::open_batch` opens the batches in
+order, each over rayon: its batch transcript from the global state digest and its shards' digests,
+then one Akita proof of every claim of its shards ([pcs.md](pcs.md) §7). The opening is the last
+use of a batch's columns, which are dropped with it.
 
 **What pass 2 holds.** From its GKR pass to its batch's opening a shard keeps its committed
 columns in their compact backing, at most 8 bytes an entry, its `M` and `W` openers, and its
@@ -74,7 +84,7 @@ range of statement order: the first holds `INIT_TEARDOWN`'s shard, which exists 
 and a range of one family's shards closes only with its last fill. Pass 2 opens every batch at
 exit, and so holds, beside the shards in flight, every committed entry of the block and the
 openers: at most 8.4 GiB of columns for the reference block's 1.13 billion entries, 43 shards in
-one batch.
+one batch. `StreamingReport::held_bytes` is that peak, measured.
 
 **The opening holds pass 2's columns to pass 1's.** A batch's opening takes each shard's `M`
 commitment from the statement, pass 1's, and its polynomials from pass 2's columns, so columns that
@@ -153,9 +163,9 @@ Fork-join cannot express this: below one shard per core, a round waits for its s
 
 - **The block is independent of the schedule.** A shard's proof is a function of the global state
   and its own columns, its transcript a fresh sponge seeded with the digest ([proof.md](proof.md)
-  §4), and a batch's opening of its shards' digests, columns and points, the batches of the shard
-  count alone (§2); no proof depends on the thread count ([gkr.md](gkr.md) §5); proofs are placed
-  by statement position. `crates/prover/tests/streaming.rs` compares the bytes at 1 and 8 in
+  §4), and a batch's opening of its shards' digests, columns and points, the batches cut from the
+  statement alone (§2); no proof depends on the thread count ([gkr.md](gkr.md) §5); proofs are
+  placed by statement position. `crates/prover/tests/streaming.rs` compares the bytes at 1 and 8 in
   flight.
 - **The failure returned is the earliest in fill order**, at any worker count: claims follow fill
   order, a claimed shard is worked to its end, a failure stops later claims (`Source::fail`), and
@@ -189,9 +199,11 @@ rebuilds, by re-executing, the columns pass 1 read, so a cell changed in either 
 contradict the other. A changed `M` column is recommitted in that fresh global phase, which moves
 every challenge.
 
-`prover::prove_block(setup, archive, plan)`, `advance(setup, archive, until)` and
-`finish(archive)` prove a block from an archive; nothing outside `crates/prover/src/phases.rs`
-calls them. `prove_block` refuses a plan that is not `plan_shards` of the archive's profile.
+`prover::prove_block(setup, archive, plan, cut)`, `advance(setup, archive, until, cut)` and
+`finish(archive)` prove a block from an archive, its batches `cut`'s (§2): under the same cut, the
+streaming path's block over the same execution, byte for byte. `crates/prover/tests/block.rs`
+holds the two equal, and nothing else calls them. `prove_block` refuses a plan that is not
+`plan_shards` of the archive's profile.
 `advance` fills the archive's four later phase sections in order, timing each, and decodes any it
 already holds, so an imported archive resumes; a stopped streaming run starts again. No column is
 stored: a phase rebuilds them from the archive, and to open a batch recommits its shards' groups,

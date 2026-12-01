@@ -18,7 +18,8 @@
 //! [`prove`] calls `prover::prove_block_streaming` and nothing else. The
 //! archived path — `prover::prove_block` over a `TraceArchive` — compiles and
 //! is what `checker`'s column-fill suites and the tamper harness build their
-//! columns from, but **nothing proves through it**, here or anywhere
+//! columns from, but **nothing proves through it**, here or anywhere, but the
+//! test that holds its block to the streamed one's bytes
 //! (`docs/spec/streaming.md` §6). Two consequences a caller sees:
 //!
 //! - `max_in_flight` is an argument. It is the backpressure that bounds the

@@ -6,8 +6,8 @@
 //!
 //! `#[ignore]`d with the rest of the proving suites: it proves the add/sub
 //! statement twice, which peaks at 3.9 GB each. It needs a block of at least
-//! two batches, so a prover that cuts the add/sub statement's four shards
-//! into one batch must be asked for smaller ones here.
+//! two batches, and the default cut opens the add/sub statement's four shards
+//! as one, so it proves them at two shards a batch: `[0, 2)` and `[2, 4)`.
 
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;
@@ -15,20 +15,28 @@ mod common;
 use constants::family;
 use emulator::GuestIo;
 use field::{Fp, Fp2};
+use prover::BatchCut;
 use verifier::{verify_block, verify_shard, BlockProof, VerifyError, VerifyingKey};
 use verifier_core::wire::Writer;
+
+/// Two shards a batch.
+const TWO: BatchCut = BatchCut {
+    per: 2,
+    ..BatchCut::DEFAULT
+};
 
 /// The add/sub statement's block, and the same program's run over an input
 /// it never reads: another statement under the same key, with the same shards.
 fn proved() -> (VerifyingKey, BlockProof, BlockProof) {
     let setup = common::setup();
-    let block = common::streamed(&setup, &common::empty_io());
-    let other = common::streamed(
+    let block = common::streamed_cut(&setup, &common::empty_io(), TWO);
+    let other = common::streamed_cut(
         &setup,
         &GuestIo {
             input: vec![1, 2, 3],
             advice: Vec::new(),
         },
+        TWO,
     );
     (setup.vk.clone(), block, other)
 }

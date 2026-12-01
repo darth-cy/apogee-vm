@@ -19,8 +19,8 @@ use verifier_core::{
 use crate::debug;
 use crate::{
     commitment_of, global_commit_phase, open_batch, opening_batches, public_inputs, shard_columns,
-    statement_inputs, GlobalCommitState, ProverError, ProverSetup, ProvingContext, ShardGkr,
-    BATCH_SHARDS,
+    statement_inputs, BatchCut, GlobalCommitState, ProverError, ProverSetup, ProvingContext,
+    ShardGkr,
 };
 
 /// A transcript snapshot's fixed size under `postcard`, its wire form
@@ -246,7 +246,9 @@ fn fill(
 /// each later phase of `archive` in order and timing it; a phase `archive`
 /// already holds is read back instead of recomputed. **Resume** is
 /// `TraceArchive::import` and this: an archive exported after any phase
-/// finishes to the same bytes as an uninterrupted run.
+/// finishes to the same bytes as an uninterrupted run under the same `cut`,
+/// the opening batches the post-opening phase opens (`docs/spec/streaming.md`
+/// §2), which the streaming path takes too.
 ///
 /// The columns are never stored. A phase that needs them rebuilds them from
 /// the post-execution section and `setup`, which is deterministic.
@@ -254,6 +256,7 @@ pub fn advance(
     setup: &ProverSetup,
     archive: &mut TraceArchive,
     until: Phase,
+    cut: BatchCut,
 ) -> Result<(), ProverError> {
     if until == Phase::PostExecution {
         return Ok(());
@@ -349,7 +352,8 @@ pub fn advance(
             let mut gkrs = gkrs.into_iter();
             let mut proofs = Vec::with_capacity(shards.len());
             let mut openings = Vec::new();
-            for [start, end] in opening_batches(shards.len(), BATCH_SHARDS) {
+            let shapes = setup.statement_shapes(&ctx.global.statement.shard_counts);
+            for [start, end] in opening_batches(&shapes, cut) {
                 let batch: Vec<ShardGkr> = gkrs.by_ref().take((end - start) as usize).collect();
                 let proved = first_error(
                     batch
@@ -397,9 +401,10 @@ pub fn advance(
 /// archive's cycle profile — a plan for another execution is refused rather
 /// than silently proving a different shard set. The rest is [`advance`] to
 /// `Phase::Final` and [`finish`]: the global commit phase once, every shard
-/// proved from its own forked transcript, every opening batch opened in its
-/// own, and the five phase sections left in `archive`, so a killed run
-/// resumes to the same bytes.
+/// proved from its own forked transcript, every opening batch of `cut`
+/// opened in its own, and the five phase sections left in `archive`, so a
+/// killed run resumes to the same bytes. Under the same `cut` the block is
+/// the streaming path's over the same execution, byte for byte.
 ///
 /// The window families run no cycles, so `plan` counts 0 for each; their
 /// shards — exactly one `INIT_TEARDOWN`, one `ZERO_WINDOWS` per touched
@@ -409,6 +414,7 @@ pub fn prove_block(
     setup: &ProverSetup,
     archive: &mut TraceArchive,
     plan: &ShardPlan,
+    cut: BatchCut,
 ) -> Result<BlockProof, ProverError> {
     debug_only!(debug::banner("prove_block"));
     dlog!(
@@ -426,7 +432,7 @@ pub fn prove_block(
             plan.shards, derived.shards
         )));
     }
-    advance(setup, archive, Phase::Final)?;
+    advance(setup, archive, Phase::Final, cut)?;
     let (statement, shards, openings) = finish(archive)?;
     let block = BlockProof {
         config: setup.vk.config.clone(),

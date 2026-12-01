@@ -8,6 +8,7 @@
 //! statement_inputs        an archive's shard counts, windows and boundary
 //! global_commit_phase     run the global transcript over the statement
 //! prove_shard             one shard: lookup challenges, GKR, the shard digest
+//! opening_batches         the statement's shards cut into opening batches, in order
 //! open_batch              one opening batch: every claim of its shards, in one proof
 //! public_inputs           the statement, its roots read from the shards' proofs
 //! advance                 all of it over an archive, filling its phase sections, resumable
@@ -91,8 +92,9 @@ use constraints::PolyAddress;
 use field::Fp2;
 use gkr::{forward, prove, BaseLayer};
 use loader::ProgramImage;
-use pcs::{Commitment, Opener, Source};
-use poly::MultilinearPoly;
+use pcs::relation::Layout;
+use pcs::{Commitment, Opener, Schedule, Shape, Source};
+use poly::{MultilinearPoly, PolyBacking};
 use program::{setup_commitment, setup_openers, DecodedTables, FamilyId};
 use rayon::prelude::*;
 use trace::{
@@ -109,7 +111,9 @@ use verifier_core::{
 
 pub use fill::{family_fill, Fill, ShardRows, ShardSource};
 pub use phases::{advance, finish, prove_block};
-pub use streaming::{prove_block_streaming, StreamingReport, DEFAULT_MAX_IN_FLIGHT};
+pub use streaming::{
+    prove_block_streaming, prove_block_streaming_batched, StreamingReport, DEFAULT_MAX_IN_FLIGHT,
+};
 
 /// Every way the prover refuses. One flat enum.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -316,6 +320,21 @@ impl ProverSetup {
             .expect("a registered shape has a root level");
         (!columns.is_empty())
             .then(|| pcs::commit(&self.vk.pcs.0, &root, &Source::Columns(&columns)))
+    }
+
+    /// The shape of each shard of a statement of shard counts `counts`, in
+    /// statement order (`docs/spec/pcs.md` §5): its family's circuit's height
+    /// and nonempty column groups. What [`opening_batches`] cuts.
+    pub fn statement_shapes(&self, counts: &[u32]) -> Vec<Shape> {
+        let shapes: Vec<Shape> = self
+            .families
+            .iter()
+            .map(|f| opening_shape(&f.circuit.artifact))
+            .collect();
+        statement_shards(&self.vk.config, counts)
+            .iter()
+            .map(|&(family, _)| shapes[self.position(family)].clone())
+            .collect()
     }
 }
 
@@ -965,32 +984,137 @@ impl HeldShard {
     pub fn shard(&self) -> (FamilyId, u32) {
         (self.family, self.index)
     }
+
+    /// What it holds, in bytes: its committed columns at their backings'
+    /// widths, at most 8 bytes an entry, and its `M` and `W` openers — the
+    /// inner images, outer slices and commitments its opening reads. Pass 2
+    /// keeps this of every proved shard until its batch is opened
+    /// (`docs/spec/streaming.md` §2).
+    pub fn bytes(&self, setup: &ProverSetup) -> usize {
+        let artifact = &setup.registration(self.family).circuit.artifact;
+        let columns: usize = (0..3)
+            .flat_map(|g| group(artifact, &self.base, g))
+            .map(|c| match c.backing() {
+                PolyBacking::U1(limbs, _) => 8 * limbs.len(),
+                PolyBacking::U8(v) => v.len(),
+                PolyBacking::U16(v) => 2 * v.len(),
+                PolyBacking::U32(v) => 4 * v.len(),
+                PolyBacking::Fp(v) => 8 * v.len(),
+                PolyBacking::Fp2(v) => 16 * v.len(),
+            })
+            .sum();
+        let fp = |v: &[field::Fp]| 8 * v.len();
+        let openers: usize = [&self.memory, &self.witness]
+            .into_iter()
+            .flatten()
+            .map(|o| {
+                let slices: usize = o
+                    .slices
+                    .iter()
+                    .map(|s| {
+                        let chain = s.chain.as_ref().map_or(0, |c| {
+                            c.bits1.len() + fp(&c.q1) + c.bits2.len() + fp(&c.q2) + fp(&c.payload)
+                        });
+                        fp(&s.image) + fp(&s.quotient) + chain
+                    })
+                    .sum();
+                let inner: usize = o.inner.iter().map(|v| fp(v)).sum();
+                let commitment: usize = o.commitment.0.iter().map(|p| fp(p)).sum();
+                slices + inner + commitment
+            })
+            .sum();
+        columns + openers
+    }
 }
 
-/// How many shards the prover puts in an opening batch: one, so that a shard
-/// is opened the moment its GKR pass ends, by the worker that proved it, and
-/// no proved shard's columns outlive its worker. The cut of
-/// `docs/spec/streaming.md` §2, [`MAX_BATCH_SHARDS`] a batch, holds a batch's
-/// shards from their GKR passes to its opening. A batch of one shard is a
-/// partition `BlockProof::shape` admits like any other, and the verifier
-/// reads the cut from the block.
-pub(crate) const BATCH_SHARDS: u32 = 1;
+/// The entries of a batch's root successor the default [`BatchCut`] admits:
+/// `2^30`, the prover's budget (`docs/spec/streaming.md` §2).
+///
+/// The root successor — the witness a batch's root fold commits, level 1's
+/// input — and the tables the opening builds over it are the opening's
+/// working memory, at about 16 bytes an entry. A batch of
+/// [`MAX_BATCH_SHARDS`] shards plans at every menu shape, but 64 `POSEIDON2`
+/// shards at `2^22` reach 6.5e9 entries, about 100 GB, which no worker holds;
+/// the reference block's 43 shards reach 4.4e8 and stay one batch. The
+/// verifier never sees the budget: it checks the bound of 64 alone
+/// (`docs/spec/proof.md` §5.1).
+pub const DEFAULT_BATCH_BUDGET: usize = 1 << 30;
 
-/// The opening batches of a statement of `n` shards, `docs/spec/proof.md`
-/// §5.1: its positions in order, cut into ranges of `per` shards, the last
-/// taking the rest. A function of `n` alone, so the block does not depend on
-/// the schedule that proved it (`docs/spec/streaming.md` §5). `per` is 1 to
-/// [`MAX_BATCH_SHARDS`].
-pub fn opening_batches(n: usize, per: u32) -> Vec<[u32; 2]> {
+/// How the prover cuts a statement's shards into opening batches
+/// ([`opening_batches`]). Prover policy, not protocol: the verifier reads the
+/// cut from the block and holds it only to a partition of batches of at most
+/// [`MAX_BATCH_SHARDS`] shards (`docs/spec/proof.md` §5.1), so any cut makes
+/// a block it accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BatchCut {
+    /// The most shards a batch holds, 1 to [`MAX_BATCH_SHARDS`]. The default
+    /// is the protocol's bound; a smaller one cuts a small statement into
+    /// several batches, which is what the tests ask it for.
+    pub per: u32,
+    /// The most entries a batch's root successor may hold,
+    /// [`DEFAULT_BATCH_BUDGET`] by default.
+    pub budget: usize,
+}
+
+impl BatchCut {
+    /// The cut every proving path takes unless a test asks for another.
+    pub const DEFAULT: BatchCut = BatchCut {
+        per: MAX_BATCH_SHARDS,
+        budget: DEFAULT_BATCH_BUDGET,
+    };
+}
+
+impl Default for BatchCut {
+    fn default() -> BatchCut {
+        BatchCut::DEFAULT
+    }
+}
+
+/// The opening batches of a statement whose shards, in statement order, have
+/// `shapes` (`docs/spec/streaming.md` §2, `docs/spec/proof.md` §5.1): cut
+/// greedily, each batch from the shard after the last, as long as it holds at
+/// most `cut.per` shards, the planner plans it under [`pcs::GROUPING`]
+/// (`docs/spec/pcs.md` §5) and its [`root_successor`] is at most `cut.budget`
+/// entries. A shard alone is a batch whatever it costs.
+///
+/// The successor grows with every shard a batch takes, so the first shard that
+/// carries it past the budget ends the batch. A prefix the planner refuses
+/// does not: a longer one may still plan, and the batch is the longest prefix
+/// that does.
+///
+/// A function of the shapes alone, which the statement fixes, so the block
+/// does not depend on the schedule that proved it (`docs/spec/streaming.md`
+/// §5). [`ProverSetup::statement_shapes`] gives a statement's.
+pub fn opening_batches(shapes: &[Shape], cut: BatchCut) -> Vec<[u32; 2]> {
     assert!(
-        (1..=MAX_BATCH_SHARDS).contains(&per),
-        "an opening batch holds 1 to MAX_BATCH_SHARDS shards, not {per}"
+        (1..=MAX_BATCH_SHARDS).contains(&cut.per),
+        "an opening batch holds 1 to MAX_BATCH_SHARDS shards, not {}",
+        cut.per
     );
-    let n = u32::try_from(n).expect("a statement's shard count is a u32");
-    (0..n)
-        .step_by(per as usize)
-        .map(|a| [a, n.min(a.saturating_add(per))])
-        .collect()
+    let n = u32::try_from(shapes.len()).expect("a statement's shard count is a u32");
+    let mut batches = Vec::new();
+    let mut a = 0;
+    while a < n {
+        let mut b = a + 1;
+        for end in a + 2..=n.min(a.saturating_add(cut.per)) {
+            match root_successor(&shapes[a as usize..end as usize]) {
+                Some(len) if len <= cut.budget => b = end,
+                Some(_) => break,
+                None => {}
+            }
+        }
+        batches.push([a, b]);
+        a = b;
+    }
+    batches
+}
+
+/// The entries of the root successor of a batch of shards of `shapes`: the
+/// witness its root fold commits, level 1's input
+/// (`docs/spec/pcs.md` §4, §5); `None` if the planner refuses the batch.
+pub fn root_successor(shapes: &[Shape]) -> Option<usize> {
+    let s = Schedule::new(shapes, pcs::GROUPING)?;
+    Some(Layout::new(&s.parts(0)).len)
 }
 
 /// Open batch `[start, start + shards.len())`, `docs/spec/proof.md` §5.2: a
@@ -1157,40 +1281,171 @@ pub fn prove_shard_columns(
 mod tests {
     use super::*;
 
-    /// The cut is a partition `BlockProof::shape` admits (`docs/spec/proof.md`
-    /// §5.1): consecutive from shard 0 to the last, every batch nonempty and
-    /// of at most `per` shards, every one but the last full; a statement of no
-    /// shard has no batch.
+    /// Family `f`'s shard shape at `2^vars` rows.
+    fn shape(f: FamilyId, vars: u32) -> Shape {
+        opening_shape(
+            &constraints::family_circuit(f, vars)
+                .expect("a menu shape")
+                .artifact,
+        )
+    }
+
+    /// A shape whose 64 shards stay far inside the default budget.
+    fn small() -> Shape {
+        shape(family::PUBLIC_INPUT, 12)
+    }
+
+    fn cut(per: u32) -> BatchCut {
+        BatchCut {
+            per,
+            ..BatchCut::DEFAULT
+        }
+    }
+
+    /// `batches` is a partition `BlockProof::shape` admits of `n` shards
+    /// (`docs/spec/proof.md` §5.1): consecutive from shard 0 to the last,
+    /// every batch 1 to `per` shards.
+    fn assert_partition(batches: &[[u32; 2]], n: usize, per: u32) {
+        let mut next = 0;
+        for (i, &[a, b]) in batches.iter().enumerate() {
+            assert_eq!(a, next, "{n} at {per}: batch {i} is not consecutive");
+            assert!(
+                a < b && b - a <= per,
+                "{n} at {per}: batch {i} is [{a}, {b})"
+            );
+            next = b;
+        }
+        assert_eq!(
+            next as usize, n,
+            "{n} at {per}: the batches end at the last shard"
+        );
+    }
+
+    /// Below the budget the cut is `per` shards a batch, the last taking the
+    /// rest, and a partition; a statement of no shard has no batch.
     #[test]
     fn the_opening_batches_partition_the_shards() {
-        for per in [1, 2, 63, MAX_BATCH_SHARDS] {
-            for n in [0usize, 1, 2, 63, 64, 65, 130] {
-                let batches = opening_batches(n, per);
+        for per in [1, MAX_BATCH_SHARDS] {
+            for n in [0usize, 1, 64, 65, 130] {
+                let batches = opening_batches(&vec![small(); n], cut(per));
+                assert_partition(&batches, n, per);
                 assert_eq!(batches.len(), n.div_ceil(per as usize), "{n} at {per}");
-                let mut next = 0;
                 for (i, &[a, b]) in batches.iter().enumerate() {
-                    assert_eq!(a, next, "{n} at {per}: batch {i} is not consecutive");
-                    assert!(
-                        a < b && b - a <= per,
-                        "{n} at {per}: batch {i} is [{a}, {b})"
-                    );
                     assert!(b - a == per || i + 1 == batches.len(), "{n} at {per}");
-                    next = b;
                 }
-                assert_eq!(
-                    next as usize, n,
-                    "{n} at {per}: the batches end at the last shard"
+            }
+        }
+        assert_eq!(
+            opening_batches(&vec![small(); 130], BatchCut::DEFAULT),
+            [[0, 64], [64, 128], [128, 130]]
+        );
+        assert_eq!(
+            opening_batches(&vec![small(); 3], cut(1)),
+            [[0, 1], [1, 2], [2, 3]]
+        );
+    }
+
+    /// The budget ends a batch at the first shard that carries its root
+    /// successor past it, and a shard alone is a batch whatever it costs.
+    #[test]
+    fn the_budget_ends_a_batch() {
+        let shapes = vec![small(); 12];
+        let budget = root_successor(&shapes[..5]).expect("five shards plan");
+        assert!(root_successor(&shapes[..6]).expect("six shards plan") > budget);
+        let at = |budget| BatchCut {
+            per: MAX_BATCH_SHARDS,
+            budget,
+        };
+        assert_eq!(
+            opening_batches(&shapes, at(budget)),
+            [[0, 5], [5, 10], [10, 12]]
+        );
+        let alone: Vec<[u32; 2]> = (0..12).map(|a| [a, a + 1]).collect();
+        assert_eq!(opening_batches(&shapes, at(0)), alone);
+        // A mixed list: each batch is the longest prefix from its first shard
+        // within the budget.
+        let mixed: Vec<Shape> = (0..24)
+            .map(|i| match i % 3 {
+                0 => shape(family::ADD_SUB_LUI_AUIPC, 20),
+                1 => shape(family::INIT_TEARDOWN, 16),
+                _ => small(),
+            })
+            .collect();
+        let budget = root_successor(&mixed[..7]).expect("seven shards plan");
+        let batches = opening_batches(&mixed, at(budget));
+        assert_partition(&batches, mixed.len(), MAX_BATCH_SHARDS);
+        assert_eq!(batches[0], [0, 7]);
+        assert!(batches.len() > 2, "{batches:?}");
+        for &[a, b] in &batches {
+            let (a, b) = (a as usize, b as usize);
+            assert!(b - a == 1 || root_successor(&mixed[a..b]).unwrap() <= budget);
+            if b < mixed.len() {
+                assert!(
+                    root_successor(&mixed[a..=b]).unwrap() > budget,
+                    "[{a}, {b}]"
                 );
             }
         }
-        assert_eq!(opening_batches(130, 64), [[0, 64], [64, 128], [128, 130]]);
-        assert_eq!(opening_batches(3, 1), [[0, 1], [1, 2], [2, 3]]);
+    }
+
+    /// The default budget cuts a batch of `MAX_BATCH_SHARDS` shards the
+    /// planner plans but no worker holds, and keeps the reference block's 43
+    /// shards (the measured Amazon run of 2026-11-22, `crates/verifier-core`'s
+    /// `tests/plan.rs`) one batch.
+    #[test]
+    fn the_default_budget_cuts_what_no_worker_holds() {
+        let wide = vec![shape(family::POSEIDON2, 20); MAX_BATCH_SHARDS as usize];
+        assert!(root_successor(&wide).expect("64 shards plan") > DEFAULT_BATCH_BUDGET);
+        let batches = opening_batches(&wide, BatchCut::DEFAULT);
+        assert_partition(&batches, wide.len(), MAX_BATCH_SHARDS);
+        assert!(batches.len() > 1, "{batches:?}");
+        for [a, b] in batches {
+            let len = root_successor(&wide[a as usize..b as usize]).unwrap();
+            assert!(len <= DEFAULT_BATCH_BUDGET, "[{a}, {b}): {len}");
+        }
+
+        use family as x;
+        let reference: Vec<Shape> = [
+            (x::ADD_SUB_LUI_AUIPC, 22, 1),
+            (x::JUMP_BRANCH_SLT, 20, 1),
+            (x::BITWISE, 20, 1),
+            (x::MUL_DIV, 20, 1),
+            (x::MEM_WORD, 20, 2),
+            (x::MEM_SUBWORD, 20, 1),
+            (x::INIT_TEARDOWN, 16, 1),
+            (x::ZERO_WINDOWS, 16, 6),
+            (x::PUBLIC_INPUT, 12, 1),
+            (x::PUBLIC_OUTPUT, 12, 1),
+            (x::ADVICE_WINDOWS, 16, 6),
+            (x::POSEIDON2, 16, 1),
+            (x::POSEIDON2_ROUNDS, 16, 9),
+            (x::FALCON, 16, 1),
+            (x::FALCON_SPLIT, 16, 1),
+            (x::FALCON_PRODUCT, 16, 1),
+            (x::FALCON_SAMPLE, 16, 1),
+            (x::FALCON_DECODE, 16, 4),
+            (x::MPT, 16, 1),
+            (x::MPT_NODES, 16, 1),
+            (x::MPT_ROUNDS, 16, 1),
+        ]
+        .into_iter()
+        .flat_map(|(f, vars, count)| vec![shape(f, vars); count])
+        .collect();
+        assert_eq!(reference.len(), 43);
+        assert_eq!(opening_batches(&reference, BatchCut::DEFAULT), [[0, 43]]);
     }
 
     /// A batch is 1 to `MAX_BATCH_SHARDS` shards long.
     #[test]
     #[should_panic(expected = "1 to MAX_BATCH_SHARDS shards, not 65")]
     fn a_batch_past_max_batch_shards_is_refused() {
-        opening_batches(1, MAX_BATCH_SHARDS + 1);
+        opening_batches(&[small()], cut(MAX_BATCH_SHARDS + 1));
+    }
+
+    /// No batch is empty.
+    #[test]
+    #[should_panic(expected = "1 to MAX_BATCH_SHARDS shards, not 0")]
+    fn a_batch_of_no_shard_is_refused() {
+        opening_batches(&[small()], cut(0));
     }
 }
