@@ -272,12 +272,20 @@ fn fill(
 ///
 /// The columns are never stored. A phase that needs them rebuilds them from
 /// the post-execution section and `setup`, which is deterministic.
+///
+/// **The block is proved at `layer`**, the caller's (`docs/spec/proof.md`
+/// §2), one above `constants::MAX_LAYER` refused before any work. G1 absorbs
+/// it into the `PostCommit` section's transcript, so an archive that already
+/// holds that section resumes at the layer it was begun at, as it resumes
+/// under the cut: the same `cut` and `layer` finish to the same bytes.
 pub fn advance(
     setup: &ProverSetup,
     archive: &mut TraceArchive,
     until: Phase,
     cut: BatchCut,
+    layer: u32,
 ) -> Result<(), ProverError> {
+    crate::check_layer(layer)?;
     if until == Phase::PostExecution {
         return Ok(());
     }
@@ -287,7 +295,7 @@ pub fn advance(
         None => {
             let since = Instant::now();
             let inputs = statement_inputs(setup, archive)?;
-            let global = global_commit_phase(&setup.vk, &inputs);
+            let global = global_commit_phase(&setup.vk, &inputs, layer);
             let content = encode_global(&global);
             fill(archive, Phase::PostCommit, content, since.elapsed())?;
             global
@@ -485,11 +493,11 @@ pub fn advance(
 /// `plan` is the execution's own shard plan and is checked against the
 /// archive's cycle profile — a plan for another execution is refused rather
 /// than silently proving a different shard set. The rest is [`advance`] to
-/// `Phase::Final` and [`finish`]: the global commit phase once, every shard
-/// proved from its own forked transcript, every opening batch of `cut`
-/// opened in its own, and the five phase sections left in `archive`, so a
-/// killed run resumes to the same bytes. Under the same `cut` the block is
-/// the streaming path's over the same execution, byte for byte.
+/// `Phase::Final` and [`finish`]: the global commit phase once, at `layer`,
+/// every shard proved from its own forked transcript, every opening batch of
+/// `cut` opened in its own, and the five phase sections left in `archive`, so
+/// a killed run resumes to the same bytes. Under the same `cut` and `layer`
+/// the block is the streaming path's over the same execution, byte for byte.
 ///
 /// The window families run no cycles, so `plan` counts 0 for each; their
 /// shards — exactly one `INIT_TEARDOWN`, one `ZERO_WINDOWS` per touched
@@ -500,7 +508,9 @@ pub fn prove_block(
     archive: &mut TraceArchive,
     plan: &ShardPlan,
     cut: BatchCut,
+    layer: u32,
 ) -> Result<BlockProof, ProverError> {
+    crate::check_layer(layer)?;
     debug_only!(debug::banner("prove_block"));
     dlog!(
         Phase,
@@ -517,7 +527,7 @@ pub fn prove_block(
             plan.shards, derived.shards
         )));
     }
-    advance(setup, archive, Phase::Final, cut)?;
+    advance(setup, archive, Phase::Final, cut, layer)?;
     let (statement, shards, openings) = finish(archive)?;
     let block = BlockProof {
         config: setup.vk.config.clone(),

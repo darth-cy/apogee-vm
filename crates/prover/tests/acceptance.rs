@@ -134,7 +134,7 @@ fn a1_the_tiny_guest_proves_and_both_shards_verify() {
     );
 
     for (proof, opening) in proofs.iter().zip(&openings) {
-        assert_eq!(verify_shard(&setup.vk, proof, opening, &public), Ok(()));
+        assert_eq!(verify_shard(&setup.vk, proof, opening, &public, 0), Ok(()));
         let circuit = setup.vk.circuit(proof.family).expect("a circuit");
         let a = &circuit.artifact;
         assert_eq!(
@@ -181,44 +181,50 @@ fn a5_every_statement_twin_is_refused_as_statement() {
     for (proof, o) in proofs.iter().zip(&openings) {
         let mut k = vk.clone();
         k.identity.0[0] += field::Fp::ONE;
-        statement_refusal(verify_shard(&k, proof, o, &public), "identity");
+        statement_refusal(verify_shard(&k, proof, o, &public, 0), "identity");
 
         let mut p = public.clone();
         p.output = vec![42];
-        statement_refusal(verify_shard(vk, proof, o, &p), "the public I/O digest");
+        statement_refusal(verify_shard(vk, proof, o, &p, 0), "the public I/O digest");
 
         let mut k = vk.clone();
         k.config.bytecode_size_words += 1;
-        statement_refusal(verify_shard(&k, proof, o, &public), "the static VmConfig");
+        statement_refusal(
+            verify_shard(&k, proof, o, &public, 0),
+            "the static VmConfig",
+        );
         let mut k = vk.clone();
         k.config.families[0].1 = 1 << 22;
-        statement_refusal(verify_shard(&k, proof, o, &public), "a static height");
+        statement_refusal(verify_shard(&k, proof, o, &public, 0), "a static height");
 
         let mut p = public.clone();
         p.shard_counts[0] = 2;
-        statement_refusal(verify_shard(vk, proof, o, &p), "the add/sub shard count");
+        statement_refusal(verify_shard(vk, proof, o, &p, 0), "the add/sub shard count");
         let mut p = public.clone();
         p.shard_counts[2] = 1;
         p.windows = vec![1];
         p.memory_roots.insert(1, p.memory_roots[0]);
-        statement_refusal(verify_shard(vk, proof, o, &p), "a zero-window shard added");
+        statement_refusal(
+            verify_shard(vk, proof, o, &p, 0),
+            "a zero-window shard added",
+        );
 
         let mut p = public.clone();
         p.memory_commitments.swap(0, 1);
         statement_refusal(
-            verify_shard(vk, proof, o, &p),
+            verify_shard(vk, proof, o, &p, 0),
             "two memory commitments swapped",
         );
         let mut p = public.clone();
         p.memory_commitments[1].0[0][0] += field::Fp::ONE;
         statement_refusal(
-            verify_shard(vk, proof, o, &p),
+            verify_shard(vk, proof, o, &p, 0),
             "a memory commitment replaced",
         );
 
         let mut p = public.clone();
         p.input = vec![0, 0, 0, 0];
-        statement_refusal(verify_shard(vk, proof, o, &p), "other public inputs");
+        statement_refusal(verify_shard(vk, proof, o, &p, 0), "other public inputs");
     }
 }
 
@@ -238,13 +244,13 @@ fn a_statement_root_that_is_not_its_proofs_is_refused_by_that_shard() {
     let [read, write] = forged.memory_roots[0];
     forged.memory_roots[0] = [read * seven, write * seven];
     assert_eq!(
-        verify_shard(&setup.vk, &proofs[0], &openings[0], &forged),
+        verify_shard(&setup.vk, &proofs[0], &openings[0], &forged, 0),
         Err(VerifyError::MemoryArgument(
             "the shard's roots are not the statement's"
         ))
     );
     assert_eq!(
-        verify_shard(&setup.vk, &proofs[1], &openings[1], &forged),
+        verify_shard(&setup.vk, &proofs[1], &openings[1], &forged, 0),
         Ok(())
     );
 }
@@ -364,7 +370,7 @@ fn a6_a8_every_base_claim_is_at_one_point_and_the_schedule_holds() {
     let setup = common::setup();
     let archive = common::archive(&setup.program);
     let inputs = statement_inputs(&setup, &archive).unwrap();
-    let global = global_commit_phase(&setup.vk, &inputs);
+    let global = global_commit_phase(&setup.vk, &inputs, 0);
     let ctx = ProvingContext {
         setup: &setup,
         global: global.clone(),
@@ -372,7 +378,7 @@ fn a6_a8_every_base_claim_is_at_one_point_and_the_schedule_holds() {
 
     // The global transcript: the boundary, then the five memory challenges
     // and the digest, and nothing drawn before.
-    let g = global_commit(&setup.vk, &global.statement);
+    let g = global_commit(&setup.vk, &global.statement, 0);
     let log = g.transcript.event_log();
     let first_challenge = log
         .iter()
@@ -477,8 +483,8 @@ fn a6_a8_every_base_claim_is_at_one_point_and_the_schedule_holds() {
     // The verifier re-derives the one point every base claim is at.
     let public = public_inputs(&global, &proofs);
     for (proof, opening) in proofs.iter().zip(&openings) {
-        assert_eq!(reduce_shard(&setup.vk, proof, opening, &public), Ok(()));
-        assert_eq!(verify_shard(&setup.vk, proof, opening, &public), Ok(()));
+        assert_eq!(reduce_shard(&setup.vk, proof, opening, &public, 0), Ok(()));
+        assert_eq!(verify_shard(&setup.vk, proof, opening, &public, 0), Ok(()));
     }
     // And `prove_shard`, the per-shard entry point, is these same steps.
     let again = prove_shard(&ctx, &archive, ADD, 0);

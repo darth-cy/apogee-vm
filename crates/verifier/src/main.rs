@@ -5,8 +5,9 @@
 //! The key is loaded, its identity compared with the one given — a verifier
 //! takes a program's identity from a channel the prover does not control, never
 //! from the key or the proof — and then the block is verified against the
-//! public-inputs file. `<identity-hex>` is the identity's 64 canonical bytes as
-//! 128 lowercase hex digits, in `to_bytes` order.
+//! public-inputs file, at layer 0: an app's block (`docs/spec/proof.md` §2).
+//! `<identity-hex>` is the identity's 64 canonical bytes as 128 lowercase hex
+//! digits, in `to_bytes` order.
 //!
 //! A statement is proven only when **every one of its shards** is and every
 //! claim they leave is opened: a shard checks the memory argument's
@@ -34,7 +35,7 @@ fn main() {
                 let (vk, public) = load(key, identity, public);
                 let block_proof = BlockProof::from_bytes(&read(block))
                     .unwrap_or_else(|e| fail(&format!("{block}: {e}")));
-                match verify_block(&vk, &block_proof, &public) {
+                match verify_block(&vk, &block_proof, &public, 0) {
                     Ok(()) => println!(
                         "{block}: the block verifies: {} shards in {} opening batches",
                         block_proof.shard_proofs().len(),

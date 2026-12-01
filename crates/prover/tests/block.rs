@@ -159,7 +159,10 @@ fn a1_a3_a8_a9_the_two_shard_block_proves_and_verifies() {
     // default cut takes up to `MAX_BATCH_SHARDS` shards a batch, and six
     // shards of these shapes are far inside its budget. That every shard also verifies alone,
     // through `verify_shard`, is `the_cut_moves_the_openings_and_nothing_else`'s.
-    assert_eq!(verify_block(&setup.vk, &block, block.statement()), Ok(()));
+    assert_eq!(
+        verify_block(&setup.vk, &block, block.statement(), 0),
+        Ok(())
+    );
     assert_eq!(ranges(&block), [[0, 6]], "the six shards are one batch");
 
     // A family in the VmConfig with zero occurrences proves zero shards, and
@@ -184,7 +187,7 @@ fn a1_a3_a8_a9_the_two_shard_block_proves_and_verifies() {
     assert_eq!(read.shard_count(ZERO), 0);
     assert_eq!(read.shard_proofs().len(), 6);
     assert_eq!(read.reconciliation(), block.reconciliation());
-    assert_eq!(verify_block(&setup.vk, &read, read.statement()), Ok(()));
+    assert_eq!(verify_block(&setup.vk, &read, read.statement(), 0), Ok(()));
 
     // The structural schema assertion: **no field of a shard's or a block's
     // public data is a boundary or successor pc**. These two
@@ -210,7 +213,7 @@ fn a1_a3_a8_a9_the_two_shard_block_proves_and_verifies() {
     // `docs/spec/proof.md` §2, its five memory challenges and its digest are
     // drawn once each and strictly after every absorb, and no line of it
     // carries a tag that could chain a pc.
-    let tape = checker::check_global_tape(&setup.vk, block.statement())
+    let tape = checker::check_global_tape(&setup.vk, block.statement(), 0)
         .expect("the phase keeps the pre-fork order");
     let squeezes: Vec<&String> = tape.iter().filter(|l| l.starts_with("squeeze")).collect();
     assert_eq!(squeezes.len(), 6, "five memory challenges and the digest");
@@ -284,7 +287,7 @@ fn a4_a6_every_block_twin_is_refused() {
     let mut flipped = honest.clone();
     flipped.output.push(1);
     assert_eq!(
-        verify_block(&setup.vk, &block, &flipped),
+        verify_block(&setup.vk, &block, &flipped, 0),
         statement("the block's statement is not the one given")
     );
     // ... and with the block's own copy moved to match, so checks 1 and 2 pass
@@ -302,13 +305,13 @@ fn a4_a6_every_block_twin_is_refused() {
     let mut twin = block.clone();
     twin.statement = flipped.clone();
     assert_eq!(
-        verify_block(&setup.vk, &twin, &flipped),
+        verify_block(&setup.vk, &twin, &flipped, 0),
         Err(VerifyError::MemoryArgument(
             "the statement's roots do not reconcile"
         ))
     );
     assert_eq!(
-        verify_shard(&setup.vk, &twin.shards[0], opening(&twin, 0), &flipped),
+        verify_shard(&setup.vk, &twin.shards[0], opening(&twin, 0), &flipped, 0),
         statement("the proof was made for another statement"),
         "the per-shard path still names the seed"
     );
@@ -319,14 +322,14 @@ fn a4_a6_every_block_twin_is_refused() {
     let mut other = setup.vk.clone();
     other.identity.0[0] += Fp::ONE;
     assert_eq!(
-        verify_block(&other, &block, &honest),
+        verify_block(&other, &block, &honest, 0),
         Err(VerifyError::MemoryArgument(
             "the statement's roots do not reconcile"
         )),
         "G5 absorbs the identity, so check 5's challenges move with it"
     );
     assert_eq!(
-        verify_shard(&other, &block.shards[0], opening(&block, 0), &honest),
+        verify_shard(&other, &block.shards[0], opening(&block, 0), &honest, 0),
         statement("the proof was made for another statement"),
         "and the per-shard path names the seed"
     );
@@ -334,7 +337,7 @@ fn a4_a6_every_block_twin_is_refused() {
     let mut narrowed = setup.vk.clone();
     narrowed.config.bytecode_size_words += 1;
     assert_eq!(
-        verify_block(&narrowed, &block, &honest),
+        verify_block(&narrowed, &block, &honest, 0),
         statement("the block's VmConfig is not the key's")
     );
 
@@ -359,7 +362,7 @@ fn a4_a6_every_block_twin_is_refused() {
         .insert(at + 1, commitment);
     let claimed = counted.statement.clone();
     assert_eq!(
-        verify_block(&setup.vk, &counted, &claimed),
+        verify_block(&setup.vk, &counted, &claimed, 0),
         statement("the block has not one proof and root pair per shard")
     );
     // The same count change without the padding is refused earlier still.
@@ -367,7 +370,7 @@ fn a4_a6_every_block_twin_is_refused() {
     bare.statement.shard_counts[1] = 2;
     let bare_statement = bare.statement.clone();
     assert_eq!(
-        verify_block(&setup.vk, &bare, &bare_statement),
+        verify_block(&setup.vk, &bare, &bare_statement, 0),
         statement("the statement has not one root pair per shard")
     );
 
@@ -378,14 +381,20 @@ fn a4_a6_every_block_twin_is_refused() {
     swapped.shards[1].ts_window = b;
     swapped.shards[2].ts_window = a;
     assert_eq!(
-        verify_block(&setup.vk, &swapped, &honest),
+        verify_block(&setup.vk, &swapped, &honest, 0),
         statement("a family's shard time windows are not ordered and disjoint")
     );
     // The window is absorbed at S2, so the swap is refused a second,
     // independent way: each shard's own transcript is a different one.
     assert!(
         matches!(
-            verify_shard(&setup.vk, &swapped.shards[1], opening(&block, 1), &honest),
+            verify_shard(
+                &setup.vk,
+                &swapped.shards[1],
+                opening(&block, 1),
+                &honest,
+                0
+            ),
             Err(VerifyError::Constraint { .. }) | Err(VerifyError::Lookup { .. })
         ),
         "a shard proved under one window does not verify under another"
@@ -415,7 +424,7 @@ fn a5_a_block_missing_a_shard_does_not_reconcile() {
     inputs.shard_counts[0] = 1;
     inputs.memory_commitments.remove(omitted);
 
-    let global = global_commit_phase(&setup.vk, &inputs);
+    let global = global_commit_phase(&setup.vk, &inputs, 0);
     let ctx = ProvingContext {
         setup: &setup,
         global,
@@ -434,7 +443,7 @@ fn a5_a_block_missing_a_shard_does_not_reconcile() {
     };
     assert_eq!(truncated.shard_count(ADD), 1, "the counts match the proofs");
     assert_eq!(
-        verify_block(&setup.vk, &truncated, &statement),
+        verify_block(&setup.vk, &truncated, &statement, 0),
         Err(VerifyError::MemoryArgument(
             "the statement's roots do not reconcile"
         )),
@@ -451,14 +460,17 @@ fn a5_a_block_missing_a_shard_does_not_reconcile() {
 #[ignore]
 fn a7_a_corrupted_cell_in_the_second_shard_refuses_the_block() {
     let (setup, archive, honest) = proved_at(common::ALONE);
-    assert_eq!(verify_block(&setup.vk, &honest, honest.statement()), Ok(()));
+    assert_eq!(
+        verify_block(&setup.vk, &honest, honest.statement(), 0),
+        Ok(())
+    );
 
     // A witness column is not part of the statement, so tampering one leaves
     // the statement and the global state exactly where they were. The rerun's
     // digest being the honest proofs' is the assertion that says so, and it is
     // what lets the twin reuse five honest shards.
     let inputs = statement_inputs(&setup, &archive).expect("the statement");
-    let mut global = global_commit_phase(&setup.vk, &inputs);
+    let mut global = global_commit_phase(&setup.vk, &inputs, 0);
     assert_eq!(
         global.digest,
         honest.shard_proofs()[0].global_digest,
@@ -507,13 +519,16 @@ fn a7_a_corrupted_cell_in_the_second_shard_refuses_the_block() {
     let statement = twin.statement().clone();
     assert!(
         matches!(
-            verify_block(&setup.vk, &twin, &statement),
+            verify_block(&setup.vk, &twin, &statement, 0),
             Err(VerifyError::Constraint { .. })
         ),
         "one cell of one shard refuses the block"
     );
     // The honest twin, unchanged, still passes.
-    assert_eq!(verify_block(&setup.vk, &honest, honest.statement()), Ok(()));
+    assert_eq!(
+        verify_block(&setup.vk, &honest, honest.statement(), 0),
+        Ok(())
+    );
 }
 
 /// The assembled block is byte-identical for any thread count. Each shard
@@ -542,7 +557,7 @@ fn the_block_does_not_depend_on_the_thread_count() {
         .build()
         .expect("a one-thread pool");
     let serial = pool
-        .install(|| prove_block(&setup, &mut archive, &plan, BatchCut::DEFAULT))
+        .install(|| prove_block(&setup, &mut archive, &plan, BatchCut::DEFAULT, 0))
         .expect("the block proves on one thread");
     assert_eq!(
         serial.shard_proofs()[0].global_digest,
@@ -592,14 +607,14 @@ fn the_cut_moves_the_openings_and_nothing_else() {
             let shapes = setup.statement_shapes(block.shard_counts());
             assert_eq!(ranges(&block), opening_batches(&shapes, cut), "per {per}");
             assert_eq!(
-                verify_block(&setup.vk, &block, block.statement()),
+                verify_block(&setup.vk, &block, block.statement(), 0),
                 Ok(()),
                 "per {per}"
             );
             let mut archive = common::shards_archive(&setup.program);
             let plan = plan_shards(archive.cycle_profile(), &setup.program.config);
-            let archived =
-                prove_block(&setup, &mut archive, &plan, cut).expect("the archived block proves");
+            let archived = prove_block(&setup, &mut archive, &plan, cut, 0)
+                .expect("the archived block proves");
             assert!(
                 archived.to_bytes() == block.to_bytes(),
                 "per {per}: the archived block is not the streamed one"
@@ -610,12 +625,12 @@ fn the_cut_moves_the_openings_and_nothing_else() {
             if per == 2 {
                 for until in [Phase::PostGkr, Phase::PostOpening] {
                     let mut first = common::shards_archive(&setup.program);
-                    advance(&setup, &mut first, until, cut).expect("the phases prove");
+                    advance(&setup, &mut first, until, cut, 0).expect("the phases prove");
                     let mut bytes = Vec::new();
                     first.export(&mut bytes).expect("exporting into memory");
                     let mut back = TraceArchive::import(&bytes[..]).expect("the archive imports");
                     let resumed =
-                        prove_block(&setup, &mut back, &plan, cut).expect("the block resumes");
+                        prove_block(&setup, &mut back, &plan, cut, 0).expect("the block resumes");
                     assert!(
                         resumed.to_bytes() == block.to_bytes(),
                         "per {per}: resumed after {until:?}, the block is not the streamed one"
@@ -653,7 +668,7 @@ fn the_cut_moves_the_openings_and_nothing_else() {
     );
     for (p, shard) in one.shard_proofs().iter().enumerate() {
         assert_eq!(
-            verify_shard(&setup.vk, shard, opening(one, p), one.statement()),
+            verify_shard(&setup.vk, shard, opening(one, p), one.statement(), 0),
             Ok(()),
             "shard {p} alone"
         );
@@ -687,7 +702,7 @@ fn eager_openings_are_the_openings_at_the_end() {
             "per {per}"
         );
         assert_eq!(
-            verify_block(&setup.vk, &at_the_end, at_the_end.statement()),
+            verify_block(&setup.vk, &at_the_end, at_the_end.statement(), 0),
             Ok(()),
             "per {per}"
         );
@@ -699,7 +714,7 @@ fn eager_openings_are_the_openings_at_the_end() {
         let mut archive = common::shards_archive(&setup.program);
         let plan = plan_shards(archive.cycle_profile(), &setup.program.config);
         let archived =
-            prove_block(&setup, &mut archive, &plan, cut).expect("the archived block proves");
+            prove_block(&setup, &mut archive, &plan, cut, 0).expect("the archived block proves");
         assert!(
             archived.to_bytes() == at_the_end.to_bytes(),
             "per {per}: the archived block's eager openings are not the openings at the end"
@@ -715,7 +730,7 @@ fn opened_at_the_end(setup: &ProverSetup, archive: &TraceArchive, cut: BatchCut)
     let inputs = statement_inputs(setup, archive).expect("the statement");
     let ctx = ProvingContext {
         setup,
-        global: global_commit_phase(&setup.vk, &inputs),
+        global: global_commit_phase(&setup.vk, &inputs, 0),
     };
     let (proofs, held): (Vec<ShardProof>, Vec<_>) =
         statement_shards(&setup.program.config, &inputs.shard_counts)
@@ -779,5 +794,8 @@ fn a2_a_multi_family_block_proves_and_verifies() {
         assert_ne!(r.roots[0], Fp2::ZERO, "a read root is present");
         assert_ne!(r.roots[1], Fp2::ZERO, "a write root is present");
     }
-    assert_eq!(verify_block(&setup.vk, &block, block.statement()), Ok(()));
+    assert_eq!(
+        verify_block(&setup.vk, &block, block.statement(), 0),
+        Ok(())
+    );
 }

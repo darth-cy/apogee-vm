@@ -76,8 +76,8 @@ fn same_at_one_and_eight(
     io: &GuestIo,
     cut: BatchCut,
 ) -> (BlockProof, StreamingReport) {
-    let (one, r1) = prove_block_streaming_batched(setup, io, 1, cut).expect("one at a time");
-    let (eight, r8) = prove_block_streaming_batched(setup, io, 8, cut).expect("eight at a time");
+    let (one, r1) = prove_block_streaming_batched(setup, io, 1, cut, 0).expect("one at a time");
+    let (eight, r8) = prove_block_streaming_batched(setup, io, 8, cut, 0).expect("eight at a time");
     assert_eq!(
         one.to_bytes(),
         eight.to_bytes(),
@@ -85,7 +85,8 @@ fn same_at_one_and_eight(
     );
     // And it is a block a verifier accepts, which is a different claim from
     // equality: two runs of a broken prover would agree and neither verify.
-    verifier::verify_block(&setup.vk, &one, one.statement()).expect("the streamed block verifies");
+    verifier::verify_block(&setup.vk, &one, one.statement(), 0)
+        .expect("the streamed block verifies");
     assert_eq!(r1.peak_in_flight, 1, "{label}: one shard at a time");
     assert!(
         r8.peak_in_flight >= 1 && r8.peak_in_flight <= 8,
@@ -170,11 +171,11 @@ fn a3_a_block_cut_by_the_budget_verifies() {
     assert_eq!(opening_batches(&shapes, cut), [[0, 1], [1, 2], [2, 4]]);
 
     let (block, report) =
-        prove_block_streaming_batched(&setup, &empty_io(), common::IN_FLIGHT, cut)
+        prove_block_streaming_batched(&setup, &empty_io(), common::IN_FLIGHT, cut, 0)
             .expect("it proves");
     assert_eq!(ranges(&block), [[0, 1], [1, 2], [2, 4]]);
     assert_eq!(report.batches, 3);
-    verifier::verify_block(&setup.vk, &block, block.statement()).expect("it verifies");
+    verifier::verify_block(&setup.vk, &block, block.statement(), 0).expect("it verifies");
 }
 
 /// **The default path takes the machine's cut** (`docs/spec/streaming.md`
@@ -189,7 +190,7 @@ fn a4_the_default_path_takes_the_machines_cut() {
     let setup = setup();
     let io = empty_io();
     let (block, report) =
-        prove_block_streaming(&setup, &io, common::IN_FLIGHT).expect("the block proves");
+        prove_block_streaming(&setup, &io, common::IN_FLIGHT, 0).expect("the block proves");
     let cut = setup
         .machine_cut(block.shard_counts(), common::IN_FLIGHT)
         .expect("this machine's cut");
@@ -198,7 +199,7 @@ fn a4_the_default_path_takes_the_machines_cut() {
         ranges(&block),
         opening_batches(&setup.statement_shapes(block.shard_counts()), cut)
     );
-    let (given, _) = prove_block_streaming_batched(&setup, &io, common::IN_FLIGHT, cut)
+    let (given, _) = prove_block_streaming_batched(&setup, &io, common::IN_FLIGHT, cut, 0)
         .expect("the block proves under the cut given");
     assert!(
         given.to_bytes() == block.to_bytes(),
@@ -206,13 +207,13 @@ fn a4_the_default_path_takes_the_machines_cut() {
     );
     let mut archive = common::archive(&setup.program);
     let plan = trace::plan_shards(archive.cycle_profile(), &setup.program.config);
-    let archived =
-        prover::prove_block(&setup, &mut archive, &plan, cut).expect("the archived block proves");
+    let archived = prover::prove_block(&setup, &mut archive, &plan, cut, 0)
+        .expect("the archived block proves");
     assert!(
         archived.to_bytes() == block.to_bytes(),
         "under one machine's cut the archived block is the streamed one"
     );
-    verifier::verify_block(&setup.vk, &block, block.statement()).expect("it verifies");
+    verifier::verify_block(&setup.vk, &block, block.statement(), 0).expect("it verifies");
 }
 
 /// `guests/precompiles`' statement: five of the six precompiles it declares,
@@ -244,8 +245,8 @@ fn a2_a_statement_with_precompile_calls_streams_and_verifies() {
         .concat(),
     };
     let (block, _) =
-        prove_block_streaming(&setup, &io, prover::DEFAULT_MAX_IN_FLIGHT).expect("it proves");
-    verifier::verify_block(&setup.vk, &block, block.statement()).expect("it verifies");
+        prove_block_streaming(&setup, &io, prover::DEFAULT_MAX_IN_FLIGHT, 0).expect("it proves");
+    verifier::verify_block(&setup.vk, &block, block.statement(), 0).expect("it verifies");
     let run = emulator::run(&setup.program.image, &io).expect("it runs");
     assert_eq!(
         block.statement().output,

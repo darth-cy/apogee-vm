@@ -82,7 +82,7 @@ fn a_block_of_several_batches_verifies_and_binds_every_batch_field() {
         "this suite needs a block of at least two batches: {:?}",
         ranges(&block)
     );
-    let verify = |b: &BlockProof| verify_block(&vk, b, public);
+    let verify = |b: &BlockProof| verify_block(&vk, b, public, 0);
     let is_statement = |r: Result<(), VerifyError>| matches!(r, Err(VerifyError::Statement(_)));
     let is_opening = |r: Result<(), VerifyError>| matches!(r, Err(VerifyError::Opening(_)));
 
@@ -91,12 +91,12 @@ fn a_block_of_several_batches_verifies_and_binds_every_batch_field() {
     assert_eq!(verify(&block), Ok(()));
     let bytes = block.to_bytes();
     assert_eq!(BlockProof::from_bytes(&bytes).as_ref(), Ok(&block));
-    assert_eq!(verify_block(&vk, &other, other.statement()), Ok(()));
+    assert_eq!(verify_block(&vk, &other, other.statement(), 0), Ok(()));
     assert_eq!(ranges(&other), ranges(&block));
     // A batch of one shard is what `verify_shard` opens.
     for o in block.openings.iter().filter(|o| o.end - o.start == 1) {
         let shard = &block.shards[o.start as usize];
-        assert_eq!(verify_shard(&vk, shard, &o.opening, public), Ok(()));
+        assert_eq!(verify_shard(&vk, shard, &o.opening, public, 0), Ok(()));
     }
 
     // A batch's `start` or `end` moved alone: no partition, refused at B3

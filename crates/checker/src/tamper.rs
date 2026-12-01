@@ -3,7 +3,9 @@
 //! verify one shard of it through `verifier::verify_shard`, or the whole block
 //! through `verifier::verify_block`. Every shard is opened alone, in the batch
 //! `[p, p + 1)` for its position `p` (`docs/spec/proof.md` §5.1): the opening
-//! `verify_shard` takes with it, and a block's partition like any other.
+//! `verify_shard` takes with it, and a block's partition like any other. The
+//! statement is an app's, proved and verified at layer 0 (`docs/spec/proof.md`
+//! §2).
 //!
 //! "As an honest prover would" is the whole method. A tampered cell is written
 //! into the columns the honest fill produced; each channel's multiplicities are
@@ -95,7 +97,7 @@ impl<'a> TamperHarness<'a> {
         let openings: Vec<OpeningBatch> = openings.into_iter().flatten().collect();
         for (p, o) in proofs.iter().zip(&openings) {
             assert_eq!(
-                verify_shard(&setup.vk, p, &o.opening, &public),
+                verify_shard(&setup.vk, p, &o.opening, &public, 0),
                 Ok(()),
                 "the honest twin of shard ({}, {}) verifies",
                 p.family,
@@ -139,7 +141,7 @@ impl<'a> TamperHarness<'a> {
         let at = position(&shards, target);
         let (proofs, openings, public) = self.reprove(tamper, |p| p == at);
         let opening = openings[at].as_ref().expect("the target is opened");
-        verify_shard(&self.setup.vk, &proofs[at], &opening.opening, &public)
+        verify_shard(&self.setup.vk, &proofs[at], &opening.opening, &public, 0)
     }
 
     /// Assert `run` refuses with `expected`'s class: its variant, whatever the
@@ -180,7 +182,7 @@ impl<'a> TamperHarness<'a> {
         block
             .shape()
             .unwrap_or_else(|e| panic!("the reassembled block is not a block: {e}"));
-        verify_block(&self.setup.vk, &block, &public)
+        verify_block(&self.setup.vk, &block, &public, 0)
     }
 
     /// Assert [`run_block`] refuses with `expected`'s class.
@@ -311,7 +313,7 @@ fn prove_all(
         .collect();
     let (global, old) = match (recommit, honest) {
         (false, Some(honest)) => (honest.global, Some((honest.proofs, honest.openings))),
-        _ => (global_commit_phase(&setup.vk, &inputs), None),
+        _ => (global_commit_phase(&setup.vk, &inputs, 0), None),
     };
     let ctx = ProvingContext {
         setup,

@@ -137,7 +137,7 @@ fn a1_the_guest_proves_and_every_shard_verifies() {
     );
 
     for (proof, opening) in proofs.iter().zip(&openings) {
-        assert_eq!(verify_shard(&setup.vk, proof, opening, &public), Ok(()));
+        assert_eq!(verify_shard(&setup.vk, proof, opening, &public, 0), Ok(()));
         let circuit = setup.vk.circuit(proof.family).expect("a circuit");
         let a = &circuit.artifact;
         assert_eq!(proof.gkr.layers.len(), a.depth());
@@ -156,7 +156,7 @@ fn a1_the_guest_proves_and_every_shard_verifies() {
     // memory, witness, setup — and the claims open against the statement's,
     // the proof's and the key's commitments.
     for at in [by_family(MW), by_family(MS), by_family(AT)] {
-        if let Err(e) = reduce_shard(&setup.vk, &proofs[at], &openings[at], &public) {
+        if let Err(e) = reduce_shard(&setup.vk, &proofs[at], &openings[at], &public, 0) {
             panic!("the honest shard verifies: {e}");
         }
     }

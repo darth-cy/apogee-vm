@@ -96,7 +96,7 @@ fn key_and_statement() -> (VerifyingKey, PublicInputs) {
 #[test]
 fn the_global_tape_is_the_pre_fork_order() {
     let (vk, statement) = key_and_statement();
-    checker::check_global_tape(&vk, &statement).expect("the phase keeps the pre-fork order");
+    checker::check_global_tape(&vk, &statement, 0).expect("the phase keeps the pre-fork order");
 }
 
 /// The expectation is a function of the statement's shape, not a constant: a
@@ -121,7 +121,7 @@ fn the_expected_tape_follows_the_statement_shape() {
         baseline.len() + 1,
         "one memory commitment more"
     );
-    assert_eq!(checker::global_tape(&vk, &three), grown);
+    assert_eq!(checker::global_tape(&vk, &three, 0), grown);
 
     let mut windowed = base.clone();
     windowed.shard_counts[3] = 1;
@@ -132,7 +132,7 @@ fn the_expected_tape_follows_the_statement_shape() {
         .insert(1, memory(&vk, family::ZERO_WINDOWS));
     let with_window = checker::expected_global_tape(&vk, &windowed);
     assert!(with_window.contains(&"absorb MEMORY_WINDOWS 1".to_string()));
-    assert_eq!(checker::global_tape(&vk, &windowed), with_window);
+    assert_eq!(checker::global_tape(&vk, &windowed, 0), with_window);
     assert_eq!(
         statement_shards(&vk.config, &windowed.shard_counts)[1],
         (family::ZERO_WINDOWS, 0),
@@ -146,12 +146,13 @@ fn the_expected_tape_follows_the_statement_shape() {
 /// `Statement`.
 ///
 /// The fork absorbs G6, the public-I/O digest, before G5, the program
-/// identity, and is otherwise `verifier_core::global_commit` written out.
+/// identity, and is otherwise `verifier_core::global_commit` at layer 0
+/// written out.
 fn swapped_global_commit(vk: &VerifyingKey, statement: &PublicInputs) -> Transcript {
     let mut t = Transcript::new();
-    t.append_scalar(
+    t.append_scalars(
         tags::PROTOCOL_SUITE,
-        Fp::from_u64(constants::PROTOCOL_VERSION as u64),
+        &[Fp::from_u64(constants::PROTOCOL_VERSION as u64), Fp::ZERO],
     );
     absorb_statement_descriptor(
         &mut t,
@@ -176,7 +177,7 @@ fn swapped_global_commit(vk: &VerifyingKey, statement: &PublicInputs) -> Transcr
 #[test]
 fn swapping_two_absorptions_is_caught_and_changes_every_challenge() {
     let (vk, statement) = key_and_statement();
-    let honest = global_commit(&vk, &statement);
+    let honest = global_commit(&vk, &statement, 0);
 
     let mut forked = swapped_global_commit(&vk, &statement);
     let mut memory = [Fp2::ZERO; 5];
@@ -217,7 +218,7 @@ fn swapping_two_absorptions_is_caught_and_changes_every_challenge() {
     // An empty opening: both refusals come before step 11 reads one.
     let opening = Opening::default();
     assert_eq!(
-        reduce_shard(&vk, &proof, &opening, &statement).err(),
+        reduce_shard(&vk, &proof, &opening, &statement, 0).err(),
         Some(VerifyError::Statement(
             "the proof was made for another statement"
         ))
@@ -227,7 +228,7 @@ fn swapping_two_absorptions_is_caught_and_changes_every_challenge() {
     let mut honest_proof = proof.clone();
     honest_proof.global_digest = honest.digest;
     assert!(matches!(
-        reduce_shard(&vk, &honest_proof, &opening, &statement).err(),
+        reduce_shard(&vk, &honest_proof, &opening, &statement, 0).err(),
         Some(VerifyError::Malformed(_))
     ));
 }
@@ -268,7 +269,7 @@ fn the_tape_verb_reads_a_key_and_a_statement_from_files() {
     );
     assert_eq!(
         text.lines().map(str::to_string).collect::<Vec<_>>(),
-        checker::check_global_tape(&vk, &statement).expect("the pre-fork order"),
+        checker::check_global_tape(&vk, &statement, 0).expect("the pre-fork order"),
         "the verb prints the tape"
     );
 
@@ -306,11 +307,11 @@ fn the_tape_is_the_script_and_not_the_values() {
     other.output = vec![9, 9, 9];
     other.boundary.pc_ts = 400;
     assert_eq!(
-        checker::global_tape(&vk, &other),
-        checker::global_tape(&vk, &statement)
+        checker::global_tape(&vk, &other, 0),
+        checker::global_tape(&vk, &statement, 0)
     );
-    let moved = derive_global_phase(&vk, &other).expect("a statement the key describes");
-    let base = derive_global_phase(&vk, &statement).expect("a statement the key describes");
+    let moved = derive_global_phase(&vk, &other, 0).expect("a statement the key describes");
+    let base = derive_global_phase(&vk, &statement, 0).expect("a statement the key describes");
     assert_ne!(moved.digest, base.digest);
     assert_ne!(moved.memory, base.memory);
 }

@@ -113,7 +113,7 @@ fn a1_the_guest_proves_and_every_shard_verifies() {
     );
 
     for (proof, opening) in proofs.iter().zip(&openings) {
-        assert_eq!(verify_shard(&setup.vk, proof, opening, &public), Ok(()));
+        assert_eq!(verify_shard(&setup.vk, proof, opening, &public, 0), Ok(()));
         let circuit = setup.vk.circuit(proof.family).expect("a circuit");
         let a = &circuit.artifact;
         assert_eq!(proof.gkr.layers.len(), a.depth());
@@ -130,7 +130,7 @@ fn a1_the_guest_proves_and_every_shard_verifies() {
     // memory, witness, setup — and the claims open against the statement's,
     // the proof's and the key's commitments.
     for at in [1, 2] {
-        if let Err(e) = reduce_shard(&setup.vk, &proofs[at], &openings[at], &public) {
+        if let Err(e) = reduce_shard(&setup.vk, &proofs[at], &openings[at], &public, 0) {
             panic!("the honest shard verifies: {e}");
         }
     }
@@ -180,7 +180,7 @@ fn a_key_with_another_generic_table_is_another_statement() {
     for (proof, opening) in proofs.iter().zip(&openings) {
         assert!(
             matches!(
-                verify_shard(&vk, proof, opening, &public),
+                verify_shard(&vk, proof, opening, &public, 0),
                 Err(verifier::VerifyError::Statement(_))
             ),
             "shard ({}, {}) under another generic table",

@@ -10,6 +10,12 @@
 /// Protocol version
 pub const PROTOCOL_VERSION: u32 = 3;
 
+/// The highest layer a proof is made at (`docs/spec/proof.md` §2): 0 is an
+/// app's block, 1 to 255 a recursion node's proof, 256 the wrap's. No proof
+/// form carries its layer: G1 absorbs it beside [`PROTOCOL_VERSION`], every
+/// entry point takes it from its caller, and step 1 refuses one above this.
+pub const MAX_LAYER: u32 = 256;
+
 /// **One tag, one message kind.** The typed layer frames every message as
 /// `tag, length, payload...` and nothing more, so injectivity of the absorbed
 /// stream rests on each tag naming exactly one kind of message — scalars *or*
@@ -18,8 +24,9 @@ pub const PROTOCOL_VERSION: u32 = 3;
 /// free; reusing one across kinds is a soundness bug. See
 /// `docs/spec/transcript.md` §4.
 pub mod transcript_tags {
-    /// Scalars. The protocol suite and version preamble, `[PROTOCOL_VERSION]`:
-    /// the first message of the statement's global transcript
+    /// Scalars. The protocol suite and version preamble,
+    /// `[PROTOCOL_VERSION, layer]`, the layer the proof's, at most
+    /// `MAX_LAYER`: the first message of the statement's global transcript
     /// (`docs/spec/proof.md` §2, G1). The shard transcripts and the identity
     /// and I/O sponges open with their own tags instead.
     pub const PROTOCOL_SUITE: u64 = 1;

@@ -197,13 +197,20 @@ pub const DEFAULT_MAX_IN_FLIGHT: usize = 8;
 /// [`ProverError::NonzeroExit`], the moment pass 1's execution ends and before
 /// any shard is proven — but after pass 1 has committed the `M` columns of
 /// every shard the execution filled, since the status exists only at the exit.
+///
+/// **The block is proved at `layer`**, the caller's (`docs/spec/proof.md`
+/// §2): 0 for an app's block, `ℓ` for a recursion node's proof at layer `ℓ`.
+/// G1 absorbs it, so the block verifies at that layer and no other. One above
+/// `constants::MAX_LAYER`, 256, is [`ProverError::Layer`] before any work.
 pub fn prove_block_streaming(
     setup: &ProverSetup,
     io: &GuestIo,
     max_in_flight: usize,
+    layer: u32,
 ) -> Result<(BlockProof, StreamingReport), ProverError> {
+    crate::check_layer(layer)?;
     crate::cut_override()?;
-    stream(setup, io, max_in_flight, None)
+    stream(setup, io, max_in_flight, None, layer)
 }
 
 /// [`prove_block_streaming`], its shards opened in the batches `cut` makes
@@ -212,23 +219,27 @@ pub fn prove_block_streaming(
 /// (`docs/spec/proof.md` §5.1). The API's override, which
 /// [`crate::BATCH_CUT_VAR`] does not reach: a test's way to a block of
 /// several batches from a small statement, or to the batches a smaller
-/// budget cuts, and a caller's way to one cut on every machine.
+/// budget cuts, and a caller's way to one cut on every machine. At `layer`,
+/// as [`prove_block_streaming`] proves.
 pub fn prove_block_streaming_batched(
     setup: &ProverSetup,
     io: &GuestIo,
     max_in_flight: usize,
     cut: BatchCut,
+    layer: u32,
 ) -> Result<(BlockProof, StreamingReport), ProverError> {
-    stream(setup, io, max_in_flight, Some(cut))
+    crate::check_layer(layer)?;
+    stream(setup, io, max_in_flight, Some(cut), layer)
 }
 
 /// Both passes, under `given` or, for `None`, the machine's cut, derived once
-/// pass 1 has fixed the statement.
+/// pass 1 has fixed the statement, at `layer`, which the caller has checked.
 fn stream(
     setup: &ProverSetup,
     io: &GuestIo,
     max_in_flight: usize,
     given: Option<BatchCut>,
+    layer: u32,
 ) -> Result<(BlockProof, StreamingReport), ProverError> {
     assert!(max_in_flight >= 1, "max_in_flight must be at least 1");
     debug_only!(debug::banner("prove_block_streaming"));
@@ -242,7 +253,7 @@ fn stream(
         max_in_flight,
         ..StreamingReport::default()
     };
-    let (global, done) = pass1(setup, io, max_in_flight, &mut report)?;
+    let (global, done) = pass1(setup, io, max_in_flight, layer, &mut report)?;
     let counts = &global.statement.shard_counts;
     let derived = given
         .is_none()
@@ -305,11 +316,12 @@ type ShardId = (FamilyId, u32);
 /// A shard the execution fills is committed by the worker that claimed it,
 /// and the window families' after the pipeline, over the final state, in
 /// batches under the same bound; the commitments are placed in statement order
-/// for the global transcript to absorb (`docs/spec/proof.md` §2).
+/// for the global transcript to absorb, at `layer` (`docs/spec/proof.md` §2).
 fn pass1(
     setup: &ProverSetup,
     io: &GuestIo,
     max_in_flight: usize,
+    layer: u32,
     report: &mut StreamingReport,
 ) -> Result<(GlobalCommitState, StreamedExecution), ProverError> {
     let started = Instant::now();
@@ -380,7 +392,7 @@ fn pass1(
         memory_commitments,
         memory_roots: Vec::new(),
     };
-    let global = global_commit_of(&setup.vk, statement);
+    let global = global_commit_of(&setup.vk, statement, layer);
     report.pass1_ns = started.elapsed().as_nanos() as u64;
     dlog!(
         Phase,

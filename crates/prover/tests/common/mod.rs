@@ -322,7 +322,7 @@ pub fn public_io_io(advice: &[u8]) -> GuestIo {
 /// §6).
 pub fn streamed(setup: &ProverSetup, io: &GuestIo) -> BlockProof {
     let (block, report) =
-        prover::prove_block_streaming(setup, io, IN_FLIGHT).expect("the block proves");
+        prover::prove_block_streaming(setup, io, IN_FLIGHT, 0).expect("the block proves");
     in_bounds(setup, &block, &report);
     block
 }
@@ -331,8 +331,8 @@ pub fn streamed(setup: &ProverSetup, io: &GuestIo) -> BlockProof {
 /// machine: a test's way to a block of several batches from a small
 /// statement (`docs/spec/proof.md` §5.1).
 pub fn streamed_cut(setup: &ProverSetup, io: &GuestIo, cut: BatchCut) -> BlockProof {
-    let (block, report) =
-        prover::prove_block_streaming_batched(setup, io, IN_FLIGHT, cut).expect("the block proves");
+    let (block, report) = prover::prove_block_streaming_batched(setup, io, IN_FLIGHT, cut, 0)
+        .expect("the block proves");
     assert_eq!(report.cut, cut, "the report's cut is the one given");
     in_bounds(setup, &block, &report);
     block

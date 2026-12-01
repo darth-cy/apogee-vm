@@ -46,12 +46,15 @@ pub fn tape(events: &[TranscriptEvent]) -> Vec<String> {
         .collect()
 }
 
-/// The tape the global commit phase actually runs over `vk` and `statement`.
+/// The tape the global commit phase actually runs over `vk` and `statement`
+/// at `layer`: the same at every layer, whose value G1 carries and the log
+/// does not.
 ///
 /// `statement` must be one `vk` describes — one shard count per config family
-/// — as `global_commit`'s contract requires; anything else panics there.
-pub fn global_tape(vk: &VerifyingKey, statement: &PublicInputs) -> Vec<String> {
-    let global = global_commit(vk, statement);
+/// — and `layer` at most 256, as `global_commit`'s contract requires; anything
+/// else panics there.
+pub fn global_tape(vk: &VerifyingKey, statement: &PublicInputs, layer: u32) -> Vec<String> {
+    let global = global_commit(vk, statement, layer);
     tape(global.transcript.event_log())
 }
 
@@ -60,7 +63,7 @@ pub fn global_tape(vk: &VerifyingKey, statement: &PublicInputs) -> Vec<String> {
 ///
 /// | # | line |
 /// | --- | --- |
-/// | G1 | `absorb PROTOCOL_SUITE 1` — the suite tag, the version its payload |
+/// | G1 | `absorb PROTOCOL_SUITE 2` — the suite tag, the version and the layer its payload |
 /// | G2 | `absorb VM_CONFIG 2k+1` — `k` family ids, `k` heights, the bytecode ceiling |
 /// | G3 | `absorb SHARD_COUNTS k` — one per family, a detached-in-this-run family's 0 included |
 /// | G4 | `absorb MEMORY_WINDOWS w` — `ZERO_WINDOWS`' window ids |
@@ -75,7 +78,8 @@ pub fn expected_global_tape(vk: &VerifyingKey, statement: &PublicInputs) -> Vec<
     let mut lines = Vec::new();
     let mut absorb = |tag: u64, n: usize| lines.push(format!("absorb {} {n}", name(tag)));
     let k = vk.config.families.len();
-    absorb(tags::PROTOCOL_SUITE, 1);
+    // `[PROTOCOL_VERSION, layer]`: two lanes, whatever the layer.
+    absorb(tags::PROTOCOL_SUITE, 2);
     absorb(tags::VM_CONFIG, 2 * k + 1);
     absorb(tags::SHARD_COUNTS, k);
     absorb(tags::MEMORY_WINDOWS, statement.windows.len());
@@ -110,18 +114,19 @@ pub fn expected_global_tape(vk: &VerifyingKey, statement: &PublicInputs) -> Vec<
     lines
 }
 
-/// The global commit phase's tape, or the first line at which it leaves the
-/// pre-fork order.
+/// The global commit phase's tape at `layer`, or the first line at which it
+/// leaves the pre-fork order.
 ///
 /// This does **not** check the values absorbed — the event log carries none —
-/// so it is a check on the script, not on the statement. What binds the values
-/// is that the same `global_commit` produces the digest every shard is seeded
-/// with (`docs/spec/proof.md` §2).
+/// so it is a check on the script, not on the statement, and is the same at
+/// every layer. What binds the values is that the same `global_commit`
+/// produces the digest every shard is seeded with (`docs/spec/proof.md` §2).
 pub fn check_global_tape(
     vk: &VerifyingKey,
     statement: &PublicInputs,
+    layer: u32,
 ) -> Result<Vec<String>, String> {
-    let actual = global_tape(vk, statement);
+    let actual = global_tape(vk, statement, layer);
     let expected = expected_global_tape(vk, statement);
     for (i, (got, want)) in actual.iter().zip(&expected).enumerate() {
         if got != want {

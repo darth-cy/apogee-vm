@@ -16,7 +16,7 @@
 use alloc::vec::Vec;
 
 use constants::memory::{READ_ROOT, TS_BITS, WRITE_ROOT};
-use constants::{family, guest_memory};
+use constants::{family, guest_memory, MAX_LAYER};
 use constraints::PolyAddress;
 use field::Fp2;
 use gkr_verify::{
@@ -50,17 +50,25 @@ pub struct GlobalChallenges {
 }
 
 /// The statement's checks and the global transcript, `docs/spec/proof.md`
-/// §6 steps 0 to 3 and §2: the statement's exit status is 0, it is one `vk`
-/// describes, its window rules hold, its per-shard lists line up, and then G1
-/// to G9 are replayed.
+/// §6 steps 0 to 3 and §2: the statement's exit status is 0, the layer is at
+/// most `MAX_LAYER`, the statement is one `vk` describes, its window rules
+/// hold, its per-shard lists line up, and then G1 to G9 are replayed at
+/// `layer`.
+///
+/// `layer` is the caller's, never the proof's (`docs/spec/proof.md` §2): 0
+/// for an app's block, and for a recursion node's proof the layer its journal
+/// names. A proof made at another layer is refused further on, every
+/// challenge moved from G1.
 ///
 /// **Run once per statement**, by `verify_block`; `verify_shard` runs it for
 /// its one shard. Every verification path passes through it, so step 0 here
-/// is the one place a nonzero exit status is refused. The prover runs the
-/// transcript alone, `global_commit`.
+/// is the one place a nonzero exit status is refused, and step 1 the one
+/// place a layer above `MAX_LAYER` is. The prover runs the transcript alone,
+/// `global_commit`.
 pub fn derive_global_phase(
     vk: &VerifyingKey,
     public: &PublicInputs,
+    layer: u32,
 ) -> Result<GlobalChallenges, VerifyError> {
     // 0. The statement is of an execution that exits 0, the only kind with a
     //    proof. Checked first, so that a failed execution is refused as what
@@ -75,7 +83,11 @@ pub fn derive_global_phase(
     let statement = VerifyError::Statement;
     let config = &vk.config;
 
-    // 1. The statement is one the key describes.
+    // 1. The layer is one a proof is made at, and the statement is one the
+    //    key describes.
+    if layer > MAX_LAYER {
+        return Err(statement("the layer is above 256"));
+    }
     if public.shard_counts.len() != config.families.len() {
         return Err(statement(
             "the statement has not one shard count per config family",
@@ -146,7 +158,7 @@ pub fn derive_global_phase(
         }
     }
 
-    let global = global_commit(vk, public);
+    let global = global_commit(vk, public, layer);
     Ok(GlobalChallenges {
         memory: global.memory,
         digest: global.digest,
@@ -188,9 +200,9 @@ pub struct ColumnClaims {
 /// one shard; `verifier::verify_block` runs the first once for the block and
 /// the second once per batch.
 ///
-/// `global` is [`derive_global_phase`]`(vk, public)`; passing one derived from
-/// another statement is a caller error and makes the answer meaningless.
-/// Nothing `proof` or `public` carries makes this panic.
+/// `global` is [`derive_global_phase`]`(vk, public, layer)`; passing one
+/// derived from another statement is a caller error and makes the answer
+/// meaningless. Nothing `proof` or `public` carries makes this panic.
 pub fn verify_shard_local(
     vk: &VerifyingKey,
     global: &GlobalChallenges,
@@ -375,9 +387,9 @@ pub fn verify_shard_local(
 ///
 /// **Not a whole verification on its own**: it opens claims, and only
 /// [`verify_shard_local`] makes them claims of a circuit that holds. `global`
-/// is [`derive_global_phase`]`(vk, public)`. A batch, or a list of proofs or
-/// claims, that is not one the partition makes is refused as `Statement`;
-/// nothing a caller hands this makes it panic.
+/// is [`derive_global_phase`]`(vk, public, layer)`. A batch, or a list of
+/// proofs or claims, that is not one the partition makes is refused as
+/// `Statement`; nothing a caller hands this makes it panic.
 pub fn verify_opening_batch(
     vk: &VerifyingKey,
     global: &GlobalChallenges,
@@ -485,8 +497,8 @@ fn open_batch(
 /// `BlockProof::shape`, one proof per statement shard and no other — every
 /// root in the product is a verified shard's.
 ///
-/// `global` is [`derive_global_phase`]`(vk, public)`. Nothing `public` carries
-/// makes this panic.
+/// `global` is [`derive_global_phase`]`(vk, public, layer)`. Nothing `public`
+/// carries makes this panic.
 pub fn verify_global_memory(
     vk: &VerifyingKey,
     global: &GlobalChallenges,
@@ -515,21 +527,23 @@ pub fn verify_global_memory(
 }
 
 /// Verify `proof` and `opening`, the opening of the batch of this shard alone,
-/// `[p, p + 1)` for its position `p`, or refuse them with the class of the
-/// first check that fails, `docs/spec/proof.md` §6.
+/// `[p, p + 1)` for its position `p`, at `layer`, or refuse them with the
+/// class of the first check that fails, `docs/spec/proof.md` §6.
 ///
 /// The one no_std entry point for a single shard; `verifier::verify_shard` is
 /// this and nothing more. A block runs the four parts instead, with
 /// [`verify_shard_local`] per shard and [`verify_opening_batch`] per batch.
-/// `vk` has passed its load (`VerifyingKey::check`); nothing `proof`,
-/// `opening` or `public` carries makes this panic.
+/// `layer` is the caller's, as [`derive_global_phase`] takes it. `vk` has
+/// passed its load (`VerifyingKey::check`); nothing `proof`, `opening`,
+/// `public` or `layer` carries makes this panic.
 pub fn reduce_shard(
     vk: &VerifyingKey,
     proof: &ShardProof,
     opening: &Opening,
     public: &PublicInputs,
+    layer: u32,
 ) -> Result<(), VerifyError> {
-    let global = derive_global_phase(vk, public)?;
+    let global = derive_global_phase(vk, public, layer)?;
     let claims = verify_shard_local(vk, &global, proof, public)?;
     // 11. The batch `[p, p + 1)`.
     let start = u32::try_from(claims.position)

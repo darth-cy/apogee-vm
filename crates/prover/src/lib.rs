@@ -6,7 +6,7 @@
 //! ProverSetup::new        register every family of the program's VmConfig, build its key
 //! prove_block_streaming   one execution as a block, in two passes: how every block is proved
 //! statement_inputs        an archive's shard counts, windows and boundary
-//! global_commit_phase     run the global transcript over the statement
+//! global_commit_phase     run the global transcript over the statement, at a layer
 //! prove_shard             one shard: lookup challenges, GKR, the shard digest
 //! machine_cut             the cut this machine's memory and cores allow a statement
 //! opening_batches         the statement's shards cut into opening batches, in order
@@ -136,6 +136,11 @@ pub enum ProverError {
     Archive(String),
     /// [`BATCH_CUT_VAR`] names no cut (`docs/spec/streaming.md` §2).
     Cut(String),
+    /// The layer the caller asked to prove at is above
+    /// `constants::MAX_LAYER`, 256: no verifier accepts a proof made at it
+    /// (`docs/spec/proof.md` §2, §6 step 1), so the prover refuses before any
+    /// work.
+    Layer { layer: u32 },
 }
 
 impl std::fmt::Display for ProverError {
@@ -156,8 +161,23 @@ impl std::fmt::Display for ProverError {
             ProverError::Trace(e) => write!(f, "the trace: {e}"),
             ProverError::Archive(e) => write!(f, "the trace archive: {e}"),
             ProverError::Cut(e) => write!(f, "the batch cut {BATCH_CUT_VAR}: {e}"),
+            ProverError::Layer { layer } => write!(
+                f,
+                "the layer {layer} is above {}: no proof is made at it",
+                constants::MAX_LAYER
+            ),
         }
     }
+}
+
+/// `layer`, if a proof is made at it: at most `constants::MAX_LAYER`, 256
+/// (`docs/spec/proof.md` §2). Every proving entry point checks it before any
+/// work.
+pub(crate) fn check_layer(layer: u32) -> Result<(), ProverError> {
+    if layer > constants::MAX_LAYER {
+        return Err(ProverError::Layer { layer });
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -537,10 +557,20 @@ pub fn memory_commitment_of(
 }
 
 /// The global commit phase, `docs/spec/proof.md` §2: the global transcript
-/// over the statement, every shard's memory commitment absorbed before the
-/// memory challenges. Shard-count generic: `inputs` holds any number of
-/// shards per family.
-pub fn global_commit_phase(vk: &VerifyingKey, inputs: &StatementInputs) -> GlobalCommitState {
+/// over the statement at `layer`, every shard's memory commitment absorbed
+/// before the memory challenges. Shard-count generic: `inputs` holds any
+/// number of shards per family.
+///
+/// `layer` is the proof's, the caller's to give: 0 for an app's block. G1
+/// absorbs it, so every challenge, and every shard and opening seeded from
+/// the digest, is that layer's. It is at most `constants::MAX_LAYER`, which
+/// the proving entry points check first; a larger one panics in
+/// `verifier_core::global_commit`.
+pub fn global_commit_phase(
+    vk: &VerifyingKey,
+    inputs: &StatementInputs,
+    layer: u32,
+) -> GlobalCommitState {
     let statement = PublicInputs {
         input: inputs.input.clone(),
         output: inputs.output.clone(),
@@ -551,13 +581,18 @@ pub fn global_commit_phase(vk: &VerifyingKey, inputs: &StatementInputs) -> Globa
         memory_commitments: inputs.memory_commitments.clone(),
         memory_roots: Vec::new(),
     };
-    global_commit_of(vk, statement)
+    global_commit_of(vk, statement, layer)
 }
 
 /// The global transcript, `docs/spec/proof.md` §2, over a statement with no
-/// roots yet: the archived path's and the streaming prover's one way into it.
-pub(crate) fn global_commit_of(vk: &VerifyingKey, statement: PublicInputs) -> GlobalCommitState {
-    let global = global_commit(vk, &statement);
+/// roots yet, at `layer`: the archived path's and the streaming prover's one
+/// way into it.
+pub(crate) fn global_commit_of(
+    vk: &VerifyingKey,
+    statement: PublicInputs,
+    layer: u32,
+) -> GlobalCommitState {
+    let global = global_commit(vk, &statement, layer);
     // The five values every shard's transcript is forked from. Two runs that
     // should have produced one block and did not diverge here or nowhere, which
     // is the first question to ask of any non-determinism: everything

@@ -41,7 +41,7 @@ fn proved() -> (ProverSetup, TraceArchive, BlockProof) {
 
 fn verify(setup: &ProverSetup, block: &BlockProof) -> Result<(), VerifyError> {
     let vk = load_verifying_key(&setup.vk.to_bytes()).expect("the key loads");
-    verify_block(&vk, block, block.statement())
+    verify_block(&vk, block, block.statement(), 0)
 }
 
 /// The whole architecture, end to end.
@@ -102,7 +102,7 @@ fn a3_a_claimed_public_value_is_the_committed_column() {
     let vk = load_verifying_key(&setup.vk.to_bytes()).expect("the key loads");
     let honest = block.statement();
     let global =
-        verifier_core::derive_global_phase(&vk, honest).expect("the honest statement derives");
+        verifier_core::derive_global_phase(&vk, honest, 0).expect("the honest statement derives");
 
     let shard = |id: u32| {
         block
@@ -171,7 +171,7 @@ fn refused_io() -> emulator::GuestIo {
 fn a4_a_run_that_refuses_its_advice_has_no_proof() {
     let setup = common::public_io_setup();
     assert_eq!(
-        prover::prove_block_streaming(&setup, &refused_io(), common::IN_FLIGHT).unwrap_err(),
+        prover::prove_block_streaming(&setup, &refused_io(), common::IN_FLIGHT, 0).unwrap_err(),
         prover::ProverError::NonzeroExit { status: 62 }
     );
 }

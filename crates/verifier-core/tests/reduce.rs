@@ -26,23 +26,25 @@ fn refusal(
     proof: &verifier_core::ShardProof,
     public: &verifier_core::PublicInputs,
 ) -> VerifyError {
-    match reduce_shard(vk, proof, &Opening::default(), public) {
+    match reduce_shard(vk, proof, &Opening::default(), public, 0) {
         Ok(_) => panic!("refused"),
         Err(e) => e,
     }
 }
 
-/// G1 to G9, event for event: the suite, the descriptor's three messages, the
-/// identity's 8 lanes, the I/O digest's 8 lanes, every shard's memory
-/// commitment, the boundary, five memory challenges, the digest.
+/// G1 to G9, event for event: the suite's version and layer, the
+/// descriptor's three messages, the identity's 8 lanes, the I/O digest's 8
+/// lanes, every shard's memory commitment, the boundary, five memory
+/// challenges, the digest.
 #[test]
 fn the_global_transcript_is_the_frozen_order() {
     let (key, public) = (vk(), statement());
-    let g = global_commit(&key, &public);
+    let g = global_commit(&key, &public, 0);
     let log: Vec<_> = g.transcript.event_log().to_vec();
     let absorb = |tag, n| Absorb { tag, n };
     let mut want = vec![
-        absorb(tags::PROTOCOL_SUITE, 1),
+        // `[PROTOCOL_VERSION, layer]`.
+        absorb(tags::PROTOCOL_SUITE, 2),
         // Six families: add/sub, the two RAM window ones, the public pair and
         // advice.
         absorb(tags::VM_CONFIG, 2 * 6 + 1),
@@ -77,7 +79,7 @@ fn the_global_transcript_is_the_frozen_order() {
     let moved = |edit: fn(&mut verifier_core::PublicInputs)| {
         let mut p = statement();
         edit(&mut p);
-        global_commit(&key, &p).digest != digest
+        global_commit(&key, &p, 0).digest != digest
     };
     assert!(moved(|p| p.input.push(0)));
     assert!(moved(|p| p.output.push(0)));
@@ -94,7 +96,7 @@ fn the_global_transcript_is_the_frozen_order() {
     assert!(!moved(|p| p.exit_status += 1));
     let mut k = vk();
     k.identity.0[0] += Fp::ONE;
-    assert_ne!(global_commit(&k, &public).digest, digest);
+    assert_ne!(global_commit(&k, &public, 0).digest, digest);
 }
 
 /// The setup commitments — a family's decoded table, the image column and the
@@ -104,7 +106,7 @@ fn the_global_transcript_is_the_frozen_order() {
 #[test]
 fn the_setup_commitments_are_bound_into_every_challenge() {
     let (key, public) = (vk(), statement());
-    let honest = global_commit(&key, &public);
+    let honest = global_commit(&key, &public, 0);
     for i in [0, 1] {
         let mut k = vk();
         k.setup_commitments[i].0[0][0] += Fp::ONE;
@@ -119,7 +121,7 @@ fn the_setup_commitments_are_bound_into_every_challenge() {
             k.identity, key.identity,
             "family {i}'s setup moves the identity"
         );
-        let moved = global_commit(&k, &public);
+        let moved = global_commit(&k, &public, 0);
         assert_ne!(moved.memory, honest.memory);
         assert_ne!(moved.digest, honest.digest);
     }
@@ -472,7 +474,7 @@ fn garbage_is_refused_and_never_panics() {
             4 => q.shard_index = next() as u32,
             _ => q.outputs.truncate((next() % 9) as usize),
         }
-        assert!(reduce_shard(&key, &q, &Opening::default(), &p).is_err());
+        assert!(reduce_shard(&key, &q, &Opening::default(), &p, 0).is_err());
     }
 }
 
@@ -491,13 +493,13 @@ fn a_statement_whose_exit_status_is_not_0_is_refused_first() {
         p.exit_status = status;
         p.boundary = common::finals(status);
         let refused = VerifyError::NonzeroExit { status };
-        assert_eq!(derive_global_phase(&key, &p), Err(refused), "{status}");
+        assert_eq!(derive_global_phase(&key, &p, 0), Err(refused), "{status}");
         assert_eq!(refusal(&key, &proof, &p), refused, "{status}");
         p.shard_counts.pop();
         assert_eq!(refusal(&key, &proof, &p), refused, "{status}");
     }
     assert!(
-        derive_global_phase(&key, &statement()).is_ok(),
+        derive_global_phase(&key, &statement(), 0).is_ok(),
         "0 passes step 0"
     );
 }
@@ -516,7 +518,7 @@ fn the_statement_half_of_the_memory_argument_is_one_check_for_a_statement() {
         edit(&mut p);
         // Every edit but the roots moves the digest, so each statement is
         // judged against challenges of its own.
-        let g = derive_global_phase(&key, &p).expect("a statement the key describes");
+        let g = derive_global_phase(&key, &p, 0).expect("a statement the key describes");
         verify_global_memory(&key, &g, &p)
     };
     let memory = VerifyError::MemoryArgument;
@@ -545,7 +547,7 @@ fn the_statement_half_of_the_memory_argument_is_one_check_for_a_statement() {
     // move no challenge — the digest test above pins that they do not.
     let mut p = statement();
     p.memory_roots[0][0] += Fp2::ONE;
-    let g = derive_global_phase(&key, &p).expect("a statement the key describes");
+    let g = derive_global_phase(&key, &p, 0).expect("a statement the key describes");
     assert_eq!(
         verify_global_memory(&key, &g, &p),
         Err(memory("the statement's roots do not reconcile"))
@@ -688,7 +690,7 @@ fn four_shard_batch() -> (
 #[test]
 fn an_opening_batch_hands_the_opening_every_shard() {
     let (key, public, shards, claims) = four_shard_batch();
-    let global = derive_global_phase(&key, &public).expect("the statement is the key's");
+    let global = derive_global_phase(&key, &public, 0).expect("the statement is the key's");
     let batch = common::batch(0, 4);
     let opening = |shards: &[verifier_core::ShardProof], claims: &[ColumnClaims]| {
         verify_opening_batch(&key, &global, &public, shards, claims, &batch)
@@ -739,7 +741,7 @@ fn an_opening_batch_hands_the_opening_every_shard() {
 #[test]
 fn an_opening_batch_not_of_its_shards_is_refused_as_statement() {
     let (key, public, shards, claims) = four_shard_batch();
-    let global = derive_global_phase(&key, &public).expect("the statement is the key's");
+    let global = derive_global_phase(&key, &public, 0).expect("the statement is the key's");
     let check = |shards: &[verifier_core::ShardProof],
                  claims: &[ColumnClaims],
                  [start, end]: [u32; 2]|

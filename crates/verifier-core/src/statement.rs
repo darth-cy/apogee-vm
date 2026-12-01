@@ -13,7 +13,9 @@
 use alloc::vec::Vec;
 
 use constants::memory::TS_BITS;
-use constants::{challenge_slot, family, guest_memory, transcript_tags as tags, PROTOCOL_VERSION};
+use constants::{
+    challenge_slot, family, guest_memory, transcript_tags as tags, MAX_LAYER, PROTOCOL_VERSION,
+};
 use field::{Fp, Fp2};
 use gkr_verify::{window_challenges, BoundaryFinals, ExternalChallenges};
 use pcs_verify::Commitment;
@@ -455,11 +457,16 @@ pub struct GlobalTranscript {
 /// to it. Every shard's memory commitment precedes the memory challenges, so
 /// no `M` column can be chosen after them.
 ///
-/// `statement` must be consistent with `vk`: one shard count per config family.
-/// The verifier checks that first and refuses as `Statement`; a broken one here
-/// is a caller error and panics.
-pub fn global_commit(vk: &VerifyingKey, statement: &PublicInputs) -> GlobalTranscript {
-    global_transcript(&vk.config, vk.identity, statement)
+/// `layer` is the proof's, its caller's to give (`docs/spec/proof.md` §2): 0
+/// for an app's block, `ℓ` for a recursion node's proof at layer `ℓ`. G1
+/// absorbs it beside the version, `[PROTOCOL_VERSION, layer]`, so a proof made
+/// at one layer is refused at any other: every challenge moves from G1 on.
+///
+/// `statement` must be consistent with `vk`: one shard count per config family;
+/// and `layer` at most `MAX_LAYER`, 256. The verifier checks both first and
+/// refuses as `Statement`; a broken one here is a caller error and panics.
+pub fn global_commit(vk: &VerifyingKey, statement: &PublicInputs, layer: u32) -> GlobalTranscript {
+    global_transcript(&vk.config, vk.identity, statement, layer)
 }
 
 /// [`global_commit`] over the two things it reads of a key.
@@ -467,9 +474,20 @@ pub(crate) fn global_transcript(
     config: &VmConfig,
     identity: ProgramIdentity,
     statement: &PublicInputs,
+    layer: u32,
 ) -> GlobalTranscript {
+    assert!(
+        layer <= MAX_LAYER,
+        "a proof's layer is at most MAX_LAYER, and {layer} is above it"
+    );
     let mut t = Transcript::new();
-    t.append_scalar(tags::PROTOCOL_SUITE, Fp::from_u64(PROTOCOL_VERSION as u64));
+    t.append_scalars(
+        tags::PROTOCOL_SUITE,
+        &[
+            Fp::from_u64(PROTOCOL_VERSION as u64),
+            Fp::from_u64(layer as u64),
+        ],
+    );
     absorb_statement_descriptor(&mut t, config, &statement.shard_counts, &statement.windows);
     t.append_scalars(tags::PROGRAM_IDENTITY, &identity.0);
     t.append_scalars(

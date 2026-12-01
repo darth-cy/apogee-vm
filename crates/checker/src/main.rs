@@ -52,7 +52,9 @@ fn artifact(command: &str, path: &str) {
 }
 
 /// The transcript tape: the global commit phase over this key and this
-/// statement, diffed against the pre-fork order and printed.
+/// statement, diffed against the pre-fork order and printed. At layer 0, an
+/// app's statement's: G1 is two lanes at every layer, so the tape is every
+/// layer's (`docs/spec/proof.md` §2).
 fn tape(key: &str, public: &str) {
     let vk = match verifier::load_verifying_key(&read(key)) {
         Ok(vk) => vk,
@@ -64,10 +66,10 @@ fn tape(key: &str, public: &str) {
     };
     // A statement the key does not describe would panic inside the global
     // commit phase, whose contract is that its caller checked first.
-    if let Err(e) = verifier_core::derive_global_phase(&vk, &statement) {
+    if let Err(e) = verifier_core::derive_global_phase(&vk, &statement, 0) {
         fail(&format!("{public}: {e}"));
     }
-    match checker::check_global_tape(&vk, &statement) {
+    match checker::check_global_tape(&vk, &statement, 0) {
         Ok(lines) => {
             for line in lines {
                 println!("{line}");

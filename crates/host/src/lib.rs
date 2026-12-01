@@ -6,12 +6,13 @@
 //! `prover::prove_block_streaming` and `verifier::verify_block` remain the
 //! protocol entry points and every test calls them; what these two save a
 //! caller is the preamble that every end-to-end path in this repository writes
-//! out by hand. The verifier's `(key, proof, public inputs)` signature holds
-//! exactly: [`verify`] takes `(&VerifyingKey, &BlockProof)` and reads the
+//! out by hand. The verifier's `(key, proof, public inputs, layer)` signature
+//! holds exactly: [`verify`] takes `(&VerifyingKey, &BlockProof)`, reads the
 //! statement out of the proof, which is what `verifier::verify_block`'s own
-//! callers already do. It adds nothing to the verifier's inputs — there is no
-//! witness, no trace, no prover state, and no second copy of the statement to
-//! disagree with the first.
+//! callers already do, and verifies at layer 0, an app's block's
+//! (`docs/spec/proof.md` §2), at which [`prove`] proves. It adds nothing to the
+//! verifier's inputs — there is no witness, no trace, no prover state, and no
+//! second copy of the statement to disagree with the first.
 //!
 //! # **Streaming is the only proving path**
 //!
@@ -113,7 +114,8 @@ pub fn setup(elf: &[u8], params: &ProgramParams) -> Result<ProverSetup, String> 
 /// Execute the guest over `io` and prove the block, streaming.
 ///
 /// One untraced execution of the guest, then one call into
-/// `prover::prove_block_streaming`, which executes the guest
+/// `prover::prove_block_streaming` at layer 0, an app's block's
+/// (`docs/spec/proof.md` §2), which executes the guest
 /// twice — once to its statement, once to prove each shard as it fills — and
 /// never works more than `max_in_flight` shards at once, one per worker,
 /// keeping of each proved shard what its opening batch reads until the batch
@@ -148,7 +150,7 @@ pub fn prove(setup: &ProverSetup, io: &GuestIo, max_in_flight: usize) -> Result<
         }));
     }
     let (block, report) =
-        prover::prove_block_streaming(setup, io, max_in_flight).map_err(refused)?;
+        prover::prove_block_streaming(setup, io, max_in_flight, 0).map_err(refused)?;
     // The statement is where the execution's own facts live: these are the
     // values the proof binds rather than the check's reading of them.
     // `x10`'s final value, which the statement carries as a `u32` and the
@@ -166,13 +168,14 @@ pub fn prove(setup: &ProverSetup, io: &GuestIo, max_in_flight: usize) -> Result<
     })
 }
 
-/// `verifier::verify_block`, with the statement read out of the proof.
+/// `verifier::verify_block`, with the statement read out of the proof, at
+/// layer 0: an app's block, which [`prove`] proves.
 ///
 /// The one block verification path: this is a two-line call into
-/// `verifier::verify_block(vk, block, block.statement())`, which is what every
-/// caller of that function in this repository already writes. It exists so that
-/// a host-side caller cannot accidentally pass a statement that is not the
-/// proof's — `verify_block`'s own check 1 refuses that with
+/// `verifier::verify_block(vk, block, block.statement(), 0)`, which is what
+/// every caller of that function in this repository already writes. It exists
+/// so that a host-side caller cannot accidentally pass a statement that is not
+/// the proof's — `verify_block`'s own check 1 refuses that with
 /// `VerifyError::Statement`, so the mistake is caught either way, but a wrapper
 /// that cannot make it is better than an error that names it.
 ///
@@ -183,5 +186,5 @@ pub fn prove(setup: &ProverSetup, io: &GuestIo, max_in_flight: usize) -> Result<
 /// comparison and the caller writes it, exactly as the `verifier` CLI makes it
 /// a separate argument.
 pub fn verify(vk: &VerifyingKey, block: &BlockProof) -> Result<(), VerifyError> {
-    verifier::verify_block(vk, block, block.statement())
+    verifier::verify_block(vk, block, block.statement(), 0)
 }

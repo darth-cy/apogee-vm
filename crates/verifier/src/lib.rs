@@ -28,7 +28,8 @@ pub use verifier_core::{
 /// position `p` (`docs/spec/proof.md` §5.1): **the one single-shard
 /// verification path**, which the tamper harness calls for a shard. `vk` is a
 /// key [`load_verifying_key`] loaded, or one the prover built and checked; its
-/// identity is compared with a registered one by the caller.
+/// identity is compared with a registered one by the caller. `layer` is the
+/// proof's, as [`verify_block`] takes it.
 ///
 /// A statement is proven when every one of its shards' proofs verifies against
 /// one `public`, every claim they leave is opened, **and** the statement's
@@ -41,18 +42,27 @@ pub fn verify_shard(
     proof: &ShardProof,
     opening: &Opening,
     public: &PublicInputs,
+    layer: u32,
 ) -> Result<(), VerifyError> {
-    verifier_core::reduce_shard(vk, proof, opening, public)
+    verifier_core::reduce_shard(vk, proof, opening, public, layer)
 }
 
 /// Verify a whole block: **the one block verification path**, and the same
 /// per-shard path [`verify_shard`] runs, its openings a batch at a time.
-/// `docs/spec/proof.md` §6 specifies it; the checks are, in order:
+/// `docs/spec/proof.md` §6 specifies it.
+///
+/// `layer` is the proof's, and the caller's to give: no proof form carries it
+/// (`docs/spec/proof.md` §2). 0 for an app's block; for a recursion node's
+/// proof, the layer its journal names. One above 256 is refused as
+/// `Statement`, and a block proved at another layer is refused further on,
+/// every challenge moved from G1 — as `MemoryArgument` at check 5 if nothing
+/// else fails first. The checks are, in order:
 ///
 /// 1. the block's descriptor is the key's and its statement is `public`;
 /// 2. the statement's own checks — first that its exit status is 0, the only
-///    one with a proof (`VerifyError::NonzeroExit`) — and the global
-///    transcript, once (`derive_global_phase`);
+///    one with a proof (`VerifyError::NonzeroExit`), then that `layer` is at
+///    most 256 — and the global transcript at `layer`, once
+///    (`derive_global_phase`);
 /// 3. **shard-set exactness**: the proofs are the statement's shards, each
 ///    once, no gap and no extra, in statement order; and the opening batches
 ///    partition them, consecutive from the first shard to the last, each of
@@ -81,6 +91,7 @@ pub fn verify_block(
     vk: &VerifyingKey,
     proof: &BlockProof,
     public: &PublicInputs,
+    layer: u32,
 ) -> Result<(), VerifyError> {
     let statement = VerifyError::Statement;
     // 1. The descriptor and the statement the block binds are the ones the
@@ -92,8 +103,9 @@ pub fn verify_block(
     if proof.statement != *public {
         return Err(statement("the block's statement is not the one given"));
     }
-    // 2. The statement, and the global transcript once for every shard.
-    let global = derive_global_phase(vk, public)?;
+    // 2. The statement and the layer, and the global transcript at that layer
+    //    once for every shard.
+    let global = derive_global_phase(vk, public, layer)?;
     // 3. Shard-set exactness, and the batches' partition.
     proof.shape().map_err(statement)?;
     // 4. The time windows.
@@ -305,7 +317,7 @@ mod tests {
         let vk = key();
         let (statement, block) = shell_block(&vk);
         assert_eq!(
-            verify_block(&vk, &block, &statement),
+            verify_block(&vk, &block, &statement, 0),
             Err(VerifyError::MemoryArgument(
                 "a boundary timestamp is not below 2^38"
             )),
@@ -316,7 +328,8 @@ mod tests {
                 &vk,
                 &block.shards[0],
                 &block.openings[0].opening,
-                &statement
+                &statement,
+                0
             ),
             Err(VerifyError::Statement(
                 "the proof was made for another statement"
@@ -359,7 +372,7 @@ mod tests {
         ];
         for ((statement, block), want) in cases {
             assert_eq!(
-                verify_block(&vk, &block, &statement),
+                verify_block(&vk, &block, &statement, 0),
                 Err(VerifyError::Statement(want)),
                 "{:?}",
                 block.openings
@@ -379,7 +392,7 @@ mod tests {
         for (statement, block) in admitted {
             assert_eq!(block.shape(), Ok(()));
             assert_eq!(
-                verify_block(&vk, &block, &statement),
+                verify_block(&vk, &block, &statement, 0),
                 late,
                 "{:?}",
                 block.openings
@@ -403,9 +416,13 @@ mod tests {
             statement.boundary.reg_values[9] = status.into();
             block.statement = statement.clone();
             let refused = Err(VerifyError::NonzeroExit { status });
-            assert_eq!(verify_block(&vk, &block, &statement), refused, "{status}");
             assert_eq!(
-                verify_shard(&vk, &block.shards[0], &Opening::default(), &statement),
+                verify_block(&vk, &block, &statement, 0),
+                refused,
+                "{status}"
+            );
+            assert_eq!(
+                verify_shard(&vk, &block.shards[0], &Opening::default(), &statement, 0),
                 refused,
                 "{status}"
             );

@@ -183,7 +183,7 @@ pub fn shell(vk: &VerifyingKey, public: &PublicInputs) -> ShardProof {
         family: ADD,
         shard_index: 0,
         ts_window: TRIVIAL_TS_WINDOW,
-        global_digest: global_commit(vk, public).digest,
+        global_digest: global_commit(vk, public, 0).digest,
         witness_commitment: zeros(circuit, 1),
         outputs: vec![Fp2::ZERO; outputs],
         gkr: GkrProof { layers: vec![] },
@@ -264,7 +264,7 @@ pub fn wide_block(adds: u32, ranges: &[[u32; 2]]) -> BlockProof {
             ]
         })
         .collect();
-    let digest = global_commit(&vk, &public).digest;
+    let digest = global_commit(&vk, &public, 0).digest;
     let shards = verifier_core::statement_shards(&vk.config, &public.shard_counts)
         .into_iter()
         .map(|(family, shard_index)| {

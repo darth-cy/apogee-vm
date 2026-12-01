@@ -69,12 +69,12 @@ fn a_logged_block_is_the_block_the_prover_makes() {
     let io = common::empty_io();
 
     std::env::set_var(prover::debug::VAR, "off");
-    let silent = prover::prove_block_streaming(&setup, &io, common::IN_FLIGHT)
+    let silent = prover::prove_block_streaming(&setup, &io, common::IN_FLIGHT, 0)
         .expect("the block")
         .0;
 
     std::env::set_var(prover::debug::VAR, "deep");
-    let logged = prover::prove_block_streaming(&setup, &io, common::IN_FLIGHT)
+    let logged = prover::prove_block_streaming(&setup, &io, common::IN_FLIGHT, 0)
         .expect("the block")
         .0;
     std::env::remove_var(prover::debug::VAR);
