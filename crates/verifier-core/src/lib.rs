@@ -29,7 +29,7 @@ pub use node::{
     blocks_chain, blocks_link, commitment_digest, fam_digest, read_claims, read_segment,
     record_chain, record_link, seal, segment_link, segments_chain, statement_records,
     string_digest, write_claims, write_segment, BlockClaim, NodeInput, NodeJournal, NodeLists,
-    Record, Segment, SETUP_VARS, ZERO_DIGEST,
+    Record, Segment, ZERO_DIGEST,
 };
 pub use reduce::{
     check_setup_claim, derive_global_phase, reduce_shard, verify_global_memory,
@@ -53,4 +53,4 @@ pub use types::{
 pub use constraints::FamilyCircuit;
 pub use gkr_verify::{BoundaryFinals, GkrProof};
 pub use pcs_verify::proof::Response;
-pub use pcs_verify::{Commitment, Setup, SetupClaim};
+pub use pcs_verify::{Commitment, Setup, SetupClaim, SETUP_VARS};

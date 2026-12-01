@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 use constants::recursion::{FAM_MAX, NODE_INPUT_BYTES, NODE_JOURNAL_BYTES};
 use constants::{guest_memory, transcript_tags as tags, MAX_LAYER};
 use field::{Fp, Fp2};
-use pcs_verify::{Commitment, SETUP_LEN};
+use pcs_verify::{Commitment, SetupClaim, SETUP_VARS};
 use transcript::{Digest, Tag, Transcript};
 
 use crate::reduce::GlobalChallenges;
@@ -30,10 +30,6 @@ use crate::statement::{
 };
 use crate::types::{PublicInputs, VerifyingKey};
 use crate::wire::{Read, Reader, Writer};
-
-/// A setup claim's variables: `S̃(ρ) = s` has `ρ ∈ E^22`, the setup prefix
-/// being `SETUP_LEN = 2^22` coefficients (`docs/spec/pcs.md` §7.3).
-pub const SETUP_VARS: usize = SETUP_LEN.trailing_zeros() as usize;
 
 /// The zero digest, 8 zero lanes: where every chain starts (`h_0`, `b_0`,
 /// `g_0`), an identity slot past a node's `count`, and an absent string's
@@ -45,7 +41,9 @@ const EXT_BYTES: usize = 16;
 
 // The fixed forms' sizes from their fields (`docs/spec/proof.md` §10.5), held
 // to the numbers `constants::recursion` assigns them and to a public window's
-// payload, which holds each.
+// payload, which holds each. A setup claim is `SETUP_VARS` coordinates and its
+// value, `SETUP_VARS` being the setup prefix's variables (`docs/spec/pcs.md`
+// §7.3).
 const _: () = assert!(4 + 4 + FAM_MAX * DIGEST_BYTES == NODE_INPUT_BYTES);
 const _: () = assert!(
     DIGEST_BYTES + 4 + (SETUP_VARS + 1) * EXT_BYTES + 2 * (4 + DIGEST_BYTES) == NODE_JOURNAL_BYTES
@@ -95,10 +93,9 @@ pub struct NodeJournal {
     /// `ℓ`, as in the node's public input.
     pub layer: u32,
     /// The node's setup claim `S̃(ρ) = s`, into which every opening below it
-    /// merged its own (`docs/spec/recursion.md` §4.5): its point.
-    pub rho: [Fp2; SETUP_VARS],
-    /// The claim's value.
-    pub s: Fp2,
+    /// merged its own (`docs/spec/recursion.md` §4.5): what the final
+    /// verifier holds to the key's setup (`docs/spec/proof.md` §10.4, F5).
+    pub setup: SetupClaim,
     /// The block claims' count.
     pub nblocks: u32,
     /// Their chain, [`blocks_chain`].
@@ -485,16 +482,16 @@ impl NodeInput {
 }
 
 impl NodeJournal {
-    /// The wire form: `fam`, `layer`, `rho`, `s`, `nblocks`, `blocks`,
-    /// `nsegs`, `segs`, [`NODE_JOURNAL_BYTES`].
+    /// The wire form: `fam`, `layer`, the setup claim's `rho` and `s`,
+    /// `nblocks`, `blocks`, `nsegs`, `segs`, [`NODE_JOURNAL_BYTES`].
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = Writer::new();
         write_digest(&mut w, &self.fam);
         w.u32(self.layer);
-        for v in &self.rho {
+        for v in &self.setup.rho {
             w.fp2(*v);
         }
-        w.fp2(self.s);
+        w.fp2(self.setup.s);
         w.u32(self.nblocks);
         write_digest(&mut w, &self.blocks);
         w.u32(self.nsegs);
@@ -524,8 +521,7 @@ impl NodeJournal {
         Ok(NodeJournal {
             fam,
             layer,
-            rho,
-            s,
+            setup: SetupClaim { rho, s },
             nblocks,
             blocks,
             nsegs,

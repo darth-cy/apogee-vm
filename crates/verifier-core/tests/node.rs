@@ -16,7 +16,7 @@ use verifier_core::{
     advice_first_window, blocks_chain, blocks_link, commitment_digest, fam_digest, record_chain,
     record_link, seal, segment_link, segments_chain, statement_records, string_digest, BlockClaim,
     Commitment, GlobalChallenges, NodeInput, NodeJournal, NodeLists, ProgramIdentity, PublicInputs,
-    Record, Segment, VerifyingKey, ZERO_DIGEST,
+    Record, Segment, SetupClaim, VerifyingKey, ZERO_DIGEST,
 };
 
 // ---------------------------------------------------------------------------
@@ -52,8 +52,10 @@ fn journal() -> NodeJournal {
     NodeJournal {
         fam: input(3).fam(),
         layer: 3,
-        rho: core::array::from_fn(|i| x(10 + i as u64)),
-        s: x(40),
+        setup: SetupClaim {
+            rho: core::array::from_fn(|i| x(10 + i as u64)),
+            s: x(40),
+        },
         nblocks: 2,
         blocks: digest(5),
         nsegs: 1,
