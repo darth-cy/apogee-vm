@@ -28,14 +28,14 @@ use std::fmt;
 pub mod lookup_tables;
 pub mod rx;
 
-pub use rx::binomial_table;
+pub use rx::{binomial_table, rx_check};
 
 use constants::delegation::Per;
 use constants::extra_mask::{
     add_sub_lui_auipc as alu, atomics, bitwise as bw, jump_branch_slt as jbs, mem_subword,
     mem_word, mul_div as md, system_code, IMM_NEGATIVE,
 };
-use constants::{delegation, family, guest_memory};
+use constants::{delegation, ecall, family, guest_memory};
 use field::Fp;
 use isa::{decode, AmoOp, Instr};
 use loader::{ProgramImage, Slot};
@@ -571,6 +571,15 @@ pub enum ProgramError {
         ops: u64,
         height: u32,
     },
+    /// An RX program breaks `rule` of `docs/spec/rx.md` §3.3, 1, 2 or 3, at
+    /// the op of `rpc`, `refusal` the clause ([`rx_check`]): the first
+    /// program that breaks one, its lowest rule broken, the lowest rpc
+    /// breaking it.
+    RxProgram {
+        rpc: u64,
+        rule: u8,
+        refusal: rx::RxRefusal,
+    },
 }
 
 impl fmt::Display for ProgramError {
@@ -637,6 +646,10 @@ impl fmt::Display for ProgramError {
                 "the {} program table of height {height} cannot hold {ops} ops: it keeps at \
                  least one -1 row",
                 family_name(family)
+            ),
+            ProgramError::RxProgram { rpc, rule, refusal } => write!(
+                f,
+                "the RX op at rpc {rpc} breaks rule {rule} of docs/spec/rx.md §3.3: {refusal}"
             ),
         }
     }
@@ -893,6 +906,12 @@ pub fn decode_program_detaching(
         families: Vec::new(),
     };
     let declared = declared_delegations(image)?;
+    // The identity binds every op of every RX program, and no circuit reads
+    // an op's form: a program `docs/spec/rx.md` §3.3 forbids is refused
+    // here, before its tables are built.
+    if image.delegations.contains(&ecall::RX_RUN) {
+        rx_check(image)?;
+    }
     for family in FAMILIES {
         let rows = &claims[family as usize];
         // Three presence rules, and no fourth. A family that claims a pc is

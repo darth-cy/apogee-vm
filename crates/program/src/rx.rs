@@ -9,8 +9,8 @@
 //! fill reads it back with the same type; a row's bits are [`IoMask`]'s,
 //! [`ArithKind`]'s and [`ChalMask`]'s reading of its table row. The bits'
 //! positions are `constants::delegation::rx`'s, which the circuits name too.
-//! Which masks and fields form an op is `rx_check`'s, not this module's: here
-//! a mask is only its bits.
+//! Which masks and fields form an op is [`rx_check`]'s (§3.3), each refusal a
+//! [`RxRefusal`]: elsewhere here a mask is only its bits.
 //!
 //! # The tables, in one paragraph
 //!
@@ -29,6 +29,10 @@ use loader::{ProgramImage, RxRecord};
 use poly::{MultilinearPoly, PolyBacking};
 
 use crate::{lookup_tuple, FamilyId, ProgramError};
+
+mod check;
+
+pub use check::{rx_check, RxRefusal};
 
 // ---------------------------------------------------------------------------
 // Families and ops

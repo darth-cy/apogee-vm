@@ -64,7 +64,14 @@ fn each_program_table_holds_its_familys_ops_by_rpc() {
         &[chal(1024), io(128)],
     ]);
     let params = common::smallest();
-    let (_, config) = decode_program(&image, &params).expect("a declared program at 2^16");
+    // These records are rows to lay out, not programs `rx_check` admits (a
+    // TABLE at `d ≠ 0`, an `rd` of no earlier op), and the families are
+    // present by the declaration alone: the config is derived without them.
+    let declared = ProgramImage {
+        rx: Vec::new(),
+        ..image.clone()
+    };
+    let (_, config) = decode_program(&declared, &params).expect("a declared program at 2^16");
     for f in [
         family::RX_IO,
         family::RX_ARITH,
@@ -150,9 +157,23 @@ fn a_program_table_keeps_a_minus_one_row() {
     }
     let ariths = |n: u32| -> Vec<RxRecord> { (0..n).map(|k| arith(k as u64)).collect() };
 
-    let fits = ariths(h - 1);
-    // Other families' ops do not count against RX_ARITH's table.
-    let fits_beside = [fits.as_slice(), &[io(0), chal(0)]];
+    // Other families' ops do not count against RX_ARITH's table: a TABLE,
+    // fed by an OUT2 of op 0's value in place of the last CONST, and a load,
+    // each as `rx_check` admits it.
+    let mut fits = ariths(h - 1);
+    let out2 = [
+        family::RX_ARITH as u64,
+        1 << 14,
+        512 * (h as u64 - 2),
+        0,
+        0,
+        P - 520,
+        0,
+    ];
+    *fits.last_mut().expect("h - 1 ops") = out2;
+    fits.push(chal(0));
+    let load = [family::RX_IO as u64, 1 << 5, 0, 0, 0, 0, 0];
+    let fits_beside = [fits.as_slice(), &[load]];
     assert!(decode_program(&image(&fits_beside), &params).is_ok());
 
     let full = ariths(h);
