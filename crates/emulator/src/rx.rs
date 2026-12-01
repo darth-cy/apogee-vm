@@ -25,6 +25,8 @@
 //! `PICK` and `CHECK` are [`chal`]'s.
 
 mod chal;
+#[cfg(test)]
+mod tests;
 
 use std::collections::{HashMap, HashSet};
 
