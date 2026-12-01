@@ -108,9 +108,11 @@ constructor panics on a refusal, so every circuit that exists has passed them. I
   request, [precompiles.md](precompiles.md) §2);
 - the window constructors ([memory.md](memory.md) §3);
 - `delegation::Builder`, the delegation families: `M[0] live`, each leaf masked by it or by an `M`
-  column held boolean, zero where `live` is (`leaf_under`), each obligation selected by it, columns
-  named once, leaves padded to one power of two a side, the one channel `RANGE16` where there is
-  an obligation, and `lookup::check_copowers` over its scaled chunks
+  column held boolean, zero where `live` is (`leaf_under`), each range obligation selected by it
+  and each table lookup by it or by a boolean column zero where `live` is, columns named once,
+  leaves padded to one power of two a side, `lookup::check_copowers` over its scaled chunks, and
+  one channel for each of `RANGE16`, `DECODER`, `RX_VALUE` and `RX_BINOMIAL` it has a lookup on,
+  in that order, each multiplicity a `W` column after every column it names
   ([precompiles.md](precompiles.md) §1).
 
 Beyond the frame, each execution family has `m_pc` as the row's liveness and every other mask
@@ -120,7 +122,7 @@ decoded row as `W` columns, bound by `decode_row` to its table at the row's `pc`
 ([lookup.md](lookup.md) §10, [program.md](program.md) §6); a `next_pc_rule`
 ([memory.md](memory.md) §5); a bound on each register value it writes
 ([memory-ops.md](memory-ops.md) §5); and channels ordered `TIMESTAMP`, `RANGE16`, `GENERIC` if
-read, `DECODER`.
+read, `DECODER`. Every circuit's channels ascend by id ([lookup.md](lookup.md) §11).
 
 `prover::family_fill(family)` is the prover's side: a `prover::Fill` writes a shard's committed
 columns but the multiplicities, which `trace::build_multiplicities` counts. `prover::register`

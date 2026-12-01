@@ -12,7 +12,9 @@ tables. It holds on a row where the selector is 0, or
 
 - on a **range channel**, where its one expression's canonical integer is below `2^BITS[channel]`;
 - on a **table channel**, where its tuple is a row of the channel's one table: 1 to
-  `MAX_TUPLE = 7` expressions, the same number for every lookup of the channel.
+  `MAX_TUPLE = 7` expressions, the same number for every lookup of the channel. The table is
+  committed columns of the circuit: setup columns, which identity binds, but `RX_VALUE`'s, four
+  of the family's own `M` columns, a **witness table** the prover writes (§3).
 
 [memory.md](memory.md) §7 is the convention range obligations follow. A **channel** discharges all
 of a shard's lookups on it as one identity over the shard's rows `y`:
@@ -73,7 +75,7 @@ multilinear extension where the GKR pass ends (`gkr_verify::virtual_at_point`, [
 Each is a weighted sum of the row's bits.
 
 `constraints::lookup::table_vars` is the fewest variables at which a table is complete: `BITS` for a
-range channel, 0 for a committed table, a setup column at the circuit's own height.
+range channel, 0 for a table channel, whose columns are at the circuit's own height.
 Below it a virtual table holds only part of its range, which costs completeness, not soundness.
 `family_circuit` returns `None` below the largest `table_vars` of a family's channels, so a key
 naming such a height fails to load ([proof.md](proof.md) §7). On the height menu
@@ -88,13 +90,15 @@ to a **neutral** tuple, which is a real table row:
 
 | gating | channels | gated position `j` | neutral tuple |
 | --- | --- | --- | --- |
-| `NoOffset` | `TIMESTAMP`, `RANGE16` | `s·e_j` | all zero |
+| `NoOffset` | `TIMESTAMP`, `RANGE16`, `RX_VALUE`, `RX_BINOMIAL` | `s·e_j` | all zero |
 | `ZeroEntry` | `GENERIC` | `s·(e_0 + 1)`, then `s·e_j` | the all-zero `ZeroEntry` row |
 | `MinusOne` | `DECODER` | `s·(e_j + 1) − 1` | −1 in every column, a padding row |
 
 The `+ 1` keeps every real key of the packed table at 1 or above, so no real entry is the all-zero
 tuple a switched-off row looks up. A range table needs no offset, 0 being in range, and one would
-push `2^BITS − 1` out of it. A decoded table has no all-zero
+push `2^BITS − 1` out of it. Nor do RX's two: the binomial table's row 0 is all zero and no key
+is 0, and a padding row's `RX_VALUE` entry is all zero, its own lookups' neutral tuple, and no
+live key's `call` is 0 ([rx.md](rx.md) §4.3, §6.2). A decoded table has no all-zero
 row, pc 0 being a valid pc, and its `MINUS_ONE` padding rows ([program.md](program.md) §5) are the
 neutral entry.
 
@@ -235,9 +239,13 @@ all-zero mask makes every gate a kind selects vacuous.
 `CircuitArtifact::validate` enforces §1's form and widths, §2's selector rule and §5's coefficients
 wherever an artifact is built or loaded ([gkr.md](gkr.md) §4). When a circuit is assembled,
 `constraints::lookup` asserts that a channel has a lookup, that its multiplicity is a `W` column,
-that every lookup has its table's width, and that a range channel's table is the one its bound names
-(`range_table`) with `BITS ≤ trace_vars`; `constraints::memory::frame_with_channels_artifact`
-refuses an empty channel list, which would leave a frame's gap obligations discharged by nothing.
+that every lookup has its table's width, that a range channel's table is the one its bound names
+(`range_table`) with `BITS ≤ trace_vars`, that a table channel's table is `S` columns, but
+`RX_VALUE`'s, which is `M` columns, and that the channels, whose order is the outputs' (§6),
+ascend strictly by id. A table the prover writes answers a lookup only as its family's own
+argument lets it, which `RX_VALUE`'s does ([rx.md](rx.md) §6.2) and no other channel's would.
+`constraints::memory::frame_with_channels_artifact` refuses an empty channel list, which would
+leave a frame's gap obligations discharged by nothing.
 
 **The discharge rule**, `constraints::lookup::check_discharge`, at assembly and at every key load
 (`VerifyingKey::check`): every lookup is the denominator of exactly one gate-list-0 column, its
@@ -270,7 +278,8 @@ under the same selector.
   (§4).
 - **The table is the intended one**: the verifier's own closed form (§3), or a table bound by
   identity through the key, as trustworthy as the channel the verifier took that from
-  ([program.md](program.md) §8).
+  ([program.md](program.md) §8). `RX_VALUE`'s witness table is neither, and is sound instead by
+  its family's one live entry a key ([rx.md](rx.md) §6.2).
 - **Every declared obligation is discharged**: the discharge rule over the registry's specs (§11).
 
 The channel does not check the multiplicity column (§7), a key's bound (§4), or that a committed

@@ -95,6 +95,25 @@ still bounded under `live`, where a row it leaves out holds `read_ts = 0` and th
 `access_under` is one access so masked. `FALCON_DECODE`'s frame is under `first`, its call's first
 row, and its ports' accesses under their own masks (§8.1).
 
+**Channels.** A delegation circuit has one channel for each of `RANGE16`, `DECODER`, `RX_VALUE`
+and `RX_BINOMIAL` it has a lookup on, in that order, ascending by id; every family but RX's has
+`RANGE16` alone, or none. `RANGE16`'s table is `V[range16]`, and every obligation on it is under
+`live`. The other three are RX's table channels ([rx.md](rx.md) §4.3), each lookup under `live` or
+under a boolean column zero where `live` is:
+
+- `DECODER`, `MinusOne`: the family's program table, its first setup columns `S[0 .. k)`, `k` the
+  table's width, 7, or 6 in `RX_CHAL`, named `table_<field>` in tuple order ([rx.md](rx.md) §3.2);
+- `RX_VALUE`, `NoOffset`: four of the family's own `M` columns, `(stamp, call, v.c0, v.c1)`, a
+  **witness table**, which the prover writes and [rx.md](rx.md) §6.2, not identity, makes sound;
+- `RX_BINOMIAL`, `NoOffset`: the binomial table, `RX_CHAL`'s next setup columns `S[6 .. 10)`,
+  `binomial_key binomial_b0 binomial_b1 binomial_b2`.
+
+A padding row, all zero, looks up each table's neutral row ([lookup.md](lookup.md) §4). Each
+channel has one multiplicity column, `mult_` and its `lookup_channel::NAMES` entry
+(`mult_range16`, `mult_decoder`, `mult_rx_value`, `mult_rx_binomial`): the family's last `W`
+columns, in channel order, after every column it names. Each has one fraction tree and one root
+pair, after the memory roots, in the same order ([lookup.md](lookup.md) §6).
+
 ## 2. The request and the anchor
 
 The ecall row writes one tuple in `address_space::DELEGATION = 4`, and the frame row of the family

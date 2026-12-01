@@ -334,7 +334,7 @@ Off a live row a mask is 0 and so is every bit, every leaf's mask with them: the
 
 ```text
 dead       call − call·live                        a padding row's key is not a live one
-entry      RX_VALUE table (stamp, call, v.c0, v.c1), multiplicity mult_value
+entry      RX_VALUE table (stamp, call, v.c0, v.c1), multiplicity mult_rx_value
 ```
 
 ### 5.2 `RX_IO`
@@ -347,7 +347,7 @@ M   live call stamp rpc dp frame op number addr last end state_at
     acc_j pin_j pout_j sq_j (j < 8)   rd keep perm
 W   mask_a mask_b base prev ka kb
     st_j xr_j xc_j ka_j kb_j ar_j ac_j (j < 8)   fresh abs   dpa
-    g0_w g1_w h_w (w < 16)   inv_j top_j (j < 8)   cnt cnt_c0 room room_h16   mult_decoder mult_range16
+    g0_w g1_w h_w (w < 16)   inv_j top_j (j < 8)   cnt cnt_c0 room room_h16   mult_range16 mult_decoder
 S   the program table (7)
 
 mask_a = rd + 2·fresh + 4·perm + 8·keep + 16·abs + Σ_{j<4} 2^{5+11j}·L_j     mask_b = Σ_{j<4} 2^{11j}·L_{4+j}
@@ -406,7 +406,7 @@ free), 35 and 50 leaves: 85 tuples a row, the most of any family, which [memory.
 M   live call stamp rpc dp o0 o1 a0 a1 port_at pin pout in2 out2
 W   mask da db dc k0 k1
     const add sub mul muladd inv eq zero range split read in1 out1       the kind bits but in2, out2
-    b0 b1 c0 c1 p0 p1   rl rh rt ko idx   mult_decoder mult_value mult_range16
+    b0 b1 c0 c1 p0 p1   rl rh rt ko idx   mult_range16 mult_decoder mult_rx_value
 S   the program table (7)
 
 mask = const + 2·add + 4·sub + 8·mul + 16·muladd + 32·inv + 64·eq + 128·zero + 256·range
@@ -449,7 +449,7 @@ M   live call stamp rpc dp v0 v1
 W   mask d kb w i   first fam64 k128 k64 bin_q (q < 7)
     c_q sg_q t_q tj_q P_q0 P_q1 m_q b0_q b1_q b2_q (q < 7)
     x_0 … x_28   inv_j top_j (j < 3)   inv_k
-    mult_decoder mult_value mult_binomial mult_range16
+    mult_range16 mult_decoder mult_rx_value mult_rx_binomial
 S   the program table (6), the binomial table (4)
 
 mask = table + 2·pick + 4·k128 + 8·k64 + 16·first + 32·fam64 + Σ_q 2^{6+q}·bin_q
