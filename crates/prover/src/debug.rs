@@ -309,6 +309,10 @@ pub fn family_name(f: FamilyId) -> String {
         family::MPT => "MPT".to_string(),
         family::MPT_NODES => "MPT_NODES".to_string(),
         family::MPT_ROUNDS => "MPT_ROUNDS".to_string(),
+        family::RX_IO => "RX_IO".to_string(),
+        family::RX_ARITH => "RX_ARITH".to_string(),
+        family::RX_CHAL => "RX_CHAL".to_string(),
+        family::RX_ROUNDS => "RX_ROUNDS".to_string(),
         other => format!("family({other})"),
     }
 }

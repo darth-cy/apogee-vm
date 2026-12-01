@@ -1164,7 +1164,8 @@ impl<'a> Machine<'a> {
     /// What the call computes is [`frame_function`]'s, or for the calls that
     /// touch RAM past their frames, `FALCON512`, `FALCON512_DECODE` and
     /// `MPT_ROOT`, [`Machine::falcon512`]'s, [`Machine::falcon512_decode`]'s
-    /// and [`Machine::mpt_root`]'s.
+    /// and [`Machine::mpt_root`]'s. `RX_RUN` is refused: its families are
+    /// registered and nothing executes or proves them yet.
     fn delegate(
         &mut self,
         number: u32,
@@ -1172,6 +1173,14 @@ impl<'a> Machine<'a> {
         pc: u32,
         base: u64,
     ) -> Result<Invocation, EmuError> {
+        // Before any word is read: no RX entry is recorded until the call
+        // executes (`docs/spec/rx.md`).
+        if number == ecall::RX_RUN {
+            return Err(EmuError::DelegationFrame {
+                pc,
+                detail: "rx_run is not executable yet",
+            });
+        }
         // A decode call's entry is its frame and its stream; only the frame is
         // at `base` (`delegation::Per::Decode`).
         let words = match family {
@@ -1937,6 +1946,11 @@ impl<'a> Recorder<'a> {
                         self.traces.delegations[at].push(cycle, base, &arrays, &[]);
                         self.calls[at] += 1;
                         self.flush_calls(at);
+                    }
+                    // `delegate` refuses `RX_RUN`, so no invocation of it is
+                    // ever recorded.
+                    Per::RxIo | Per::RxOp | Per::RxPermutation => {
+                        unreachable!("an RX_RUN call is refused before it is recorded")
                     }
                 }
             }

@@ -1369,7 +1369,7 @@ fn toy_with_lookup(edit: fn(&mut LookupExpr)) -> CircuitArtifact {
 /// The lookup rules of `docs/spec/gkr.md` §4.2 (`docs/spec/lookup.md` §1). A
 /// lookup over a committed column and a listed virtual table, under a committed
 /// selector — `S`, `M` or `W` — validates, and so do two. Each rule broken alone is refused naming
-/// the lookup: a channel past `constants::lookup_channel`; a tuple of no
+/// the lookup: a channel past `constants::lookup_channel`, or the retired 4; a tuple of no
 /// expression or of two; a `Product` expression; a challenge coefficient, on a
 /// term and as the constant; an operand that is `L{1}[0]`, `scratch[0]`,
 /// `C{0}[0]`, `W[4]` past the layout, or `V[ram_live]`, which the toy does not
@@ -1396,6 +1396,10 @@ fn a_lookup_is_refused_unless_it_keeps_the_lookup_rules() {
             "names channel {}, which is not in constants::lookup_channel",
             lookup_channel::NAMES.len()
         ),
+    );
+    refused(
+        |l| l.channel = lookup_channel::RETIRED[0],
+        "names channel 4, which constants::lookup_channel retires",
     );
     refused(|l| l.tuple.clear(), "has 0 expressions");
     refused(|l| l.tuple.push(l.tuple[0].clone()), "has 2 expressions");

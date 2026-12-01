@@ -729,12 +729,17 @@ fn check_parts(
         // An invocation's frame events follow the pc query and precede the
         // row's roles: they are at slot `delegation::FRAME_DELTA`, which is 0.
         // A decode call's entry ends in source slots past the words it read,
-        // and a JOIN's, which reads no block, in its block's slots, each
+        // a JOIN's, which reads no block, in its block's slots, and an
+        // `RX_IO` entry holds a slot for each word it does not access, each
         // `Query::ABSENT` and no access: address 0 is in no region, so no
-        // word the call touched is one (`Per::Decode`, `Per::Op`).
+        // word the call touched is one (`Per::Decode`, `Per::Op`,
+        // `Per::RxIo`).
         let mut frame: Vec<MemoryEvent> = Vec::new();
         while let Some((_, t, r)) = pending.next_if(|(cycle, ..)| *cycle == row.cycle) {
-            let sparse = matches!(program::delegation_per(t.family), Per::Decode | Per::Op);
+            let sparse = matches!(
+                program::delegation_per(t.family),
+                Per::Decode | Per::Op | Per::RxIo
+            );
             for q in &t.words {
                 let query = Query {
                     addr: q.addr[*r],

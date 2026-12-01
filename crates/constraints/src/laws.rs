@@ -290,6 +290,14 @@ fn lookups(a: &CircuitArtifact) -> Result<(), ConstraintError> {
                 l.channel
             )));
         }
+        // A retired number keeps an inert entry in the channel tables, so the
+        // bound above does not see it.
+        if lookup_channel::RETIRED.contains(&l.channel) {
+            return Err(malformed(format!(
+                "lookup `{name}` names channel {}, which constants::lookup_channel retires",
+                l.channel
+            )));
+        }
         let channel = l.channel as usize;
         let width = l.tuple.len();
         let allowed = match lookup_channel::IS_RANGE[channel] {

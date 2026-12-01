@@ -101,9 +101,14 @@ impl FamilyCircuit {
 /// `channels()` before the artifact is built, so no family can be missing
 /// from it and no channel's table can be overlooked. A family with no channel
 /// at all keeps a floor of 0, which is what the RAM window families take.
+///
+/// **The maximum is `MAX_TRACE_VARS`, but one family's.** `RX_CHAL` is built
+/// at no height above `constants::family::RX_CHAL_MAX_HEIGHT`, where its `β`
+/// collision term would pass `2^−79` a shard (`docs/spec/rx.md` §4.3,
+/// `docs/spec/lookup.md` §12).
 pub fn family_circuit(family: u32, trace_vars: u32) -> Option<FamilyCircuit> {
     use constants::family as f;
-    if trace_vars > MAX_TRACE_VARS {
+    if trace_vars > maximum_trace_vars(family) {
         return None;
     }
     // One match, and the artifact is a function pointer rather than a built
@@ -170,6 +175,16 @@ fn minimum_trace_vars(channels: &[crate::lookup::ChannelSpec]) -> u32 {
         .map(|spec| crate::lookup::table_vars(spec.channel))
         .max()
         .unwrap_or(0)
+}
+
+/// The most variables `family`'s circuit may be built at: `MAX_TRACE_VARS`,
+/// but `RX_CHAL`'s cap.
+fn maximum_trace_vars(family: u32) -> u32 {
+    use constants::family as f;
+    match family {
+        f::RX_CHAL => f::RX_CHAL_MAX_HEIGHT.trailing_zeros(),
+        _ => MAX_TRACE_VARS,
+    }
 }
 
 // ---------------------------------------------------------------------------

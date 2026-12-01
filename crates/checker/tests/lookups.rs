@@ -1,8 +1,8 @@
 //! The lookup element, `docs/spec/lookup.md` §1. `check_laws` holds every
 //! lookup to the rules of `docs/spec/gkr.md` §4.2 with code of its own, and
 //! agrees with `CircuitArtifact::validate` on every mutant below: 7 lawful — an
-//! `M`, a `W` and an `S` selector and the `range16` channel among them — and 31
-//! breaking one rule each, on both toys. `violated_lookups`, the native
+//! `M`, a `W` and an `S` selector and the `range16` channel among them — and 32
+//! breaking one rule each, the retired channel 4 among them, on both toys. `violated_lookups`, the native
 //! evaluator, reports exactly the lookups a row breaks, reads each lookup's bound
 //! from its own channel, and an evaluator reporting nothing, or everything, fails
 //! the same cases.
@@ -118,6 +118,9 @@ fn mutants() -> Vec<Mutant> {
         }),
         m("a channel past constants::lookup_channel", false, |a| {
             push(a, |l| l.channel = lookup_channel::NAMES.len() as u32)
+        }),
+        m("the retired channel 4", false, |a| {
+            push(a, |l| l.channel = lookup_channel::RETIRED[0])
         }),
         m("channel u32::MAX", false, |a| {
             push(a, |l| l.channel = u32::MAX)
@@ -284,7 +287,7 @@ fn check_laws_agrees_with_validate_on_every_lookup_mutant() {
             runs += 1;
         }
     }
-    assert_eq!(runs, 2 * 38, "mutant runs");
+    assert_eq!(runs, 2 * 39, "mutant runs");
 }
 
 // ---------------------------------------------------------------------------

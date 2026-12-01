@@ -342,12 +342,14 @@ pub mod challenge_slot {
 }
 
 /// The lookup channels a lookup expression names. A channel number is never
-/// reassigned: **4**, a byte-XOR table's, is retired.
+/// reassigned: **4**, a byte-XOR table's, is retired
+/// ([`lookup_channel::RETIRED`]).
 ///
 /// A `LookupExpr`'s `channel` is one of these numbers. A channel is either a
 /// **range** channel, whose one expression holds on a row when its canonical
 /// integer is below `2^BITS[channel]`, or a **table** channel, whose tuple
-/// holds when it is a row of the channel's table, a set of setup columns.
+/// holds when it is a row of the channel's table, a set of setup columns or,
+/// for [`lookup_channel::RX_VALUE`] alone, the family's own `M` columns.
 /// [`lookup_channel::NAMES`] is documentation, indexed by channel, as
 /// [`challenge_slot::NAMES`] is. `docs/spec/lookup.md` §1 and §3.
 pub mod lookup_channel {
@@ -363,16 +365,34 @@ pub mod lookup_channel {
     pub const GENERIC: u32 = 2;
 
     /// Table. A family's decoded instruction table, `crates/program`'s
-    /// `lookup_tuple(family)` columns in their fixed order.
+    /// `lookup_tuple(family)` columns in their fixed order, or an RX family's
+    /// program table with the op's rpc for the pc (`docs/spec/rx.md` §3.2).
     pub const DECODER: u32 = 3;
 
-    /// How many channels this table defines.
-    pub const COUNT: u32 = 4;
+    /// Table, **witness**. An RX family's values, one entry a row: its own
+    /// `M` columns `(stamp, call, v.c0, v.c1)`, the one table a prover writes,
+    /// sound by `docs/spec/rx.md` §6.2 and not by identity (§4.3 there).
+    pub const RX_VALUE: u32 = 5;
+
+    /// Table. `RX_CHAL`'s binomial table, `(key, b0, b1, b2)`, its setup
+    /// columns after its program table (`docs/spec/rx.md` §4.3).
+    pub const RX_BINOMIAL: u32 = 6;
+
+    /// How many channel numbers this table defines, [`RETIRED`] ones among
+    /// them.
+    pub const COUNT: u32 = 7;
+
+    /// The **retired** channel numbers, a byte-XOR table's: struck out and
+    /// never reassigned. A table indexed by channel keeps an inert entry at
+    /// each, not a range, no bound, named `"retired"`, and whatever reads a
+    /// channel from an artifact or a key refuses a retired number as it does
+    /// one at or above [`COUNT`].
+    pub const RETIRED: [u32; 1] = [4];
 
     /// Whether channel `i` is a range channel, indexed by channel. A range
     /// channel's table is the closed form of `docs/spec/lookup.md` §3; a table
-    /// channel's is setup columns.
-    pub const IS_RANGE: [bool; COUNT as usize] = [true, true, false, false];
+    /// channel's is setup columns, or [`RX_VALUE`]'s the family's own.
+    pub const IS_RANGE: [bool; COUNT as usize] = [true, true, false, false, false, false, false];
 
     /// A range channel's bound, as a bit width, indexed by channel; 0 where
     /// [`IS_RANGE`] is false, which is not a bound of `[0, 1)` but the absence
@@ -381,10 +401,18 @@ pub mod lookup_channel {
     /// This is a **bound**, not a table size: what decides the fewest
     /// variables a circuit declaring a channel may be built at is
     /// `constraints::lookup::table_vars`, which reads this for a range channel.
-    pub const BITS: [u32; COUNT as usize] = [19, 16, 0, 0];
+    pub const BITS: [u32; COUNT as usize] = [19, 16, 0, 0, 0, 0, 0];
 
     /// Every channel's display name, indexed by channel.
-    pub const NAMES: [&str; COUNT as usize] = ["timestamp", "range16", "generic", "decoder"];
+    pub const NAMES: [&str; COUNT as usize] = [
+        "timestamp",
+        "range16",
+        "generic",
+        "decoder",
+        "retired",
+        "rx_value",
+        "rx_binomial",
+    ];
 
     /// The widest lookup tuple any channel carries: `beta` powers exist for
     /// positions `0 .. MAX_TUPLE`, and `challenge_slot::LOOKUP_BETA_POWERS`
@@ -435,8 +463,9 @@ pub mod generic_table {
 /// The number is what everything else cites: canonical ordering is ascending
 /// `FamilyId`, the program-identity digest absorbs families in that order, and
 /// shard transcripts are seeded with it. Ids 0–6 are the execution families,
-/// 7–11 the window families and 12–14 and 21–28 the delegation families
-/// ([`crate::delegation`], `docs/spec/circuits.md` §1); 15–20 are
+/// 7–11 the window families and 12–14 and 21–32 the delegation families
+/// ([`crate::delegation`], `docs/spec/circuits.md` §1), 29–32 RX's, whose
+/// circuits are not yet built (`docs/spec/rx.md`); 15–20 are
 /// [`family::RETIRED`].
 ///
 /// Which mnemonic each instruction family claims is `crates/program`'s
@@ -539,10 +568,29 @@ pub mod family {
     /// the op, the last round writing the first eight lanes alone. Touches no
     /// RAM.
     pub const MPT_ROUNDS: u32 = 28;
+    /// An `RX_RUN` call's **frame** row, and one row an IO op of its program:
+    /// the anchor and the frame's four words, or one duplex step over the
+    /// transcript's state, its lanes read from and stored to RAM at the
+    /// call's timestamp and its permutation sent to [`RX_ROUNDS`]
+    /// (`docs/spec/rx.md` §5.2).
+    pub const RX_IO: u32 = 29;
+    /// One row an arithmetic op of an `RX_RUN` program: an `Fp2` value defined
+    /// once at its stamp, or a lane through a port. Touches no RAM
+    /// (`docs/spec/rx.md` §5.3).
+    pub const RX_ARITH: u32 = 30;
+    /// One row a challenge op of an `RX_RUN` program: a folding challenge's
+    /// positions and signs, held to the whole-shell sampler, and its value at
+    /// a base `α`. Touches no RAM, and is built at no height above
+    /// [`RX_CHAL_MAX_HEIGHT`] (`docs/spec/rx.md` §2.4, §5.4).
+    pub const RX_CHAL: u32 = 31;
+    /// A permuting op's permutation, 16 rows: [`POSEIDON2_ROUNDS`]' rows keyed
+    /// by the op, as [`MPT_ROUNDS`]' are. Touches no RAM (`docs/spec/rx.md`
+    /// §5.5).
+    pub const RX_ROUNDS: u32 = 32;
 
     /// How many family numbers this table defines, [`RETIRED`] ones among
     /// them.
-    pub const COUNT: u32 = 29;
+    pub const COUNT: u32 = 33;
 
     /// The **retired** family numbers, a Merkle path's three and a
     /// Keccak-f[1600] permutation's three: struck out and never reassigned. A
@@ -621,6 +669,10 @@ pub mod family {
         false, // MPT
         false, // MPT_NODES
         false, // MPT_ROUNDS
+        false, // RX_IO
+        false, // RX_ARITH
+        false, // RX_CHAL
+        false, // RX_ROUNDS
     ];
 
     /// The trace-height menu, ascending: the heights the registries build
@@ -640,7 +692,22 @@ pub mod family {
     /// below every channel floor an execution family reaches, and a window
     /// family at `2^12` reaches `0x4000`, short of the public windows' end, so
     /// `verifier_core::window_height` refuses it.
+    ///
+    /// One family is closed from above: [`RX_CHAL`] at
+    /// [`RX_CHAL_MAX_HEIGHT`].
     pub const HEIGHT_MENU: [u32; 5] = [1 << 12, 1 << 16, 1 << 18, 1 << 20, 1 << 22];
+
+    /// The highest height [`RX_CHAL`] is built at: above it
+    /// `constraints::family_circuit` has no circuit for it, so no key holds
+    /// one.
+    ///
+    /// **Its `β` term is the reason.** `RX_CHAL`'s seven `RX_VALUE` and seven
+    /// `RX_BINOMIAL` lookups a row, each four wide, and its `DECODER` lookup
+    /// would make `docs/spec/lookup.md` §12's collision term `2^−78.4` a shard
+    /// at `2^22`, above the `2^−79` every channel keeps; at `2^20` it is
+    /// `2^−82.4`. It costs nothing: a node's `RX_CHAL` rows, six or seven a
+    /// challenge, are far fewer (`docs/spec/rx.md` §4.3).
+    pub const RX_CHAL_MAX_HEIGHT: u32 = 1 << 20;
 
     /// The default trace height of every family, indexed by `FamilyId`.
     ///
@@ -679,6 +746,10 @@ pub mod family {
         1 << 16, // MPT, likewise
         1 << 16, // MPT_NODES, likewise
         1 << 16, // MPT_ROUNDS, likewise: its op's bound
+        1 << 16, // RX_IO, the floor of its RANGE16 channel
+        1 << 16, // RX_ARITH, likewise
+        1 << 16, // RX_CHAL, likewise, and at most RX_CHAL_MAX_HEIGHT
+        1 << 16, // RX_ROUNDS, likewise
     ];
 
     /// The default `bytecode_size_words`: `2^20` words, a 4 MiB ceiling on the
@@ -994,6 +1065,17 @@ pub mod ecall {
     /// anywhere a load reaches. `a0` is preserved.
     pub const MPT_ROOT: u32 = 0x0517;
 
+    /// A delegation call, the recursion coprocessor's, for a node program
+    /// only: the four-word frame at `a0` (`delegation::rx`) names a program of
+    /// the image's section `delegation::rx::SECTION` by its first op and its
+    /// op count, and a data pointer, and the call runs that straight-line
+    /// program over `Fp2`, the transcript built in (`docs/spec/rx.md`). The
+    /// frame lies below `guest_memory::ADVICE_ORIGIN`. `a0` is preserved.
+    ///
+    /// **Not yet executable.** Its families are rows of `delegation::TYPES`
+    /// and no circuit proves them yet: the emulator refuses the call.
+    pub const RX_RUN: u32 = 0x0518;
+
     /// Linux `ENOSYS`. Every number but [`EXIT`] and the delegation calls
     /// returns `-ENOSYS` in `a0`: a number nobody has assigned, or a retired
     /// one (`docs/spec/ecall-abi.md` §4). Such a call executes and cannot be
@@ -1046,6 +1128,17 @@ pub mod address_space {
     /// and slots 12–15 its park; boundaries 1–15 are a hash op's permutation
     /// states and 16 its output (`constraints::mpt`).
     pub const MPT: u8 = 10;
+    /// An `RX_RUN` call's program between its rows: op `i` owns the
+    /// timestamps `[K·i, K·(i + 1))`, `K` `delegation::rx::K`, each a tuple
+    /// `(RX, cycle, ts, x, y)`: a challenge's sums at `K·i + 1 … 4`, the lane
+    /// slots at `K·i + 8 + j`, the permutation's boundaries at `K·i + 16b + m`
+    /// and the squeezed lanes at `K·i + 272 + j` (`docs/spec/rx.md` §4.2).
+    pub const RX: u8 = 11;
+    /// An `RX_RUN` call's controls: the control `(rpc, dp)` entering op `i`
+    /// is the tuple `(RX_CONTROL, cycle, K·i, rpc, dp)`, a space of its own
+    /// so that a control meets only controls, whatever stamp a row claims
+    /// (`docs/spec/rx.md` §4.2).
+    pub const RX_CONTROL: u8 = 12;
 }
 
 /// The memory argument's clock and its own numbers.
@@ -1115,6 +1208,8 @@ pub mod memory {
 /// (the record and the call). `FALCON512`, `FALCON512_DECODE` and
 /// `MPT_ROOT`, whose calls read RAM beyond their frames, are the emulator's
 /// `falcon512`, `falcon512_decode` and `mpt_root` instead of frame functions.
+/// `RX_RUN`'s four families are rows here before anything else of theirs is
+/// built: the emulator refuses the call until it executes (`docs/spec/rx.md`).
 pub mod delegation {
     use super::{ecall, family};
 
@@ -1158,6 +1253,60 @@ pub mod delegation {
         /// A hash op's [`Per::Op`] entry, words and carry alike: a SIB's or a
         /// JOIN's, never a LOAD's.
         Hash,
+        /// One `RX_IO` entry of an [`ecall::RX_RUN`] call, [`rx::IO_WORDS`]
+        /// words: the call's frame, its [`rx::FRAME`] words, or an IO op's
+        /// lanes, word `w` at the op's address plus `4w`, written back or
+        /// stored at the call's timestamp, the slots it does not access
+        /// absent. Its carry is what its row starts from that no word gives,
+        /// an op's state `X` and its port lanes (`docs/spec/rx.md` §7).
+        RxIo,
+        /// One op of an [`ecall::RX_RUN`] program, of the family its record
+        /// names, `RX_ARITH` or `RX_CHAL`. No words: it reads no RAM, and its
+        /// carry is all its row starts from (`docs/spec/rx.md` §7).
+        RxOp,
+        /// One permutation of an [`ecall::RX_RUN`] program, a permuting op's:
+        /// an `RX_IO` op's under `perm`, or a `CHECK`'s. No words; its carry
+        /// is the permutation's input `u` (`docs/spec/rx.md` §7).
+        RxPermutation,
+    }
+
+    /// [`ecall::RX_RUN`]'s frame, by word, and its programs: straight-line
+    /// programs over `Fp2` in the ELF section [`rx::SECTION`], each op a
+    /// record of [`rx::RECORD`] `u64`s, run from the op the frame names
+    /// (`docs/spec/rx.md` §3.1, §4.1).
+    pub mod rx {
+        /// `rpc_0`, the rpc of op 0: its record's index in [`SECTION`], the
+        /// programs concatenated.
+        pub const PROG: usize = 0;
+        /// `n`, the ops the call runs, below [`MAX_OPS`]; 0 runs nothing.
+        pub const COUNT: usize = 1;
+        /// `dp`, the data pointer an op's RAM lanes are at unless it
+        /// addresses them absolutely (`abs`).
+        pub const DATA: usize = 2;
+        /// 0, which the frame row holds it to, so that a frame the executor
+        /// refuses has no witness.
+        pub const ZERO: usize = 3;
+        /// The frame's words, its lanes 0 and 1, each read and written back
+        /// unchanged.
+        pub const FRAME: usize = 4;
+        /// A call's op count is below this, `n < 2^20`, so op `i`'s stamp
+        /// `K·i` is below `2^29`.
+        pub const MAX_OPS: u32 = 1 << 20;
+        /// The timestamps an op owns in the `RX` and `RX_CONTROL` spaces: op
+        /// `i` the stamp `K·i` and its slots above it, every one below `K`.
+        pub const K: u32 = 512;
+        /// An `RX_IO` entry's words: an IO op's eight lanes, two words each,
+        /// or the call's frame in the first [`FRAME`].
+        pub const IO_WORDS: usize = 16;
+        /// The ELF section of the programs: a `u32` count `m`, then `m`
+        /// programs, each a `u32` count `n` and `n` records, little-endian.
+        /// `loader::load_elf` reads it by this name; it is not a loaded
+        /// segment, so no op word is in RAM.
+        pub const SECTION: &str = ".apogee.rx";
+        /// A record's `u64`s: the family, 29, 30 or 31, then the op's fields
+        /// in its program table's order, each a canonical `Fp`, the unused
+        /// ones 0.
+        pub const RECORD: usize = 7;
     }
 
     /// [`ecall::FALCON512`]'s frame, by word, and its arrays: the lattice
@@ -1309,14 +1458,17 @@ pub mod delegation {
     /// reassigned.
     ///
     /// Each family of a number records every entry of its kind: a call's, a
-    /// call's arrays, one per op of a call's program, or one per hash op. The
-    /// first family of a number and a kind reads the entry's words from RAM:
-    /// for a call, the number's **frame family**, whose row a call also reads
-    /// the anchor through; for arrays, `FALCON_SPLIT`; for an op, `MPT_NODES`.
-    /// A later one, and a hash op's family, whose entries are some of its
-    /// ops', only expands the entry into rows of its own, reading its words
-    /// from its buffer and no memory but its own address space.
-    pub const TYPES: [(u32, u32, usize, u32, Per); 11] = [
+    /// call's arrays, one per op of a call's program, or one per hash op; for
+    /// `RX_RUN`, the call's and one per IO op, one per op of the family's own,
+    /// or one per permutation. The first family of a number and a kind reads
+    /// the entry's words from RAM: for a call, the number's **frame family**,
+    /// whose row a call also reads the anchor through; for arrays,
+    /// `FALCON_SPLIT`; for an op, `MPT_NODES`; for `RX_RUN`'s, `RX_IO`. A
+    /// later one, a hash op's family, whose entries are some of its ops', and
+    /// a family whose entries have no words, only expands the entry into rows
+    /// of its own, reading its words, if any, from its buffer and no memory
+    /// but its own address spaces.
+    pub const TYPES: [(u32, u32, usize, u32, Per); 15] = [
         (family::POSEIDON2, ecall::POSEIDON2, 32, 1, Per::Call),
         (
             family::POSEIDON2_ROUNDS,
@@ -1376,5 +1528,9 @@ pub mod delegation {
             16,
             Per::Hash,
         ),
+        (family::RX_IO, ecall::RX_RUN, rx::IO_WORDS, 1, Per::RxIo),
+        (family::RX_ARITH, ecall::RX_RUN, 0, 1, Per::RxOp),
+        (family::RX_CHAL, ecall::RX_RUN, 0, 1, Per::RxOp),
+        (family::RX_ROUNDS, ecall::RX_RUN, 0, 16, Per::RxPermutation),
     ];
 }

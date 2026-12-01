@@ -7,7 +7,7 @@ mod common;
 use std::sync::Arc;
 
 use common::{jbs_vk, shell, statement, vk, ADD, JBS};
-use constants::family;
+use constants::{family, lookup_channel};
 use field::{Fp, Fp2};
 use gkr_verify::{GkrProof, SumcheckProof};
 use pcs_verify::proof::Fold;
@@ -549,6 +549,14 @@ fn a_key_that_breaks_a_load_rule_is_refused() {
     cases.push(("the circuit is not the protocol's", k));
     let mut k = honest.clone();
     k.circuits[1] = constraints::family_circuit(family::INIT_TEARDOWN, 18).unwrap();
+    cases.push(("the circuit is not the protocol's", k));
+    // The retired channel 4, named by a channel spec or by a lookup: no
+    // circuit of the registry's names it (`constants::lookup_channel::RETIRED`).
+    let mut k = honest.clone();
+    k.circuits[0].channels[0].channel = lookup_channel::RETIRED[0];
+    cases.push(("the circuit is not the protocol's", k));
+    let mut k = honest.clone();
+    k.circuits[0].artifact.lookups[0].channel = lookup_channel::RETIRED[0];
     cases.push(("the circuit is not the protocol's", k));
 
     // A config the circuits still match, at another height: the add/sub

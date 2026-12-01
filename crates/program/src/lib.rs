@@ -69,6 +69,10 @@ pub const FAMILIES: [FamilyId; family::COUNT as usize - family::RETIRED.len()] =
     family::MPT,
     family::MPT_NODES,
     family::MPT_ROUNDS,
+    family::RX_IO,
+    family::RX_ARITH,
+    family::RX_CHAL,
+    family::RX_ROUNDS,
 ];
 
 /// The **frame family** of ecall `number`, the one whose row reads the frame
@@ -118,22 +122,29 @@ pub fn delegation_per(family: FamilyId) -> Per {
 /// `delegation::mpt::CARRY` for an op's or a hash op's,
 /// `delegation::mpt::CALL_CARRY` for an `MPT_ROOT` call's, none for any other
 /// call's, its arrays or a decode call's.
+///
+/// None yet for an `RX_RUN` entry: the executor refuses the call, so no RX
+/// entry is recorded, and its carries (`docs/spec/rx.md` §7) are laid out
+/// with the executor that records them.
 pub fn delegation_carry(family: FamilyId) -> usize {
     match delegation_per(family) {
         Per::Call if family == family::MPT => delegation::mpt::CALL_CARRY,
         Per::Call | Per::Arrays | Per::Decode => 0,
         Per::Op | Per::Hash => delegation::mpt::CARRY,
+        Per::RxIo | Per::RxOp | Per::RxPermutation => 0,
     }
 }
 
-/// Whether delegation `family`'s rows read their entries' words from RAM: it
-/// is the first family of its number recording its kind of entry, a call's
-/// frame family, `FALCON_SPLIT` or `MPT_NODES`. A later family holds the same
-/// entries and touches no RAM, and so does a hash op's, whose entries are some
-/// of its ops'.
+/// Whether delegation `family`'s rows read their entries' words from RAM: its
+/// entries have words, and it is the first family of its number recording its
+/// kind of entry, a call's frame family, `FALCON_SPLIT`, `MPT_NODES` or
+/// `RX_IO`. A later family holds the same entries and touches no RAM, and so
+/// does a hash op's, whose entries are some of its ops', and one whose entries
+/// have no words, `RX_ARITH`'s, `RX_CHAL`'s and `RX_ROUNDS`'.
 pub fn reads_ram(family: FamilyId) -> bool {
-    delegation_type(family).is_some_and(|(_, n, _, _, per)| {
-        *per != Per::Hash
+    delegation_type(family).is_some_and(|(_, n, words, _, per)| {
+        *words > 0
+            && *per != Per::Hash
             && delegation::TYPES
                 .iter()
                 .find(|t| t.1 == *n && t.4 == *per)
@@ -177,6 +188,10 @@ pub fn family_name(family: FamilyId) -> &'static str {
         family::MPT => "MPT",
         family::MPT_NODES => "MPT_NODES",
         family::MPT_ROUNDS => "MPT_ROUNDS",
+        family::RX_IO => "RX_IO",
+        family::RX_ARITH => "RX_ARITH",
+        family::RX_CHAL => "RX_CHAL",
+        family::RX_ROUNDS => "RX_ROUNDS",
         other => panic!("family {other} is not in constants::family"),
     }
 }
@@ -316,7 +331,8 @@ pub const ROW_FIELDS: [RowField; 8] = [
 /// the committed column order are both read off it. `funct3` is in no tuple:
 /// the extra mask is one-hot per mnemonic, which leaves it nothing to say.
 /// A family that claims no pc — every window family and every delegation
-/// family — has an empty table with no columns.
+/// family — has an empty table with no columns. So do RX's families until
+/// their program tables are built (`docs/spec/rx.md` §3.2).
 pub fn lookup_tuple(family: FamilyId) -> &'static [RowField] {
     use RowField::*;
     match family {
@@ -342,7 +358,11 @@ pub fn lookup_tuple(family: FamilyId) -> &'static [RowField] {
         | family::FALCON_DECODE
         | family::MPT
         | family::MPT_NODES
-        | family::MPT_ROUNDS => &[],
+        | family::MPT_ROUNDS
+        | family::RX_IO
+        | family::RX_ARITH
+        | family::RX_CHAL
+        | family::RX_ROUNDS => &[],
         other => panic!("family {other} is not in constants::family"),
     }
 }

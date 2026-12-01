@@ -257,7 +257,8 @@ fn channel_tree(spec: &ChannelSpec, lookups: &[&LookupExpr]) -> Tree {
 /// `lookups`. Each channel's lookups are taken in artifact order, so a lookup's
 /// position in its channel's leaf level is where the artifact lists it.
 ///
-/// Panics unless every spec has at least one lookup, every lookup of a channel
+/// Panics unless every spec names a channel of `constants::lookup_channel`, not
+/// a retired one, and has at least one lookup, every lookup of a channel
 /// has the channel's tuple width, the channel's multiplicity is a **witness**
 /// column, a range channel's table is the virtual kind its bound names, and
 /// `bits <= trace_vars` for a range channel — a table of `2^trace_vars` rows
@@ -273,7 +274,10 @@ pub(crate) fn channel_trees(
         let channel = spec.channel;
         let name = lookup_channel::NAMES
             .get(channel as usize)
-            .unwrap_or_else(|| panic!("channel {channel} is not in constants::lookup_channel"));
+            .filter(|_| !lookup_channel::RETIRED.contains(&channel))
+            .unwrap_or_else(|| {
+                panic!("channel {channel} is not in constants::lookup_channel, or is retired")
+            });
         let width = spec.table.len();
         assert!(
             (1..=lookup_channel::MAX_TUPLE).contains(&width),

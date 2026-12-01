@@ -430,10 +430,16 @@ fn the_derived_lookup_slots_are_the_powers_and_the_neutral_denominator() {
 /// A range channel's declared bound and the width of the virtual table it looks
 /// into are stated in two places — `constants::lookup_channel::BITS` and the
 /// closed form `gkr_verify::virtual_at_row` evaluates — and they must agree, or
-/// the native evaluator and LogUp are checking different ranges.
+/// the native evaluator and LogUp are checking different ranges. A retired
+/// number is no channel: its entry is inert, neither a range nor a table.
 #[test]
 fn each_range_channels_bound_is_the_width_of_the_table_it_looks_into() {
-    for channel in 0..lookup_channel::COUNT {
+    for channel in lookup_channel::RETIRED {
+        assert!(constraints::lookup::range_table(channel).is_none());
+        assert!(!lookup_channel::IS_RANGE[channel as usize], "{channel}");
+        assert_eq!(lookup_channel::BITS[channel as usize], 0, "{channel}");
+    }
+    for channel in (0..lookup_channel::COUNT).filter(|c| !lookup_channel::RETIRED.contains(c)) {
         let Some(kind) = constraints::lookup::range_table(channel) else {
             assert!(
                 !lookup_channel::IS_RANGE[channel as usize],

@@ -485,9 +485,9 @@ pub fn check_laws(a: &CircuitArtifact) -> Result<(), String> {
 
 /// The lookup rules of `docs/spec/gkr.md` §4.2, lookup by lookup: its name is a
 /// non-empty `[a-z0-9_]` string no other name in the artifact repeats; its
-/// channel is one of `constants::lookup_channel`; its tuple holds one
-/// expression on a range channel and 1 to `lookup_channel::MAX_TUPLE` on a
-/// table channel, as many as every other lookup of that channel; each
+/// channel is one of `constants::lookup_channel` and not retired; its tuple
+/// holds one expression on a range channel and 1 to `lookup_channel::MAX_TUPLE`
+/// on a table channel, as many as every other lookup of that channel; each
 /// expression is `Linear`, its every coefficient and its constant literals,
 /// with unit weights and no constant above position 0, reading only in-range
 /// `M`, `W`, `S` columns and virtual tables `virtuals` lists; its selector is
@@ -522,6 +522,11 @@ fn check_lookups(a: &CircuitArtifact) -> Result<(), String> {
         if channel as usize >= channels {
             return Err(format!(
                 "{what}: channel {channel}, but constants::lookup_channel has {channels}"
+            ));
+        }
+        if lookup_channel::RETIRED.contains(&channel) {
+            return Err(format!(
+                "{what}: channel {channel}, which constants::lookup_channel retires"
             ));
         }
         let arity = l.tuple.len();
