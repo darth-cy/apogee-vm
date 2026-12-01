@@ -1,0 +1,500 @@
+# Recursion: the node program and the verifier compiler
+
+A **node** is a guest whose execution verifies other proofs: base blocks, or a part of one, and
+the proofs of lower nodes. It is an ordinary program, proved by the VM under the recursion profile
+(§2), and its block is verified by `verify_block` like any other ([proof.md](proof.md) §6). Its
+RV64 code only calls `RX_RUN` ([rx.md](rx.md)); the verification is RX programs, which a
+**verifier compiler** writes from one description of the verifier, run natively or emitted as RX
+(§6). This page is the node: what it proves (§1), its image (§2), how its calls keep state (§3)
+and what they check (§4, §5), and the compiler (§6). Segments and closing, the records nodes pass
+between them, are [proof.md](proof.md) §10; classes, joins and the scheduler are
+[orchestration.md](orchestration.md). Nothing here is built: `crates/recursion` (§6) and the
+constants of §1 and §2 are to come.
+
+A node of layer `ℓ` verifies only proofs of lower layers, its own proof is made at `ℓ`
+([proof.md](proof.md) §2), and the pathway that ends at a top node is post-quantum: its final
+verifier is [proof.md](proof.md) §10.4. The Groth16 pathway (a wrap at layer 256, `SETUP_EVAL`, a
+BN254 suite) is not specified here.
+
+## 1. What a node proves
+
+### 1.1 The public input
+
+A node's public input ([public-values.md](public-values.md) §3) is 1,032 bytes,
+`recursion::NodeInput`:
+
+```text
+layer      u32               ℓ, 1 ≤ ℓ ≤ 255
+count      u32               1 ≤ count ≤ FAM_MAX = 16
+admitted   Fp[8] × FAM_MAX   the admitted identities, count of them, then zero identities
+```
+
+`fam`, the **admitted digest**, is `digest()` of a fresh sponge after one message, `ADMITTED`:
+`[count, admitted's 128 lanes]` ([transcript.md](transcript.md) §4). The list is data, not
+identity: a node cannot contain its own identity, so whoever accepts a top proof pins the list
+and checks the top proof's identity against it (§1.4).
+
+### 1.2 The journal
+
+A node's journal is 572 bytes, `recursion::NodeJournal`, fixed whatever it verified:
+
+```text
+fam        Fp[8]             the admitted digest of its public input
+layer      u32               ℓ, as in its public input
+setup      ρ Fp2[22], s Fp2  the node's setup claim, S̃(ρ) = s (pcs.md §7.3)
+nblocks    u32               the block claims, then their chain
+blocks     Fp[8]
+nsegs      u32               the open segments, then their chain
+segs       Fp[8]
+```
+
+The lists travel beside the proof, never in it:
+
+```text
+claims     list<(identity Fp[8], io Fp[8])>    nblocks of them, in item order
+segments   list<Segment>                        nsegs of them, in item order (proof.md §10.2)
+```
+
+`blocks` is `b_n` of `b_0 = 0`, `b_{j+1} = digest(BLOCK_CLAIM: [b_j, identity, io])`, and `segs`
+is `g_n` of `g_0 = 0`, `g_{j+1} = digest(SEGMENT: [g_j, the segment's lanes])`, each a fresh
+sponge and one message ([transcript.md](transcript.md) §3). A reader holds a list to its chain and
+its count; two lists with one chain are a collision of the 512-bit digest.
+
+### 1.3 What the journal claims
+
+A node's proof, verified at its layer, with its setup claim and its own opening's claims true,
+establishes:
+
+1. every claim `(identity, io)` in `claims`: the program of that identity, on the public input and
+   journal whose `io_digest` is `io`, exited 0 — by a base block verified in this node or in a node
+   below it;
+2. every segment in `segments`: the shards `[a, b)` of the block it names verified, under its
+   `glob`, as [proof.md](proof.md) §10.2 states;
+3. nothing more: no list is complete before closing ([proof.md](proof.md) §10.3), and the setup
+   claim stands for every opening below, which is why it must be checked (§1.4).
+
+### 1.4 Layers and admission
+
+| item | its layer | its identity |
+| --- | --- | --- |
+| a base block, or one of its batches | 0 | recomputed (§4.2) and **not** in the admitted list: no recursion program is accepted at layer 0 |
+| a node proof | the `layer` of its public input, below `ℓ` | recomputed and **in** the admitted list; its public input's `fam` is the node's own |
+
+A node takes over a child's claims and segments only after verifying the child's block at the
+child's layer and its journal's `fam` and `layer`. By induction over the tree every claim a top
+node lists rests on base blocks verified at layer 0 and on nodes of admitted identities, and every
+opening below it has merged its setup claim into the top journal's (§4.5): the final verifier
+checks that one claim and the top proof's own ([proof.md](proof.md) §10.4).
+
+## 2. The image
+
+### 2.1 The recursion profile
+
+A node's `VmConfig` ([program.md](program.md) §7) is the **R-profile** at a class's heights
+([orchestration.md](orchestration.md) §1):
+
+```text
+ADD_SUB_LUI_AUIPC    2^16, its compact form (add-sub.md)        the driver
+INIT_TEARDOWN, ZERO_WINDOWS, ADVICE_WINDOWS at the window height; PUBLIC_INPUT, PUBLIC_OUTPUT at 2^12
+RX_IO, RX_ARITH, RX_CHAL, RX_ROUNDS                              the class's heights, RX_CHAL ≤ 2^20
+```
+
+No other family: the image holds no instruction of one and declares only `RX_RUN`. The node runs
+no stack and no heap and touches no zero window.
+
+### 2.2 Layout and driver
+
+The image is not compiled from a guest crate: `recursion::image(class, table)` emits the ELF
+bytes, which `loader::load_elf` reads as any image ([program.md](program.md) §1), so the identity
+is a function of the compiler's output alone. With `K` the class's slot count:
+
+```text
+.text     at RAM_ORIGIN       the driver
+.data     FRAMES              K frames of 4 words (rx.md §4.1), contiguous; slot 0's and slot K − 1's
+                              words set (§2.3), every other word 0
+.bss      LEDGER_IN           8 lanes, then LEDGER_OUT, 8 lanes: the ledger's two slots (§3)
+.apogee.delegations           RX_RUN's record;   .apogee.rx   the class's programs (§6.4)
+```
+
+```text
+_start:  lui  a0, %hi(FRAMES);  addi a0, a0, %lo(FRAMES)
+         addi a7, x0, RX_RUN;   ecall                              slot 0
+         addi a0, a0, 16;       ecall                              slots 1 … K − 1, K − 1 times
+         addi a7, x0, 93;       addi a0, x0, 0;   ecall            exit 0
+```
+
+`a0` and `a7` survive each call ([precompiles.md](precompiles.md) §1), so a slot costs two
+instructions, two `ADD_SUB_LUI_AUIPC` rows and its frame row. There is no `crt0`.
+
+### 2.3 Slots
+
+| slot | frame | program |
+| --- | --- | --- |
+| 0 | in the image: `START`, its count, `DATA = ADVICE_ORIGIN + 4` | copies the frame list, opens the ledger (§4.6) |
+| 1 … K − 2 | written by `START` from the advice | the prover's: any program, any count, any data pointer; an unused one has `COUNT = 0` and runs nothing |
+| K − 1 | in the image: `FINISH`, its count, its data pointer | writes the journal (§4.6) |
+
+`START` writes the frames of slots 1 to `K − 2` and no other; no other program writes a frame.
+
+### 2.4 Advice
+
+```text
+word 0              the advice's byte length (public-values.md §6)
+frame list          (K − 2) × 16 bytes: each prover slot's PROG, COUNT, DATA, 0
+call data           anywhere after it: what each call reads at its data pointer, laid out by the
+                    plan (§6.5): a ledger record and the blobs it touches (§3.4), proof bytes, hints
+```
+
+Nothing in the advice is trusted. A call reads it at `dp + c` ([rx.md](rx.md) §2.3); what it reads
+is either absorbed into a transcript that checks it, as a verifier absorbs a proof, or held to a
+seal in the ledger (§3).
+
+## 3. The ledger
+
+### 3.1 What the prover chooses
+
+The frame list is the prover's, and with it, at each prover slot, the program, how many of its
+ops run and the data pointer. So a call may run a whole program, a prefix of one, a run of ops
+from inside one, or ops of two programs in sequence, and every RAM address it reaches through
+`dp` is the prover's. A value one call leaves in RAM at an address a later call finds through its
+own `dp` is therefore a value the prover may replace with one of its choosing, and an op that
+stores a value read from the advice writes what the prover chose wherever `dp` points. The
+**ledger** is what makes the frame list harmless: no state crosses a call except through it.
+
+### 3.2 The rules
+
+| | rule |
+| --- | --- |
+| L1 | **One trusted word set.** The ledger's state between calls is one digest `Σ`, 8 lanes, at `LEDGER_IN`, an absolute address. Every other value a call reads is in the advice, re-supplied by the prover |
+| L2 | **The record.** `Σ = seal(LEDGER, R)`; a program loads `Σ` at its op 0, reads `R` at its `dp`, and asserts `seal(LEDGER, R) = Σ` |
+| L3 | **Absolute stores only.** No op stores at a `dp`-relative address. A phase program stores one op, `Σ′ = seal(LEDGER, R′)` at `LEDGER_OUT`; `FLIP` copies `LEDGER_OUT` to `LEDGER_IN`; `START` stores the frames of slots 1 to `K − 2` and `Σ_0` at `LEDGER_IN`; `FINISH` stores the journal window |
+| L4 | **Stores last.** A program's stores are its last ops, after every assertion, and a phase program's only store is its last op |
+| L5 | **The anchor.** Every lane a program stores is computed from its op 0: a phase program's and `FINISH`'s through a zero that the ledger check asserts (L2), `FLIP`'s as the lanes op 0 loads, `START`'s `Σ_0` from the public input op 0 loads. `START`'s frame stores are exempt (§3.3) |
+| L6 | **One phase.** `R.phase` names the step in progress; each phase program asserts the phase it continues and writes the next (§4.7) |
+
+`seal(k, x)` is `digest()` of a fresh sponge after `append_scalars(NODE_SEAL, [k] ++ x)`; the kind
+`k` (§3.4) keeps two seals of the same lanes for different uses apart.
+
+### 3.3 What a call can do
+
+Within a call every op's operands, ports and states are earlier ops' of the same call
+([rx.md](rx.md) §2.5): a read naming an op before the call's first resolves to no value, and a call
+that makes one has no witness. A call touches each RAM word once ([rx.md](rx.md) §4.1): a second
+access reads a write at its own timestamp, which the gap's range refuses ([rx.md](rx.md) §5.2).
+So, for a call over the ops `rpc_0 … rpc_0 + n − 1`:
+
+1. **It starts inside a program, past its op 0.** Its ops cannot reach op 0's lanes, so by L5 they
+   compute no stored lane: it stores nothing. Its loads write back what they read.
+2. **It starts at a program's op 0 and stops before its last op.** By L4 a phase program or `FLIP`
+   then stores nothing; a prefix of `START` stores frames, which the prover chooses anyway, and a
+   prefix of `FINISH` part of the journal, which the full `FINISH` of slot `K − 1` overwrites.
+3. **It runs a whole program.** Its effect is that program's.
+4. **It runs past a program's end into the next.** Every program touches `LEDGER_IN`: op 0 of a
+   phase program and of `FINISH` loads it, the last op of `FLIP` and of `START` stores it. So the
+   next program can neither load it at its op 0 nor store it at its last: a phase program or
+   `FINISH` stops at op 0, `FLIP` after its load, `START` after its frames.
+
+So every call stores nothing, or runs at most one whole program, beside frames or a journal
+prefix the last slot overwrites. `LEDGER_IN` holds 0 or a `Σ` a whole `START` or `FLIP` stored,
+and `LEDGER_OUT` 0 or one a whole phase program stored, `seal` of a record that program computed
+from a record whose seal it held (L2). Follow the records back from `FINISH`: they form one chain
+of whole programs from a `START`, each run on its predecessor's output; a program run on a stale
+`Σ` starts another such chain, and only the chain `FINISH` reads reaches the journal. No `R` has
+`seal(LEDGER, R) = 0`, short of a preimage.
+
+**The ledger theorem.** If the node's block verifies, its journal is `FINISH`'s on a record `R`
+reached from `START` by whole phase programs, each of whose assertions held; §4 states, step by
+step, what those assertions establish, and §1.3 is their conjunction.
+
+### 3.4 The record
+
+`R`, 33 lanes, holds seals of blobs; a program reads and re-seals only the blobs it touches.
+
+| field | lanes | |
+| --- | --- | --- |
+| `phase` | 1 | §4.7 |
+| `node` | 8 | `seal(NODE, N)`: `layer`, `fam`, `items`, `claim` (`seal(CLAIM, ρ, s)` of the running setup claim, 0 before the first), `nblocks`, `blocks`, `nsegs`, `segs`: 36 lanes |
+| `ctx0`, `ctx1` | 8 + 8 | `seal(CONTEXT, C)` of an open block context (§4.1), 0 when none |
+| `batch` | 8 | `seal(BATCH, B)` of the batch in progress (§4.3), 0 when none |
+
+| kind | sealed |
+| --- | --- |
+| 1 `LEDGER` | `R` |
+| 2 `NODE` | the node blob `N` |
+| 3 `CONTEXT` | a block context |
+| 4 `BATCH` | the batch blob |
+| 5 `CLAIM` | a setup claim `(ρ, s)`, 46 lanes |
+| 6 `COMMITMENT` | a commitment's payloads, concatenated: `d_M`, `d_W`, `d_S` |
+| 7 `LINK` | a claim chain's link (§4.3) |
+| 8 `KEY` | a key table's link (§4.2) |
+| 9 `LIST` | a list walk's link (§3.5) |
+
+### 3.5 Lists
+
+A list one step makes and a later one reads is sealed as a **chain**: `χ_0 = 0`,
+`χ_{i+1} = seal(k, χ_i ++ e_i)`. The producer extends its chain as it makes each entry; the
+consumer reads the entries from the advice, in order, and extends a chain of its own; a step that
+asserts the two equal has read exactly the producer's entries, in its order. The node's lists:
+
+| list | producer | consumer | equal at |
+| --- | --- | --- | --- |
+| a batch's claims, one link a shard | `SHARD` (§4.3) | `GROUP` (§4.3) | `BATCH_END` |
+| a block's key table, one entry a family | `IDENTITY` (§4.2) | `FAMILY` (§4.2) | `STATEMENT_END` |
+| a block's statement header: counts, windows | `HEADER` | `IDENTITY`, `POSITION` | `STATEMENT_END` |
+| a child's claims, segments | the child's journal chains | `TAKE` (§4.4) | `TAKE` |
+
+A message whose length the statement varies — a string, a count of families, of shards, of
+windows — is absorbed by a walk of calls, each a fixed program, its sponge state carried in a
+blob (§3.4): [rx.md](rx.md) §2.3's lane-at-a-time mode.
+
+### 3.6 What it costs
+
+A phase call loads `Σ`, seals `R` twice (33 lanes, about 5 permutations each), reads and re-seals
+the blobs it touches, stores `Σ′` (one op) and is followed by a `FLIP` (a frame row and two ops).
+At the class's estimates ([orchestration.md](orchestration.md) §1) that is 20 to 40 permutations
+a call over 100 to 2,000 calls: 5 to 12% of a node's permutations. It is the price of a frame list
+nothing rests on; a node whose frames were fixed would verify one shape.
+
+## 4. Steps
+
+Each step is a fixed sequence of phase programs, some repeated per family, per position or per
+group; their names, parameters and counts are §5's.
+
+### 4.1 Block contexts
+
+A **block context** `C` holds one block whose shards are being accounted for: a base block or a
+child node's block. Two may be open, `ctx0` and `ctx1` (§3.4): `ctx0` for a block verified whole
+here — a base block or a child — and `ctx1` for a base block this node closes from segments its
+children carry ([proof.md](proof.md) §10.3).
+
+```text
+kind       BASE or NODE           layer      0, or the child's
+identity   Fp[8]                  io         Fp[8], io_digest(input, output)
+glob       Fp2[6]                 n          the statement's shard count
+h_star     Fp[8]                  the statement's chain h_n (proof.md §10.1)
+next       u32, Fp[8]             the cursor: the next position and the chain there; (0, h_0) at open
+products   Fp2, Fp2               P_read, P_write over the segments taken; 1, 1 at open
+factors    Fp2, Fp2               boundary_factors(challenges, entry_pc, boundary) (proof.md §6, 10b)
+d_in, d_out                       the strings' digests (proof.md §10.2); seen_in, seen_out
+child      Fp[8]                  NODE: the child journal's digest, read at CLOSE (§4.4)
+```
+
+### 4.2 `OPEN`: a statement
+
+`OPEN(k, kind)` opens `ctx_k` from a statement and its key in the advice, as `derive_global_phase`
+does ([proof.md](proof.md) §6, steps 0–3, G1–G9) and with the identity recomputed:
+
+1. `HEADER`: `exit_status = 0` (step 0); the config, which the class's table supports
+   (`config.circuit` for every family); one count per family; the windows (step 2,
+   `check_memory_windows`); `input` and `output` at most 16,380 bytes, absorbed into `io` and into
+   their digests `d_in`, `d_out` ([proof.md](proof.md) §10.2); the counts' total `n`, below `2^32`.
+   For `NODE`, the child's public input parsed (§1.1): its `layer` below `ℓ`, its `fam` the node's.
+2. `IDENTITY(f, h)`, one call a family in config order: absorbs the family's setup commitment into
+   the identity sponge (message 4) and seals it, `d_S = seal(COMMITMENT, S_f)`, extending the key
+   table chain with `(f, h, d_S, count_f)`; then the circuit digests, constants of the program
+   (message 5), and `identity = digest()` ([program.md](program.md) §8). `ADMIT` reads the
+   admitted list, holds it to `fam`, and asserts `identity` outside it (`BASE`) or at an index the
+   advice gives (`NODE`).
+3. G1 `[3, layer]`, G2–G6 (step 1, B1, B2's statement part).
+4. `FAMILY(f)` and `POSITION(f, h)`, the statement walk in statement order
+   ([proof.md](proof.md) §1.2): a `FAMILY` call reads the next key table entry, which must follow
+   the last in statement order with the last family's count used up; a `POSITION` call takes one
+   statement shard of the current family, its index the next, absorbs its memory commitment (G6a,
+   step 3: of its family's `M` shape) and extends `h_star` with its record ([proof.md](proof.md)
+   §10.1): `d_M` of the commitment, `d_S` of the entry, the roots of `memory_roots`, the window of
+   `shard_window`. `STATEMENT_END`: the walk covered `n` positions and every family, the chains
+   equal.
+5. G7–G9: the challenges and the digest are `glob`; step 10b's range and `v_10 = 0` checks, and
+   `factors`.
+
+The context opens with the cursor at `(0, h_0)` and products 1.
+
+### 4.3 `BATCH`: an opening batch
+
+`BATCH(sink)` verifies one opening batch `[a, b)` of a base block or of a child's block, as
+`verify_shard_local` on each of its shards then `verify_opening_batch` ([proof.md](proof.md) §6, B6),
+and makes a segment of it ([proof.md](proof.md) §10.2):
+
+1. `BATCH_BEGIN`: from the advice, the block's `identity`, `glob`, `a`, `b` with
+   `0 < b − a ≤ MAX_BATCH_SHARDS`, the chain's start `h_a`; the batch transcript's O1.
+2. `SHARD(f, h)`, one call a position `s` from `a`, in order: the program of its family and height,
+   which fixes the circuit, the shapes and S1's family. Steps 4–8 over the shard proof in the
+   advice: S1–S3, the GKR pass (O1, L1–L4 per transition), the layer-0 point `u` and values; S5's
+   digest, absorbed as the batch's O2; step 9 per channel; the roots, which are the outputs;
+   for a public window, step 10c against the string's words, its digest recorded. Then the
+   shard's record ([proof.md](proof.md) §10.1) with `d_M` and `d_S` from the advice, extending the
+   chain from `h_s`; the roots into the products; and the claim chain's link
+   `seal(LINK, [s, d_M, d_W, d_S, u, values])`, `d_W` the witness commitment's seal.
+3. `ROOT`, `GROUP(f, h)`, `FOLD(level)`, `TERMINAL`: step 11 over the batch's `Opening`, as
+   [pcs.md](pcs.md) §7 verifies it. `ROOT` runs the root fold's messages to the fused and setup
+   sumchecks' ends; one `GROUP` call a group, in order, reads its commitments' payloads, point and
+   values from the advice, seals the payloads and extends the consumer claim chain, draws its
+   blocks' challenges from the fold's root and nonce, and adds its terms to `m_local(r₂)` and
+   `ω̃(ρ)` ([pcs.md](pcs.md) §4.2); `ROOT_END` makes the fold's last checks; one `FOLD` a level of the
+   tail, a fixed program of the successor's class (R10); `TERMINAL`; then [pcs.md](pcs.md) §7.3's
+   merge of the proof's claims to one, which `MERGE` (§4.5) takes into the node's.
+4. `BATCH_END`: the claim chains equal; the segment, then its **sink**, the advice's choice, held
+   by the sink's checks: into `ctx0` or `ctx1` ([proof.md](proof.md) §10.3's per-segment checks), or
+   appended to the node's `segs`.
+
+A child's block is one batch ([orchestration.md](orchestration.md) §1): its `BATCH` sinks into
+`ctx0`, opened for it as `NODE`.
+
+### 4.4 `CLOSE` and the takeover
+
+`CLOSE(k)` closes `ctx_k` ([proof.md](proof.md) §10.3): the cursor at `(n, h_star)`; both public
+strings seen; `reconciles(P_read, P_write, factors)` (step 10b). Then:
+
+- `BASE`: `(identity, io)` is appended to `blocks`.
+- `NODE`: the **takeover**. `TAKE` reads the child's journal from the advice and holds it to the
+  child's `d_out`; its `fam` the node's and its `layer` the context's. `MERGE` takes its setup claim.
+  `TAKE_CLAIMS` walks its claims list, held to its `blocks` and `nblocks`, appending each to the
+  node's `blocks`; `TAKE_SEGMENTS` walks its segments, held to its `segs` and `nsegs`, each sunk
+  as `BATCH_END` sinks one, into `ctx1` or the node's `segs`. Walks run in calls of up to 32
+  entries.
+
+`items` counts each `CLOSE` and each `BATCH` sunk into `segs`.
+
+### 4.5 Merges
+
+`MERGE` merges a setup claim `(ρ_b, s_b)` into the node's running claim `(ρ_a, s_a)`: a fresh
+sponge absorbs `CLAIM_MERGE` `[ρ_a, s_a, ρ_b, s_b]`, then runs [pcs.md](pcs.md) §7.3's merge of the
+two, `ζ` and 22 rounds of degree 2 under `PCS_CHALLENGE` and `PCS_MESSAGE`, the rounds and `s*`
+from the advice; the merged claim replaces the running one. The first claim a node takes becomes
+its running claim with no merge. Nested merges are C4.3 ([pcs.md](pcs.md) §7.3): if the final
+claim holds, each merged one does except with probability `45/|E|` a merge. Every `BATCH` merges
+its opening's claim, every `NODE` takeover its child's journal claim; the child's own opening's
+claim, from the `BATCH` of its block, is merged there.
+
+### 4.6 `START`, `FINISH`, `FLIP`
+
+- `START`, slot 0: loads the public input window, asserts its length 1,032, `1 ≤ layer ≤ 255`,
+  `1 ≤ count ≤ 16` and zero identities past `count`; computes `fam`; copies the frame list from its
+  `dp` into slots 1 to `K − 2`; stores `Σ_0 = seal(LEDGER, R_0)`, `R_0` the `IDLE` phase, the node
+  blob `(layer, fam, 0, 0, 0, 0, 0, 0)` and no context or batch.
+- `FINISH`, slot `K − 1`: the ledger check; the phase `IDLE`, no context or batch open; `items`
+  nonzero; the running claim from the advice held to `claim`; stores the journal (§1.2) and its
+  length word in the public output window.
+- `FLIP`: loads `LEDGER_OUT`, stores it at `LEDGER_IN`. The plan runs one after every phase call.
+
+### 4.7 Phases
+
+| phase | entered by | the next phase programs |
+| --- | --- | --- |
+| `IDLE` | `START`, `STATEMENT_END`, `BATCH_END`, `CLOSE` of a `BASE`, the last `TAKE_SEGMENTS` | `HEADER`, `BATCH_BEGIN`, `CLOSE`, `FINISH` |
+| `OPEN_k` | `HEADER` | `IDENTITY`, `ADMIT`, `FAMILY`, `POSITION`, `STATEMENT_END`, in §4.2's order, by counters in `ctx_k` |
+| `BATCH` | `BATCH_BEGIN` | `SHARD` while `s < b`; `ROOT` at `s = b`; then `GROUP`, `ROOT_END`, `FOLD`, `TERMINAL`, `MERGE`, `BATCH_END` by counters in the batch blob |
+| `TAKE` | `CLOSE` of a `NODE` | `TAKE`, `MERGE`, `TAKE_CLAIMS`, `TAKE_SEGMENTS` |
+
+`STATEMENT_END` returns to `IDLE` with `ctx_k` open. `HEADER(k)` needs `ctx_k` closed, `BATCH_BEGIN`
+no batch open, `CLOSE(k)` `ctx_k` open, `FINISH` nothing open. Each program asserts its phase and
+its blob's counters, so between `START` and `FINISH` the whole programs run only in the orders this
+table and §4.2–§4.5 allow.
+
+## 5. Programs
+
+| program | parameters | calls | native counterpart |
+| --- | --- | --- | --- |
+| `START`, `FINISH`, `FLIP` | — | 1, 1, one a phase call | — |
+| `HEADER` | `k`, `kind` | 1 a block, plus string pieces | steps 0, 2; `io_digest` |
+| `IDENTITY` | `(f, h)` | 1 a config family | `identity_digest`, messages 4–5 |
+| `ADMIT`, `GLOBAL` | `kind` | 1, 1 | §1.4; G1–G6 |
+| `FAMILY`, `POSITION` | `f`; `(f, h)` | 1 a family; 1 a shard | step 3, G6a; [proof.md](proof.md) §10.1 |
+| `STATEMENT_END` | — | 1 | G7–G9; 10b's ranges; `factors` |
+| `BATCH_BEGIN`, `BATCH_END` | sink | 1, 1 a batch | O1; [proof.md](proof.md) §10.2 |
+| `SHARD` | `(f, h)` | 1 a shard | steps 4–10a, 10c; S1–S5; O2 |
+| `ROOT`, `ROOT_END` | the root's shape class | 1, 1 a batch | [pcs.md](pcs.md) §7.2's root fold |
+| `GROUP` | `(f, h)` | 1 a group | a group's terms (R8, R9) |
+| `FOLD`, `TERMINAL` | level class; terminal class | 1 a level; 1 | the tail (R10); §7.2's terminal (R5–R7) |
+| `MERGE` | — | 1 a claim | [pcs.md](pcs.md) §7.3 |
+| `CLOSE` | `k` | 1 a context | 10b; [proof.md](proof.md) §10.3 |
+| `TAKE`, `TAKE_CLAIMS`, `TAKE_SEGMENTS` | entries a call | 1; walks | §4.4 |
+
+A parameter `(f, h)` ranges over the families and heights the class's table supports
+([orchestration.md](orchestration.md) §1): every registered circuit at every menu height for a
+**universal** table, one `VmConfig`'s for a **specialized** one, the R-profile's at a join's. Every
+program's ops fit one call: fewer than `2^20`, its `RX_ARITH` and `RX_CHAL` ops within the class's
+heights ([rx.md](rx.md) §7); a step too large for one is split into calls by its blob's counters.
+
+**A reference leaf** (one base block of 43 shards in one batch, [orchestration.md](orchestration.md)
+§1's `N20`): `START`; `OPEN(0, BASE)`, about 15 `IDENTITY`, 15 `FAMILY` and 43 `POSITION` calls;
+`BATCH(ctx0)`, 43 `SHARD`, `ROOT`, 43 `GROUP`, about 6 tail and terminal calls and a `MERGE`;
+`CLOSE(0)`; `FINISH`: about 175 phase calls and as many `FLIP`s.
+
+## 6. The verifier compiler
+
+`crates/recursion` writes the verifier once more, as programs over a **builder** with two back
+ends. The programs are part of a node's identity: a wrong program is a soundness bug of the rank of
+a missing gate.
+
+### 6.1 The builder
+
+`recursion::Builder` is RX's machine as a typed interface ([rx.md](rx.md) §2): `Fp2` values,
+base values and lanes; `CONST`, `ADD`, `SUB`, `MUL`, `MULADD`, `INV`, `ASSERT_EQ`, `ASSERT_ZERO`,
+`RANGE`, `SPLIT`, `READ`; a sponge with [transcript.md](transcript.md) §3's typed messages, its
+lanes absorbed from the advice where they lie or from values, its challenges and digests as values;
+a folding challenge's value `c(α)` from its stream ([rx.md](rx.md) §2.4); loads at `dp + c` and at
+an absolute address; the ledger's load, check and store (§3.2); the advice's hints. Every program
+of §5 is a Rust function over a `Builder`, written against the native functions it mirrors
+(`gkr_verify::verify`, `pcs_verify::verify`, `verifier_core::derive_global_phase`, …), never
+copied from them.
+
+### 6.2 The native back end
+
+`recursion::Native` evaluates a program on values, reading the advice from a tape, and fails at
+the first false assertion with the class of the native step it mirrors (`VerifyError`,
+[proof.md](proof.md) §6). `recursion::native::run(node_input, items) -> Result<Run, VerifyError>`
+runs §4's steps over the items in their plan's order (§6.5), the ledger included, and returns the
+journal, the lists and every call's records: it is the node's verifier without the VM, and the
+plan's source.
+
+### 6.3 The RX back end
+
+`recursion::Emit` records a program as `.apogee.rx` records ([rx.md](rx.md) §3.1): a value per
+`RX_ARITH` op at its stamp, operand offsets, ports between the families, sponge states chained by
+`prev`, a rate block per `RX_IO` op, a challenge per `RX_CHAL` sequence. It refuses, as a compiler
+error, a program that breaks [rx.md](rx.md) §3.3 or §3's rules L3–L5: a store not last, a store at
+a `dp`-relative address or outside the program's targets, a stored lane whose operands do not reach
+op 0, more ops than one call holds.
+
+### 6.4 Tables
+
+A class's **table** is the list of programs `recursion::table(class, scope)` emits, in a fixed
+order, concatenated into `.apogee.rx`; a program's `rpc_0` is its offset. The circuits' digests
+`IDENTITY` absorbs are constants of the table, from `verifier_core::circuit_digest` over the
+registry at emission. A universal leaf table holds every `(f, h)` the registry builds, about a
+million ops (design §5.5, an estimate), so a universal leaf is `N20` or above; a specialized
+table, for one `VmConfig`, fits `N18` and is another identity in the admitted list; a join's holds
+the R-profile's programs alone.
+
+### 6.5 The plan
+
+`recursion::plan(class, node_input, items) -> (frames, advice)` runs the native back end and lays
+out what each call reads: the frame list (slot, program, count, `dp`), each call's record and blobs,
+proof bytes and hints (the merges' rounds, the walks' entries), with `COUNT = 0` in every slot past
+the last call and a `FLIP` after every phase call. The host proves the node over that advice
+([orchestration.md](orchestration.md) §2); the executor computes RX's own hints (`INV`, `SPLIT`,
+positions) itself ([rx.md](rx.md) §4.1).
+
+### 6.6 What holds the programs to `verifier_core`
+
+1. **Differential, native.** `recursion::native` against `verifier::verify_block` per item, on
+   honest blocks and on every tamper twin of [circuits.md](circuits.md) §3: the same acceptance and
+   the same refusal class, but §7's exception.
+2. **Differential, RX.** Each program's RX form, run by the emulator over the plan's advice,
+   against the native back end, value for value: every stored lane and the journal.
+3. **GKR against the artifact.** For each `(f, h)`, `SHARD`'s final check of every transition,
+   evaluated by the native back end at random values, equals `gkr_verify::summand`.
+4. **Static.** §6.3's refusals, and `program::rx_check` at derivation ([rx.md](rx.md) §3.3).
+5. **The ledger.** Tamper the frame list — a program moved, a count cut short or run long, a `dp`
+   moved into another call's data, a `FLIP` dropped — and the node's execution has no witness or
+   its journal is an honest run's.
+
+## 7. What a node does not check
+
+- **B4**, the time windows' order ([proof.md](proof.md) §8), which adds nothing to soundness: no
+  record carries a window, and a refusal at B4 alone is the one place §6.6's first check expects
+  `verify_block` and the node to differ.
+- **A setup claim.** A node holds no setup prefix; it merges every claim (§4.5), and the final
+  verifier checks the last one ([proof.md](proof.md) §10.4).
+- **Its own identity.** Whoever accepts its proof compares it with an admitted one (§1.4).

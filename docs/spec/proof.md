@@ -97,7 +97,8 @@ G2–G4 are `verifier_core::absorb_statement_descriptor`.
 take the proof's **layer**, at most 256: 0 for an app's block, `ℓ` from 1 to 255 for a recursion
 node of layer `ℓ`, 256 for the wrap (stage F). No proof form carries it. The prover proves at a
 layer and the verifier takes the layer from its caller — 0 for a base block, for a node's proof the
-layer its journal names, which the verifying node holds below its own — so a proof made at one
+layer its journal names, which the verifying node holds below its own ([recursion.md](recursion.md)
+§1.4) — so a proof made at one
 layer is refused at any other, every challenge moved from G1 on. A node therefore never computes a
 challenge of its own proof's stream: it verifies lower layers only, and its own proof opens with its
 own. G1 is absorbed with its length ([transcript.md](transcript.md) §3): v2.0.0's lanes
@@ -297,7 +298,8 @@ fixed prefix (`vk.pcs`) and the claim and draws no challenge, so it may run late
 it belongs to the acceptance predicate of whoever acts on the proof: nothing resting on a proof is
 accepted until every setup claim no later proof merged holds, the last proof's own included. A
 recursion node that verifies a block in its guest holds no prefix: it merges the block's claims into
-the one its journal carries, and the final verifier checks that claim and the node proof's own.
+the one its journal carries ([recursion.md](recursion.md) §4.5), and the final verifier checks that
+claim and the node proof's own.
 
 `verifier::verify_block(vk, block, public, layer)`:
 

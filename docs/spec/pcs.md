@@ -462,7 +462,7 @@ no embedding. A proof of `F` folds makes `n_sc = F + 1`: one a fold (§4.1), one
 
 If any merged claim is false, the merge ends in a true one with probability at most
 `(J + 43)/|E|` (packet (C4.1)). Merges nest, each `ζ` drawn after its inputs (C4.3): a node merges
-the claims of the proofs it verifies the same way.
+the claims of the proofs it verifies the same way ([recursion.md](recursion.md) §4.5).
 
 **The check.** `S̃(ρ*) = s*` (`pcs_verify::setup_eval`: `2^22` multiply-adds over the expanded
 prefix) reads only the fixed setup and the claim and draws no challenge, so any party holding the

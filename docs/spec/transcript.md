@@ -138,14 +138,16 @@ chunks) or
 
 ## 4. Tags
 
-`Tag = u64`: `constants::transcript_tags`, 33 tags numbered from 1 to 35 and named by
+`Tag = u64`: `constants::transcript_tags`, 39 tags numbered from 1 to 41 and named by
 `transcript_tags::NAMES[tag − 1]`; 0 is not a tag, and 13 and 30 are retired, never to be
 reassigned.
 Kinds: **S** scalars, `Fp` or `Fp2` (†† marks `Fp2`, two lanes a value), **B** bytes, **C**
 challenge. Where: G1–G9, the shard transcript and the batch transcript are
 [proof.md](proof.md) §2, §4, §5.2; identity [program.md](program.md) §8; GKR [gkr.md](gkr.md) §5;
 `io_digest` [public-values.md](public-values.md) §5; the opening [pcs.md](pcs.md) §7; the circuit
-check [streaming.md](streaming.md) §7. † marks a tag on no proof path.
+check [streaming.md](streaming.md) §7; a recursion node's lists, seals and merges
+[recursion.md](recursion.md) §1, §3, §4.5, the shard records [proof.md](proof.md) §10.1. † marks a
+tag on no proof path.
 
 | tag | | | where |
 | --- | --- | --- | --- |
@@ -184,6 +186,12 @@ check [streaming.md](streaming.md) §7. † marks a tag on no proof path.
 | 33 | `OPENING_BATCH` | S | batch, O1: `[digest.c0, digest.c1, a, b]` |
 | 34 | `SHARD_DIGEST` | S | batch, O2: one shard's digest (S5), 8 lanes |
 | 35 | `CIRCUIT_DIGEST` | S | identity: one family's circuit digest, 8 lanes |
+| 36 | `ADMITTED` | S | a node's admitted digest: `[count, the admitted identities' 128 lanes]` |
+| 37 | `SHARD_RECORD` | S | a shard record's link: `[h_i, the record]` ([proof.md](proof.md) §10.1) |
+| 38 | `BLOCK_CLAIM` | S | a node journal's claims chain: `[b_j, identity, io]` |
+| 39 | `SEGMENT` | S | a node journal's segments chain: `[g_j, the segment]` |
+| 40 | `NODE_SEAL` | S | a node's seals and chains: `[kind, lanes]` ([recursion.md](recursion.md) §3.2) |
+| 41 | `CLAIM_MERGE` | S | a node's merge sponge: `[ρ_a, s_a, ρ_b, s_b]` ([recursion.md](recursion.md) §4.5) |
 
 ## 5. Security
 

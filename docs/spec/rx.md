@@ -10,8 +10,8 @@ call's one timestamp (§1), address spaces whose tuples chain the rows (§3, §6
 setup, not memory**: a row's op is a row of its family's program table, which the identity binds
 (§3), so no circuit checks an op word and derivation checks the program once.
 
-A node program's image declares `RX_RUN` and carries the programs; no app guest does, and nothing
-here assumes one. Of this page the numbers and the program are built: `crates/constants` holds the
+A node program's image declares `RX_RUN` and carries the programs ([recursion.md](recursion.md) §2);
+no app guest does, and nothing here assumes one. Of this page the numbers and the program are built: `crates/constants` holds the
 ecall, the family ids 29 to 32, the address spaces 11 and 12, the channels 5 and 6, `delegation::rx`
 (§3.1, §4.1, and the masks' bits of §5) and the four families' rows of `delegation::TYPES`;
 `loader::load_elf` reads the section (§3.1), and `program::rx` builds the program tables and the

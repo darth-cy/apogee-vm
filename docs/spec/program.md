@@ -239,8 +239,8 @@ the family, the artifact's bytes, the channel specs). The identity is a two-leve
 what the bytes did: two circuits with one digest are a collision of the 512-bit digest
 ([transcript.md](transcript.md) §5.1). A recursion node recomputes a child's identity from its
 config, entry pc and setup commitments, supplied as advice, and the circuits' digests, constants of
-the node program: about 100 permutations, where absorbing the bytes of every circuit, 1.7 MiB for a
-leaf's, took about 31,000. Message 5 is stage B's identity change, and the only one: message 4's
+the node program ([recursion.md](recursion.md) §4.2): about 100 permutations, where absorbing the
+bytes of every circuit, 1.7 MiB for a leaf's, took about 31,000. Message 5 is stage B's identity change, and the only one: message 4's
 setup commitments stay v2.0.0's, their root levels unmoved ([pcs.md](pcs.md) §5). It moves every
 program's identity; a key or proof made on one side of it is refused on the other as an ordinary
 identity or key mismatch, `CODE_VERSION` still 1.
