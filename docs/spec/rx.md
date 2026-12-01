@@ -199,11 +199,13 @@ RX_CHAL    (rpc, mask, d, kb, w, i)
 ```
 
 The table is the family's first setup columns and the `DECODER` channel's table (§4.3); `RX_CHAL`'s
-next three are the binomial table (§4.3); `RX_ROUNDS` has none. Akita commits them under the family's
+next four are the binomial table (§4.3); `RX_ROUNDS` has none. Akita commits them under the family's
 opening schedule and identity digests the commitments ([program.md](program.md) §8), so an identity
 binds every op of every program, and the opening of each shard ties the table its rows read to it.
-Derivation fails (`RxTableTooShort`) where a family has more ops than its height. Each rpc is one
-family's: a row of one table and of no other.
+Derivation fails (`RxTableTooShort`) where a family has as many ops as its height or more: a table
+keeps at least one `−1` row, the neutral tuple a padding row's and the frame row's `DECODER` lookups
+need ([lookup.md](lookup.md) §4), as a decoded table does. Each rpc is one family's: a row of one
+table and of no other.
 
 ### 3.3 What derivation refuses
 
