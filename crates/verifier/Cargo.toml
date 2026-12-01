@@ -28,3 +28,6 @@ program.workspace = true
 # `guests/`.
 test-support.workspace = true
 trace.workspace = true
+# `io_digest`, for `tests/closing.rs`: a closed block's claim is its key's
+# identity and its strings' digest.
+transcript.workspace = true

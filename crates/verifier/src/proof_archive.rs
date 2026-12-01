@@ -381,4 +381,111 @@ mod tests {
 
         std::fs::remove_dir_all(&dir).ok();
     }
+
+    /// The four names of a final proof: the stem, and one extension each.
+    #[test]
+    fn the_final_proof_s_four_paths_are_the_stem_and_its_four_extensions() {
+        let p = FinalPaths::new(Path::new("/tmp/out"), "top");
+        assert_eq!(p.vk, Path::new("/tmp/out/top.vk"));
+        assert_eq!(p.public, Path::new("/tmp/out/top.public"));
+        assert_eq!(p.block, Path::new("/tmp/out/top.block"));
+        assert_eq!(p.claims, Path::new("/tmp/out/top.claims"));
+    }
+
+    /// **A written final proof reads back as itself** (`docs/spec/proof.md`
+    /// §10.4): a synthetic key, a block of shells whose statement is a top
+    /// node's — its input a `NodeInput`, its output a `NodeJournal` listing two
+    /// claims — and those claims. The statement file is the block's own, the
+    /// claims file one list of 260 bytes, and there is no identity file. It
+    /// verifies nothing: `verify_final` on a proved one is
+    /// `tests/final_proof.rs`. A claims file with a byte after its list, or a
+    /// byte short, is refused by name.
+    #[test]
+    fn a_written_final_proof_reads_back_as_itself() {
+        use verifier_core::{
+            blocks_chain, NodeInput, NodeJournal, SetupClaim, SETUP_VARS, ZERO_DIGEST,
+        };
+
+        let vk = crate::tests::key();
+        let input = NodeInput {
+            layer: 4,
+            admitted: vec![vk.identity],
+        };
+        let claims: Vec<BlockClaim> = (1..=2u64)
+            .map(|i| BlockClaim {
+                identity: verifier_core::ProgramIdentity([field::Fp::from_u64(i); 8]),
+                io: [field::Fp::from_u64(10 + i); 8],
+            })
+            .collect();
+        let journal = NodeJournal {
+            fam: input.fam(),
+            layer: 4,
+            setup: SetupClaim {
+                rho: [field::Fp2::ONE; SETUP_VARS],
+                s: field::Fp2::ONE,
+            },
+            nblocks: 2,
+            blocks: blocks_chain(&claims),
+            nsegs: 0,
+            segs: ZERO_DIGEST,
+        };
+        let statement = PublicInputs {
+            input: input.to_bytes(),
+            output: journal.to_bytes(),
+            exit_status: 0,
+            shard_counts: vec![0, 1, 0, 1, 1, 0],
+            windows: vec![],
+            boundary: BoundaryFinals {
+                reg_ts: [0; 32],
+                pc_ts: 0,
+                reg_values: [0; 31],
+            },
+            memory_commitments: crate::tests::memory_zeros(),
+            memory_roots: vec![[field::Fp2::ONE, field::Fp2::ONE]; 3],
+        };
+        let shell = |family: u32| ShardProof {
+            family,
+            shard_index: 0,
+            ts_window: [0, 0],
+            global_digest: field::Fp2::ZERO,
+            witness_commitment: verifier_core::Commitment(vec![]),
+            outputs: vec![],
+            gkr: GkrProof { layers: vec![] },
+        };
+        let block = BlockProof {
+            config: vk.config.clone(),
+            statement: statement.clone(),
+            shards: vec![
+                shell(constants::family::INIT_TEARDOWN),
+                shell(constants::family::PUBLIC_INPUT),
+                shell(constants::family::PUBLIC_OUTPUT),
+            ],
+            openings: crate::tests::batches(&[[0, 3]]),
+        };
+
+        let dir = std::env::temp_dir().join(format!("apogee-final-archive-{}", std::process::id()));
+        let paths = write_final(&dir, "top", &vk, &block, &claims).expect("the final proof writes");
+        assert_eq!(paths, FinalPaths::new(&dir, "top"));
+        assert!(!dir.join("top.identity").exists(), "no identity file");
+
+        let (vk2, public2, block2, claims2) = read_final(&dir, "top").expect("it reads back");
+        assert_eq!(vk2.to_bytes(), vk.to_bytes());
+        assert_eq!(public2, statement);
+        assert_eq!(&public2, block2.statement());
+        assert_eq!(block2.to_bytes(), block.to_bytes());
+        assert_eq!(claims2, claims);
+        assert_eq!(NodeJournal::from_bytes(&public2.output), Ok(journal));
+        assert_eq!(NodeInput::from_bytes(&public2.input), Ok(input));
+
+        let bytes = std::fs::read(&paths.claims).expect("the claims file");
+        assert_eq!(bytes.len(), 4 + 2 * 128);
+        std::fs::write(&paths.claims, [&bytes[..], &[0u8][..]].concat()).unwrap();
+        let e = read_final(&dir, "top").expect_err("a byte after the claims");
+        assert!(e.contains("top.claims"), "{e}");
+        std::fs::write(&paths.claims, &bytes[..bytes.len() - 1]).unwrap();
+        let e = read_final(&dir, "top").expect_err("the claims a byte short");
+        assert!(e.contains("top.claims"), "{e}");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

@@ -1090,6 +1090,7 @@ dependencies = [
  "prover",
  "test-support",
  "trace",
+ "transcript",
  "verifier-core",
 ]
 

@@ -592,4 +592,316 @@ mod tests {
             Err(refused)
         );
     }
+
+    // -----------------------------------------------------------------------
+    // The final proof (`docs/spec/proof.md` §10.4)
+    // -----------------------------------------------------------------------
+
+    /// Eight distinct nonzero lanes, apart for every seed.
+    fn identity(seed: u64) -> ProgramIdentity {
+        ProgramIdentity(core::array::from_fn(|i| {
+            field::Fp::from_u64(100 * seed + i as u64 + 1)
+        }))
+    }
+
+    /// Three block claims, apart.
+    fn claims() -> Vec<BlockClaim> {
+        (1..=3)
+            .map(|i| BlockClaim {
+                identity: identity(10 + i),
+                io: identity(20 + i).0,
+            })
+            .collect()
+    }
+
+    /// The cube's vertex at index `i`: variable `j` is bit `j` of `i`.
+    fn vertex(i: usize) -> [field::Fp2; verifier_core::SETUP_VARS] {
+        core::array::from_fn(|j| {
+            if (i >> j) & 1 == 1 {
+                field::Fp2::ONE
+            } else {
+                field::Fp2::ZERO
+            }
+        })
+    }
+
+    /// A top node's journal at layer 2 for `input`: no open segment, the
+    /// [`claims`] and `setup` as its setup claim.
+    fn journal(input: &NodeInput, setup: SetupClaim) -> NodeJournal {
+        NodeJournal {
+            fam: input.fam(),
+            layer: input.layer,
+            setup,
+            nblocks: 3,
+            blocks: verifier_core::blocks_chain(&claims()),
+            nsegs: 0,
+            segs: verifier_core::ZERO_DIGEST,
+        }
+    }
+
+    /// [`shell_block`] made a top node's: its public input `input`'s bytes
+    /// and its output `journal`'s. It passes B1 to B4 at any layer and is
+    /// refused at B5, its boundary out of the clock.
+    fn final_block(
+        vk: &VerifyingKey,
+        input: &NodeInput,
+        journal: &NodeJournal,
+    ) -> (PublicInputs, BlockProof) {
+        let (mut statement, mut block) = shell_block(vk);
+        statement.input = input.to_bytes();
+        statement.output = journal.to_bytes();
+        block.statement = statement.clone();
+        (statement, block)
+    }
+
+    /// **`verify_final` refuses F1, F2 and F3 in order, before the journal's
+    /// claims are read** (`docs/spec/proof.md` §10.4). A top node's statement
+    /// around a shell block, admitting [`key`]'s identity at layer 2, is
+    /// refused at F3 with `verify_block`'s answer at the journal's layer, B5's;
+    /// and before it, at F1, by a verifier admitting another program or none,
+    /// and at F2 by one admitting a list that is not the node's — longer,
+    /// shorter, in another order — by a public input or output that does not
+    /// decode, and by a journal of another `fam` or layer. A block whose
+    /// statement is not the one given is F3's, at B1.
+    #[test]
+    fn verify_final_refuses_f1_to_f3_in_order() {
+        let vk = key();
+        let statement = VerifyError::Statement;
+        let empty = SetupClaim {
+            rho: vertex(0),
+            s: field::Fp2::ZERO,
+        };
+        let input = NodeInput {
+            layer: 2,
+            admitted: vec![vk.identity],
+        };
+        let honest = journal(&input, empty);
+        let (public, block) = final_block(&vk, &input, &honest);
+        let at_b5 = Err(VerifyError::MemoryArgument(
+            "a boundary timestamp is not below 2^38",
+        ));
+        let admitted = [vk.identity];
+        assert_eq!(
+            verify_final(&admitted, &vk, &block, &public, &claims()),
+            at_b5,
+            "F3: verify_block's answer"
+        );
+        let mut elsewhere = block.clone();
+        elsewhere.statement.boundary.reg_ts[7] = 0;
+        assert_eq!(
+            verify_final(&admitted, &vk, &elsewhere, &public, &claims()),
+            Err(statement("the block's statement is not the one given")),
+            "F3 at B1"
+        );
+
+        let f1 = Err(statement("the key's identity is not an admitted one"));
+        for list in [vec![], vec![identity(1)], vec![identity(1), identity(2)]] {
+            assert_eq!(
+                verify_final(&list, &vk, &block, &public, &claims()),
+                f1,
+                "{} admitted",
+                list.len()
+            );
+        }
+
+        let f2_list = Err(statement(
+            "the node's admitted identities are not the verifier's",
+        ));
+        let pair = NodeInput {
+            layer: 2,
+            admitted: vec![vk.identity, identity(1)],
+        };
+        let (paired, paired_block) = final_block(&vk, &pair, &journal(&pair, empty));
+        for (list, p, b) in [
+            (vec![vk.identity, identity(1)], &public, &block),
+            (vec![identity(1), vk.identity], &public, &block),
+            (vec![vk.identity], &paired, &paired_block),
+            (vec![identity(1), vk.identity], &paired, &paired_block),
+        ] {
+            assert_eq!(
+                verify_final(&list, &vk, b, p, &claims()),
+                f2_list,
+                "{} admitted",
+                list.len()
+            );
+        }
+        assert_eq!(
+            verify_final(
+                &[vk.identity, identity(1)],
+                &vk,
+                &paired_block,
+                &paired,
+                &claims()
+            ),
+            at_b5,
+            "the node's own list, in its order"
+        );
+
+        let journal_bytes = honest.to_bytes();
+        let mut short = input.to_bytes();
+        short.pop();
+        let mut count_0 = input.to_bytes();
+        count_0[4..8].copy_from_slice(&0u32.to_le_bytes());
+        let mut long = journal_bytes.clone();
+        long.push(0);
+        let mut layer_0 = journal_bytes.clone();
+        layer_0[64..68].copy_from_slice(&0u32.to_le_bytes());
+        let other_fam = NodeJournal {
+            fam: identity(5).0,
+            ..honest.clone()
+        };
+        let other_layer = NodeJournal {
+            layer: 3,
+            ..honest.clone()
+        };
+        let cases: [(&str, Vec<u8>, Vec<u8>, VerifyError); 6] = [
+            (
+                "an input a byte short",
+                short,
+                journal_bytes.clone(),
+                statement("truncated"),
+            ),
+            (
+                "an input of count 0",
+                count_0,
+                journal_bytes.clone(),
+                statement("a node's count is not from 1 to 16"),
+            ),
+            (
+                "an output a byte long",
+                input.to_bytes(),
+                long,
+                statement("bytes follow the value"),
+            ),
+            (
+                "a journal at layer 0",
+                input.to_bytes(),
+                layer_0,
+                statement("a node's layer is not from 1 to 255"),
+            ),
+            (
+                "a journal of another fam",
+                input.to_bytes(),
+                other_fam.to_bytes(),
+                statement("the journal's fam is not its public input's"),
+            ),
+            (
+                "a journal of another layer",
+                input.to_bytes(),
+                other_layer.to_bytes(),
+                statement("the journal's layer is not its public input's"),
+            ),
+        ];
+        for (name, input_bytes, output_bytes, want) in cases {
+            let mut p = public.clone();
+            p.input = input_bytes;
+            p.output = output_bytes;
+            let mut b = block.clone();
+            b.statement = p.clone();
+            assert_eq!(
+                verify_final(&admitted, &vk, &b, &p, &claims()),
+                Err(want),
+                "{name}"
+            );
+        }
+    }
+
+    /// **F4 to F6 read the journal F3 proved** (`docs/spec/proof.md` §10.4):
+    /// over a key whose setup is a short prefix, a journal with no open
+    /// segment, a setup claim true at a vertex of the cube and the three
+    /// claims' count and chain passes them. An open segment is F4's; a false
+    /// setup claim — its `s` moved, a coordinate of `ρ` moved, or under a key
+    /// of another setup or of none — is F5's, as `Opening`, the claim every
+    /// opening below the top merged into; claims one fewer or more, two
+    /// swapped or one changed are F6's. The order is F4, F5, F6.
+    #[test]
+    fn the_journal_s_checks_refuse_an_open_segment_a_false_setup_claim_and_claims_not_its_own() {
+        let prefix: Vec<field::Fp> = (0..16)
+            .map(|i| field::Fp::from_u64(1_000 + 37 * i))
+            .collect();
+        let keyed = |prefix: &[field::Fp]| VerifyingKey {
+            pcs: verifier_core::Setup(prefix.into()),
+            ..key()
+        };
+        let vk = keyed(&prefix);
+        let input = NodeInput {
+            layer: 2,
+            admitted: vec![vk.identity],
+        };
+        let setup = SetupClaim {
+            rho: vertex(5),
+            s: field::Fp2::from(prefix[5]),
+        };
+        let honest = journal(&input, setup);
+        assert_eq!(final_journal(&vk, &honest, &claims()), Ok(()));
+
+        let f4 = Err(VerifyError::Statement("the journal lists an open segment"));
+        let open = NodeJournal {
+            nsegs: 1,
+            ..honest.clone()
+        };
+        assert_eq!(final_journal(&vk, &open, &claims()), f4);
+
+        let f5 = Err(VerifyError::Opening("the setup claim does not hold"));
+        let mut moved_s = honest.clone();
+        moved_s.setup.s += field::Fp2::ONE;
+        let mut moved_rho = honest.clone();
+        moved_rho.setup.rho[3] += field::Fp2::ONE;
+        for (name, j) in [("s moved", &moved_s), ("ρ moved", &moved_rho)] {
+            assert_eq!(final_journal(&vk, j, &claims()), f5, "{name}");
+        }
+        let mut other = prefix.clone();
+        other[5] += field::Fp::ONE;
+        assert_eq!(
+            final_journal(&keyed(&other), &honest, &claims()),
+            f5,
+            "another setup"
+        );
+        assert_eq!(final_journal(&key(), &honest, &claims()), f5, "no setup");
+
+        let f6_count = Err(VerifyError::Statement(
+            "the claims are not as many as the journal's",
+        ));
+        let f6_chain = Err(VerifyError::Statement(
+            "the claims are not the journal's chain",
+        ));
+        let mut fewer = claims();
+        fewer.pop();
+        let mut more = claims();
+        more.push(claims()[0]);
+        let mut swapped = claims();
+        swapped.swap(0, 2);
+        let mut changed = claims();
+        changed[1].io[0] += field::Fp::ONE;
+        for (name, list, want) in [
+            ("one fewer", fewer.clone(), f6_count),
+            ("one more", more, f6_count),
+            ("two swapped", swapped, f6_chain),
+            ("one changed", changed, f6_chain),
+        ] {
+            assert_eq!(final_journal(&vk, &honest, &list), want, "{name}");
+        }
+        // One fewer with the count to match: the chain is the journal's
+        // three, not these two.
+        let recounted = NodeJournal {
+            nblocks: 2,
+            ..honest.clone()
+        };
+        assert_eq!(final_journal(&vk, &recounted, &fewer), f6_chain);
+        // A journal of no claim, and no claim.
+        let none = NodeJournal {
+            nblocks: 0,
+            blocks: verifier_core::ZERO_DIGEST,
+            ..honest.clone()
+        };
+        assert_eq!(final_journal(&vk, &none, &[]), Ok(()));
+
+        // F4, then F5, then F6.
+        let mut all = open.clone();
+        all.setup.s += field::Fp2::ONE;
+        assert_eq!(final_journal(&vk, &all, &[]), f4);
+        let mut late = honest.clone();
+        late.setup.s += field::Fp2::ONE;
+        assert_eq!(final_journal(&vk, &late, &[]), f5);
+    }
 }
