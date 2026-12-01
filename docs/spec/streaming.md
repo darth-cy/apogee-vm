@@ -205,7 +205,9 @@ is whole entries, a call's, a call's arrays, an op's or a hash op's: `h` over th
 them, a power of two dividing `h`. A trie program's ops may straddle shards, each op carrying what
 its rows start from ([precompiles.md](precompiles.md) §6.7). An RX call's `RX_ARITH` and `RX_CHAL`
 entries may not: each family's are pushed whole, its buffer flushed first where they would not fit,
-so those two plan by calls, not `⌈rows/h⌉` ([rx.md](rx.md) §7). A window family plans 0; its shards
+so those two plan by calls, not `⌈rows/h⌉`: the profile keeps each call's entry count of them,
+`plan_shards` replays the flushes over those, and `FrameSlice::shard` cuts an archived buffer by
+the same replay over its calls ([rx.md](rx.md) §7). A window family plans 0; its shards
 are windows ([memory.md](memory.md) §3), counted by `shard_counts` in `crates/prover/src/lib.rs`: one
 `INIT_TEARDOWN` shard and one of each public window whatever the execution did, a `ZERO_WINDOWS`
 shard per entry of `init_windows`, and one per advice window supplied
@@ -213,16 +215,21 @@ shard per entry of `init_windows`, and one per advice window supplied
 ([proof.md](proof.md) §1).
 
 **The flush.** `StreamingRun` makes the cut as it runs. After a cycle is recorded, a buffer that
-has reached `h` rows is handed over as `ShardChunk { family, index, rows }`, `index = rows/h − 1`,
-and replaced by an empty one; a delegation buffer holding a shard's entries likewise, its chunk
-carrying them in `calls`. A cycle appends one row, to its owning family's buffer, and a delegation
-call one entry to each of its families, or one per op and per hash op of its program, each pushed
-and flushed in turn, so a buffer reaches `h` without passing it and no entry is split. A step fills
-at most one buffer a family while a trie call's entries fit one shard of each of its families,
-`h` ops of `MPT_NODES` and `h/16` hash ops of `MPT_ROUNDS`, 4,096 at `2^16`, and the SDK's
-`Trie::root` keeps every call within one at the default heights ([precompiles.md](precompiles.md)
-§6.3). At exit `finish` hands over the partial buffers. Chunks arrive in fill order, not statement
-order, and pass 1 asserts that each family's count is the plan's.
+has reached `h` rows is handed over as `ShardChunk { family, index, rows }`, `index` the count of
+its family's shards handed over before it, and replaced by an empty one; a delegation buffer
+holding a shard's entries likewise, its chunk carrying them in `calls`. A cycle appends one row, to
+its owning family's buffer, and a delegation call one entry to each of its families, or one per op
+and per hash op of its program, each pushed and flushed in turn, so a buffer reaches `h` without
+passing it and no entry is split, and `index` is `rows/h − 1`. An RX call's `RX_ARITH` and
+`RX_CHAL` entries go in together instead, their buffer handed over short first where they would not
+fit, so such a family's `index` counts its flushes. A step fills at most one buffer a family while a
+trie call's entries fit one shard of each of its families, `h` ops of `MPT_NODES` and `h/16` hash
+ops of `MPT_ROUNDS`, 4,096 at `2^16`, and the SDK's `Trie::root` keeps every call within one at the
+default heights ([precompiles.md](precompiles.md) §6.3). An RX call has no such bound: its `RX_IO`
+and `RX_ROUNDS` entries fill as many shards as they take, and its `RX_ARITH` or `RX_CHAL` entries
+two where a buffer handed over short is followed by a call of exactly a shard's entries. At exit
+`finish` hands over the partial buffers. Chunks arrive in fill order, not statement order, and
+pass 1 asserts that each family's count is the plan's.
 
 ## 5. The pipeline
 
@@ -240,7 +247,7 @@ with the pipeline's. Within a shard, parallelism is rayon over data.
 | held | bound | by |
 | --- | --- | --- |
 | claimed shards, and all built from them | `max_in_flight` | one a worker; asserted in `Source::claim` |
-| filled, unclaimed shards | rows only, one per family | the executor steps only for a claim with nothing waiting, a step fills at most one buffer a family (§4) and the exit one; asserted in `Source::admit` |
+| filled, unclaimed shards | rows only, one per family but an RX call's | the executor steps only for a claim with nothing waiting, a step fills at most one buffer a family but an RX call's families (§4) and the exit one; asserted in `Source::admit` |
 | proved shards' committed columns and openers | the block's committed entries | held from a shard's GKR pass to its batch's opening, as soon as the batch closes (§2) |
 | openings running | one, its root successor's class within `budget` | `prover::eager`: a batch that closes while another is opened waits for it (§2) |
 

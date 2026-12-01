@@ -709,11 +709,18 @@ only) and the permutation's input `u`.
 **A call's `RX_ARITH` and `RX_CHAL` entries fill one shard of each.** Their reads are their store's,
 one channel a shard, so the executor pushes a call's entries of either whole, flushing a buffer
 first where they would not fit, and refuses a call with more than `h` of either: a call is the unit
-of a store, as an entry is of a frame ([streaming.md](streaming.md) §4). Those two families' shard
-counts are therefore the flushes, which the plan replays over each call's entry counts, not
-`⌈rows/h⌉`. `RX_IO` and `RX_ROUNDS` entries may straddle shards, their rows reading only tuples.
-`trace::TraceArchive` checks an `RX_IO` entry's words against the log as a frame's; `RX_ARITH`,
-`RX_CHAL` and `RX_ROUNDS` read no RAM (`program::reads_ram`).
+of a store, as an entry is of a frame ([streaming.md](streaming.md) §4). Under a tracer
+`Machine::rx_run` refuses it as `EmuError::DelegationCallTooLong`, naming the family, the call's
+rows and the height, before the call's cycle is recorded. No derived config reaches it, an op
+running once a call and a program table holding fewer ops than its height (§3.2), but the executor
+does not lean on that. Those two families' shard counts are therefore the flushes, which the plan
+replays over each call's entry counts, not `⌈rows/h⌉`: `CycleProfile::whole_calls` keeps them, a
+call with none of the family's left out, `trace::whole_call_shards` is the replay, and an archived
+buffer is cut by it over its calls, an entry's cycle naming its call (`trace::FrameSlice::shard`).
+`program::whole_calls` names the two families. `RX_IO` and `RX_ROUNDS` entries may straddle shards,
+their rows reading only tuples. `trace::TraceArchive` checks an `RX_IO` entry's words against the
+log as a frame's, and refuses a whole-call buffer whose calls are out of cycle order or one above a
+shard; `RX_ARITH`, `RX_CHAL` and `RX_ROUNDS` read no RAM (`program::reads_ram`).
 
 ## 8. Cells
 

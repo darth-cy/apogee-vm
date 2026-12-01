@@ -195,7 +195,8 @@ the rest.
   `Query::ABSENT`, which no event records ([precompiles.md](precompiles.md) §6.7, §8.4).
 - **`RowSlice`.** One shard's rows, `[i·h, min((i + 1)·h, len))`, borrowed: what the memory column
   builders read, never the log ([memory.md](memory.md) §2). A delegation shard's is a `FrameSlice`
-  of its entries, `h` over the family's rows an entry of them.
+  of its entries, `h` over the family's rows an entry of them, or for `RX_ARITH` and `RX_CHAL` the
+  whole calls the executor's flushes put in it ([rx.md](rx.md) §7).
 - **`MemoryState`**, the last-access tables: each register's, the pc's and each RAM word's last
   `(ts, value)`. `O(touched addresses)`, and all the register and pc boundary,
   the RAM window list (`trace::init_windows`) and the window families' teardown need.
@@ -208,6 +209,8 @@ the rest.
   parts is read back. No proving path reads one; `checker::TamperHarness` and the retained archived
   path do ([streaming.md](streaming.md) §6).
 - **`CycleProfile`, `ShardPlan`.** The profile counts rows per family, cycles for a cycle-owning
-  family, summing to the cycle count, and 0 for a window family.
-  `trace::plan_shards` is `⌈count / height⌉` per family; a window family plans 0 there, its count
-  being the prover's ([streaming.md](streaming.md) §4).
+  family, summing to the cycle count, and 0 for a window family, and keeps each call's entry count
+  of `RX_ARITH` and `RX_CHAL`, whose shards hold whole calls. `trace::plan_shards` is
+  `⌈count / height⌉` per family but those two, whose count is the flushes it replays over their
+  calls ([rx.md](rx.md) §7); a window family plans 0 there, its count being the prover's
+  ([streaming.md](streaming.md) §4).
