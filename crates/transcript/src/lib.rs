@@ -141,6 +141,17 @@ fn lane(bytes: &[u8]) -> Fp {
     Fp::from_u64(u64::from_le_bytes(le))
 }
 
+/// A fresh sponge's state (§2): the rate zero and [`PROTOCOL_ID`] in the
+/// capacity, seven bytes a lane. `RX_IO`'s `fresh` reads it
+/// (`docs/spec/rx.md` §2.3).
+pub fn initial_state() -> [Fp; WIDTH] {
+    let mut state = [Fp::ZERO; WIDTH];
+    for (x, chunk) in state[RATE..].iter_mut().zip(PROTOCOL_ID.chunks(7)) {
+        *x = lane(chunk);
+    }
+    state
+}
+
 /// A record of one typed operation. Metadata only: the log never feeds the
 /// sponge, and a snapshot does not carry it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,14 +187,10 @@ pub struct Transcript {
 // has nothing to catch here.
 #[allow(clippy::new_without_default)]
 impl Transcript {
-    /// A fresh sponge: the rate zero, [`PROTOCOL_ID`] in the capacity.
+    /// A fresh sponge: [`initial_state`], nothing absorbed or squeezed.
     pub fn new() -> Transcript {
-        let mut state = [Fp::ZERO; WIDTH];
-        for (x, chunk) in state[RATE..].iter_mut().zip(PROTOCOL_ID.chunks(7)) {
-            *x = lane(chunk);
-        }
         Transcript {
-            state,
+            state: initial_state(),
             absorbed: 0,
             squeezed: RATE,
             events: Vec::new(),

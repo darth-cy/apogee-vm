@@ -1105,8 +1105,9 @@ pub mod ecall {
     /// program over `Fp2`, the transcript built in (`docs/spec/rx.md`). The
     /// frame lies below `guest_memory::ADVICE_ORIGIN`. `a0` is preserved.
     ///
-    /// **Not yet executable.** Its families are rows of `delegation::TYPES`
-    /// and no circuit proves them yet: the emulator refuses the call.
+    /// The emulator runs the call but for a challenge's `PICK` and `CHECK`;
+    /// its families are rows of `delegation::TYPES`, and no circuit proves
+    /// them yet.
     pub const RX_RUN: u32 = 0x0518;
 
     /// Linux `ENOSYS`. Every number but [`EXIT`] and the delegation calls
@@ -1240,9 +1241,9 @@ pub mod memory {
 /// function), `prover`'s `family_fill` (its witness) and a `guest_sdk` shim
 /// (the record and the call). `FALCON512`, `FALCON512_DECODE` and
 /// `MPT_ROOT`, whose calls read RAM beyond their frames, are the emulator's
-/// `falcon512`, `falcon512_decode` and `mpt_root` instead of frame functions.
-/// `RX_RUN`'s four families are rows here before anything else of theirs is
-/// built: the emulator refuses the call until it executes (`docs/spec/rx.md`).
+/// `falcon512`, `falcon512_decode` and `mpt_root` instead of frame functions,
+/// and `RX_RUN`, whose ops store into RAM, is its `rx_run`
+/// (`docs/spec/rx.md`).
 pub mod delegation {
     use super::{ecall, family};
 

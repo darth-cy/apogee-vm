@@ -9,8 +9,8 @@ use constants::transcript_tags::{
 use field::{Fp, Fp2, A64_C5};
 use test_support::Rng;
 use transcript::{
-    io_digest, poseidon2_permute, Transcript, TranscriptEvent, TranscriptSnapshot, PROTOCOL_ID,
-    RATE, WIDTH,
+    initial_state, io_digest, poseidon2_permute, Transcript, TranscriptEvent, TranscriptSnapshot,
+    PROTOCOL_ID, RATE, WIDTH,
 };
 
 /// Chiesa–Orrù's duplex as spongefish writes it (`DuplexSponge`: slice absorb
@@ -285,4 +285,20 @@ fn the_event_log_names_each_typed_operation() {
             },
         ]
     );
+}
+
+/// `initial_state` is §2's fresh state, as Chiesa–Orrù's duplex starts from
+/// it, and a fresh sponge's digest is its permutation's rate: the state
+/// `RX_IO`'s `fresh` reads is the one a verifier's transcript starts from.
+#[test]
+fn the_initial_state_is_the_fresh_sponges() {
+    let state = initial_state();
+    assert_eq!(state, Co25::new().state);
+    assert!(
+        state[..RATE].iter().all(|x| *x == Fp::ZERO),
+        "the rate is zero"
+    );
+    let mut permuted = state;
+    poseidon2_permute(&mut permuted);
+    assert_eq!(Transcript::new().digest()[..], permuted[..RATE]);
 }

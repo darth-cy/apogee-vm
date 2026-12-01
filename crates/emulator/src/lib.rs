@@ -36,12 +36,16 @@ use constants::delegation::Per;
 use constants::{delegation, ecall, guest_memory, memory};
 use field::Fp;
 use isa::{decode, AmoOp, Instr};
-use loader::{ProgramImage, Slot};
+use loader::{ProgramImage, RxRecord, Slot};
 use program::{row_kind, DecodedTables, FamilyId, VmConfig};
 use trace::{
     AddressSpace, CycleProfile, DelegationTrace, FamilyTrace, FamilyTraces, IoStreams, MemoryEvent,
     MemoryEventLog, MemoryState, Query, Role, Row, ROLES,
 };
+
+mod rx;
+
+use rx::RxEntries;
 
 /// What a guest is given to read. **Two fields, because there are two things,
 /// and what tells them apart is what binds them**
@@ -458,9 +462,9 @@ struct Cycle {
 
 /// One delegation invocation: the ecall number, the frame base, one
 /// `(address, old, new)` per frame word in frame order, a call's arrays, a
-/// decode call's stream, a program's ops, and what the call's entry carries:
-/// an `MPT_ROOT` call's last `pending` (`delegation::mpt::CALL_CARRY`),
-/// nothing for any other.
+/// decode call's stream, a program's ops, what the call's entry carries
+/// (an `MPT_ROOT` call's last `pending`, `delegation::mpt::CALL_CARRY`,
+/// nothing for any other), and an `RX_RUN` call's entries but its frame's.
 struct Invocation {
     number: u32,
     base: u32,
@@ -469,6 +473,7 @@ struct Invocation {
     stream: StreamWords,
     ops: Vec<Op>,
     carry: Vec<u64>,
+    rx: RxEntries,
 }
 
 /// A `FALCON512` call's arrays: `(address, word)` per word, in
@@ -545,6 +550,9 @@ struct Machine<'a> {
     /// unprovable trace. A `u64`, because a full region, `ADVICE_WORDS` words,
     /// ends at `2^32`, which a `u32` wraps to 0.
     advice_end: u64,
+    /// The image's RX programs concatenated, record `rpc` an op's
+    /// (`docs/spec/rx.md` §3.1): what an `RX_RUN` call runs.
+    rx: Vec<RxRecord>,
     exit: Option<i32>,
     recorder: Option<Recorder<'a>>,
 }
@@ -574,6 +582,7 @@ impl<'a> Machine<'a> {
             public_input: &io.input,
             advice_end: guest_memory::ADVICE_ORIGIN as u64
                 + 4 * trace::advice_region_words(&io.advice),
+            rx: image.rx.iter().flatten().copied().collect(),
             exit: None,
             recorder: None,
         };
@@ -1164,8 +1173,8 @@ impl<'a> Machine<'a> {
     /// What the call computes is [`frame_function`]'s, or for the calls that
     /// touch RAM past their frames, `FALCON512`, `FALCON512_DECODE` and
     /// `MPT_ROOT`, [`Machine::falcon512`]'s, [`Machine::falcon512_decode`]'s
-    /// and [`Machine::mpt_root`]'s. `RX_RUN` is refused: its families are
-    /// registered and nothing executes or proves them yet.
+    /// and [`Machine::mpt_root`]'s, and for `RX_RUN`, whose ops store into RAM
+    /// past its frame, [`Machine::rx_run`]'s.
     fn delegate(
         &mut self,
         number: u32,
@@ -1173,18 +1182,12 @@ impl<'a> Machine<'a> {
         pc: u32,
         base: u64,
     ) -> Result<Invocation, EmuError> {
-        // Before any word is read: no RX entry is recorded until the call
-        // executes (`docs/spec/rx.md`).
-        if number == ecall::RX_RUN {
-            return Err(EmuError::DelegationFrame {
-                pc,
-                detail: "rx_run is not executable yet",
-            });
-        }
-        // A decode call's entry is its frame and its stream; only the frame is
-        // at `base` (`delegation::Per::Decode`).
+        // A decode call's entry is its frame and its stream, and an `RX_IO`
+        // entry an op's sixteen words or the call's frame's four; only the
+        // frame is at `base` (`delegation::Per::Decode`, `Per::RxIo`).
         let words = match family {
             constants::family::FALCON_DECODE => delegation::falcon_decode::FRAME,
+            constants::family::RX_IO => delegation::rx::FRAME,
             _ => program::delegation_frame_words(family).expect("a delegation family"),
         };
         // The frame ends at or below the advice, the circuit's `room`, and
@@ -1201,6 +1204,7 @@ impl<'a> Machine<'a> {
         let old: Vec<u32> = (0..words).map(|j| self.word(base + 4 * j as u32)).collect();
         let (mut arrays, mut stream) = (Vec::new(), Vec::new());
         let (mut ops, mut carry) = (Vec::new(), Vec::new());
+        let mut rx = RxEntries::default();
         let new = match family {
             constants::family::FALCON => {
                 let (new, words) = self.falcon512(pc, base, &old)?;
@@ -1217,6 +1221,11 @@ impl<'a> Machine<'a> {
                 (ops, carry) = (program, pending);
                 new
             }
+            // A call writes nothing into its frame (`docs/spec/rx.md` §4.1).
+            constants::family::RX_IO => {
+                rx = self.rx_run(pc, base, &old)?;
+                old.clone()
+            }
             _ => frame_function(family)(pc, &old)?,
         };
         let frame = (0..words)
@@ -1229,6 +1238,10 @@ impl<'a> Machine<'a> {
         for &(addr, _, new) in &stream {
             self.set_word(addr, new);
         }
+        // What an `RX_RUN` call's ops store, each word once.
+        for &(addr, _, new) in rx.io.iter().flat_map(|op| op.words.iter().flatten()) {
+            self.set_word(addr, new);
+        }
         Ok(Invocation {
             number,
             base,
@@ -1237,6 +1250,7 @@ impl<'a> Machine<'a> {
             stream,
             ops,
             carry,
+            rx,
         })
     }
 
@@ -1904,6 +1918,20 @@ impl<'a> Recorder<'a> {
                 }
                 ops.push(words);
             }
+            // An `RX_RUN` call's `RX_IO` ops' words, op by op after its
+            // frame's, the slots an op does not access `Query::ABSENT`.
+            let rx_io: Vec<Vec<Query>> = call
+                .rx
+                .io
+                .iter()
+                .map(|op| {
+                    let word = |slot: &Option<(u32, u32, u32)>| match *slot {
+                        Some((a, r, w)) => query(a, r, w),
+                        None => Query::ABSENT,
+                    };
+                    op.words.iter().map(word).collect()
+                })
+                .collect();
             for family in program::delegation_families(call.number) {
                 let at = self
                     .traces
@@ -1947,10 +1975,10 @@ impl<'a> Recorder<'a> {
                         self.calls[at] += 1;
                         self.flush_calls(at);
                     }
-                    // `delegate` refuses `RX_RUN`, so no invocation of it is
-                    // ever recorded.
+                    // The call's frame and its `RX_IO` ops, its `RX_ARITH` or
+                    // `RX_CHAL` ops, or its permutations, one entry each.
                     Per::RxIo | Per::RxOp | Per::RxPermutation => {
-                        unreachable!("an RX_RUN call is refused before it is recorded")
+                        self.push_rx(at, cycle, call, &words, &rx_io);
                     }
                 }
             }
