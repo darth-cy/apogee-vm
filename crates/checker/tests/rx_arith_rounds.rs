@@ -190,6 +190,11 @@ fn record(op: &Op) -> RxRecord {
 
 /// A program declaring `RX_RUN`, `exit(0)`, whose section holds an earlier
 /// program of two `CONST`s and then the call's ops.
+///
+/// Its tables and config are derived from the image without the section:
+/// `program::rx_check` holds a program to rules (`docs/spec/rx.md` §3.3) a
+/// call of `RX_ARITH` ops alone cannot keep, its ports pairing with ops of
+/// `RX_IO`, and the fills read the image's programs alone.
 fn program(ops: &[Op]) -> Program {
     let (a0, a7) = (10, 17);
     let addi = |rd: u32, rs1: u32, imm: u32| imm << 20 | rs1 << 15 | rd << 7 | 0x13;
@@ -218,16 +223,17 @@ fn program(ops: &[Op]) -> Program {
                 [first, Slot::MidInstruction]
             })
             .collect(),
-        delegations: vec![ecall::RX_RUN],
-        rx: vec![earlier, ops.iter().map(record).collect()],
+        delegations: Vec::new(),
+        rx: Vec::new(),
     };
     let params = program::ProgramParams::defaults();
     let (tables, config) = program::decode_program(&image, &params).expect("it decodes");
-    for fam in [family::RX_ARITH, family::RX_ROUNDS] {
-        assert_eq!(config.height(fam), Some(HEIGHT), "family {fam}");
-    }
     Program {
-        image,
+        image: ProgramImage {
+            delegations: vec![ecall::RX_RUN],
+            rx: vec![earlier, ops.iter().map(record).collect()],
+            ..image
+        },
         tables,
         config,
     }
