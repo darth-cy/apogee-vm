@@ -47,3 +47,6 @@ trace.workspace = true
 # `verify_block`, which `tests/node.rs` holds the node's run to (check 1 of
 # `docs/spec/recursion.md` §6.6).
 verifier.workspace = true
+# `host::check`, which `tests/rx_vs_native.rs` holds a node's execution to,
+# every shard against its circuit (check 2 of `docs/spec/recursion.md` §6.6).
+host.workspace = true

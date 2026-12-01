@@ -897,6 +897,7 @@ dependencies = [
  "field",
  "gkr",
  "gkr-verify",
+ "host",
  "loader",
  "pcs",
  "pcs-verify",
