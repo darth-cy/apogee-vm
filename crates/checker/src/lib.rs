@@ -1299,9 +1299,10 @@ fn compress(powers: &[Fp2], tuple: &[Fp2]) -> Fp2 {
 }
 
 /// The gated value of tuple position `j` at selector `s` and raw expression
-/// value `raw`, `docs/spec/lookup.md` §4: a range channel gates to 0,
-/// the generic channel to the all-zero `ZeroEntry` with its key offset by one,
-/// and the decoder channel to `MINUS_ONE` in every column.
+/// value `raw`, `docs/spec/lookup.md` §4: a range channel gates to 0, and so
+/// do `RX_VALUE` and `RX_BINOMIAL`, whose tables hold the all-zero tuple; the
+/// generic channel to the all-zero `ZeroEntry` with its key offset by one; and
+/// the decoder channel to `MINUS_ONE` in every column.
 fn gate_tuple(channel: u32, j: usize, s: Fp2, raw: Fp2) -> Fp2 {
     match channel {
         lookup_channel::GENERIC if j == 0 => s * (raw + Fp2::ONE),
@@ -1392,19 +1393,27 @@ pub fn check_channel_roots(roots: &[(Fp2, Fp2)], sums: &[ChannelSum]) -> Result<
 /// denominator of exactly one gate-list-0 column, no column is two lookups',
 /// and — where `specs` is given — that column is a leaf of that lookup's own
 /// channel's fraction tree, so an obligation cannot be summed against another
-/// channel's table.
+/// channel's table; and each channel's own fraction `(−mult, T + g)` is
+/// exactly one column of its tree, its numerator directly before it.
+///
+/// The specs themselves are held to their shape first (`docs/spec/lookup.md`
+/// §3, §11): channels of `constants::lookup_channel`, none retired, ascending
+/// strictly by id; a range channel's table the closed form its bound names, a
+/// table channel's setup columns, but `RX_VALUE`'s, the family's own `M`
+/// columns, a witness table; each multiplicity a `W` column.
 ///
 /// A column discharges a lookup when the two agree at `TRIALS` independent
 /// pseudo-random assignments of the committed columns, the row index and the
-/// challenge slots. The lookup's denominator is re-derived here from
-/// `docs/spec/lookup.md` §4 and §5; the column is evaluated through its
-/// relation, so the two descriptions share no code.
+/// challenge slots. The lookup's denominator and the table's are re-derived
+/// here from `docs/spec/lookup.md` §4 and §5; the column is evaluated through
+/// its relation, so the two descriptions share no code.
 ///
 /// Does NOT cover: a gate-list-0 column that is nobody's denominator, which a
 /// circuit's leaves, its memory tree and its intermediate values all are; the
 /// channel half where `specs` is empty, which is all an artifact by itself can
 /// say; the laws, which it assumes.
 pub fn check_lookup_discharge(a: &CircuitArtifact, specs: &[ChannelSpec]) -> Result<(), String> {
+    check_specs(a, specs)?;
     let width = a.committed().len();
     let slots = challenge_slots(&all_gates(a));
     let scratch = vec![Fp2::ZERO; a.scratch.len()];
@@ -1434,24 +1443,23 @@ pub fn check_lookup_discharge(a: &CircuitArtifact, specs: &[ChannelSpec]) -> Res
         })
         .collect();
     let cones = channel_cones(a, specs)?;
+    // Whether gate-list-0 column `j` is `wanted` at every point.
+    let agrees = |j: usize, wanted: &[Fp2]| {
+        let Some(rel) = a.relations.get(a.layers[0].producing[j].relation as usize) else {
+            return false;
+        };
+        points
+            .iter()
+            .zip(wanted)
+            .all(|((c, row, ch), want)| row_value(a, &rel.gate, c, *row, &scratch, ch) == Ok(*want))
+    };
     let mut used = vec![0usize; a.layers[0].producing.len()];
     for l in &a.lookups {
         let mut wanted = Vec::with_capacity(points.len());
         for (committed, row, challenges) in &points {
             wanted.push(lookup_denominator(a, l, committed, *row, challenges)?);
         }
-        let mut hits = Vec::new();
-        for (j, e) in a.layers[0].producing.iter().enumerate() {
-            let Some(rel) = a.relations.get(e.relation as usize) else {
-                continue;
-            };
-            let agrees = points.iter().zip(&wanted).all(|((c, row, ch), want)| {
-                row_value(a, &rel.gate, c, *row, &scratch, ch) == Ok(*want)
-            });
-            if agrees {
-                hits.push(j);
-            }
-        }
+        let hits: Vec<usize> = (0..used.len()).filter(|&j| agrees(j, &wanted)).collect();
         if hits.len() != 1 {
             return Err(format!(
                 "lookup discharge: lookup `{}` is the denominator of {} gate-list-0 columns; \
@@ -1481,7 +1489,135 @@ pub fn check_lookup_discharge(a: &CircuitArtifact, specs: &[ChannelSpec]) -> Res
             ));
         }
     }
+    // The table half: each channel sums its rows against its own table, and
+    // against it once. Counted inside the channel's cone, so a table fraction
+    // moved into another channel's tree is missing from its own, and two
+    // channels over one table are each found once.
+    for (i, spec) in specs.iter().enumerate() {
+        let channel = lookup_channel::NAMES[spec.channel as usize];
+        let count = layout_index(a, spec.multiplicity).expect("check_specs placed it");
+        let mut table = Vec::with_capacity(points.len());
+        let mut numerator = Vec::with_capacity(points.len());
+        for (committed, row, challenges) in &points {
+            table.push(table_denominator(a, spec, committed, *row, challenges)?);
+            numerator.push(-Fp2::from(committed[count]));
+        }
+        let hits: Vec<usize> = cones[i]
+            .iter()
+            .copied()
+            .filter(|&j| agrees(j, &table))
+            .collect();
+        if hits.len() != 1 {
+            return Err(format!(
+                "lookup discharge: channel `{channel}`'s table is the denominator of {} columns \
+                 of its fraction tree; exactly one is its fraction",
+                hits.len()
+            ));
+        }
+        if !hits[0]
+            .checked_sub(1)
+            .is_some_and(|j| agrees(j, &numerator))
+        {
+            return Err(format!(
+                "lookup discharge: channel `{channel}`'s table fraction has no numerator −{} \
+                 beside its denominator",
+                spec.multiplicity
+            ));
+        }
+    }
     Ok(())
+}
+
+/// The specs' own shape, `docs/spec/lookup.md` §3 and §11, read from the
+/// constants and not from `constraints`: [`check_lookup_discharge`]'s first
+/// half.
+fn check_specs(a: &CircuitArtifact, specs: &[ChannelSpec]) -> Result<(), String> {
+    for (i, spec) in specs.iter().enumerate() {
+        let c = spec.channel;
+        if c as usize >= lookup_channel::NAMES.len() || lookup_channel::RETIRED.contains(&c) {
+            return Err(format!(
+                "lookup discharge: channel {c} is not one of constants::lookup_channel, or is \
+                 retired"
+            ));
+        }
+        if let Some(before) = i.checked_sub(1).map(|j| specs[j].channel) {
+            if before >= c {
+                return Err(format!(
+                    "lookup discharge: channel {c} follows channel {before}, and a circuit's \
+                     channels ascend strictly by id"
+                ));
+            }
+        }
+        let name = lookup_channel::NAMES[c as usize];
+        // A range channel's table is the closed form of its bound; a table
+        // channel's is fixed before `g` and `β`: setup columns, which identity
+        // binds, or `RX_VALUE`'s witness table, the family's own `M` columns.
+        let shaped = match c {
+            lookup_channel::TIMESTAMP => spec.table == [PolyAddress::Virtual(VirtualKind::Range19)],
+            lookup_channel::RANGE16 => spec.table == [PolyAddress::Virtual(VirtualKind::Range16)],
+            _ => {
+                let kind = |t: &PolyAddress| match c {
+                    lookup_channel::RX_VALUE => matches!(t, PolyAddress::Memory(_)),
+                    _ => matches!(t, PolyAddress::Setup(_)),
+                };
+                !spec.table.is_empty()
+                    && spec
+                        .table
+                        .iter()
+                        .all(|t| kind(t) && layout_index(a, *t).is_some())
+            }
+        };
+        if !shaped {
+            let table: Vec<String> = spec.table.iter().map(|t| t.to_string()).collect();
+            return Err(format!(
+                "lookup discharge: channel `{name}`'s table [{}] is not its kind's: a range \
+                 channel's closed form, setup columns, or for rx_value the family's own M columns",
+                table.join(", ")
+            ));
+        }
+        if !matches!(spec.multiplicity, PolyAddress::Witness(_))
+            || layout_index(a, spec.multiplicity).is_none()
+        {
+            return Err(format!(
+                "lookup discharge: channel `{name}`'s multiplicity {} is not a W column of the \
+                 layout",
+                spec.multiplicity
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `T + g` at one point: the spec's table row compressed by the powers of `β`
+/// and shifted by `g`, `docs/spec/lookup.md` §5, a closed form read at `row`.
+fn table_denominator(
+    a: &CircuitArtifact,
+    spec: &ChannelSpec,
+    committed: &[Fp],
+    row: usize,
+    challenges: &ExternalChallenges,
+) -> Result<Fp2, String> {
+    let g = challenges
+        .get(challenge_slot::LOOKUP_G)
+        .ok_or("lookup discharge: challenge slot lookup_g was not supplied".to_string())?;
+    let beta = challenges
+        .get(challenge_slot::LOOKUP_BETA)
+        .ok_or("lookup discharge: challenge slot lookup_beta was not supplied".to_string())?;
+    let mut value = g;
+    let mut power = Fp2::ONE;
+    for t in &spec.table {
+        let column: Fp2 = match *t {
+            PolyAddress::Virtual(kind) => virtual_at_row(kind, row).into(),
+            other => layout_index(a, other)
+                .map(|at| committed[at].into())
+                .ok_or(format!(
+                    "lookup discharge: {other} is not a committed column"
+                ))?,
+        };
+        value += power * column;
+        power *= beta;
+    }
+    Ok(value)
 }
 
 /// The gate-list-0 columns each channel's root pair is computed from, in
