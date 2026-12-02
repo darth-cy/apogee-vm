@@ -633,7 +633,7 @@ pub fn finish(
 mod tests {
     use super::*;
     use field::{Fp, Fp2};
-    use verifier_core::BoundaryFinals;
+    use verifier_core::{BatchShape, BoundaryFinals, Kind};
 
     fn global() -> GlobalCommitState {
         let statement = PublicInputs {
@@ -688,6 +688,100 @@ mod tests {
             decode_global(&bytes[..bytes.len() - 1]).is_err(),
             "a byte short"
         );
+    }
+
+    /// **A post-commit section resumes only as it was begun**
+    /// (`docs/spec/streaming.md` §6): begun at layer 3 under a key, it
+    /// resumes there and under it, and is refused, `ProverError::Archive`,
+    /// at layers 0, 2, 4 and `MAX_LAYER` and under another key; a section
+    /// without the two, the format before them, is refused too.
+    #[test]
+    fn a_post_commit_section_resumes_only_as_it_was_begun() {
+        let g = global();
+        let bytes = encode_global(begun(), &g);
+        assert_eq!(resume_global(&bytes, begun()), Ok(g));
+        for layer in [0, 2, 4, constants::MAX_LAYER] {
+            assert_eq!(
+                resume_global(&bytes, Begun { layer, ..begun() }),
+                Err(ProverError::Archive(format!(
+                    "PostCommit: begun at layer 3, resumed at layer {layer}"
+                )))
+            );
+        }
+        let mut other = begun();
+        other.identity.0[7] = Fp::from_u64(99);
+        assert_eq!(
+            resume_global(&bytes, other),
+            Err(ProverError::Archive(
+                "PostCommit: begun under another key than the one resuming it".into()
+            ))
+        );
+        assert!(matches!(
+            resume_global(&bytes[4 + 64..], begun()),
+            Err(ProverError::Archive(_))
+        ));
+    }
+
+    /// **A post-opening section resumes only under the cut that plans its
+    /// batches** (`docs/spec/streaming.md` §6): its batches are the plan's,
+    /// ranges, shapes and masks alike, or are refused, `ProverError::
+    /// Archive`: another range, a batch fewer or more, a shape where the
+    /// plan has none or none where it has one, another mask.
+    #[test]
+    fn a_post_opening_section_resumes_only_under_its_cut() {
+        let plan = |openings: &[OpeningBatch]| -> Vec<PlannedBatch> {
+            openings
+                .iter()
+                .map(|b| PlannedBatch {
+                    range: [b.start, b.end],
+                    shape: b.shape.clone(),
+                })
+                .collect()
+        };
+        let refused = Err(ProverError::Archive(
+            "PostOpening: its batches are not the ones the cut plans for the statement".into(),
+        ));
+        let small = Kind {
+            num_vars: 12,
+            columns: [3, 0, 0],
+        };
+        let shaped = |mask: Vec<bool>| {
+            Some(BatchShape {
+                kinds: vec![small; mask.len()],
+                mask,
+            })
+        };
+        let held = batches();
+        assert_eq!(resumed_batches(&held, &plan(&held)), Ok(()));
+        let mut moved = plan(&held);
+        moved[0].range = [0, 2];
+        moved[1].range = [2, 3];
+        let one = vec![PlannedBatch {
+            range: [0, 3],
+            shape: None,
+        }];
+        let mut more = plan(&held);
+        more[1].range = [1, 2];
+        more.push(PlannedBatch {
+            range: [2, 3],
+            shape: None,
+        });
+        let mut under = plan(&held);
+        under[1].shape = shaped(vec![true, true]);
+        for cut in [moved, one, more, under] {
+            assert_eq!(resumed_batches(&held, &cut), refused, "{cut:?}");
+        }
+
+        let mut padded = batches();
+        padded[1].shape = shaped(vec![true, true, false]);
+        assert_eq!(resumed_batches(&padded, &plan(&padded)), Ok(()));
+        let mut remasked = plan(&padded);
+        remasked[1].shape = shaped(vec![true, false, true]);
+        let mut bare = plan(&padded);
+        bare[1].shape = None;
+        for cut in [remasked, bare] {
+            assert_eq!(resumed_batches(&padded, &cut), refused, "{cut:?}");
+        }
     }
 
     /// Two opening batches with empty openings: what the sections' encoding of
