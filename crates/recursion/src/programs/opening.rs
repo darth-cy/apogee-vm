@@ -51,7 +51,7 @@ use self::arith::{affine, bit, conj, eq_eval, konst, log2, node_sum, pow, replay
 use self::terms::{kappa, profile_len, Open, Weigh};
 use super::frame::{assert_is, seal_lanes, zeros, Cursor, Digest, ORDER};
 use super::shard::{self, Batch};
-use crate::builder::{Builder, Class, Lane};
+use crate::builder::{At, Builder, Class, Lane};
 
 // -- classes ------------------------------------------------------------------
 
@@ -832,6 +832,30 @@ pub fn chain<B: Builder>(b: &mut B, lanes: &[B::V]) -> Digest<B::V> {
     seal_lanes(b, seal::LIST, &all)
 }
 
+/// [`chain`] of the `n` lanes at `at`, absorbed into the seal where they
+/// lie, as the ledger's record is (`docs/spec/recursion.md` §6.4 item 5):
+/// the same message and seal, and no op to move a value to the sponge. With
+/// `load`, the lanes are returned as base values too, each word touched
+/// once (`docs/spec/rx.md` §2.5); without, read as no value.
+pub fn chain_at<B: Builder>(b: &mut B, at: At, n: usize, load: bool) -> (Vec<B::V>, Digest<B::V>) {
+    let mut head = vec![
+        Lane::Const(Fp::from_u64(tags::NODE_SEAL)),
+        Lane::Const(Fp::from_u64((1 + RATE + n) as u64)),
+        Lane::Const(Fp::from_u64(seal::LIST)),
+    ];
+    head.extend((0..RATE).map(|_| Lane::Const(Fp::ZERO)));
+    let mut sp = b.fresh();
+    b.absorb(&mut sp, &head);
+    let lanes = match load {
+        true => b.absorb_load(&mut sp, at, n),
+        false => {
+            b.absorb_ram(&mut sp, at, n);
+            Vec::new()
+        }
+    };
+    (lanes, b.digest(sp))
+}
+
 /// [`chain`], natively.
 pub fn chain_native(lanes: &[Fp]) -> transcript::Digest {
     let mut all = vec![Fp::ZERO; RATE];
@@ -1210,8 +1234,7 @@ pub fn fold<B: Builder>(
     let l = plan.level().clone();
     // The input: the predecessor's successor, held to its chain.
     let (count, len) = plan.inputs(0)[0];
-    let input = b.load(cur.take(count * len), count * len);
-    let carried = chain(b, &input);
+    let (input, carried) = chain_at(b, cur.take(count * len), count * len, true);
     b.assert_all_eq(&carried, &prev.successor, CARRY);
     let slices: Vec<Vec<B::V>> = input.chunks(len).map(<[B::V]>::to_vec).collect();
     let h = head(b, plan, sp, cur, Some((&prev.point, prev.value)));

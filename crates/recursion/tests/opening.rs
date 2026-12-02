@@ -27,6 +27,7 @@ mod batches;
 use std::sync::OnceLock;
 
 use batches::{batch, open, shards, Batch, BOTH, FIVE};
+use constants::guest_memory::ADVICE_ORIGIN;
 use field::{Fp, Fp2};
 use pcs_verify::params::{Grouping, Method, D_C, D_F2};
 use pcs_verify::proof::Proof;
@@ -39,8 +40,8 @@ use recursion::programs::open::run::Refusal;
 use recursion::programs::opening::run::{fresh, kinds_of, run, run_whole, Folded};
 use recursion::programs::opening::terms::{kappa, profile, profile_len, Open, Weigh};
 use recursion::programs::opening::{
-    chain, chain_native, claim_link, fold, o1, root_entry, Kind, Passed, Plan, Read, CARRY,
-    COMMITMENT_TAGS,
+    chain, chain_at, chain_native, claim_link, fold, o1, root_entry, Kind, Passed, Plan, Read,
+    CARRY, COMMITMENT_TAGS,
 };
 use recursion::programs::shard::run::claim_link as claim_link_native;
 use recursion::programs::shard::{stage, Batch as BatchBlob};
@@ -755,6 +756,30 @@ fn a_chain_and_a_link_are_their_native_forms() {
         let lanes: Vec<Fp> = (0..n).map(|_| rng.fp()).collect();
         let values: Vec<Fp2> = lanes.iter().map(|&x| Fp2::from(x)).collect();
         assert_eq!(chain(&mut b, &values).map(|x| x.c0), chain_native(&lanes));
+    }
+    // Absorbed where they lie: the same seal, the lanes read or not.
+    for n in [1, 16, 40] {
+        let lanes: Vec<Fp> = (0..n).map(|_| rng.fp()).collect();
+        let mut at = Native::new(Tape::default());
+        at.tape_mut().advice = lanes
+            .iter()
+            .flat_map(|x| x.to_u64().to_le_bytes())
+            .collect();
+        let (read, sealed) = at
+            .call("chain", ADVICE_ORIGIN, |b| {
+                chain_at(b, Cursor(0).take(n), n, true)
+            })
+            .expect("a chain refuses nothing");
+        let (none, bare) = at
+            .call("chain", ADVICE_ORIGIN, |b| {
+                chain_at(b, Cursor(0).take(n), n, false)
+            })
+            .expect("a chain refuses nothing");
+        assert!(none.is_empty(), "a chain unread reads no value");
+        assert_eq!(sealed.map(|x| x.c0), chain_native(&lanes), "{n} lanes");
+        assert_eq!(bare, sealed, "{n} lanes");
+        let values: Vec<Fp2> = lanes.iter().map(|&x| Fp2::from(x)).collect();
+        assert_eq!(read, values, "{n} lanes");
     }
     let chi: [Fp; RATE] = core::array::from_fn(|_| rng.fp());
     let digests: [[Fp; RATE]; 3] = core::array::from_fn(|_| core::array::from_fn(|_| rng.fp()));

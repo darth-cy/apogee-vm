@@ -56,7 +56,7 @@ use super::opening::arith::{
     conj, eq_at, eq_eval, eq_table, geometric, horner, konst, log2, pow, replay, HALF, IOTA,
 };
 use super::opening::{
-    absorb_rounds, at_most, block_challenges, chain, challenges, payload, tensor, Claim, Passed,
+    absorb_rounds, at_most, block_challenges, chain_at, challenges, payload, tensor, Claim, Passed,
     Traced, CARRY,
 };
 use super::response::{self, Deferred, Walk};
@@ -154,8 +154,7 @@ fn before<B: Builder>(
     assert_eq!(last.point.len(), term.vars(), "a claim on the successor");
     // The inner images (R6), the final fold's successor, held to its chain.
     let width = n_a * d;
-    let images = b.load(cur.take(blocks * width), blocks * width);
-    let carried = chain(b, &images);
+    let (images, carried) = chain_at(b, cur.take(blocks * width), blocks * width, true);
     b.assert_all_eq(&carried, &last.successor, CARRY);
     // 1. The tensor reduction, to `θ·f̄(ρ)` at `ρ = (ρ_pack, ρ_pos, ρ_blk)`.
     let traced = tensor(b, (d, tm.m), sp, cur, &last.point, last.value);
