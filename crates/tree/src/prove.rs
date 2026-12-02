@@ -81,14 +81,18 @@ pub struct JobReport {
 }
 
 /// A final proof (`docs/spec/proof.md` §10.4), as a tree ends: the top
-/// node's key and block, the claims its journal lists, the admitted list it
-/// was verified under, and what each job took.
+/// node's key and block, the claims its journal lists, and what each job
+/// took.
+///
+/// It carries no admitted list to be verified under. The list its prover
+/// ran under is recorded in its top's public input, a `NodeInput`, which is
+/// the prover's claim: whoever accepts the proof holds its own list
+/// ([`FinalProof::verify`]).
 #[derive(Clone, Debug)]
 pub struct FinalProof {
     pub vk: VerifyingKey,
     pub block: BlockProof,
     pub claims: Vec<BlockClaim>,
-    pub admitted: Vec<ProgramIdentity>,
     /// Each job's wall clock, memory and layer (`Job::layer`), in the order
     /// they started.
     pub report: Vec<JobReport>,
@@ -100,15 +104,16 @@ impl FinalProof {
         self.block.statement()
     }
 
-    /// `verify_final` under its admitted list.
-    pub fn verify(&self) -> Result<Vec<BlockClaim>, VerifyError> {
-        verifier::verify_final(
-            &self.admitted,
-            &self.vk,
-            &self.block,
-            self.public(),
-            &self.claims,
-        )
+    /// `verify_final` under `admitted`, the caller's trusted identities: its
+    /// deployment's admitted list, from a channel the prover does not
+    /// control, as the `verifier` CLI's `<admitted>` file is
+    /// (`docs/spec/orchestration.md` §4, `docs/tools.md` §6). F1 holds the
+    /// top key's identity to it and F2 the top's public input, so a proof of
+    /// a program outside the caller's list is refused. Never pass the list
+    /// the proof's own public input records: that is the prover's claim, and
+    /// checks nothing.
+    pub fn verify(&self, admitted: &[ProgramIdentity]) -> Result<Vec<BlockClaim>, VerifyError> {
+        verifier::verify_final(admitted, &self.vk, &self.block, self.public(), &self.claims)
     }
 
     /// Its four files under `dir` (`verifier::proof_archive::write_final`).
@@ -624,7 +629,6 @@ pub fn prove(
         vk: nodes.get(class).expect("a deployed class").vk().clone(),
         block: proof.block,
         claims,
-        admitted: nodes.admitted.clone(),
         report,
     })
 }
@@ -709,6 +713,8 @@ fn spawn<'scope, 's: 'scope>(
             let vk = store.vk(class);
             scope.spawn(move || {
                 guarded(inbox, id, || {
+                    // The prover's check of its own tree, under its
+                    // deployment's list; a verifier holds its own.
                     let claims = verifier::verify_final(
                         &nodes.admitted,
                         vk,

@@ -12,7 +12,7 @@ use emulator::GuestIo;
 use prover::ProverSetup;
 use recursion::class::Class;
 use tree::{Closing, Deployment, FinalProof, Job, Leaf, NodeSetup, Options};
-use verifier_core::{BlockClaim, Profile};
+use verifier_core::{BlockClaim, Profile, ProgramIdentity};
 
 /// `setup`'s statement over `io` as a profile: every family of its config
 /// at its count (`Profile::of`).
@@ -35,16 +35,22 @@ fn claim_of(setup: &ProverSetup, io: &GuestIo) -> BlockClaim {
     }
 }
 
-/// What every final proof here is held to: `verify_final` accepts it with
-/// `claims`, and so it does once written and read back.
-fn holds_the_final_proof(fin: &FinalProof, claims: &[BlockClaim], stem: &str) {
+/// What every final proof here is held to: `verify_final` under
+/// `admitted`, the deployment's list, accepts it with `claims`, and so it
+/// does once written and read back.
+fn holds_the_final_proof(
+    fin: &FinalProof,
+    admitted: &[ProgramIdentity],
+    claims: &[BlockClaim],
+    stem: &str,
+) {
     assert_eq!(fin.claims, claims, "every block's claim, in order");
-    assert_eq!(fin.verify().as_deref(), Ok(claims), "verify_final");
+    assert_eq!(fin.verify(admitted).as_deref(), Ok(claims), "verify_final");
     let dir = std::env::temp_dir().join("apogee-tree-final");
     fin.write(&dir, stem).expect("written");
     let (vk, public, block, read) =
         verifier::proof_archive::read_final(&dir, stem).expect("read back");
-    let accepted = verifier::verify_final(&fin.admitted, &vk, &block, &public, &read)
+    let accepted = verifier::verify_final(admitted, &vk, &block, &public, &read)
         .unwrap_or_else(|e| panic!("the archive is a final proof: {e}"));
     assert_eq!(accepted, claims);
 }
@@ -128,7 +134,8 @@ fn a_block_in_four_batches_closes() {
             last: 3
         }]
     );
-    holds_the_final_proof(&fin, &[claim_of(&setup, &io)], "four-batches");
+    let claims = [claim_of(&setup, &io)];
+    holds_the_final_proof(&fin, &deployment.admitted(), &claims, "four-batches");
 }
 
 /// **64 blocks aggregate** (the design's §10, stage E): `guests/public-io`
@@ -163,5 +170,5 @@ fn sixty_four_blocks_aggregate() {
         host::prove_final(&setups, &ios, &deployment).unwrap_or_else(|e| panic!("64 blocks: {e}"));
     report("64 blocks", &fin);
     let claims: Vec<BlockClaim> = ios.iter().map(|io| claim_of(&setup, io)).collect();
-    holds_the_final_proof(&fin, &claims, "sixty-four");
+    holds_the_final_proof(&fin, &deployment.admitted(), &claims, "sixty-four");
 }

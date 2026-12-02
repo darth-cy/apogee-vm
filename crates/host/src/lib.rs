@@ -213,7 +213,11 @@ pub fn verify(vk: &VerifyingKey, block: &BlockProof) -> Result<(), VerifyError> 
 /// by its config's profiles' shapes, each batch's leaf started as soon as its
 /// inputs exist, joins formed over consecutive proofs, and `Final`, which
 /// holds the top proof to `verify_final` under the deployment's admitted
-/// list. The answer carries each job's wall clock, memory and layer.
+/// list: the prover's check of its own tree. The answer carries each job's
+/// wall clock, memory and layer, and no admitted list: whoever accepts the
+/// proof verifies it under its own trusted identities, from a channel the
+/// prover does not control, [`FinalProof::verify`]`(admitted)`, as the
+/// `verifier` CLI takes `<admitted>` (`docs/tools.md` §6).
 ///
 /// Refused, naming why, where the lengths differ, a block's config has no
 /// profile, or a job fails: the earliest in submission order, once every
