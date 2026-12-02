@@ -1036,9 +1036,14 @@ fn each_read_is_of_an_earlier_write() {
     let c = challenges(false, 1);
     let c64 = challenges(true, 1);
     let (pick, chk) = (c.pick, c.check);
-    // The FAMILY_128 PICK 0's block from `start`, and the FAMILY_64 one's.
-    let block = |start: u64| edit_chal(&c.ops, pick, |o, _| o.d = back(pick - start));
-    let block64 = |start: u64| edit_chal(&c64.ops, c64.pick, |o, _| o.d = back(c64.pick - start));
+    // The FAMILY_128 challenge's PICKs over the block from `start`, and the
+    // FAMILY_64 one's: every PICK of a challenge reads its one power block,
+    // as rule 3 asks, so the admitted twin keeps rule 3 too.
+    let picks_over = |c: &Challenges, start: u64| {
+        (c.pick..c.check).fold(c.ops.clone(), |ops, t| over(&ops, t, start))
+    };
+    let block = |start: u64| picks_over(&c, start);
+    let block64 = |start: u64| picks_over(&c64, start);
     let root = |start: u64| edit_chal(&c.ops, chk, |o, _| o.d = back(chk - start));
     holds(
         2,
