@@ -533,10 +533,15 @@ mod tests {
     /// of another length than the shape, a marked kind that is not its
     /// shard's, and more than `MAX_BATCH_SHARDS` positions are each
     /// `Statement`, by name, before any proof is read; all but the kind
-    /// already at decode. A shape that embeds its batch, every position
-    /// marked or a padding position among them, passes B3 and is refused at
-    /// check 5, as [`shell_block`] is, and its block reads back from its
-    /// bytes.
+    /// already at decode, by name — a mask of another length as one without
+    /// a bit set a shard, the wire having one mask byte a position (§9). A
+    /// shape that embeds its batch, every position marked or a padding
+    /// position among them, passes B3 and is refused at check 5, as
+    /// [`shell_block`] is, and its block reads back from its bytes.
+    ///
+    /// Each block is decoded with its boundary in the clock: the decoder
+    /// refuses [`shell_block`]'s timestamp at `2^38` in the statement, before
+    /// any batch is read (`docs/spec/memory.md` §4.1).
     #[test]
     fn the_block_refuses_a_shape_that_does_not_embed_its_batch() {
         use constants::family;
@@ -560,26 +565,30 @@ mod tests {
         wide[2] = po;
         let mut wide_mask = vec![false; wide.len()];
         wide_mask[..3].fill(true);
+        // The block's bytes with its boundary in the clock, decoded.
+        let decode = |block: &BlockProof| {
+            let mut in_clock = block.clone();
+            in_clock.statement.boundary.reg_ts[7] = 0;
+            (BlockProof::from_bytes(&in_clock.to_bytes()), in_clock)
+        };
+        let mask = "a batch shape's mask has not one bit set a shard of its batch";
+        let positions = "a batch shape has more than MAX_BATCH_SHARDS positions";
         let cases = [
             (
                 shaped(vec![it, pi, po], vec![true, true, false]),
-                "a batch shape's mask has not one bit set a shard of its batch",
-                true,
+                mask,
+                Some(mask),
             ),
             (
                 shaped(vec![it, pi], vec![true, true, true]),
                 "a batch shape has not one mask bit a position",
-                true,
+                Some(mask),
             ),
-            (
-                shaped(wide, wide_mask),
-                "a batch shape has more than MAX_BATCH_SHARDS positions",
-                true,
-            ),
+            (shaped(wide, wide_mask), positions, Some(positions)),
             (
                 shaped(vec![it, it, po], vec![true; 3]),
                 "a batch shape's marked kind is not its shard's",
-                false,
+                None,
             ),
         ];
         for ((statement, block), want, at_decode) in cases {
@@ -589,11 +598,11 @@ mod tests {
                 "{:?}",
                 block.openings[0].shape
             );
-            assert_eq!(
-                BlockProof::from_bytes(&block.to_bytes()).is_err(),
-                at_decode,
-                "{want}"
-            );
+            let (decoded, in_clock) = decode(&block);
+            match at_decode {
+                Some(refusal) => assert_eq!(decoded, Err(refusal), "{want}"),
+                None => assert_eq!(decoded, Ok(in_clock), "{want}"),
+            }
         }
 
         let late = Err(VerifyError::MemoryArgument(
@@ -606,7 +615,8 @@ mod tests {
         ];
         for (statement, block) in admitted {
             assert_eq!(verify_block(&vk, &block, &statement, 0), late);
-            assert_eq!(BlockProof::from_bytes(&block.to_bytes()), Ok(block));
+            let (decoded, in_clock) = decode(&block);
+            assert_eq!(decoded, Ok(in_clock));
         }
     }
 
