@@ -9,6 +9,8 @@
 //!   packing;
 //! - [`sample`]: lane streams, the public setup, folding challenges;
 //! - [`params`]: shapes and schedules, from the shapes of a batch's shards;
+//! - [`budget`]: a schedule's Fiat–Shamir budget, `ε_int` and the extraction
+//!   tree, which every schedule the planner returns meets;
 //! - [`relation`]: a fold's witness layout and its quotient-lifted rows, each
 //!   term local or the setup's;
 //! - [`contract`]: the local terms contracted against `eq(r₂, ·)` run by run;
@@ -28,6 +30,7 @@ extern crate alloc;
 #[cfg(not(target_os = "none"))]
 extern crate std;
 
+pub mod budget;
 pub mod contract;
 pub mod local;
 pub mod params;
@@ -39,6 +42,7 @@ pub mod setup;
 mod table;
 pub mod verify;
 
+pub use budget::{Ledger, Refusal};
 pub use params::{Grouping, Schedule, Shape, GROUPING, SETUP_LEN, SETUP_VARS};
 pub use proof::{Commitment, Proof};
 pub use sample::Setup;

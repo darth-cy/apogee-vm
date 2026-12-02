@@ -1104,7 +1104,7 @@ pub fn verify_grouped(
             "a commitment is not of its root level's shape",
         )?;
     }
-    let s = Schedule::new(&shapes, grouping).ok_or("no table plans the batch")?;
+    let s = Schedule::plan(&shapes, grouping).map_err(|r| r.message())?;
     check(
         proof.folds.len() == s.folds(),
         "the proof has the wrong folds",

@@ -82,7 +82,7 @@ pub fn open_grouped(
             "a shard has one value per column"
         );
     }
-    let s = Schedule::new(&shapes, grouping).expect("a table plans the batch");
+    let s = Schedule::plan(&shapes, grouping).unwrap_or_else(|r| panic!("{r}"));
     // The root's claims, one entry a group: its shard's point, and its column
     // groups' openers, sources and values.
     let root: Vec<Input> = s

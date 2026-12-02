@@ -18,12 +18,16 @@
 //! collision bound; the search over block lengths and digit bases only trades
 //! proof bytes against prover work and cannot affect soundness. A candidate
 //! with a rank no table row covers, or a view past [`SETUP_LEN`], is not
-//! admitted, and a batch with a level no admitted candidate fills is refused.
+//! admitted, and a batch with a level no admitted candidate fills is refused;
+//! so is one whose schedule is past the Fiat–Shamir budget, (219) and (172)
+//! ([`crate::budget`]), though no batch the tables plan has been found past
+//! it (`docs/spec/pcs.md` §5.1).
 
 use alloc::vec;
 use alloc::vec::Vec;
 use core::ops::Range;
 
+use crate::budget::{Ledger, Refusal};
 use crate::relation::{setup_len, Layout, CHUNK};
 use crate::ring::{digit_top, full_digits};
 use crate::sample::Family;
@@ -75,6 +79,24 @@ pub const FAMILY_64: Family = Family {
 
 /// Nonces a response stage may try before the prover gives up.
 pub const NONCES: u32 = 1 << 8;
+
+/// The Fiat–Shamir budget every schedule meets (`docs/spec/pcs.md` §5.1;
+/// paper Def. 9.2, (219)): `(Q_MAX + 1)·ε_int ≤ 2^−LAMBDA_FS`. A classical
+/// prover making at most `Q_MAX` calls to the permutation in the
+/// Fiat–Shamir namespace — the transcript's sponge and the challenge
+/// streams, every nonce probe counted — then opens a false claim with
+/// probability at most `2^−LAMBDA_FS` beside the Module-SIS advantages and
+/// the setup's distance from uniform (Thm. 10.31). A choice for the owner:
+/// no page fixed either value before (§5.1).
+pub const LAMBDA_FS: u32 = 40;
+pub const Q_MAX: u128 = 1 << 64;
+
+/// (172)'s polynomial, `T_poly(λ, N) = N^TREE_DEGREE`: every schedule's
+/// extraction tree (220) is at most its explicit length to this power
+/// (`docs/spec/pcs.md` §5.1). A choice for the owner: any fixed degree meets
+/// the paper's condition, and 128 is twice the largest `log Tree/log N_exp`
+/// of any batch the tables plan, about 64.
+pub const TREE_DEGREE: u32 = 128;
 
 /// The root's source digits: four balanced base-`2^16` digits per value.
 pub const ROOT_LOG: u32 = 16;
@@ -397,12 +419,28 @@ pub fn v2_successor_len(l: &Level, commitments: &[usize]) -> usize {
 
 impl Schedule {
     /// The schedule of a batch of shards of `shapes`, in order, under
+    /// `grouping` (`docs/spec/pcs.md` §5): [`Schedule::plan`]'s, `None` where
+    /// it refuses.
+    pub fn new(shapes: &[Shape], grouping: Grouping) -> Option<Schedule> {
+        Schedule::plan(shapes, grouping).ok()
+    }
+
+    /// The schedule of a batch of shards of `shapes`, in order, under
     /// `grouping` (`docs/spec/pcs.md` §5): each group under its shard's root
     /// level, one opening matrix over the batch's blocks, then the rule after
-    /// the root from the root's successor length. `None` for no shard, a
-    /// shape out of range, or a batch no table plans: a rank the plan needs
-    /// that no row covers.
-    pub fn new(shapes: &[Shape], grouping: Grouping) -> Option<Schedule> {
+    /// the root from the root's successor length; returned only within the
+    /// Fiat–Shamir budget, (219) and (172) (§5.1). Refused as unplanned for
+    /// no shard, a shape out of range, or a batch no table plans — a rank the
+    /// plan needs that no row covers — and with its ledger for a schedule
+    /// past either bound.
+    pub fn plan(shapes: &[Shape], grouping: Grouping) -> Result<Schedule, Refusal> {
+        let s = Schedule::tabled(shapes, grouping).ok_or(Refusal::Unplanned)?;
+        Ledger::of(&s).check()?;
+        Ok(s)
+    }
+
+    /// The schedule the tables plan, before the budget is held to it.
+    fn tabled(shapes: &[Shape], grouping: Grouping) -> Option<Schedule> {
         // A root level is its shape's alone: found once a distinct shape.
         let mut roots: Vec<(&Shape, Level)> = Vec::new();
         let mut groups = Vec::new();
