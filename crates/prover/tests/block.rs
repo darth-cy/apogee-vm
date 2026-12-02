@@ -794,20 +794,45 @@ fn the_cut_moves_the_openings_and_nothing_else() {
             );
             // Resumed, at a cut of several batches: an archive exported after
             // its post-GKR phase, or after its post-opening one, and imported,
-            // finishes to the same block.
+            // finishes to the same block; resumed at another layer it is
+            // refused, and after its post-opening phase under another cut
+            // (`docs/spec/streaming.md` §6).
             if per == 2 {
                 for until in [Phase::PostGkr, Phase::PostOpening] {
                     let mut first = common::shards_archive(&setup.program);
                     advance(&setup, &mut first, until, cut.clone(), 0).expect("the phases prove");
                     let mut bytes = Vec::new();
                     first.export(&mut bytes).expect("exporting into memory");
-                    let mut back = TraceArchive::import(&bytes[..]).expect("the archive imports");
+                    let import = || TraceArchive::import(&bytes[..]).expect("the archive imports");
+                    let mut back = import();
                     let resumed = prove_block(&setup, &mut back, &plan, cut.clone(), 0)
                         .expect("the block resumes");
                     assert!(
                         resumed.to_bytes() == block.to_bytes(),
                         "per {per}: resumed after {until:?}, the block is not the streamed one"
                     );
+                    assert_eq!(
+                        prove_block(&setup, &mut import(), &plan, cut.clone(), 1).map(|_| ()),
+                        Err(prover::ProverError::Archive(
+                            "PostCommit: begun at layer 0, resumed at layer 1".into()
+                        )),
+                        "per {per}: resumed after {until:?} at another layer"
+                    );
+                    if until == Phase::PostOpening {
+                        let other = BatchCut {
+                            per: 1,
+                            ..BatchCut::DEFAULT
+                        };
+                        assert_eq!(
+                            prove_block(&setup, &mut import(), &plan, other, 0).map(|_| ()),
+                            Err(prover::ProverError::Archive(
+                                "PostOpening: its batches are not the ones the cut plans for \
+                                 the statement"
+                                    .into()
+                            )),
+                            "per {per}: resumed after {until:?} under another cut"
+                        );
+                    }
                 }
             }
             block
