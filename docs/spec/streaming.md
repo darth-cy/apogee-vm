@@ -330,21 +330,30 @@ and `ProverSetup::machine_cut` gives both paths one machine's cut. `crates/prove
 holds the two equal, and nothing else calls them. `prove_block` refuses a plan that is not
 `plan_shards` of the archive's profile.
 `advance` fills the archive's four later phase sections in order, timing each, and decodes any it
-already holds, so an imported archive resumes, under the cut and the layer it was begun with: its
-`PostCommit` holds the global transcript, G1 included. A stopped streaming run starts again. No
-column is stored: a phase rebuilds them from the archive. Its batches open by §2's rule: where
-`advance` makes both the GKR passes and the openings, a batch is opened as soon as its shards' GKR
-passes are done, beside the later shards', by the rayon task whose shard closed it, one opening at
-a time, its shards' groups recommitted from columns rebuilt from the archive. `PostGkr` is filled
-when the last GKR pass is done and `PostOpening` when the last opening is, each timed over its own
-span of that region. An archive resumed after `PostGkr` has every batch closed, and opens them one
-at a time in batch order: the openings at the end, which `tests/block.rs` holds to the eager ones
-byte for byte. The sections, in [proof.md](proof.md) §9's encodings, each refusing a byte too many
-or too few:
+already holds, so an imported archive resumes, and only under the layer, the key and the cut it
+was begun with, whose sections it holds. The global transcript reads two things its statement does
+not carry, G1's layer and G5's identity, which binds G2's config and the rest of the key
+([proof.md](proof.md) §2, [program.md](program.md) §8): `PostCommit` records both, and `advance`
+refuses, `ProverError::Archive`, one begun at another layer or under another key before it reads
+the sections after it. The batch transcripts read the cut's ranges, shapes and masks (§2,
+[proof.md](proof.md) §5.2), which `PostOpening` holds: `advance` refuses one whose batches are not
+the ones the cut plans for the statement. `PostGkr` reads no cut, a shard's transcript ending at
+S5; `Final` is written from `PostOpening`'s batches, and `prove_block` refuses, as
+`ProverError::Archive` and not by a panic, a final block `BlockProof::shape` refuses. The setup
+prefix (`pcs::shared_setup`) and `PROTOCOL_VERSION` are the build's. A stopped streaming run
+starts again. No column is stored: a phase rebuilds them from the archive. Its batches open by §2's
+rule: where `advance` makes both the GKR passes and the openings, a batch is opened as soon as its
+shards' GKR passes are done, beside the later shards', by the rayon task whose shard closed it, one
+opening at a time, its shards' groups recommitted from columns rebuilt from the archive. `PostGkr`
+is filled when the last GKR pass is done and `PostOpening` when the last opening is, each timed
+over its own span of that region. An archive resumed after `PostGkr` has every batch closed, and
+opens them one at a time in batch order: the openings at the end, which `tests/block.rs` holds to
+the eager ones byte for byte. The sections, in [proof.md](proof.md) §9's encodings, each refusing a
+byte too many or too few:
 
 | section | content |
 | --- | --- |
-| `PostCommit` | the statement's `PublicInputs` bytes, its memory commitments in and its roots not; the global transcript after G9 as its `postcard` snapshot ([transcript.md](transcript.md) §3); the five memory challenges; the digest |
+| `PostCommit` | the layer `u32` and the key's identity `Fp[8]` it was begun under, G1's and G5's; the statement's `PublicInputs` bytes, its memory commitments in and its roots not; the global transcript after G9 as its `postcard` snapshot ([transcript.md](transcript.md) §3); the five memory challenges; the digest |
 | `PostGkr` | per shard, in statement order: family `u32`, index `u32`, `ts_start` and `ts_end` `u64`, the witness commitment, the outputs, the GKR proof, the base claims' point, the shard transcript's snapshot after the GKR proof |
 | `PostOpening` | each shard's `ShardProof` bytes, then the batches as `BlockProof` encodes its `openings` |
 | `Final` | the complete `PublicInputs` bytes, then the proofs, then the batches |
