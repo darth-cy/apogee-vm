@@ -9,9 +9,9 @@ already open as soon as they close, is [streaming.md](streaming.md). The prover'
 (§2, §4: `prove_block_streaming_events`, `BatchCut::WHOLE`, `BatchCut::for_leaf`), and so are the
 batch shapes they cut by ([proof.md](proof.md) §5.3), the classes and their menus (§1, §1.2:
 `recursion::class`), a class's table, image and plan ([recursion.md](recursion.md) §2, §6.4,
-§6.5), a node's cost (§1.4: `recursion::cost`), a node's proof (§2.1: `recursion::prove`) and the
-deployment (§1.5: `tree::Deployment`); the rest of `crates/tree`, the jobs and the scheduler (§2.1,
-§3, §4), is to come.
+§6.5), a node's cost (§1.4: `recursion::cost`), a node's proof (§2.1: `recursion::prove`), the
+deployment (§1.5: `tree::Deployment`), and `crates/tree`'s jobs, graph and scheduler (§2.1, §3, §4:
+`tree::{NodeSetup, Job, JobGraph, Scheduler}`, `tree::prove` and `host::prove_final`).
 
 ## 1. Node classes
 
@@ -257,7 +257,9 @@ so its calls come one at a time; it hands the batch over and returns.
 
 ### 2.1 A node job
 
-`tree::prove_node(class, layer, items)`, of `recursion::prove`'s parts:
+`tree::NodeSetup::prove(class, layer, items, max_in_flight)`, of `recursion::prove`'s parts, over
+a deployment's `tree::NodeSetup`, built once: each class's `recursion::NodeSetup` from its deployed
+table and program (§1.5), its key's identity held to the deployment's, and the admitted list:
 
 1. `recursion::plan(table, input, items)`, the class's table at its menu, runs the node natively and
    lays out the frames and the advice ([recursion.md](recursion.md) §6.5); a refusal there is the
@@ -282,35 +284,62 @@ child's, at most 255.
 
 | edge | from | to | when |
 | --- | --- | --- | --- |
-| E1 | `Block(b)`, a block of several batches | `Leaf` of batch `k` | `on_batch` for `k` |
+| E1 | `Block(b)`, a block of several batches | `Leaf` of batch `k` | `on_batch` for `k` and for every batch before it |
 | E2 | `Block(b)`, a block of one batch, or a small block | `Leaf` of the block | `Block(b)` ends |
 | E3 | `Block(b)` | the `Join` closing `b` | `Block(b)` ends: the statement's roots and the key |
 | E4 | a `Leaf` or `Join` | a `Join` | its `NodeProof` exists |
 | E5 | the last proof | `Final` | every block is a claim of it |
 
 A batch's leaf never waits for the rest of its block (E1): its inputs exist once its shards are
-proved and opened, and pass 1 fixed `glob`, the commitments, the windows and the strings. A block
+proved and opened, pass 1 fixed `glob`, the commitments, the windows and the strings, and the
+batches before it have opened. That last is its segment's start, the chain `h_a`
+([proof.md](proof.md) §10.1) over the records of every shard below `a`, whose roots their shard
+proofs carry and `BatchReady`'s statement does not; batch 0's is `h_0 = 0`. A multi-batch
+statement's batch 0 holds its leading window shards, filled at exit, so it opens last: its leaf
+starts at its event, and the leaves of the batches that opened before it start with it. A block
 of one batch, which closes only at exit, is one leaf over the whole block, which needs the roots
 of every shard (E2).
 
 ### 3.1 Forming the tree
 
+The order is the blocks' submission order and, within a block, its batches': a block of `n`
+batches is the units `(b, 0) … (b, n − 1)`, a block of one batch the unit `(b, 0)`. Every node
+proof covers a run of consecutive units.
+
 - **Leaves.** A block of several batches has a leaf a batch, each listing one segment. A block of
   one batch has one leaf, which opens, verifies and closes it ([recursion.md](recursion.md) §4).
-  Blocks too small to fill a leaf share one, consecutive blocks while the class's capacity holds.
+  Blocks too small to fill a leaf share one: when a block's leaf is admitted (§4) it takes the
+  blocks of one batch after it that have ended and wait for a leaf of the same class, consecutive,
+  while the class's capacity holds (`Cost::fits`). A leaf's class is the one whose menu holds its
+  batch's shape (§1.2).
 - **Order.** Claims keep the order the blocks were submitted in: a node lists its items' claims in
-  order ([recursion.md](recursion.md) §1.2), and a join's children are consecutive in submission order.
-- **Joins.** The scheduler holds the node proofs not yet taken, in order. A join forms over the run
-  of consecutive ready proofs that starts at the first untaken one, as soon as the run reaches the
-  fan-in that the largest affordable class's capacity allows, or a node worker is idle and the run
-  holds two proofs, or every job upstream of the run has ended. A join that is not full is not
-  delayed: it holds fewer items, and its unused slots run nothing.
-- **Closings.** A block's segments close in the first join whose children carry all of them: it
-  opens `ctx1` for the block from E3's statement and key and routes the segments into it as it takes
-  them over ([recursion.md](recursion.md) §4.4). A join that holds some of a block's segments carries
-  them up, open.
-- **The top.** When every block is a claim of one proof with no open segment, that proof is the
-  top: `Final` runs. Depth is `1 + ⌈log_F M⌉` layers for `M` leaves at fan-in `F`.
+  order ([recursion.md](recursion.md) §1.2), a join's children are consecutive, and a node carries
+  open at most one block, after every block it claims. A child's claims are taken over before a
+  block it carries open is closed, so a node carrying a later block's claim beside an open block
+  would put the open block's claim after it: a join closes every block whose segments its
+  children all carry, and leaves no block open before a claim.
+- **Joins.** The scheduler holds the node proofs not yet taken, in order. Over each run of
+  consecutive ready proofs it reads, from the run's start, the longest prefix a join can take: at
+  most `F`, the fan-in of the largest affordable class (§4); the order held; and a class that
+  holds it, the smallest affordable class whose fan-in reaches the prefix's length, whose
+  capacity holds its items (`Cost::fits`) and which closes what it closes. The join forms as soon
+  as the prefix reaches `F`, or cannot grow — the next proof would break the order or the
+  capacity, or no proof follows it — or a node worker is idle and the prefix holds two proofs:
+  once admission has started every ready job that fits, memory remains for the join. A proof
+  that starts no join of two waits, and the run is read on from the next proof. A join that is
+  not full is not delayed: it holds fewer items, and its unused slots run nothing. Its layer is
+  one more than its highest child's.
+- **Closings.** A block's segments close in the first join whose children carry all of them, once
+  the block has ended (E3): the join opens `ctx1` for the block from its statement and key before
+  the first child carrying them and closes it after the last, each child's segments sunk into
+  `ctx1` or `segs` by name ([recursion.md](recursion.md) §4.4). A join that holds some of a
+  block's segments carries them up, open; one whose children carry them all before the block has
+  ended waits for it. A block closes in the leaf class of its first batch, whose menu holds the
+  block's profile: a class closes only its own profiles' blocks ([recursion.md](recursion.md)
+  §6.4), so in the reference deployment `N20` closes and `N22` does not.
+- **The top.** When one proof claims every block, it is the top: `Final` runs `verify_final`
+  under the deployment's admitted list, and its answer is the final proof. Depth is
+  `1 + ⌈log_F M⌉` layers for `M` leaves at fan-in `F`, the tree fixed (§6).
 
 ## 4. One machine
 
@@ -318,13 +347,18 @@ of every shard (E2).
 
 - **Resources.** The machine's memory and cores, `prover::machine_memory` and
   `prover::machine_cores` ([streaming.md](streaming.md) §2). Each job has a memory estimate:
-  `Block(b)`'s from its cut's model, its in-flight window, held columns and one opening's tables
-  ([streaming.md](streaming.md) §1, §2); a node job's from its class: its shards' `shard_bytes` at
-  `max_in_flight` and its one batch's opening, 16 to 48 GB by class (design §7.1).
+  `Block(b)`'s from its cut's model, its in-flight window bounded as below and 32 bytes an entry
+  of the largest root class among its shapes within the budget, its held columns and one
+  opening's tables ([streaming.md](streaming.md) §1, §2); a node job's from its class: its
+  statement's `window_bytes` at `max_in_flight` and 32 bytes an entry of `𝔫(c)`'s root class, 16 to
+  48 GB by class (design §7.1); `Final`'s, none. A class is **affordable** where its node job's
+  estimate is within the machine's memory: joins run in affordable classes, and a block whose
+  leaf class is not is refused before any job.
 - **Admission.** A ready job starts when its estimate fits the memory not yet promised to running
   jobs. Ready jobs are taken downstream first — `Final`, then joins, then leaves, then a new block —
   and within a kind in submission order; a new block's pass 1 starts only when nothing downstream is
-  ready or nothing downstream fits.
+  ready or nothing downstream fits. A job whose estimate exceeds the machine's memory starts only
+  when nothing runs, and runs alone.
 - **Cores.** Every job's own parallelism is rayon's global pool ([streaming.md](streaming.md) §5),
   which running jobs share; `max_in_flight` is the machine's, as `prove_block_streaming` takes it.
 - **The cut for recursion.** A block bound for recursion is cut by the shapes of its config's
@@ -343,9 +377,11 @@ of every shard (E2).
   the streaming pipeline returns its earliest failure ([streaming.md](streaming.md) §5); no partial
   final proof is written.
 
-`host::prove_final(setups, ios, deployment) -> Result<FinalProof, String>` is the entry point: it
-proves every block, builds the tree and returns the final proof, beside a report of each job's wall
-clock, memory and layer.
+`host::prove_final(setups, ios, deployment) -> Result<FinalProof, String>` is the entry point, block
+`i` being `ios[i]` under `setups[i]`: it proves every block, builds the tree and returns the final
+proof, beside a report of each job's wall clock, memory and layer. It is `tree::prove(nodes, blocks,
+options)` over the deployment's `NodeSetup`, at the machine's options; a test's options fix a cut
+or the tree's shape (§6).
 
 ## 5. Many machines
 
@@ -365,4 +401,8 @@ A join takes the proofs that are ready when it forms (§3.1), so the tree's shap
 proof's bytes, depend on the timing of a run; its claims, and their order, do not. Each node proof
 is the same for the same items and class at any thread count ([streaming.md](streaming.md) §5),
 and `recursion::plan` is a pure function of its inputs. Tests that compare bytes fix the tree:
-`tree::Scheduler::with_shape` forms joins of a given fan-in over proofs in order, and waits.
+`tree::Scheduler::with_shape(policy, F)` gives each batch, or each block of one batch, its own
+leaf, and joins by **level**, the leaves the first: a level's proofs, in order, are joined `F` at
+a time once all `F` exist, fewer at the level's end or where the order or a class's capacity cuts
+the group (§3.1), and a group of one is passed up to the next level unjoined. The tree is then a
+function of the blocks, their cuts and `F`, at any timing.
