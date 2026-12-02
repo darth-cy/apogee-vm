@@ -605,8 +605,8 @@ one call: fewer than `2^20`, its `RX_ARITH` and `RX_CHAL` ops within the class's
 position marked, [orchestration.md](orchestration.md) §1.2's `N20`): `START`; `OPEN(0, BASE)`,
 21 `IDENTITY`, 21 `FAMILY`, 43 `COMMITMENT` and 43 `POSITION` calls and a `BOUNDARY`;
 `BATCH(ctx0)`, 43 `SHARD` and 43 `SHARD_END`, `ROOT`, `PROFILE`, 43 `GROUP`, about 6 tail and
-terminal calls, the response's walk of about 45 and a `MERGE`; `CLOSE(0)`; `FINISH`: about 320
-phase calls and as many `FLIP`s.
+terminal calls, the response's walk of 10 and a `MERGE`; `CLOSE(0)`; `FINISH`: about 290 phase
+calls and as many `FLIP`s.
 
 ### 5.1 Batch shapes
 
@@ -742,7 +742,7 @@ batch blob (§4.3) or the walk blob (§4.2), and by reading the ledger's record 
 2. `TERMINAL`'s response (R7) is checked by a walk of fixed programs that every tail of `w`-bit
    fields shares, as `WORDS` reads a window. The response's `N_z = 64·m` coefficients are `m`
    chunks of `d = 64`, and 64 lanes of `k = ⌊63/w⌋` fields hold `k` whole chunks:
-   `RESPONSE(w, n)` reads `n` lanes, 64, 128 or 256, from a chunk's start, `RESPONSE_END(w, r)`
+   `RESPONSE(w, n)` reads `n` lanes, 64, 256 or 2048, from a chunk's start, `RESPONSE_END(w, r)`
    the last `⌈64r/k⌉`, `r = m mod k` chunks and the tail. `TERMINAL` absorbs the lanes into the
    batch transcript where they lie, reading no value, and hands the walk the transcript's state
    before them and after them; the walk absorbs its lanes from the first and holds its state at its
@@ -811,7 +811,7 @@ shared, `N20`'s is about 1.0 million, 95% of `2^20`, and `N22`'s about 0.5 milli
 a shape, each `GROUP` about 100 for reading it where it held about 9,000; `TERMINAL` none a
 response coefficient where it held about 8, and the walk about 22,500 a `k`, `RESPONSE` 3,200,
 4,800 and 8,200 at 64, 128 and 256 lanes and `RESPONSE_END` 1,000 to 3,000 (as first built; the
-walk's run is measured below): `N20`'s about 0.95
+walk is now 51,576 at `w = 19`, below): `N20`'s about 0.95
 million, `N22`'s about 0.4 million.
 
 Item 4 is about 0.5 million of `N20`'s. `OPEN`'s walk as first built, a program at each position
@@ -870,8 +870,10 @@ height is a class whose image does not derive (`RxTableTooShort`).
 counts once a batch, in every leaf and every child of a join, where the table counts it once. The
 response's walk is one: every tail of every class has `m = 512` chunks of fields of `w = 19` bits,
 three a lane, 10,923 lanes. Item 2's walk takes them apart by `SPLIT` and sums the norm over the
-value `FIELD` bounds, 18 `RX_ARITH` ops a lane where hints took 25: a batch's walk 44 calls and
-273,095 ops, where hinted fields took 346,313 (`crates/recursion/tests/capacity.rs`).
+value `FIELD` bounds, 18 `RX_ARITH` ops a lane where hints took 25, in pieces of up to 2,048 lanes:
+`RESPONSE(19, n)` 2,743, 6,350 and 40,033 ops at 64, 256 and 2,048 lanes and `RESPONSE_END(19, 2)`
+2,450, 51,576 in the table; a batch's walk 10 calls and 220,801 ops, where pieces of at most 256
+lanes of hinted fields took 44 calls and 346,313 (`crates/recursion/tests/capacity.rs`).
 
 ### 6.5 The plan
 
