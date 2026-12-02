@@ -12,7 +12,7 @@ use emulator::GuestIo;
 use prover::ProverSetup;
 use recursion::class::Class;
 use tree::{Closing, Deployment, FinalProof, Job, Leaf, NodeSetup, Options};
-use verifier_core::{BlockClaim, Profile, ProgramIdentity};
+use verifier_core::{BlockClaim, Profile, ProgramIdentity, VerifyError};
 
 /// `setup`'s statement over `io` as a profile: every family of its config
 /// at its count (`Profile::of`).
@@ -37,7 +37,9 @@ fn claim_of(setup: &ProverSetup, io: &GuestIo) -> BlockClaim {
 
 /// What every final proof here is held to: `verify_final` under
 /// `admitted`, the deployment's list, accepts it with `claims`, and so it
-/// does once written and read back.
+/// does once written and read back. A caller's list is its own: one without
+/// the top's identity refuses it (F1), and the deployment's in another
+/// order too (F2), whatever list the prover ran under.
 fn holds_the_final_proof(
     fin: &FinalProof,
     admitted: &[ProgramIdentity],
@@ -46,6 +48,22 @@ fn holds_the_final_proof(
 ) {
     assert_eq!(fin.claims, claims, "every block's claim, in order");
     assert_eq!(fin.verify(admitted).as_deref(), Ok(claims), "verify_final");
+    let others: Vec<ProgramIdentity> = admitted
+        .iter()
+        .copied()
+        .filter(|&id| id != fin.vk.identity)
+        .collect();
+    assert!(
+        matches!(fin.verify(&others), Err(VerifyError::Statement(_))),
+        "a caller's list without the top's identity (F1)"
+    );
+    if admitted.len() > 1 {
+        let reversed: Vec<ProgramIdentity> = admitted.iter().rev().copied().collect();
+        assert!(
+            matches!(fin.verify(&reversed), Err(VerifyError::Statement(_))),
+            "the deployment's list in another order (F2)"
+        );
+    }
     let dir = std::env::temp_dir().join("apogee-tree-final");
     fin.write(&dir, stem).expect("written");
     let (vk, public, block, read) =
