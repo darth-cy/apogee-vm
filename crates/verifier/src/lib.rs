@@ -842,12 +842,17 @@ mod tests {
         let journal_bytes = honest.to_bytes();
         let mut short = input.to_bytes();
         short.pop();
+        // The input's count is its last word, behind its 16 identities, and
+        // the journal's layer its first (`docs/spec/proof.md` §10.5).
+        let count_at = constants::recursion::NODE_INPUT_BYTES - 4;
         let mut count_0 = input.to_bytes();
-        count_0[4..8].copy_from_slice(&0u32.to_le_bytes());
+        assert_eq!(count_0[count_at..], 1u32.to_le_bytes(), "the count");
+        count_0[count_at..].copy_from_slice(&0u32.to_le_bytes());
         let mut long = journal_bytes.clone();
         long.push(0);
         let mut layer_0 = journal_bytes.clone();
-        layer_0[64..68].copy_from_slice(&0u32.to_le_bytes());
+        assert_eq!(layer_0[..4], 2u32.to_le_bytes(), "the layer");
+        layer_0[..4].copy_from_slice(&0u32.to_le_bytes());
         let other_fam = NodeJournal {
             fam: identity(5).0,
             ..honest.clone()
