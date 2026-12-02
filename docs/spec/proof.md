@@ -724,7 +724,7 @@ calls by `Q + 1` times a proof's sum ([pcs.md](pcs.md) §7.3). Binding is Module
 | term | per | bound | page |
 | --- | --- | --- | --- |
 | GKR: `λ`, the rounds, `τ` | shard | below `2^14/\|E\| = 2^−114`, over a circuit's transitions at its default height | [gkr.md](gkr.md) §5.4 |
-| LogUp `g` | shard | fractions over `\|E\|`: below `2^−98` | [lookup.md](lookup.md) §8, §12 |
+| LogUp `g` | shard | fractions over `\|E\|`: about `2^−98` at most, for 239 lookups a row at `2^22` | [lookup.md](lookup.md) §8, §12 |
 | LogUp `β` | shard | looked-up tuples × table rows × (width − 1) over `\|E\|`, from the wide channels alone, `DECODER`, `GENERIC`, `RX_VALUE` and `RX_BINOMIAL`: a range channel is one column, so a window or precompile shard has none. Below `2^−79` at every menu height, `RX_CHAL` capped at `2^20` to keep it there | [lookup.md](lookup.md) §3, §12; [rx.md](rx.md) §4.3 |
 | memory multiset | statement | `N` over `\|E\|` for `N` tuples, at most 85 a row: `2^−98.0` for the reference block, `2^−63` at the format's `2^65` | [memory.md](memory.md) §4.2, §9 |
 | Akita, the paper's | batch | `ε_int`, the paper's (218): at each fold its challenges' blocks over `\|C_0\|` (212), its ring reduction `2d` over `\|E\|` (210), its range-tree, relation and tensor sumchecks (213); at the root the claims' batching, `Λ − 1` over `\|E\|` for `Λ` claims (217) | [pcs.md](pcs.md) §2, §4, §7.2 |
@@ -732,7 +732,7 @@ calls by `Q + 1` times a proof's sum ([pcs.md](pcs.md) §7.3). Binding is Module
 | whole-shell sampler (R8) | | none of its own: an accepted coordinate is uniform on `C_0`, so the challenges' terms keep `\|C_0\|`; a refusal, `2^−62.9` or `2^−65.3` a coordinate, costs completeness | [pcs.md](pcs.md) §2; [rx.md](rx.md) §2.4 |
 | setup sumcheck (R4) | scan | `2·22` over `\|E\|`; a proof of `F` folds scans `F + 1` times | [pcs.md](pcs.md) §4.1, §7.3 |
 | merged claims | merge | `J + 43` over `\|E\|` for `J` claims: `n_sc + 43` in a proof, 45 a node's `MERGE` | [pcs.md](pcs.md) §7.3; [recursion.md](recursion.md) §4.5 |
-| evaluated terminal (R5) | batch | `2d + ⌈log₂ n_A⌉` over `\|E\|`: 132 | [pcs.md](pcs.md) §7.2 |
+| evaluated terminal (R5) | batch | `2d + ⌈log₂ n_A⌉` over `\|E\|`, `d = 64`: 132 for `n_A` from 9 to 16 | [pcs.md](pcs.md) §7.2 |
 | a 512-bit digest | chain | a collision costs about `2^256` calls | [transcript.md](transcript.md) §5.1 |
 
 **`β` by family.** The formula over a shard's wide lookups a row, a table's rows at its committed
@@ -777,9 +777,9 @@ rest on its own proof, its merges, one a claim it takes but the first (13 for se
 The joins are the fixed shape's ([orchestration.md](orchestration.md) §6), 4 and 5 layers; any
 shape has fewer joins than leaves, which moves neither total by 0.1 bit, and the sum is the same
 at every depth up to the format's 255 layers. At lookup.md §12's ceiling in place of each family's
-`β`, a block of `S` shards is below `S·2^−79`: the two trees are below `2^−67.2` and `2^−62.6`,
-1,526 leaves of 256 shards at `2^22`, the batch ceiling, below `2^−60.3`, and 256 `ATOMICS` shards
-at `2^22` alone are `2^−70.6`.
+`β`, a block of `S` shards is below `S·2^−79`: the two trees come to about `2^−67.2` and
+`2^−62.6`, 1,526 leaves of 256 shards at `2^22`, the batch ceiling, to about `2^−60.3`, and 256
+`ATOMICS` shards at `2^22` alone are `2^−70.6`.
 
 **What dominates.** LogUp's `β` term is every total, the rest 15 bits or more below it, the memory
 argument first. Within `β` the tallest wide shards decide: the reference block's

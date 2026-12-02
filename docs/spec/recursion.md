@@ -19,8 +19,8 @@ classes and their menus (`recursion::class`), a class's table (§6.4), its image
 A node of layer `ℓ` verifies only proofs of lower layers, its own proof is made at `ℓ`
 ([proof.md](proof.md) §2), and the pathway that ends at a top node is post-quantum: its final
 verifier is [proof.md](proof.md) §10.4, and it assumes Module-SIS and a hash alone, though no
-proof covers a quantum prover ([proof.md](proof.md) §11.3). The Groth16 pathway (a wrap at layer 256, `SETUP_EVAL`, a
-BN254 suite) is not specified here.
+proof covers a quantum prover ([proof.md](proof.md) §11.3). The Groth16 pathway (a wrap at layer
+256, `SETUP_EVAL`, a BN254 suite) is not specified here.
 
 ## 1. What a node proves
 
