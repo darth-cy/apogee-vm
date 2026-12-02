@@ -558,7 +558,7 @@ fn public_io_advice() -> Vec<u8> {
 /// four, are no final proof: its key's identity is not admitted (F1), and to
 /// a verifier admitting the app, its statement is not a node's (F2).
 #[test]
-#[ignore = "proves guests/public-io's block (a 2^20 statement), sets up N20's image and proves an N20 leaf, about 0.7 billion cells (orchestration.md §1.4): the dev server, --release --test-threads=1"]
+#[ignore = "proves guests/public-io's block (a 2^20 statement), sets up N20's image and proves an N20 leaf, about 1.5 billion cells (orchestration.md §1.4): the dev server, --release --test-threads=1"]
 fn a_final_proof_is_accepted_from_its_files_and_refused_altered() {
     use prover::BatchCut;
     use recursion::class::{Class, Menu};
