@@ -29,7 +29,7 @@ use verifier_core::{
 };
 
 use crate::job::{Closing, Job, JobId, Leaf, Unit};
-use crate::node::{fan_in, NodeSetup, BYTES_PER_ENTRY};
+use crate::node::{fan_in, NodeSetup, Route, BYTES_PER_ENTRY};
 use crate::schedule::{ClassPolicy, Fit, Policy, ScheduleError, Scheduler, Started};
 
 /// The memory a machine whose memory does not read is taken to have: about
@@ -128,8 +128,9 @@ impl FinalProof {
 pub enum TreeError {
     /// No block, or setups and inputs not one a block.
     NoBlock,
-    /// The `block`-th block's config has no profile in the deployment, or a
-    /// profile's leaf class is not affordable on this machine.
+    /// The `block`-th block has no route (`docs/spec/orchestration.md` §4):
+    /// no profile of the deployment serves its config, or none whose leaf
+    /// class this machine affords.
     NoLeaf {
         block: usize,
     },
@@ -137,7 +138,8 @@ pub enum TreeError {
         block: usize,
         error: ProverError,
     },
-    /// A batch opened under a shape no profile names.
+    /// A batch opened under a shape none of its block's routes names: the
+    /// block's cut is the routes' shapes, so only a cut not kept makes one.
     Shape {
         block: usize,
         batch: usize,
@@ -165,12 +167,12 @@ impl fmt::Display for TreeError {
             TreeError::NoBlock => write!(f, "no block, or not one setup and one input a block"),
             TreeError::NoLeaf { block } => write!(
                 f,
-                "block {block}: no profile of its config, or no affordable leaf class"
+                "block {block}: no profile of its config, or none of an affordable leaf class"
             ),
             TreeError::Block { block, error } => write!(f, "block {block}: {error:?}"),
             TreeError::Shape { block, batch } => write!(
                 f,
-                "block {block}: batch {batch} opened under a shape no profile names"
+                "block {block}: batch {batch} opened under a shape none of its routes names"
             ),
             TreeError::Node { job, error } => write!(f, "node job {}: {error}", job.0),
             TreeError::Final(e) => write!(f, "the top proof is refused: {e}"),
@@ -452,10 +454,10 @@ pub fn policy(nodes: &NodeSetup, options: &Options) -> Policy {
 }
 
 /// A block's cut and memory estimate (`docs/spec/orchestration.md` §4):
-/// `BatchCut::for_leaf` of its shapes over the machine's cut, its window
-/// bounded by `max_in_flight` shards of each of its program's families
-/// before pass 1 fixes it; and that window with [`BYTES_PER_ENTRY`] an entry
-/// of the largest root class among its shapes the budget admits.
+/// `BatchCut::for_leaf` of its routes' shapes over the machine's cut, its
+/// window bounded by `max_in_flight` shards of each of its program's
+/// families before pass 1 fixes it; and that window with [`BYTES_PER_ENTRY`]
+/// an entry of the largest root class among its shapes the budget admits.
 fn block_cut(setup: &ProverSetup, shapes: Vec<Vec<Kind>>, options: &Options) -> (BatchCut, u64) {
     let families = setup.vk.config.families.len();
     let bound = vec![u32::try_from(options.max_in_flight).unwrap_or(u32::MAX); families];
@@ -477,10 +479,10 @@ fn block_cut(setup: &ProverSetup, shapes: Vec<Vec<Kind>>, options: &Options) -> 
 /// Every block of `blocks`, `(setup, io)` in submission order, proved for
 /// recursion and joined to one final proof (`docs/spec/orchestration.md`
 /// §2–§4) in `nodes`' deployment, on a machine of `options`: the eager
-/// tree, or `with_shape`'s. Refused before any job where a block's config
-/// has no profile or its leaf class is not affordable; otherwise the
-/// earliest failure in submission order once every running job has ended,
-/// and no partial final proof.
+/// tree, or `with_shape`'s. Refused before any job where a block has no
+/// route, no profile serving its config with an affordable leaf class;
+/// otherwise the earliest failure in submission order once every running
+/// job has ended, and no partial final proof.
 pub fn prove(
     nodes: &NodeSetup,
     blocks: &[(&ProverSetup, &GuestIo)],
@@ -491,22 +493,22 @@ pub fn prove(
     }
     let policy = policy(nodes, options);
     let mut cuts = Vec::with_capacity(blocks.len());
+    // Each block's routes: its cut's menu, each shape with its batches'
+    // leaf class, chosen here and carried to each batch's leaf.
+    let mut routes: Vec<Vec<Route>> = Vec::with_capacity(blocks.len());
     let mut scheduler = match options.shape {
         Some(f) => Scheduler::with_shape(policy.clone(), f),
         None => Scheduler::new(policy.clone()),
     };
     for (b, (setup, _)) in blocks.iter().enumerate() {
-        let shapes = nodes.shapes(&setup.vk.config);
-        let affordable = shapes.iter().all(|s| {
-            nodes
-                .leaf_class(s)
-                .is_some_and(|c| policy.affordable(c).is_some())
-        });
-        if shapes.is_empty() || !affordable {
+        let routed = nodes.routes(&setup.vk.config, |c| policy.affordable(c).is_some());
+        if routed.is_empty() {
             return Err(TreeError::NoLeaf { block: b });
         }
+        let shapes = routed.iter().map(|r| r.shape.clone()).collect();
         let (cut, memory) = block_cut(setup, shapes, options);
         cuts.push(cut);
+        routes.push(routed);
         scheduler.submit(memory);
     }
     scheduler.close();
@@ -537,11 +539,15 @@ pub fn prove(
                 let id = match event {
                     Event::Batch(b, ready) => {
                         let (k, n) = (ready.batch, ready.batches);
-                        let class = ready
-                            .opening
-                            .shape
-                            .as_ref()
-                            .and_then(|s| nodes.leaf_class(&s.kinds));
+                        // The batch names the menu entry it was cut under,
+                        // one of its block's routes, each shape once: its
+                        // leaf's class is that route's.
+                        let class = ready.opening.shape.as_ref().and_then(|s| {
+                            routes[b]
+                                .iter()
+                                .find(|r| r.shape == s.kinds)
+                                .map(|r| r.class)
+                        });
                         let batches = &mut store.batches[b];
                         batches.resize(n, None);
                         batches[k] = Some(Arc::from(ready));

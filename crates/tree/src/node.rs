@@ -1,8 +1,9 @@
 //! A deployment's nodes as they are proved (`docs/spec/orchestration.md`
 //! §2.1, §4): each class's `recursion::NodeSetup`, built once from its
 //! deployed table and program; a node of a class proved at a layer
-//! ([`NodeSetup::prove`]); what a batch's or a node's job is to the
-//! scheduler: its leaf class, its memory estimate, a class's fan-in.
+//! ([`NodeSetup::prove`]); what a block's, a batch's or a node's job is to
+//! the scheduler: a block's [`routes`], each a shape and its batches' leaf
+//! class, a node job's memory estimate, a class's fan-in.
 
 use std::fmt;
 
@@ -29,6 +30,49 @@ pub fn fan_in(class: Class) -> usize {
         Class::N20 => 7,
         Class::N22 => 28,
     }
+}
+
+/// A route of a block bound for recursion (`docs/spec/orchestration.md` §4,
+/// "The cut for recursion"): a shape its batches may be cut by, and the
+/// class of the leaf of a batch cut by it, chosen as the block is routed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Route {
+    pub shape: Vec<Kind>,
+    pub class: Class,
+}
+
+/// The routes of a block of `config` (`docs/spec/orchestration.md` §4): of
+/// `profiles`, a deployment's in its order, those that serve `config`
+/// (`Profile::serves`) and whose leaf class is `affordable`, each shape
+/// once, with the class of the first profile that names it. None where no
+/// profile serves the config, or none of an affordable class: the block is
+/// refused before any job. A profile whose class is not affordable drops
+/// out and refuses no block another serves.
+///
+/// A batch's class is its block's route for the shape it was cut under,
+/// never a class looked up by shape among every profile: two profiles may
+/// name one shape and different classes, of one config or of two.
+pub fn routes(
+    profiles: &[(Profile, Class)],
+    config: &VmConfig,
+    affordable: impl Fn(Class) -> bool,
+) -> Vec<Route> {
+    let mut routes: Vec<Route> = Vec::new();
+    for (profile, class) in profiles {
+        if !profile.serves(config) || !affordable(*class) {
+            continue;
+        }
+        let Some(shape) = profile.shape() else {
+            continue;
+        };
+        if routes.iter().all(|r| r.shape != shape) {
+            routes.push(Route {
+                shape,
+                class: *class,
+            });
+        }
+    }
+    routes
 }
 
 /// A deployment's nodes as they are proved (`docs/spec/orchestration.md`
@@ -132,23 +176,10 @@ impl NodeSetup {
         }
     }
 
-    /// The shapes a block of `config` is cut by (`docs/spec/orchestration.md`
-    /// §1.2, §4): the shapes of the profiles that serve its config.
-    pub fn shapes(&self, config: &VmConfig) -> Vec<Vec<Kind>> {
-        self.profiles
-            .iter()
-            .filter(|(p, _)| p.serves(config))
-            .filter_map(|(p, _)| p.shape())
-            .collect()
-    }
-
-    /// The leaf class of a batch opened under `kinds`: the class whose menu
-    /// holds that shape, its profile's leaf class.
-    pub fn leaf_class(&self, kinds: &[Kind]) -> Option<Class> {
-        self.profiles
-            .iter()
-            .find(|(p, _)| p.shape().as_deref() == Some(kinds))
-            .map(|&(_, c)| c)
+    /// The routes of a block of `config` in the deployment, its classes that
+    /// are `affordable` ([`routes`]).
+    pub fn routes(&self, config: &VmConfig, affordable: impl Fn(Class) -> bool) -> Vec<Route> {
+        routes(&self.profiles, config, affordable)
     }
 
     /// A node job's memory estimate (`docs/spec/orchestration.md` §4): its

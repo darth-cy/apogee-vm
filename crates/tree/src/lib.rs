@@ -20,7 +20,7 @@ pub mod schedule;
 
 pub use graph::{JobGraph, Node, State};
 pub use job::{Closing, Content, Edge, Job, JobId, Leaf, Open, Unit};
-pub use node::{fan_in, NodeSetup, NodeSetupError};
+pub use node::{fan_in, routes, NodeSetup, NodeSetupError, Route};
 pub use prove::{prove, FinalProof, JobReport, Options, TreeError};
 pub use schedule::{ClassPolicy, Fit, Policy, ScheduleError, Scheduler, Started, Unbounded};
 
