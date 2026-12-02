@@ -88,12 +88,16 @@ impl Class {
         }
     }
 
-    /// The heights of `RX_IO`, `RX_ARITH`, `RX_CHAL` and `RX_ROUNDS`.
+    /// The heights of `RX_IO`, `RX_ARITH`, `RX_CHAL` and `RX_ROUNDS`, as
+    /// measured (`docs/spec/orchestration.md` §1): the reference
+    /// deployment's tables keep a `−1` row below each, and the reference
+    /// leaf's run and a join's of its fan-in lie within them
+    /// (`tests/capacity.rs`).
     pub fn heights(self) -> Rows {
         let [io, arith, chal, rounds]: [u32; 4] = match self {
             Class::N18 => [1 << 16, 1 << 18, 1 << 18, 1 << 18],
-            Class::N20 => [1 << 18, 1 << 20, 1 << 18, 1 << 20],
-            Class::N22 => [1 << 20, 1 << 20, 1 << 20, 1 << 22],
+            Class::N20 => [1 << 18, 1 << 21, 1 << 18, 1 << 21],
+            Class::N22 => [1 << 20, 1 << 22, 1 << 20, 1 << 22],
         };
         Rows {
             io: io.into(),
