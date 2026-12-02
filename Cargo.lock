@@ -1110,6 +1110,7 @@ dependencies = [
  "pcs-verify",
  "program",
  "prover",
+ "recursion",
  "test-support",
  "trace",
  "transcript",

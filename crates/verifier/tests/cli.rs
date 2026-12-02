@@ -1,162 +1,803 @@
-//! The CLI: the `verifier` binary verifies a proved block from the files
-//! `verifier::proof_archive::write_proof` dumps — the key, the statement and
-//! the `BlockProof` — given the program's identity from outside, and refuses
-//! a bit-flipped copy of any of them: `verify_block` reached from files. A
-//! block carries its whole shard set and its opening batches, so no list of
-//! shards can be short; there is no form over loose shard proofs, whose
-//! claims are opened with their batches' (`docs/spec/proof.md` §5.1), and any
-//! other invocation is a usage error.
+//! The `verifier` CLI's one form, `verifier final <admitted> <dir> <stem>`
+//! (`docs/tools.md` §6): a final proof's four files, which
+//! `verifier::proof_archive::write_final` writes, and the verifier's admitted
+//! list, which `write_admitted` writes. Accepted, exit 0 and the claims on
+//! stdout, a line each; refused, exit 1 and nothing on stdout, the file or
+//! the check named; a usage error, exit 2 and the usage line naming `final`,
+//! before any file of the proof is read.
 //!
-//! `#[ignore]`d with the rest of the proving suites: it proves the statement
-//! first, which peaks at 3.9 GB.
+//! **Light**, in every workspace run, proving nothing:
+//! - the retired `block` form, as it was invoked, and the verb-less form
+//!   before it are usage errors naming `final`, as is every other invocation
+//!   but `final` and three operands;
+//! - an `<admitted>` not of its form is a usage error, whatever the proof;
+//! - a final proof with a file missing or cut short is refused, the file
+//!   named, and so is a block's archive, which has no `.claims`;
+//! - a synthetic final proof — a key over the registry's circuits, a block of
+//!   shells whose statement is a top node's — is refused at F1 and F2 by
+//!   verifiers admitting other lists, at F2 when its statement is not a top
+//!   node's, and at F3: exited 7, its shells, a `.public` not its block's.
+//!   F4 to F6 read a journal that only a verified block proves.
+//!
+//! **Heavy**, `#[ignore]`d for the dev server:
+//! - a real final proof, `guests/public-io`'s block closed whole in one `N20`
+//!   leaf (`recursion::prove_leaf`), the top of a tree of one node: accepted
+//!   from its files with its one claim on stdout; refused altered at F1, F2,
+//!   F3 and F6; and the block's own files refused as no final proof, its
+//!   key's identity admitted or not;
+//! - `guests/echo` standing in for a top node, as `tests/final_proof.rs` uses
+//!   it, proved over a journal listing an open segment, F4, and over one whose
+//!   setup claim is false, F5: what no honest node proves.
 
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use constants::family;
+use constants::recursion::FAM_MAX;
+use field::{Fp, Fp2};
+use verifier::proof_archive::{write_admitted, write_final, write_proof, FinalPaths};
+use verifier::{
+    BlockClaim, BlockProof, NodeInput, NodeJournal, ProgramIdentity, PublicInputs, SetupClaim,
+    VerifyingKey,
+};
+use verifier_core::{
+    blocks_chain, BoundaryFinals, Commitment, GkrProof, Opening, OpeningBatch, ShardProof,
+    SETUP_VARS, ZERO_DIGEST,
+};
+
+/// The usage line, which names the one form.
+const USAGE: &str = "usage: verifier final <admitted> <dir> <stem>";
+
+/// `verify_final`'s refusals as the CLI prints them, `VerifyError`'s display
+/// (`docs/spec/proof.md` §10.4).
+const F1: &str = "statement: the key's identity is not an admitted one";
+const F2: &str = "statement: the node's admitted identities are not the verifier's";
+const F4: &str = "statement: the journal lists an open segment";
+const F5: &str = "opening: the setup claim does not hold";
+const F6_COUNT: &str = "statement: the claims are not as many as the journal's";
+const F6_CHAIN: &str = "statement: the claims are not the journal's chain";
+
+// ---------------------------------------------------------------------------
+// Running the binary
+// ---------------------------------------------------------------------------
+
+/// One run of the binary: its exit code and its two streams.
+struct Run {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+impl Run {
+    /// Refused: exit 1, nothing on stdout, `why` on stderr.
+    fn refused(&self, why: &str) {
+        assert_eq!(self.code, 1, "refused for {why:?}: {}", self.stderr);
+        assert!(self.stdout.is_empty(), "nothing on stdout: {}", self.stdout);
+        assert!(
+            self.stderr.contains(why),
+            "{why:?} on stderr: {}",
+            self.stderr
+        );
+    }
+
+    /// A usage error: exit 2, nothing on stdout, `why` and the usage line
+    /// naming `final` on stderr.
+    fn usage(&self, why: &str) {
+        assert_eq!(self.code, 2, "a usage error for {why:?}: {}", self.stderr);
+        assert!(self.stdout.is_empty(), "nothing on stdout: {}", self.stdout);
+        assert!(
+            self.stderr.contains(why),
+            "{why:?} on stderr: {}",
+            self.stderr
+        );
+        assert!(
+            self.stderr.contains(USAGE),
+            "the usage line: {}",
+            self.stderr
+        );
+    }
+}
+
+/// `verifier` with `args`.
+fn cli<S: AsRef<OsStr>>(args: &[S]) -> Run {
+    let out = Command::new(env!("CARGO_BIN_EXE_verifier"))
+        .args(args)
+        .output()
+        .expect("running the verifier");
+    Run {
+        code: out.status.code().expect("an exit code"),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    }
+}
+
+/// `verifier final <admitted> <dir> <stem>`.
+fn final_form(admitted: &Path, dir: &Path, stem: &str) -> Run {
+    cli(&[
+        OsStr::new("final"),
+        admitted.as_os_str(),
+        dir.as_os_str(),
+        OsStr::new(stem),
+    ])
+}
+
+/// A directory of the test `name`'s own: the tests of one binary share a
+/// pid.
+fn scratch(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("cli-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a scratch directory");
+    dir
+}
+
+/// `ids` as an `<admitted>` file in `dir`, `<name>.admitted`.
+fn admitted_file(dir: &Path, name: &str, ids: &[ProgramIdentity]) -> PathBuf {
+    let path = dir.join(format!("{name}.admitted"));
+    write_admitted(&path, ids).expect("the admitted list writes");
+    path
+}
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// `verifier [verb] <key> <identity> <rest>...`.
-fn invoke(verb: &[&str], args: &[&Path], identity: &str) -> (i32, String) {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_verifier"));
-    for v in verb {
-        command.arg(v);
-    }
-    command.arg(args[0]).arg(identity);
-    for a in &args[1..] {
-        command.arg(a);
-    }
-    let out = command.output().expect("running the verifier");
-    let text =
-        String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
-    (out.status.code().expect("an exit code"), text)
+/// A claim as the CLI prints it: `<identity> <io>`, each digest's lanes'
+/// canonical bytes in order as lowercase hex, then a newline.
+fn claim_line(claim: &BlockClaim) -> String {
+    let io: Vec<u8> = claim.io.iter().flat_map(|lane| lane.to_bytes()).collect();
+    format!("{} {}\n", hex(&claim.identity.to_bytes()), hex(&io))
 }
 
-/// The `block` verb over a `BlockProof` file, end to end: the add/sub
-/// statement verifies, and another identity, another statement, a flipped bit
-/// in the block, the statement or the key, and every form but `block` are
-/// refused.
+/// Eight distinct nonzero lanes, apart for every seed.
+fn identity(seed: u64) -> ProgramIdentity {
+    ProgramIdentity(core::array::from_fn(|i| {
+        Fp::from_u64(100 * seed + i as u64 + 1)
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// The forms
+// ---------------------------------------------------------------------------
+
+/// **`block` is retired** (`docs/tools.md` §6): invoked as it was, with its
+/// key, identity, statement and block, or with fewer operands, it is a usage
+/// error naming `final`; so is the form before it, a key, an identity and
+/// loose shard proofs with no verb. None of the files named exists, so a form
+/// that read one would be refused, exit 1, not a usage error.
 #[test]
-#[ignore = "2^20 rows: one statement's proof peaks at 3.9 GB"]
-fn the_cli_verifies_a_block_file() {
-    use verifier_core::BlockProof;
+fn the_block_form_is_retired() {
+    let identity = "0".repeat(128);
+    for args in [
+        vec![
+            "block",
+            "top.vk",
+            identity.as_str(),
+            "top.public",
+            "top.block",
+        ],
+        vec!["block"],
+        vec!["block", "top.block"],
+    ] {
+        let run = cli(&args);
+        run.usage("`block` is retired");
+        assert!(run.stderr.contains("only a final proof"), "{}", run.stderr);
+    }
+    cli(&[
+        "top.vk",
+        identity.as_str(),
+        "top.public",
+        "0.proof",
+        "1.proof",
+    ])
+    .usage("expected the verb `final`");
+}
 
-    let setup = common::setup();
-    let block = common::streamed(&setup, &common::empty_io());
+/// **Every other invocation is a usage error, before any file of the proof
+/// is read**: no argument, another verb, `final` with other than three
+/// operands, and an `<admitted>` that is not there or not of its form — empty,
+/// its last line unterminated, a blank line, a line a digit short or long,
+/// uppercase, a carriage return, a space, a lane at or above `p`, `FAM_MAX + 1`
+/// lines — each named. The proof named, `<dir>/absent`, does not exist: a
+/// list of 1 or of `FAM_MAX` identities passes to it, and it is refused,
+/// exit 1, at its key.
+#[test]
+fn bad_arguments_are_usage_errors_before_any_file_of_the_proof_is_read() {
+    let dir = scratch("usage");
+    let admitted = admitted_file(&dir, "deployment", &[identity(1)]);
+    let list = admitted.as_os_str();
+    let d = dir.as_os_str();
+    let absent = OsStr::new("absent");
 
-    let dir =
-        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("s20-cli-{}", std::process::id()));
-    // **The four files come from `verifier::proof_archive::write_proof`**, which is
-    // the one writer of a proved block's on-disk form. Writing them
-    // here with a local closure instead would be a second spelling of the
-    // format the CLI reads, free to drift from the one every real proving run
-    // uses.
-    let paths = verifier::proof_archive::write_proof(&dir, "addsub", &setup.vk, &block)
-        .expect("the proof writes");
-    let write = |name: &str, bytes: &[u8]| {
-        let path = dir.join(name);
-        std::fs::write(&path, bytes).unwrap();
-        path
+    cli::<&str>(&[]).usage("expected the verb `final`");
+    for verb in ["verify", "FINAL", "--final"] {
+        cli(&[OsStr::new(verb), list, d, absent]).usage("expected the verb `final`");
+    }
+    let operands = "`final` takes the admitted list, a directory and a stem";
+    for args in [
+        vec![OsStr::new("final")],
+        vec![OsStr::new("final"), list],
+        vec![OsStr::new("final"), list, d],
+        vec![OsStr::new("final"), list, d, absent, absent],
+    ] {
+        cli(&args).usage(operands);
+    }
+
+    let line = format!("{}\n", hex(&identity(1).to_bytes()));
+    assert_eq!(line.len(), 129);
+    let not_its_form = [
+        ("empty", String::new()),
+        ("unterminated", line.trim_end().to_string()),
+        ("blank-line", format!("{line}\n{line}")),
+        ("short-line", format!("{}\n", &line[..127])),
+        ("long-line", format!("{}0\n", line.trim_end())),
+        ("uppercase", line.to_uppercase()),
+        ("carriage-return", line.replace('\n', "\r\n")),
+        ("space", format!(" {line}")),
+        (
+            "non-canonical",
+            format!("{}{}\n", "f".repeat(16), "0".repeat(112)),
+        ),
+        ("too-many", line.repeat(FAM_MAX + 1)),
+    ];
+    for (name, text) in not_its_form {
+        let path = dir.join(format!("{name}.admitted"));
+        std::fs::write(&path, &text).expect("the file writes");
+        final_form(&path, &dir, "absent").usage(&path.display().to_string());
+    }
+    let missing = dir.join("missing.admitted");
+    final_form(&missing, &dir, "absent").usage(&missing.display().to_string());
+
+    for n in [1, FAM_MAX] {
+        let ids: Vec<ProgramIdentity> = (0..n as u64).map(identity).collect();
+        let path = admitted_file(&dir, &format!("of-{n}"), &ids);
+        final_form(&path, &dir, "absent").refused("absent.vk");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+// ---------------------------------------------------------------------------
+// A synthetic final proof
+// ---------------------------------------------------------------------------
+
+/// A commitment of group `g` — 0, 1, 2 for `M`, `W`, `S` — of family `f`'s
+/// columns' shape at `2^vars` rows, every lane zero.
+fn zeros(f: u32, vars: u32, g: usize) -> Commitment {
+    let circuit = constraints::family_circuit(f, vars).expect("a registered circuit");
+    let columns = verifier_core::committed_groups(&circuit.artifact)[g];
+    let (slices, len) = verifier_core::opening_shape(&circuit.artifact).commitment_shape(columns);
+    Commitment(vec![vec![Fp::ZERO; len]; slices])
+}
+
+/// A key over the registry's circuits, as the crate's unit tests build one:
+/// `JUMP_BRANCH_SLT` at `2^20`, the two RAM window families at `2^16`, and
+/// the public pair and advice; its setup commitments of their shape, every
+/// lane zero. It loads (`load_verifying_key`), and none of its shards reaches
+/// an opening.
+fn key() -> VerifyingKey {
+    use verifier_core::{identity_digest, Setup, VmConfig};
+
+    let config = VmConfig {
+        families: vec![
+            (family::JUMP_BRANCH_SLT, 1 << 20),
+            (family::INIT_TEARDOWN, 1 << 16),
+            (family::ZERO_WINDOWS, 1 << 16),
+            (family::PUBLIC_INPUT, family::PUBLIC_WINDOW_HEIGHT),
+            (family::PUBLIC_OUTPUT, family::PUBLIC_WINDOW_HEIGHT),
+            (family::ADVICE_WINDOWS, 1 << 16),
+        ],
+        bytecode_size_words: 1 << 20,
     };
-    let key = paths.vk.clone();
-    let statement = paths.public.clone();
-    let file = paths.block.clone();
-    let identity = hex(&setup.vk.identity.to_bytes());
-    // And the identity file carries the same hex the CLI takes as an argument.
+    let setup_commitments: Vec<Commitment> = config
+        .families
+        .iter()
+        .map(|(f, h)| zeros(*f, h.trailing_zeros(), 2))
+        .collect();
+    let circuits: Vec<_> = config
+        .families
+        .iter()
+        .map(|(f, h)| {
+            constraints::family_circuit(*f, h.trailing_zeros()).expect("a registered circuit")
+        })
+        .collect();
+    VerifyingKey {
+        code_version: family::CODE_VERSION,
+        entry_pc: 0x1_0000,
+        identity: identity_digest(
+            family::CODE_VERSION,
+            &config,
+            0x1_0000,
+            &setup_commitments,
+            &circuits,
+        ),
+        config: config.clone(),
+        setup_commitments,
+        circuits,
+        pcs: Setup::default(),
+    }
+}
+
+/// A shard proof that is a shell: a digest of zero, no output, no GKR pass.
+fn shell(family: u32) -> ShardProof {
+    ShardProof {
+        family,
+        shard_index: 0,
+        ts_window: [0, 0],
+        global_digest: Fp2::ZERO,
+        witness_commitment: Commitment(vec![]),
+        outputs: vec![],
+        gkr: GkrProof { layers: vec![] },
+    }
+}
+
+/// A block of shells under [`key`]'s config whose statement has `input` and
+/// `output`: the window-0 shard the window rules require and one shard for
+/// each public value family, in one batch, its boundary in range. It decodes,
+/// and it verifies at no layer.
+fn shell_block(vk: &VerifyingKey, input: Vec<u8>, output: Vec<u8>) -> BlockProof {
+    let public = family::PUBLIC_WINDOW_HEIGHT.trailing_zeros();
+    let statement = PublicInputs {
+        input,
+        output,
+        exit_status: 0,
+        shard_counts: vec![0, 1, 0, 1, 1, 0],
+        windows: vec![],
+        boundary: BoundaryFinals {
+            reg_ts: [0; 32],
+            pc_ts: 0,
+            reg_values: [0; 31],
+        },
+        memory_commitments: vec![
+            zeros(family::INIT_TEARDOWN, 16, 0),
+            zeros(family::PUBLIC_INPUT, public, 0),
+            zeros(family::PUBLIC_OUTPUT, public, 0),
+        ],
+        memory_roots: vec![[Fp2::ONE, Fp2::ONE]; 3],
+    };
+    BlockProof {
+        config: vk.config.clone(),
+        statement,
+        shards: vec![
+            shell(family::INIT_TEARDOWN),
+            shell(family::PUBLIC_INPUT),
+            shell(family::PUBLIC_OUTPUT),
+        ],
+        openings: vec![OpeningBatch {
+            start: 0,
+            end: 3,
+            shape: None,
+            opening: Opening::default(),
+        }],
+    }
+}
+
+/// A synthetic final proof: [`key`], a top node's input at layer 2 admitting
+/// its identity, that input's journal listing two claims and no open
+/// segment, and a block of shells whose statement is theirs.
+struct Synthetic {
+    vk: VerifyingKey,
+    input: NodeInput,
+    journal: NodeJournal,
+    claims: Vec<BlockClaim>,
+    block: BlockProof,
+}
+
+fn synthetic() -> Synthetic {
+    let vk = key();
+    let input = NodeInput {
+        layer: 2,
+        admitted: vec![vk.identity],
+    };
+    let claims: Vec<BlockClaim> = (1..=2)
+        .map(|i| BlockClaim {
+            identity: identity(10 + i),
+            io: identity(20 + i).0,
+        })
+        .collect();
+    let journal = NodeJournal {
+        fam: input.fam(),
+        layer: 2,
+        setup: SetupClaim {
+            rho: [Fp2::ZERO; SETUP_VARS],
+            s: Fp2::ZERO,
+        },
+        nblocks: 2,
+        blocks: blocks_chain(&claims),
+        nsegs: 0,
+        segs: ZERO_DIGEST,
+    };
+    let block = shell_block(&vk, input.to_bytes(), journal.to_bytes());
+    Synthetic {
+        vk,
+        input,
+        journal,
+        claims,
+        block,
+    }
+}
+
+/// **A final proof's files are read before any check, and one missing or
+/// cut short is refused by name** (`verifier::proof_archive::read_final`):
+/// each of the synthetic final proof's four, removed and then a byte short.
+/// A block's archive (`write_proof`'s) is no final proof: it has no
+/// `.claims`.
+#[test]
+fn a_final_proof_with_a_file_missing_or_cut_short_is_refused_by_name() {
+    let s = synthetic();
+    let dir = scratch("files");
+    let admitted = admitted_file(&dir, "own", &[s.vk.identity]);
+    let paths = write_final(&dir, "top", &s.vk, &s.block, &s.claims).expect("the proof writes");
+    assert_eq!(paths, FinalPaths::new(&dir, "top"));
+    for (name, path) in [
+        ("top.vk", &paths.vk),
+        ("top.public", &paths.public),
+        ("top.block", &paths.block),
+        ("top.claims", &paths.claims),
+    ] {
+        let bytes = std::fs::read(path).expect("the file");
+        std::fs::remove_file(path).expect("the file removed");
+        final_form(&admitted, &dir, "top").refused(name);
+        std::fs::write(path, &bytes[..bytes.len() - 1]).expect("the file cut short");
+        final_form(&admitted, &dir, "top").refused(name);
+        std::fs::write(path, &bytes).expect("the file restored");
+    }
+
+    write_proof(&dir, "app", &s.vk, &s.block).expect("the block's archive writes");
+    final_form(&admitted, &dir, "app").refused("app.claims");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// **The synthetic final proof is refused at F1, F2 and F3** (`docs/spec/
+/// proof.md` §10.4), each with its class and reason: F1 by verifiers
+/// admitting another program or two others; F2 by verifiers admitting the
+/// key's identity in a list that is not the node's, longer or in another
+/// order, and when its statement is not a top node's — an app's, whose input
+/// is no `NodeInput`, a journal of another `fam`, a journal of another layer;
+/// F3 when the top node did not exit 0, refused at its exit status, when its
+/// shells are verified, and when `.public` is not its block's statement.
+#[test]
+fn a_synthetic_final_proof_is_refused_at_f1_f2_and_f3() {
+    let s = synthetic();
+    let dir = scratch("synthetic");
+    write_final(&dir, "top", &s.vk, &s.block, &s.claims).expect("the proof writes");
+    let own = admitted_file(&dir, "own", &[s.vk.identity]);
+
+    for (name, ids) in [
+        ("other", vec![identity(1)]),
+        ("others", vec![identity(1), identity(2)]),
+    ] {
+        final_form(&admitted_file(&dir, name, &ids), &dir, "top").refused(F1);
+    }
+    for (name, ids) in [
+        ("longer", vec![s.vk.identity, identity(1)]),
+        ("reordered", vec![identity(1), s.vk.identity]),
+    ] {
+        final_form(&admitted_file(&dir, name, &ids), &dir, "top").refused(F2);
+    }
+    let other_fam = NodeJournal {
+        fam: identity(5).0,
+        ..s.journal.clone()
+    };
+    let other_layer = NodeJournal {
+        layer: 3,
+        ..s.journal.clone()
+    };
+    for (stem, input, output, why) in [
+        (
+            "app",
+            Vec::new(),
+            s.journal.to_bytes(),
+            "statement: truncated",
+        ),
+        (
+            "fam",
+            s.input.to_bytes(),
+            other_fam.to_bytes(),
+            "statement: the journal's fam is not its public input's",
+        ),
+        (
+            "layer",
+            s.input.to_bytes(),
+            other_layer.to_bytes(),
+            "statement: the journal's layer is not its public input's",
+        ),
+    ] {
+        let block = shell_block(&s.vk, input, output);
+        write_final(&dir, stem, &s.vk, &block, &s.claims).expect("the proof writes");
+        final_form(&own, &dir, stem).refused(why);
+    }
+
+    let mut exited = s.block.clone();
+    exited.statement.exit_status = 7;
+    write_final(&dir, "exited", &s.vk, &exited, &s.claims).expect("the proof writes");
+    final_form(&own, &dir, "exited").refused("exit status: the guest exited 7");
+
+    let shells = final_form(&own, &dir, "top");
+    shells.refused(&format!("{}: ", dir.join("top").display()));
+    for f in [F1, F2] {
+        assert!(
+            !shells.stderr.contains(f),
+            "past F1 and F2: {}",
+            shells.stderr
+        );
+    }
+
+    let mut elsewhere = s.block.statement().clone();
+    elsewhere.memory_roots[0][0] += Fp2::ONE;
+    std::fs::write(FinalPaths::new(&dir, "top").public, elsewhere.to_bytes())
+        .expect("another statement");
+    final_form(&own, &dir, "top").refused("statement: the block's statement is not the one given");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+// ---------------------------------------------------------------------------
+// A real final proof
+// ---------------------------------------------------------------------------
+
+/// `guests/public-io`'s advice, as `crates/recursion/tests/leaf.rs` proves
+/// it.
+fn public_io_advice() -> Vec<u8> {
+    (0..64u8)
+        .map(|i| i.wrapping_mul(37).wrapping_add(11))
+        .collect()
+}
+
+/// **A final proof is accepted from its files, and refused altered**
+/// (`docs/tools.md` §6, `docs/spec/proof.md` §10.4). `guests/public-io`'s
+/// block, one batch under its statement's own profile, closed whole in one
+/// `N20` leaf admitting `N20`'s identity (`recursion::prove_leaf`): the top
+/// of a tree of one node, its journal the block's claim and no open segment.
+/// Written by `write_final` and handed to the CLI with the deployment's list:
+/// exit 0, the claim alone on stdout. Then refused, exit 1: F1 and F2 by
+/// verifiers admitting another program or a longer list; F3 with a shard of
+/// the top block tampered; F6 with claims not the journal's — none, the claim
+/// twice, its `io` changed. And the block's own files, as a final proof's
+/// four, are no final proof: its key's identity is not admitted (F1), and to
+/// a verifier admitting the app, its statement is not a node's (F2).
+#[test]
+#[ignore = "proves guests/public-io's block (a 2^20 statement), sets up N20's image and proves an N20 leaf, about 0.7 billion cells (orchestration.md §1.4): the dev server, --release --test-threads=1"]
+fn a_final_proof_is_accepted_from_its_files_and_refused_altered() {
+    use prover::BatchCut;
+    use recursion::class::{Class, Menu};
+    use recursion::native::Item;
+    use recursion::{prove_leaf, NodeSetup};
+    use verifier_core::Profile;
+
+    let setup = common::public_io_setup();
+    let io = common::public_io_io(&public_io_advice());
+    let archive = common::archive_of(&setup.program, &io);
+    let counts = prover::statement_inputs(&setup, &archive)
+        .expect("the statement")
+        .shard_counts;
+    let profile = Profile::of(&setup.vk.config, &counts);
+    let shape = profile.shape().expect("the registry's circuits");
+    let block = common::streamed_cut(
+        &setup,
+        &io,
+        BatchCut::for_leaf(vec![shape], BatchCut::DEFAULT),
+    );
+    let vk = &setup.vk;
+    let base = block.statement();
+    let claim = BlockClaim {
+        identity: vk.identity,
+        io: transcript::io_digest(&base.input, &base.output),
+    };
+
+    let menu = Menu::new(&[Class::N20], &[profile]);
+    let table =
+        recursion::table::table(Class::N20, &menu).unwrap_or_else(|e| panic!("N20's table: {e}"));
+    let node = NodeSetup::new(table).unwrap_or_else(|e| panic!("N20's image: {e}"));
+    let admitted = [node.identity()];
+    let leaf = prove_leaf(
+        &node,
+        &admitted,
+        &[Item::Block { vk, block: &block }],
+        common::IN_FLIGHT,
+    )
+    .unwrap_or_else(|e| panic!("the leaf: {e}"));
+    assert_eq!(leaf.lists.claims, [claim], "the block's claim");
+    assert_eq!(leaf.journal.nsegs, 0, "no open segment");
+
+    let dir = scratch("final");
+    let deployment = admitted_file(&dir, "deployment", &admitted);
+    write_final(&dir, "top", node.vk(), &leaf.block, &leaf.lists.claims)
+        .expect("the final proof writes");
+
+    let accepted = final_form(&deployment, &dir, "top");
+    assert_eq!(accepted.code, 0, "{}", accepted.stderr);
+    assert_eq!(accepted.stdout, claim_line(&claim), "the claim alone");
+    assert!(
+        accepted
+            .stderr
+            .contains("the final proof verifies: 1 block claim"),
+        "{}",
+        accepted.stderr
+    );
+
+    let other = identity(9);
+    final_form(&admitted_file(&dir, "other", &[other]), &dir, "top").refused(F1);
+    final_form(
+        &admitted_file(&dir, "longer", &[node.identity(), other]),
+        &dir,
+        "top",
+    )
+    .refused(F2);
+
+    let mut tampered = leaf.block.clone();
+    let (i, k) = tampered
+        .shards
+        .iter()
+        .enumerate()
+        .find_map(|(i, s)| {
+            s.gkr
+                .layers
+                .iter()
+                .position(|l| !l.final_evals.is_empty())
+                .map(|k| (i, k))
+        })
+        .expect("a shard with a final evaluation");
+    tampered.shards[i].gkr.layers[k].final_evals[0] += Fp2::ONE;
+    write_final(&dir, "tampered", node.vk(), &tampered, &leaf.lists.claims)
+        .expect("the tampered proof writes");
+    final_form(&deployment, &dir, "tampered")
+        .refused(&format!("{}: ", dir.join("tampered").display()));
+
+    let mut changed = claim;
+    changed.io[0] += Fp::ONE;
+    for (stem, claims, why) in [
+        ("none", vec![], F6_COUNT),
+        ("twice", vec![claim, claim], F6_COUNT),
+        ("changed", vec![changed], F6_CHAIN),
+    ] {
+        write_final(&dir, stem, node.vk(), &leaf.block, &claims).expect("the proof writes");
+        final_form(&deployment, &dir, stem).refused(why);
+    }
+
+    write_final(&dir, "base", vk, &block, &[claim]).expect("the block's files write");
+    final_form(&deployment, &dir, "base").refused(F1);
+    final_form(&admitted_file(&dir, "app", &[vk.identity]), &dir, "base")
+        .refused("statement: truncated");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+// ---------------------------------------------------------------------------
+// What no honest node proves: `guests/echo` as a top node
+// ---------------------------------------------------------------------------
+
+/// The stand-in's layer.
+const LAYER: u32 = 1;
+
+/// The vertex of the cube whose coefficient the true setup claim names.
+const VERTEX: usize = 12_345;
+
+/// `guests/echo`, decoded as `tests/final_proof.rs` decodes it: the families
+/// a guest of the SDK executes at `2^20`, every other at `2^16`.
+fn echo_setup() -> prover::ProverSetup {
+    use program::{decode_program, ProgramParams};
+
+    let image = loader::load_elf(&common::fixture("echo")).expect("echo loads");
+    let mut heights = [1 << common::WINDOW_VARS; family::COUNT as usize];
+    for f in [
+        family::ADD_SUB_LUI_AUIPC,
+        family::JUMP_BRANCH_SLT,
+        family::BITWISE,
+        family::MUL_DIV,
+        family::MEM_WORD,
+        family::MEM_SUBWORD,
+        family::ATOMICS,
+    ] {
+        heights[f as usize] = 1 << common::ADD_VARS;
+    }
+    let params = ProgramParams {
+        heights,
+        ..ProgramParams::defaults()
+    };
+    let (tables, config) = decode_program(&image, &params).expect("echo decodes");
+    prover::ProverSetup::new(prover::Program {
+        image,
+        tables,
+        config,
+    })
+    .expect("echo registers")
+}
+
+/// The cube's vertex at index `i`: variable `j` is bit `j` of `i`.
+fn vertex(i: usize) -> [Fp2; SETUP_VARS] {
+    core::array::from_fn(|j| {
+        if (i >> j) & 1 == 1 {
+            Fp2::ONE
+        } else {
+            Fp2::ZERO
+        }
+    })
+}
+
+/// `guests/echo` proved at [`LAYER`] on `input` as a node is, one batch, its
+/// advice and so its journal `journal`: a final proof's block in every
+/// respect `verify_final` reads.
+fn echo_top(setup: &prover::ProverSetup, input: &NodeInput, journal: &NodeJournal) -> BlockProof {
+    let io = emulator::GuestIo {
+        input: input.to_bytes(),
+        advice: journal.to_bytes(),
+    };
+    let block = common::streamed_cut_at(setup, &io, prover::BatchCut::WHOLE, LAYER);
     assert_eq!(
-        std::fs::read_to_string(&paths.identity).unwrap().trim(),
-        identity
+        block.statement.output,
+        journal.to_bytes(),
+        "echo's journal is its advice"
     );
-    // The bundle reads back through its own inverse.
-    let (vk2, id2, public2, block2) =
-        verifier::proof_archive::read_proof(&dir, "addsub").expect("the proof reads back");
-    assert_eq!(vk2.to_bytes(), setup.vk.to_bytes());
-    assert_eq!(id2, setup.vk.identity.to_bytes());
-    assert_eq!(&public2, block.statement());
-    assert_eq!(block2.to_bytes(), block.to_bytes());
+    block
+}
 
-    let (code, text) = invoke(&["block"], &[&key, &statement, &file], &identity);
-    assert_eq!(code, 0, "{text}");
-    assert!(
-        text.contains(&format!(
-            "the block verifies: 4 shards in {0} opening batches, {0} setup claims held",
-            block.openings().len()
-        )),
-        "{text}"
-    );
+/// **An open segment and a false setup claim are refused** (`docs/spec/
+/// proof.md` §10.4): `guests/echo` stands in for a top node admitting its own
+/// identity, which a verifier's list admits for the purpose, proved over a
+/// journal listing an open segment, refused at F4, and over one whose setup
+/// claim is false, refused at F5. Each block verifies at its layer, so F1 to
+/// F3 pass and the refusal is the journal's.
+#[test]
+#[ignore = "proves guests/echo twice, its execution families at 2^20"]
+fn an_open_segment_and_a_false_setup_claim_are_refused() {
+    use verifier_core::{segments_chain, GlobalChallenges, Segment};
 
-    // Another identity, a statement that is not the block's, and a flipped bit
-    // anywhere in the block, the statement or the key are each refused.
-    let mut other = setup.vk.identity.to_bytes();
-    other[0] ^= 1;
-    let (code, text) = invoke(&["block"], &[&key, &statement, &file], &hex(&other));
-    assert_eq!(code, 1, "{text}");
-    assert!(text.contains("not the one given"), "{text}");
-
-    let mut elsewhere = block.statement().clone();
-    elsewhere.exit_status += 1;
-    let other_statement = write("other.public", &elsewhere.to_bytes());
-    let (code, text) = invoke(&["block"], &[&key, &other_statement, &file], &identity);
-    assert_eq!(code, 1, "{text}");
-    assert!(
-        text.contains("the block's statement is not the one given"),
-        "{text}"
-    );
-
-    let bytes = std::fs::read(&file).unwrap();
-    for at in [0, 40, bytes.len() / 2, bytes.len() - 1] {
-        let mut flipped = bytes.clone();
-        flipped[at] ^= 0x10;
-        let bad = write(&format!("addsub.block.flipped-{at}"), &flipped);
-        let (code, text) = invoke(&["block"], &[&key, &statement, &bad], &identity);
-        assert_eq!(code, 1, "the block flipped at {at}: {text}");
-    }
-    let flip = |path: &Path, at: usize| {
-        let mut bytes = std::fs::read(path).unwrap();
-        let at = at % bytes.len();
-        bytes[at] ^= 0x10;
-        let name = path.file_name().unwrap().to_string_lossy();
-        write(&format!("{name}.flipped-{at}"), &bytes)
+    let setup = echo_setup();
+    let vk = &setup.vk;
+    let input = NodeInput {
+        layer: LAYER,
+        admitted: vec![vk.identity],
     };
-    for at in [0, 11, 100, 3000] {
-        let bad = flip(&statement, at);
-        let (code, text) = invoke(&["block"], &[&key, &bad, &file], &identity);
-        assert_eq!(code, 1, "the statement flipped at {at}: {text}");
-    }
-    for at in [4, 50, 5000] {
-        let bad = flip(&key, at);
-        let (code, text) = invoke(&["block"], &[&bad, &statement, &file], &identity);
-        assert_eq!(code, 1, "the key flipped at {at}: {text}");
-    }
+    let claims: Vec<BlockClaim> = (1..=2)
+        .map(|i| BlockClaim {
+            identity: identity(10 + i),
+            io: identity(20 + i).0,
+        })
+        .collect();
+    let journal = |claim: SetupClaim, segments: &[Segment]| NodeJournal {
+        fam: input.fam(),
+        layer: LAYER,
+        setup: claim,
+        nblocks: 2,
+        blocks: blocks_chain(&claims),
+        nsegs: segments.len() as u32,
+        segs: segments_chain(segments),
+    };
+    let true_claim = SetupClaim {
+        rho: vertex(VERTEX),
+        s: Fp2::from(vk.pcs.0[VERTEX]),
+    };
+    let dir = scratch("stand-in");
+    let admitted = admitted_file(&dir, "echo", &[vk.identity]);
 
-    // A shard file given to the block verb is refused as the wrong encoding
-    // rather than accepted.
-    let shard = write("shard.proof", &block.shard_proofs()[0].to_bytes());
-    let (code, _) = invoke(&["block"], &[&key, &statement, &shard], &identity);
-    assert_eq!(code, 1);
+    let segment = Segment {
+        identity: identity(9),
+        glob: GlobalChallenges {
+            memory: [Fp2::ONE; 5],
+            digest: Fp2::ONE,
+        },
+        a: 0,
+        b: 4,
+        chain_a: ZERO_DIGEST,
+        chain_b: [Fp::ONE; 8],
+        read: Fp2::ONE,
+        write: Fp2::ONE,
+        input: None,
+        output: None,
+    };
+    let open = echo_top(&setup, &input, &journal(true_claim, &[segment]));
+    assert!(verifier::verify_block(vk, &open, open.statement(), LAYER).is_ok());
+    write_final(&dir, "open", vk, &open, &claims).expect("the proof writes");
+    final_form(&admitted, &dir, "open").refused(F4);
 
-    // Every other form is a usage error: no arguments; the loose-shard form,
-    // no verb before the key, whether it names the block or its shards; and
-    // `block` with the wrong number of arguments.
-    let out = Command::new(env!("CARGO_BIN_EXE_verifier"))
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(2));
-    let (code, text) = invoke(&[], &[&key, &statement, &file], &identity);
-    assert_eq!(code, 2, "{text}");
-    let (code, text) = invoke(&[], &[&key, &statement, &shard, &shard], &identity);
-    assert_eq!(code, 2, "{text}");
-    let out = Command::new(env!("CARGO_BIN_EXE_verifier"))
-        .arg("block")
-        .arg(&key)
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(2));
-
-    assert_eq!(BlockProof::from_bytes(&bytes).unwrap(), block);
+    let false_claim = SetupClaim {
+        s: true_claim.s + Fp2::ONE,
+        ..true_claim
+    };
+    let falsely = echo_top(&setup, &input, &journal(false_claim, &[]));
+    assert!(verifier::verify_block(vk, &falsely, falsely.statement(), LAYER).is_ok());
+    write_final(&dir, "false", vk, &falsely, &claims).expect("the proof writes");
+    final_form(&admitted, &dir, "false").refused(F5);
     std::fs::remove_dir_all(&dir).ok();
 }
