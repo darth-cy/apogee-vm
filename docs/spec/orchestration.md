@@ -329,15 +329,34 @@ proof covers a run of consecutive units.
   consecutive ready proofs it reads, from the run's start, the longest prefix a join can take: at
   most `F`, the fan-in of the largest affordable class (§4); the order held; and a class that
   holds it, the smallest affordable class whose fan-in reaches the prefix's length, whose
-  capacity holds its items (`Cost::fits`) and which closes what it closes. The join forms as soon
-  as the prefix reaches the fan-in of the class that would take it, or cannot grow — the next
-  proof would break the order, or no proof follows it — or a node worker is idle and the prefix
-  holds two proofs: once admission has started every ready job that fits, memory remains for the
-  join. The capacity is asked as the join forms, and a prefix no class holds whole gives the
-  longest part of it one holds. A proof that starts no join of two waits, and the run is read on
-  from the next proof; past a prefix that waits, from the proof after it. A join that is not
-  full is not delayed: it holds fewer items, and its unused slots run nothing. Its layer is one
-  more than its highest child's.
+  capacity holds its items (`Cost::fits`) and which closes what it closes; and, until the end, a
+  balanced join (Depth, below). The join forms as soon as the prefix reaches the fan-in of the
+  class that would take it, or cannot grow — the next proof would break the order, or no proof
+  follows it — or a node worker is idle and the prefix holds two proofs: once admission has
+  started every ready job that fits, memory remains for the join. The capacity is asked as the
+  join forms, and a prefix no class holds whole, or that is not balanced whole, gives the longest
+  part of it from its start that is both. A proof that starts no such join of two waits, and the
+  run is read on from the next proof; past a prefix that waits, from the proof after it, and an
+  idle worker's joins read the prefix the same way from its first proof. A join that is not full
+  is not delayed: it holds fewer items, and its unused slots run nothing. Its layer is one more
+  than its highest child's.
+- **Depth.** A node's layer is at most 255 (§2.1), so the scheduler bounds a join's by what the
+  join covers. A node proof's **weight** is the number of leaves under it: a leaf's is 1, a join's
+  its children's sum. A join of layer `ℓ` is **balanced** where its weight is at least
+  `2^(ℓ−1)`. Until the **end** — every block ended, and the done node proofs no join has taken
+  covering every unit, so that no proof will exist but their joins — a join forms only if it is
+  balanced. So every node proof formed before the end has layer `ℓ ≤ 1 + ⌊log₂ W⌋` for its weight
+  `W`, at most `1 + ⌊log₂ M⌋` for `M` leaves. At the end the joins form balanced or not, every
+  prefix at once, since none can grow, and each such round joins the proofs left at least two at a
+  time and raises the highest layer by one at most. So for `P ≤ M` proofs left at the end, there
+  are at most `⌈log₂ P⌉` rounds, and the top's layer is at most `1 + ⌊log₂ M⌋ + ⌈log₂ M⌉`, capacity
+  permitting: 22 for 1,526 leaves, and below 255 for every `M` below `2^127`. Without the rule the
+  eager joins grow by a layer a join: an idle worker joins each leaf that ends to the proof before
+  it, a layer a leaf, and a full join of a node and `F − 1` leaves adds a layer every `F − 1`
+  leaves (layer 256 at 1,526 leaves for `F = 7` and memory for one job). Weight, not equal layers,
+  is the test: a node joins the leaves after it while they justify its layer, so fewer proofs
+  wait than if a join took one layer only, under the same bound. A join above layer 255 is never
+  formed: the scheduler refuses, `ScheduleError::Layer`, and the run fails (§4).
 - **Closings.** A block's segments close in the first join whose children carry all of them, once
   the block has ended (E3): the join opens `ctx1` for the block from its statement and key before
   the first child carrying them and closes it after the last, each child's segments sunk into
@@ -348,8 +367,9 @@ proof covers a run of consecutive units.
   §6.4), so in the reference deployment `N20` closes and `N22` does not.
 - **The top.** When one proof claims every block, it is the top: `Final` runs `verify_final`
   under the deployment's admitted list, the prover's check of its own tree, and its answer is the
-  final proof, which whoever accepts it verifies under its own list (§4). Depth is
-  `1 + ⌈log_F M⌉` layers for `M` leaves at fan-in `F`, the tree fixed (§6).
+  final proof, which whoever accepts it verifies under its own list (§4). Its layer is at most
+  `1 + ⌊log₂ M⌋ + ⌈log₂ M⌉` for `M` leaves (Depth), and `1 + ⌈log_F M⌉` for the tree fixed at
+  fan-in `F` (§6), capacity permitting.
 
 ## 4. One machine
 
@@ -393,7 +413,10 @@ proof covers a run of consecutive units.
   `prove_block_streaming_events`.
 - **Failure.** A job's refusal stops the run with its error, the earliest in submission order, as
   the streaming pipeline returns its earliest failure ([streaming.md](streaming.md) §5); no partial
-  final proof is written.
+  final proof is written. The scheduler's refusal stops it too, `TreeError::Schedule`: a join above
+  layer 255 (§3.1), or a fixed tree that cannot progress (§6). It falls after every block in
+  submission order, as `TreeError::Stuck` does, where no class holds a join of two of the proofs
+  left.
 
 `host::prove_final(setups, ios, deployment) -> Result<FinalProof, String>` is the entry point, block
 `i` being `ios[i]` under `setups[i]`: it proves every block, builds the tree and returns the final
@@ -427,4 +450,8 @@ and `recursion::plan` is a pure function of its inputs. Tests that compare bytes
 leaf, and joins by **level**, the leaves the first: a level's proofs, in order, are joined `F` at
 a time once all `F` exist, fewer at the level's end or where the order or a class's capacity cuts
 the group (§3.1), and a group of one is passed up to the next level unjoined. The tree is then a
-function of the blocks, their cuts and `F`, at any timing.
+function of the blocks, their cuts and `F`, at any timing. Passing a proof up changes only its
+level, never what a join of it holds: where the proofs of the top level, from the first unit,
+would all be passed up with no join, as the same proofs were at the level below, every level above
+repeats them, and the tree cannot form. The scheduler refuses there, `ScheduleError::NoProgress`,
+rather than pass them up forever; and it never forms a join above layer 255 (§3.1).
