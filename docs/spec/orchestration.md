@@ -315,8 +315,10 @@ proof covers a run of consecutive units.
   one batch has one leaf, which opens, verifies and closes it ([recursion.md](recursion.md) §4).
   Blocks too small to fill a leaf share one: when a block's leaf is admitted (§4) it takes the
   blocks of one batch after it that have ended and wait for a leaf of the same class, consecutive,
-  while the class's capacity holds (`Cost::fits`). A leaf's class is the one whose menu holds its
-  batch's shape (§1.2).
+  while the class's capacity holds (`Cost::fits`). A leaf's class is its batch's route's (§4): the
+  class the block's routing chose for the shape the batch was opened under, carried from the
+  routing to the leaf. It is never looked up by shape among the deployment's profiles, two of
+  which may name one shape and different leaf classes.
 - **Order.** Claims keep the order the blocks were submitted in: a node lists its items' claims in
   order ([recursion.md](recursion.md) §1.2), a join's children are consecutive, and a node carries
   open at most one block, after every block it claims. A child's claims are taken over before a
@@ -360,8 +362,8 @@ proof covers a run of consecutive units.
   opening's tables ([streaming.md](streaming.md) §1, §2); a node job's from its class: its
   statement's `window_bytes` at `max_in_flight` and 32 bytes an entry of `𝔫(c)`'s root class, 16 to
   48 GB by class (design §7.1); `Final`'s, none. A class is **affordable** where its node job's
-  estimate is within the machine's memory: joins run in affordable classes, and a block whose
-  leaf class is not is refused before any job.
+  estimate is within the machine's memory: joins run in affordable classes, and so do leaves, a
+  block's routes keeping only its affordable leaf classes (below).
 - **Admission.** A ready job starts when its estimate fits the memory not yet promised to running
   jobs. Ready jobs are taken downstream first — `Final`, then joins, then leaves, then a new block —
   and within a kind in submission order; a new block's pass 1 starts only when nothing downstream is
@@ -369,18 +371,26 @@ proof covers a run of consecutive units.
   when nothing runs, and runs alone.
 - **Cores.** Every job's own parallelism is rayon's global pool ([streaming.md](streaming.md) §5),
   which running jobs share; `max_in_flight` is the machine's, as `prove_block_streaming` takes it.
-- **The cut for recursion.** A block bound for recursion is cut by the shapes of its config's
-  profiles (§1.2): `BatchCut::for_leaf(shapes, machine)` is `machine`, the machine's cut
-  ([streaming.md](streaming.md) §2), under the menu `shapes`, by ascending root class, so each
-  batch is a run a shape embeds, opened under it, of at most `per` shards, the shape's class within
-  `budget`; its leaf is of the class whose menu holds that shape. The machine sets `per` and
-  `budget` and the deployment the shapes, which already fit a leaf; the prover, below `recursion`,
-  takes the shapes and not the class. A machine whose budget admits none of them cannot prove the
-  block for recursion, as one that cannot hold a class's opening cannot prove the class: the
-  scheduler places the `Block(b)` where a shape's class fits. The machine's cut reads the
-  statement's in-flight window, which pass 1 fixes; before pass 1 the scheduler bounds it by
-  `max_in_flight` shards of each of the program's families (`ProverSetup::window_bytes`), and passes
-  the cut to `prove_block_streaming_events`.
+- **The cut for recursion.** Before any job, each block bound for recursion is **routed**: the
+  profiles that serve its config (§1.2), in the order the deployment names them, each with its
+  leaf class, keep those whose leaf class is affordable, and each shape is kept once, with the
+  class of the first profile that names it. Those are the block's **routes**. A block with no
+  route left is refused before any job, `TreeError::NoLeaf`: no profile serves its config, or none
+  whose leaf class the machine affords. A profile whose class is not affordable drops out of the
+  routes and refuses no block that another serves. `BatchCut::for_leaf(shapes, machine)`, `shapes`
+  the routes', is `machine`, the machine's cut ([streaming.md](streaming.md) §2), under the menu
+  `shapes`, by ascending root class, so each batch is a run a shape embeds, opened under it, of at
+  most `per` shards, the shape's class within `budget`. Its leaf is of that shape's route's class:
+  the batch names the menu entry it was cut under, which the menu holds once, and the class comes
+  from the block's own routes. The machine sets `per` and `budget` and the deployment the shapes,
+  which already fit a leaf; the prover, below `recursion`, takes the shapes and not the class. A
+  machine whose budget admits none of them cannot prove the block for recursion, as one that
+  cannot hold a class's opening cannot prove the class: the scheduler places the `Block(b)` where a
+  shape's class fits. A block whose shards no route's shape embeds is refused by the prover after
+  pass 1, `ProverError::Menu` (§1.2). The machine's cut reads the statement's in-flight window,
+  which pass 1 fixes; before pass 1 the scheduler bounds it by `max_in_flight` shards of each of the
+  program's families (`ProverSetup::window_bytes`), and passes the cut to
+  `prove_block_streaming_events`.
 - **Failure.** A job's refusal stops the run with its error, the earliest in submission order, as
   the streaming pipeline returns its earliest failure ([streaming.md](streaming.md) §5); no partial
   final proof is written.
