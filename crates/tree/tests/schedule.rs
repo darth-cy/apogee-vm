@@ -462,37 +462,66 @@ fn priorities_and_memory_admission() {
 }
 
 /// **Claims keep the submission order** (`docs/spec/orchestration.md`
-/// §3.1): blocks `A`, `X` in three batches and `B`. `X`'s first leaf is
-/// joined with `A`'s early, and its second with that join, by idle workers;
-/// while that join runs, `X`'s last leaf and `B`'s exist side by side, and
-/// no join takes them together, which would list `B`'s claim before `X`'s.
-/// The join that takes `X`'s last segment closes it; the top claims `A`,
-/// `X`, `B`.
+/// §3.1): blocks `A`, `X` in three batches and `B`. `A`'s leaf and `X`'s
+/// first two are joined by an idle worker, carrying `X` open; while that
+/// join runs, `X`'s last leaf and `B`'s exist side by side, and no join
+/// takes the two alone, which would carry `X` open before `B`'s claim. The
+/// join that takes `X`'s last segment closes `X` after it and before
+/// `B`'s claim; the top claims `A`, `X`, `B`.
 #[test]
 fn claims_keep_the_submission_order() {
     let x = Stub {
         memory: 10,
         batches: 3,
         class: Class::N20,
-        opens: vec![(4, 0), (20, 1), (21, 2)],
-        end: 22,
+        opens: vec![(5, 0), (5, 1), (10, 2)],
+        end: 10,
     };
     let t = simulate(
         Scheduler::new(policy(1000, 10, 7)),
-        &[one(10, 5), x, one(10, 25)],
+        &[one(10, 5), x, one(10, 10)],
         LENGTHS,
     );
-    let x2 = t.leaf(Unit { block: 1, batch: 2 });
-    let lb = t.leaf(Unit { block: 2, batch: 0 });
-    assert!(t.ends[&x2] < t.ends[&lb], "both exist before the last join");
-    for (_, _, job) in t.joins() {
-        if let Job::Join { children, .. } = job {
-            assert!(
-                !children.windows(2).any(|w| w == [x2, lb]),
-                "X's tail beside B"
-            );
-        }
+    let unit = |block, batch| Unit { block, batch };
+    let x2 = t.leaf(unit(1, 2));
+    let lb = t.leaf(unit(2, 0));
+    let taking = |leaf: JobId| {
+        t.joins()
+            .into_iter()
+            .find(|j| matches!(&j.2, Job::Join { children, .. } if children.contains(&leaf)))
+            .expect("a join takes it")
+    };
+    let (start, open, first) = taking(t.leaf(unit(0, 0)));
+    let Job::Join { children, .. } = &first else {
+        unreachable!()
+    };
+    assert_eq!(
+        children,
+        &[t.leaf(unit(0, 0)), t.leaf(unit(1, 0)), t.leaf(unit(1, 1))]
+    );
+    for leaf in [x2, lb] {
+        assert!(
+            start < t.ends[&leaf] && t.ends[&leaf] < t.ends[&open],
+            "X's tail and B side by side while the join before them runs"
+        );
     }
+    let (at, _, last) = taking(x2);
+    assert!(
+        at >= t.ends[&open],
+        "X's tail is taken only with the proof before it"
+    );
+    let Job::Join {
+        children, closes, ..
+    } = &last
+    else {
+        unreachable!()
+    };
+    let i = children.iter().position(|&c| c == x2).expect("X's tail");
+    assert_eq!(children.get(i + 1), Some(&lb), "B after X's tail");
+    assert!(
+        closes.iter().any(|c| c.block == 1 && c.last == i),
+        "X closes after its last segment, before B's claim"
+    );
     holds_the_tree(&t, 3);
 }
 
