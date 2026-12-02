@@ -363,7 +363,7 @@ shards of 1,536 columns at `2^12`, over every batch probed. The margins
 | schedules | folds | `ε_int` at most | (219) margin | (172) margin |
 | --- | --- | --- | --- | --- |
 | the reference block's batch, 43 shards | 5 | `2^−114.31` | 10.31 bits | 2,576 bits |
-| a node's own batch: `N20`; `N22` | 5 | `2^−114.95`; `2^−114.87` | 10.95; 10.87 | 2,417; 2,562 |
+| a node's own batch: `N20`; `N22` | 5 | `2^−114.93`; `2^−114.87` | 10.93; 10.87 | 2,483; 2,562 |
 | every menu shape alone | 1–5 | `2^−115.03`, `POSEIDON2` at `2^22` | 11.03 | 2,045 |
 | 256 shards of a menu shape | 5–6 | `2^−110.42`, `POSEIDON2` at `2^22` | 6.42 | 2,136 |
 | the format's worst: 256 kinds of 372 columns, `2^12` to `2^22` | 6–7 | `2^−110.03`, at `2^22` | 6.03 | 2,311 |

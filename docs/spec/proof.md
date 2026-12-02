@@ -774,14 +774,14 @@ calls by `Q + 1` times a proof's sum ([pcs.md](pcs.md) §7.3). Binding is Module
 `MUL_DIV` and `ATOMICS`, whose decoder tuple has no `imm`), `2^−103.4` to `2^−103.7` at `2^22`;
 `RX_IO`'s is `6·2^n`, `RX_ARITH`'s `9·2^n`, `RX_CHAL`'s `8·2^n + 3·32,833` and `RX_ROUNDS` none
 ([circuits.md](circuits.md) §1, [rx.md](rx.md) §5). The largest at any height is `RX_ARITH`'s at
-`2^22`, an `N22` node's, `2^−102.8`, and every shard's is below its own `g` term. Counted by
-pairs, the previous revision's `(6 + 3·GENERIC)·4^n`, `ATOMICS` at `2^22` was `2^−78.6` and that
-`RX_ARITH` `2^−80.1`.
+`2^22`, an `N20` or `N22` node's, `2^−102.8`, and every shard's is below its own `g` term.
+Counted by pairs, the previous revision's `(6 + 3·GENERIC)·4^n`, `ATOMICS` at `2^22` was
+`2^−78.6` and that `RX_ARITH` `2^−80.1`.
 
 **Akita.** (218) over the schedule's levels, as [pcs.md](pcs.md) §5.1's ledger counts it, is
 `2^−114.31` for the reference block's one batch, its largest parts the root's ring reduction,
 4,096 over `|E|` (`2^−116`), its 3,696 claims' batching (`2^−116.2`) and its 5,587 root blocks over
-`|C_0| = 2^129.6` (`2^−117.2`); `2^−114.95` and `2^−114.87` for an `N20` and an `N22` node's
+`|C_0| = 2^129.6` (`2^−117.2`); `2^−114.93` and `2^−114.87` for an `N20` and an `N22` node's
 batch; and `2^−110.42` for the largest batch, 256 `POSEIDON2` shards at `2^22`, where its 301,056
 root blocks and 75,264 claims lead at `2^−111.4` and `2^−111.8`. Akita-R's own terms, 445 over
 `|E|` a batch with the terminal's, are `2^−119.2`.
@@ -796,12 +796,12 @@ Akita terms. A node's is its own block's, its class's one statement and batch
 | proof | shards, rows | memory | `g` | `β` | GKR | Akita | total |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | the reference block | 43, 12.7 M | `2^−98.0` | `2^−99.5` | `2^−102.1` | `2^−108.6` | `2^−114.3` | `2^−97.5` |
-| a node of `N20`, leaf or join | 12, 6.1 M | `2^−99.0` | `2^−101.9` | `2^−103.5` | `2^−110.4` | `2^−114.9` | `2^−98.8` |
+| a node of `N20`, leaf or join | 12, 10.3 M | `2^−98.3` | `2^−101.4` | `2^−102.7` | `2^−110.4` | `2^−114.9` | `2^−98.1` |
 | a node of `N22`, leaf or join | 24, 15.0 M | `2^−97.8` | `2^−100.2` | `2^−102.3` | `2^−109.4` | `2^−114.9` | `2^−97.5` |
 
-A leaf's claims rest on its block and itself: `2^−97.0` for the reference block in `N20`. A join's
+A leaf's claims rest on its block and itself: `2^−96.8` for the reference block in `N20`. A join's
 rest on its own proof, its merges, 45 over `|E|` each, one a claim it takes but the first, and its
-children's. The final proof's own error is its top node's, `2^−98.8` for `N20` and `2^−97.5` for
+children's. The final proof's own error is its top node's, `2^−98.1` for `N20` and `2^−97.5` for
 `N22`, the rest of `verify_final` drawing nothing; what it claims rests on the whole tree. Its
 leaves are in `N20`, the reference profile's leaf class ([orchestration.md](orchestration.md)
 §1.2), and a tree of `L` leaves has at most `L − 1` joins, each of two proofs or more, whatever its
@@ -810,25 +810,26 @@ classes:
 
 | tree | proofs | total | memory | `g` | `β` |
 | --- | --- | --- | --- | --- | --- |
-| 64 reference blocks, the intended workload | 64 blocks, 64 leaves, at most 63 joins | `2^−90.2` | `2^−90.6` | `2^−92.7` | `2^−94.9` |
-| 1,526 leaves, each a reference block | 1,526 blocks, 1,526 leaves, at most 1,525 joins | `2^−85.6` | `2^−86.0` | `2^−88.1` | `2^−90.4` |
+| 64 reference blocks, the intended workload | 64 blocks, 64 leaves, at most 63 joins | `2^−90.1` | `2^−90.4` | `2^−92.6` | `2^−94.8` |
+| 1,526 leaves, each a reference block | 1,526 blocks, 1,526 leaves, at most 1,525 joins | `2^−85.5` | `2^−85.8` | `2^−88.0` | `2^−90.2` |
 
-GKR, Akita and the merges are each 11 bits or more below a total. At the classes' fan-ins, 3 for
+GKR, Akita and the merges are each 11 bits or more below a total. At the classes' fan-ins, 5 for
 `N20` and 7 for `N22` ([orchestration.md](orchestration.md) §1.4), a tree has fewer joins: the
 fixed shape at fan-in 7, its 12 and 255 joins in `N22` ([orchestration.md](orchestration.md) §6),
-comes to `2^−90.8` and `2^−86.3`. The sum is the same at every depth up to the format's 255
-layers. 1,526 leaves of 256 shards at `2^22`, the batch ceiling, come to about `2^−79.1`, their
-blocks' `g` terms leading: 256 `MUL_DIV_U256` shards at `2^22` alone are `2^−89.7`.
+comes to `2^−90.6` and `2^−86.0`, as does fan-in 5, its 17 and 383 joins in `N20`. The sum is
+the same at every depth up to the format's 255 layers. 1,526 leaves of 256 shards at `2^22`, the
+batch ceiling, come to about `2^−79.1`, their blocks' `g` terms leading: 256 `MUL_DIV_U256`
+shards at `2^22` alone are `2^−89.7`.
 
 **What dominates.** The memory argument, then LogUp's `g`, then its `β`, about 2 bits apart in
 each tree. A statement's rows decide the memory term, so an `N22` node's 15.0 million make its
 round the densest of the workload, `2^−97.8`; LogUp's densest at any height is `2^−98.1`, 239
 lookups a row at `2^22`. So a false claim of the intended workload passes honest challenges with
-probability at most `2^−90.2`, and of the large one `2^−85.6`; a Fiat–Shamir prover hunting the
+probability at most `2^−90.1`, and of the large one `2^−85.5`; a Fiat–Shamir prover hunting the
 likeliest draw needs about `2^97.8` permutation calls whatever the tree's size, and `2^89.6` for a
 statement at the cap (§1.1), the densest memory round a verifier accepts. Counted by pairs
 ([lookup.md](lookup.md) §12.1's remark), `β` led every total instead: the reference block
-`2^−80.1`, an `N22` node `2^−79.8`, the two trees `2^−72.8` and `2^−68.2`, and a draw near
+`2^−80.1`, an `N22` node `2^−79.8`, the two trees `2^−72.4` and `2^−67.8`, and a draw near
 `2^−78.6`.
 
 ### 11.3 What the figures cover
@@ -856,4 +857,4 @@ soundness error, and neither covers:
 **LogUp's `β` term rests on an argument new in this revision** ([lookup.md](lookup.md) §12.1),
 one tuple outside the table followed through both challenges, which awaits a second reader's
 check. Its fallback, the previous revision's count of pairs, gives the totals of §11.2 as
-`2^−72.8` and `2^−68.2` and the likeliest draw `2^−78.6`, 39.3 quantum bits.
+`2^−72.4` and `2^−67.8` and the likeliest draw `2^−78.6`, 39.3 quantum bits.
