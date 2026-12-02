@@ -269,11 +269,10 @@ under the same selector.
 ## 12. What it rests on
 
 - **Every gated tuple is a table row**: §1's identity over challenges drawn after every column it
-  reads (§2), boolean selectors (§2), both root conditions (§8) and
-  the GKR pass. The error is at most
-  fractions/`|Fp2|` for `g`, plus looked-up tuples × table rows × (width − 1)/`|Fp2|` for a `β`
-  collision, which only the decoder, generic and RX channels have: below `2^−79` a shard at every
-  menu height ([rx.md](rx.md) §4.3).
+  reads (§2), boolean selectors (§2), numerators of 1 (§11), both root conditions (§8) and the
+  GKR pass. The error is §12.1's, `((w − 1)·D + F′ − 1)/|Fp2|` a channel: at most `2^−98.1` a
+  shard at every height to `2^22`, for 239 lookups a row, and its `β` part, which only the
+  decoder, generic and RX channels have, at most `2^−102.8` ([proof.md](proof.md) §11.1).
 - **A lookup answers from its own sub-table**: one width per channel (§11), disjoint key ranges and
   the `+ 1` (§9), and its family's bound on the key (§4).
 - **A switched-off row costs nothing**: its neutral tuple is a table row the multiplicity counts
@@ -287,3 +286,71 @@ under the same selector.
 The channel does not check the multiplicity column (§7), a key's bound (§4), or that a committed
 table holds its neutral row, a property of its values that no artifact states: a table without one
 stops the honest prover at `trace::build_multiplicities`.
+
+### 12.1 The error
+
+**New in this revision.** The bound below replaces a count of pairs (the remark at the end) and
+awaits a second reader's check; [proof.md](proof.md) §11 rests on it, and gives its totals under
+the pairs count too.
+
+Fix a shard and a table channel of width `w` with `L` lookups a row at `2^n`, its table holding `D`
+distinct rows `T ⊂ Fp^w`, at most `2^n`, and let `F′ = (L + 1)·2^n`, its leaves but the padding
+(§6), which bounds the distinct compressed values among their denominators at any `β`. Assume:
+
+- (a) every column the channel reads, its lookups' tuples and selectors, its table and its
+  multiplicity column, is fixed before `g` and `β` are drawn (§2);
+- (b) `g` and `β` are uniform and independent on `Fp2`: two challenges of the shard's transcript,
+  in the ideal-permutation model every other term takes ([transcript.md](transcript.md) §3);
+- (c) the channel's lookups number below `p`: `L·2^n` is below `2^30`, 239 a row at `2^22` at the
+  most;
+- (d) each lookup's leaf is `(1, E_l + g)` and its selector `s ∈ {0, 1}`: the discharge rule holds
+  the numerator to the literal 1 (§11, `check_discharge`) and `CircuitArtifact::validate` the
+  selector to `s − s·s = 0` (§2), both at assembly and at every key load (`VerifyingKey::check`).
+
+If some gated tuple is in no row of `T`, §8's check on the channel's true root pair passes with
+probability at most
+
+```text
+ε_c = ((w − 1)·D + F′ − 1) / |Fp2|
+```
+
+1. Let `v*` be the least gated tuple, in a fixed order, that is in no row of `T`. A gated tuple is
+   `s·(e + o) + n` over the columns (§5), so by (a) `v*` is fixed before `β`.
+2. For each row `t ∈ T`, `Σ_j β^j·(v*_j − t_j)` is a nonzero polynomial in `β` of degree at most
+   `w − 1`. So the set `A` of `β` at which `v*` compresses to some row's value has at most
+   `(w − 1)·D` elements.
+3. Fix `β ∉ A` and write the channel's sum as `R(X) = Σ_z r_z/(X + z)` over its distinct
+   compressed values `z`, at most `F′` of them: by (d), `r_z` is the number of lookups whose gated
+   tuple compresses to `z`, less the multiplicities of the table rows that do.
+4. No table row compresses to `z* = Σ_j β^j·v*_j`, so `r_{z*}` is a count of lookups, at least 1
+   and by (c) below `p`: `R ≢ 0`.
+5. Over the common denominator, `R`'s numerator is a nonzero polynomial of degree at most
+   `F′ − 1`. Where `den ≠ 0` the root's `num` is `den·R(g)` (§6), so by (b) at most `F′ − 1`
+   values of `g` pass. ∎
+
+**What enters.** The lookups count only through `F′`, the `g` part, so more wrong tuples make a
+pass harder, each having to collide; nothing needs the compression to be injective. A range
+channel, `w = 1`, has no `β` part. A table's `D` is counted at its committed height, the bound a
+verifier states without knowing the program, but where the table is fixed: 131,169 for `GENERIC`
+(§9), 32,833 for `RX_BINOMIAL` ([rx.md](rx.md) §4.3). The bound is tight within the factor
+`w − 1`, at most 6: a prover reaches it only with a `v*` whose differences from many rows split
+completely over `Fp2`.
+
+**Without (d)** the argument fails: a lookup's numerator of any other value could cancel
+`r_{z*}`, and a selector off `{0, 1}` looks up a scaled tuple in place of its own (§2). Neither is
+in a key that loads.
+
+**Round by round.** `v*` is a function of the transcript before `(g, β)` is drawn, so the same count
+bounds the chance that the draw takes a shard from "some channel's lookups are false" to "every
+channel's root holds": at most the largest `ε_c` of its channels. That is the per-round soundness
+that Fiat–Shamir bounds for the duplex sponge start from, a prover's calls times a round's error
+([transcript.md](transcript.md) §5.3, [proof.md](proof.md) §11), so the bound holds under hashing
+as it does against a live verifier. [proof.md](proof.md) §11 sums a shard's channels, a union
+bound.
+
+**The pairs count**, the previous revision's, bounds instead the event that compression is
+injective on every pair of a looked-up tuple and a table row: `L·2^n·D·(w − 1)/|Fp2|` a channel,
+`D` at the committed height, so `(6 + 3·GENERIC)·4^n/|Fp2|` for an execution family at `2^n`. It
+rests on the same assumptions and is loose by the looked-up tuples, `L·2^n`, 22 to 26 bits:
+`2^−78.6` for `ATOMICS` at `2^22`, where the bound's `β` part is `2^−103.7`. It is the fallback
+should the argument above not survive its review.
