@@ -3,8 +3,8 @@
 The binaries around the prover and verifier, none on a proof path: `bench` measures components
 (§1), `profiler` counts a guest's cycles (§2), a `debug-info` build logs a proving run (§3),
 `checker` validates circuits and the global transcript (§4), `artifact-dump` exports a guest's
-`ProgramImage` (§5), `verifier` checks a proof from files (§6), `kat-gen` writes the committed
-reference vectors (§7), a generator outside the workspace is a reference oracle (§8), and
+`ProgramImage` (§5), `verifier` checks a final proof from files (§6), `kat-gen` writes the
+committed reference vectors (§7), a generator outside the workspace is a reference oracle (§8), and
 `tools/mpt` builds tables' tries, roots and proofs on the host (§9).
 
 ## 1. bench
@@ -170,17 +170,38 @@ fields, and the program identity, at `ProgramParams::defaults()` ([program.md](s
 ## 6. The verifier CLI
 
 ```text
-cargo run --release -p verifier -- block <verifying-key> <identity-hex> <public-inputs> <block>
+cargo run --release -p verifier -- final <admitted> <dir> <stem>
 ```
 
-The key is loaded by `verifier::load_verifying_key` ([proof.md](spec/proof.md) §7) and its identity
-must equal `<identity-hex>`, 128 lowercase hex digits of its 64 canonical bytes from a channel the
-prover does not control: never the key, the proof or an archive's `.identity`. It verifies a
-`BlockProof` with `verify_block` at layer 0, an app's ([proof.md](spec/proof.md) §2), as an
-archive's `.vk`, `.public` and `.block` ([proof.md](spec/proof.md) §9). There is no form over loose
-`ShardProof` files: a shard proof carries no opening, its claims being opened by its batch's
-([proof.md](spec/proof.md) §5.1). Exit 0 when the block verifies, 1 naming the file refused, 2 on
-usage or a malformed identity.
+This is the one form. The CLI accepts a **final proof** and nothing else ([proof.md](spec/proof.md)
+§10.4): the proof of a recursion tree's top node, whose journal lists the claim of every block
+verified below it, every segment closed. It reads the four files
+`verifier::proof_archive::write_final` writes, `<dir>/<stem>.vk`, `.public`, `.block` and `.claims`,
+through `read_final`, and runs `verifier::verify_final`, F1 to F6. A block's proof that no node
+verified is not one: its key's identity is not an admitted one (F1), and its archive
+([proof.md](spec/proof.md) §9) has no `.claims`. A shard's proof carries no opening, and no form
+takes it. The `block` form is retired; `verify_block` stays the library's entry point.
+
+`<admitted>` is the verifier's admitted list, from a channel the prover does not control: the
+identities of the deployment's node classes in the deployment's order
+([orchestration.md](spec/orchestration.md) §1.5). F1 holds the top key's identity to it and F2 the
+top node's public input. The file is 1 to 16 lines (`FAM_MAX`), each an identity's 64 canonical
+bytes in `to_bytes` order as 128 lowercase hex digits, then a newline, and nothing else: no blank
+line, no space, no carriage return, no other case. `proof_archive::write_admitted` writes it and
+`read_admitted` reads it. Written beside a proof by its prover, it is the prover's claim, as a block
+archive's `.identity` is.
+
+Accepted, the CLI prints the final proof's block claims on stdout in the journal's order, a line
+each, `<identity> <io>`: each digest's 8 lanes' canonical bytes in order, as an identity's
+`to_bytes` lays them, as 128 lowercase hex digits. A line states that the program of `identity`
+exited 0 on the public input and journal whose `io_digest` is `io` ([proof.md](spec/proof.md)
+§10.3). Nothing else goes to stdout; stderr names the proof and how many claims it holds.
+
+| exit | when |
+| --- | --- |
+| 0 | the final proof verifies; its claims are on stdout |
+| 1 | it is refused, nothing on stdout: a file of it missing or not its form, named, or F1 to F6, with `verify_final`'s class and reason |
+| 2 | a usage error, before any file of the proof is read: another verb or count of arguments, the retired `block` form among them, answered by the usage line naming `final`; or an `<admitted>` that cannot be read or is not its form |
 
 ## 7. kat-gen and the committed vectors
 

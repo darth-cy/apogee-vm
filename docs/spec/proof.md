@@ -556,7 +556,8 @@ as `host::proof_archive`, writes four files, each a bare `to_bytes` with no head
 `read_proof(dir, stem)` is the inverse, each file through its type's decoder and the key through
 `load_verifying_key`. `.identity` records what the run claimed, and `read_proof` returns it
 unchecked: a verifier's identity comes from its own channel (§1). `.public` repeats the statement
-`.block` carries, for the CLI, which takes it as a file ([tools.md](../tools.md) §6).
+`.block` carries, as a file of its own. The `verifier` CLI reads no block archive: it accepts a
+final proof alone (§10.4, [tools.md](../tools.md) §6).
 
 ## 10. Segments, closing and the final proof
 
@@ -679,11 +680,14 @@ admitted identities from a channel the prover does not control, refuses in order
 | F6 | `Statement` | `claims` has `nblocks` entries and the journal's `blocks` chain |
 
 and returns `claims`. F5 is the claim every opening below the top merged into ([recursion.md](recursion.md)
-§4.5): without it no proof below is sound ([pcs.md](pcs.md) §7.3). Once recursion is built the
-`verifier` CLI's one form is `verifier final <admitted> <dir> <stem>`, `<admitted>` a file of
-identities, 128 lowercase hex digits a line: it runs `verify_final`, prints each claim, and exits
-as `block` does ([tools.md](../tools.md) §6); the `block` form is retired, and `verify_block`
-stays the library's entry point.
+§4.5): without it no proof below is sound ([pcs.md](pcs.md) §7.3).
+
+The `verifier` CLI's one form is `verifier final <admitted> <dir> <stem>` ([tools.md](../tools.md)
+§6). `<admitted>` is the admitted list as a file, an identity a line as 128 lowercase hex digits,
+which `proof_archive::write_admitted` writes and `read_admitted` reads. The CLI reads the four files
+through `read_final`, runs `verify_final` and prints each claim: exit 0 accepted, 1 refused, 2 on
+a usage error. The `block` form is retired, since a block's proof alone is no final proof;
+`verify_block` stays the library's entry point.
 
 ### 10.5 Wire forms
 
