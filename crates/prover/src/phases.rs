@@ -12,7 +12,7 @@ use transcript::{Transcript, TranscriptSnapshot};
 use verifier_core::wire::{Read, Reader, Writer};
 use verifier_core::{
     read_commitment, read_gkr, statement_shards, write_commitment, write_gkr, BlockProof,
-    OpeningBatch, PublicInputs, ShardProof,
+    OpeningBatch, ProgramIdentity, PublicInputs, ShardProof,
 };
 
 #[cfg(feature = "debug-info")]
@@ -48,10 +48,24 @@ fn read_snapshot(r: &mut Reader) -> Read<TranscriptSnapshot> {
 // The four sections
 // ---------------------------------------------------------------------------
 
-/// `PostCommit`: the statement, the global transcript, the five memory
-/// challenges, the digest.
-pub(crate) fn encode_global(g: &GlobalCommitState) -> Vec<u8> {
+/// What a `PostCommit` section was begun under, and a run that resumes it
+/// must be under too (`docs/spec/streaming.md` §6): the two messages of the
+/// global transcript its statement does not carry, G1's layer and G5's
+/// identity, which binds G2's config and the rest of the key
+/// (`docs/spec/proof.md` §2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Begun {
+    layer: u32,
+    identity: ProgramIdentity,
+}
+
+/// `PostCommit`: the layer and the key's identity it was begun under, the
+/// statement, the global transcript, the five memory challenges, the
+/// digest.
+fn encode_global(begun: Begun, g: &GlobalCommitState) -> Vec<u8> {
     let mut w = Writer::new();
+    w.u32(begun.layer);
+    w.raw(&begun.identity.to_bytes());
     w.bytes(&g.statement.to_bytes());
     write_snapshot(&mut w, &g.transcript);
     for c in &g.memory_challenges {
@@ -61,19 +75,69 @@ pub(crate) fn encode_global(g: &GlobalCommitState) -> Vec<u8> {
     w.bytes
 }
 
-pub(crate) fn decode_global(bytes: &[u8]) -> Read<GlobalCommitState> {
+fn decode_global(bytes: &[u8]) -> Read<(Begun, GlobalCommitState)> {
     let mut r = Reader::new(bytes);
+    let layer = r.u32()?;
+    let identity = ProgramIdentity::from_bytes(r.take(64)?.try_into().expect("64 bytes"))
+        .ok_or("a field element is not canonical")?;
     let statement = PublicInputs::from_bytes(r.bytes()?)?;
     let transcript = read_snapshot(&mut r)?;
     let memory_challenges = [r.fp2()?, r.fp2()?, r.fp2()?, r.fp2()?, r.fp2()?];
     let digest = r.fp2()?;
     r.finish()?;
-    Ok(GlobalCommitState {
+    let global = GlobalCommitState {
         statement,
         transcript,
         memory_challenges,
         digest,
-    })
+    };
+    Ok((Begun { layer, identity }, global))
+}
+
+/// The global commit state an archive's `PostCommit` holds, where it was
+/// begun as `want` is (`docs/spec/streaming.md` §6): at the layer G1 absorbs
+/// and under the key G5 absorbs. A section begun at another layer or under
+/// another key is refused, `ProverError::Archive`, before any section after
+/// it is read: its transcript is another's, and a block resumed from it is
+/// refused at the layer and under the key its caller asked for.
+fn resume_global(bytes: &[u8], want: Begun) -> Result<GlobalCommitState, ProverError> {
+    let (begun, global) = decode_global(bytes).map_err(archive_error(Phase::PostCommit))?;
+    if begun.layer != want.layer {
+        return Err(ProverError::Archive(format!(
+            "{:?}: begun at layer {}, resumed at layer {}",
+            Phase::PostCommit,
+            begun.layer,
+            want.layer
+        )));
+    }
+    if begun.identity != want.identity {
+        return Err(ProverError::Archive(format!(
+            "{:?}: begun under another key than the one resuming it",
+            Phase::PostCommit
+        )));
+    }
+    Ok(global)
+}
+
+/// Whether the batches an archive's `PostOpening` holds are the ones the
+/// cut plans for its statement, `planned`: the same ranges in order, each
+/// under the same shape and mask (`docs/spec/streaming.md` §6). The batch
+/// transcripts read them, so an archive begun under another cut holds that
+/// cut's openings, which a leaf of the requested menu may refuse: refused,
+/// `ProverError::Archive`.
+fn resumed_batches(openings: &[OpeningBatch], planned: &[PlannedBatch]) -> Result<(), ProverError> {
+    let same = openings.len() == planned.len()
+        && openings
+            .iter()
+            .zip(planned)
+            .all(|(o, p)| [o.start, o.end] == p.range && o.shape == p.shape);
+    if !same {
+        return Err(ProverError::Archive(format!(
+            "{:?}: its batches are not the ones the cut plans for the statement",
+            Phase::PostOpening
+        )));
+    }
+    Ok(())
 }
 
 /// `PostGkr`: one entry per statement shard, in statement order.
@@ -254,10 +318,15 @@ fn fill(
 /// the post-execution section and `setup`, which is deterministic.
 ///
 /// **The block is proved at `layer`**, the caller's (`docs/spec/proof.md`
-/// §2), one above `constants::MAX_LAYER` refused before any work. G1 absorbs
-/// it into the `PostCommit` section's transcript, so an archive that already
-/// holds that section resumes at the layer it was begun at, as it resumes
-/// under the cut: the same `cut` and `layer` finish to the same bytes.
+/// §2), one above `constants::MAX_LAYER` refused before any work, **under
+/// `setup`'s key and `cut`**. An archive resumes only as it was begun
+/// (`docs/spec/streaming.md` §6): its `PostCommit` records the layer G1
+/// absorbed and the key's identity G5 absorbed, and one begun at another
+/// layer or under another key is refused, `ProverError::Archive`, before
+/// any later section is read; its `PostOpening` holds the batches the
+/// batch transcripts read, and one whose batches are not the ones `cut`
+/// plans for the statement is refused alike. So the same `cut` and `layer`
+/// finish to the same bytes, and no other resumes.
 pub fn advance(
     setup: &ProverSetup,
     archive: &mut TraceArchive,
@@ -269,14 +338,18 @@ pub fn advance(
     if until == Phase::PostExecution {
         return Ok(());
     }
-    // PostCommit.
+    // PostCommit, held to the layer and the key it was begun under.
+    let begun = Begun {
+        layer,
+        identity: setup.vk.identity,
+    };
     let global = match archive.content(Phase::PostCommit) {
-        Some(bytes) => decode_global(bytes).map_err(archive_error(Phase::PostCommit))?,
+        Some(bytes) => resume_global(bytes, begun)?,
         None => {
             let since = Instant::now();
             let inputs = statement_inputs(setup, archive)?;
             let global = global_commit_phase(&setup.vk, &inputs, layer);
-            let content = encode_global(&global);
+            let content = encode_global(begun, &global);
             fill(archive, Phase::PostCommit, content, since.elapsed())?;
             global
         }
@@ -429,9 +502,14 @@ pub fn advance(
     // PostOpening. Its openings were made in the region above, or, where the
     // archive held `PostGkr`, every batch is closed and they are made now,
     // one batch at a time in batch order, under the streaming path's cut
-    // (`docs/spec/streaming.md` §2, §6).
+    // (`docs/spec/streaming.md` §2, §6). Held, they are `cut`'s batches or
+    // refused.
     let (proofs, openings) = match archive.content(Phase::PostOpening) {
-        Some(bytes) => decode_opened(bytes).map_err(archive_error(Phase::PostOpening))?,
+        Some(bytes) => {
+            let opened = decode_opened(bytes).map_err(archive_error(Phase::PostOpening))?;
+            resumed_batches(&opened.1, &planned)?;
+            opened
+        }
         None => {
             let (proofs, openings, since) = match opened_early {
                 Some(made) => made,
@@ -484,8 +562,11 @@ pub fn advance(
 /// `Phase::Final` and [`finish`]: the global commit phase once, at `layer`,
 /// every shard proved from its own forked transcript, every opening batch of
 /// `cut` opened in its own, and the five phase sections left in `archive`, so
-/// a killed run resumes to the same bytes. Under the same `cut` and `layer`
-/// the block is the streaming path's over the same execution, byte for byte.
+/// a killed run resumes to the same bytes, and only under the key, `layer`
+/// and `cut` it was begun with ([`advance`]); a final section whose block
+/// `BlockProof::shape` refuses is refused, `ProverError::Archive`. Under the
+/// same `cut` and `layer` the block is the streaming path's over the same
+/// execution, byte for byte.
 ///
 /// The window families run no cycles, so `plan` counts 0 for each; their
 /// shards — exactly one `INIT_TEARDOWN`, one `ZERO_WINDOWS` per touched
@@ -523,9 +604,10 @@ pub fn prove_block(
         shards,
         openings,
     };
-    block
-        .shape()
-        .expect("prove_block assembles the statement's shards in statement order");
+    // This run's final section is the statement's shards in statement order,
+    // its batches the cut's; an imported one may not be, and is refused as
+    // what it is rather than by a panic (`docs/spec/streaming.md` §6).
+    block.shape().map_err(archive_error(Phase::Final))?;
     dlog!(
         Phase,
         "apogee block    done shards={} bytes={} ms={}",
@@ -578,13 +660,23 @@ mod tests {
         }
     }
 
+    /// The layer and the key a section is begun under, a layer and a key of
+    /// no particular run.
+    fn begun() -> Begun {
+        Begun {
+            layer: 3,
+            identity: ProgramIdentity(core::array::from_fn(|i| Fp::from_u64(11 + i as u64))),
+        }
+    }
+
     /// The post-commit section reads back exactly what it wrote, and nothing
     /// longer or shorter: a resumed archive is refused, not half-read.
     #[test]
     fn the_post_commit_section_is_its_encoding_exactly() {
         let g = global();
-        let bytes = encode_global(&g);
-        let back = decode_global(&bytes).expect("the section decodes");
+        let bytes = encode_global(begun(), &g);
+        let (at, back) = decode_global(&bytes).expect("the section decodes");
+        assert_eq!(at, begun());
         assert_eq!(back.statement, g.statement);
         assert_eq!(back.transcript, g.transcript);
         assert_eq!(back.memory_challenges, g.memory_challenges);

@@ -136,7 +136,9 @@ pub enum ProverError {
     Key(String),
     /// A trace this prover cannot prove, or a column it cannot build.
     Trace(String),
-    /// A trace archive whose phases do not decode.
+    /// A trace archive whose phases do not decode, or that `advance` would
+    /// resume at another layer, under another key or under another cut than
+    /// it was begun with (`docs/spec/streaming.md` §6).
     Archive(String),
     /// [`BATCH_CUT_VAR`] names no cut (`docs/spec/streaming.md` §2).
     Cut(String),
