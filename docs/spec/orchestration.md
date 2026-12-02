@@ -17,23 +17,26 @@ deployment (§1.5: `tree::Deployment`), and `crates/tree`'s jobs, graph and sche
 
 A **class** fixes a node's R-profile heights ([recursion.md](recursion.md) §2.1), its slot count
 `K`, its window height and its advice windows `k`, and so its statement's shape (§1.1), its menu
-(§1.2), its identity and what it can verify. Its values, from the recursion design's model (§3.4,
-§8 there) and §1.3, are fixed as `recursion::class::Class` builds them; the permutations are the
-design's estimates:
+(§1.2), its identity and what it can verify. `K` and `k` are the recursion design's (§3.4, §8
+there); the heights are measured, each family's the power of two that holds the reference
+deployment's tables (§1.3) and its runs (§1.4). They are fixed as `recursion::class::Class` builds
+them; the permutations are `RX_ROUNDS`' height over 16, and the fan-ins §1.4's estimate:
 
 | class | `RX_ROUNDS` | `RX_ARITH` | `RX_IO` | `RX_CHAL` | `K` | `k` | permutations | typical use |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `N18` | `2^18` | `2^18` | `2^16` | `2^18` | `2^10` | 2 | 16,000 | a join of one node; a leaf of a small profile |
-| `N20` | `2^20` | `2^20` | `2^18` | `2^18` | `2^11` | 4 | 65,000 | the reference block's leaf; a join of 7 |
-| `N22` | `2^22` | `2^20` | `2^20` | `2^20` | `2^12` | 16 | 262,000 | a 40-to-60-shard block of `2^22` shards; a join of 28 |
+| `N20` | `2^21` | `2^21` | `2^18` | `2^18` | `2^11` | 4 | 131,072 | the reference block's leaf; a join of 3 |
+| `N22` | `2^22` | `2^22` | `2^20` | `2^20` | `2^12` | 16 | 262,144 | a 40-to-60-shard block of `2^22` shards; a join of 7 |
 
 Every class runs `ADD_SUB_LUI_AUIPC` at `2^16` and its window families at `2^18`. `RX_CHAL` is at
 `2^18` or more, since a leaf draws twelve challenge rows a root block ([recursion.md](recursion.md)
 §5.1) — about 80,000 for the reference block, beyond `2^16` — and a menu's shapes are most of its
-table (§1.3); `N22`'s is at the cap ([rx.md](rx.md) §1), for a join of 28 `N20` children draws
-about 18,000 rows each. Each RX family's height is at or above its program table and its one
-shard's rows ([rx.md](rx.md) §3.2): §1.3 puts the tables as built below each height, `RX_ARITH`'s
-by sharing program parts.
+table (§1.3); `N22`'s is at the cap ([rx.md](rx.md) §1). Each RX family's height is at or above
+its program table and its one shard's rows ([rx.md](rx.md) §3.2): §1.3 measures the tables as
+built below each height, `RX_ARITH`'s by sharing program parts, and §1.4 estimates the runs within
+them. `N20`'s `RX_ARITH` and `RX_ROUNDS` were `2^20`, and `N22`'s `RX_ARITH` `2^20`, until the
+tables were first measured: `N20`'s table did not derive, and its run of the reference leaf, and a
+join of two children in either class, did not fit. The Groth16 wrap (stage F, not built) is no
+class here: its class is chosen with stage F.
 
 A class's identity is one per table ([recursion.md](recursion.md) §6.4), a function of its menu. A
 **deployment's admitted list** is the identities of the classes it runs, at most 16, and every node
@@ -67,11 +70,10 @@ node whose run would need a second shard of an RX family, or more advice, is not
 `recursion::plan` refuses its items as beyond the capacity. So a class has one statement shape,
 `𝔫(c)` ([proof.md](proof.md) §5.3), at the root-geometry blocks of its heights:
 
-| shape | positions `G` | root blocks `B` | `RX_CHAL` ops, `258·G + 12·B` |
-| --- | --- | --- | --- |
-| `𝔫(N18)` | 10 | 839 | 12,648 |
-| `𝔫(N20)` | 12 | 1,099 | 16,284 |
-| `𝔫(N22)` | 24 | 2,071 | 31,044 |
+| shape | positions `G` | root blocks `B` | `RX_CHAL` ops, `258·G + 12·B` | root class |
+| --- | --- | --- | --- | --- |
+| `𝔫(N20)` | 12 | 1,307 | 18,780 | `2^28` |
+| `𝔫(N22)` | 24 | 2,287 | 33,636 | `2^29` |
 
 **A node block is one batch.** A child is verified as one batch ([recursion.md](recursion.md)
 §4.3), so a node is proved under `prover::BatchCut::for_node(𝔫(c))`: `per` the ceiling, no budget
@@ -98,7 +100,8 @@ profile's **shape** is its statement order at those counts
 **leaf class** is the smallest class whose capacity holds a leaf of one
 batch under that shape, every position marked: the deployment names it (§1.5), and
 `recursion::cost` of such a leaf, at the class's table with the profile on its menu, shows that the
-class holds it and the class below does not. The menu of class `c` is, in order, each shape once:
+class holds it and the class below, where there is one, does not. The menu of class `c` is, in
+order, each shape once:
 
 1. `𝔫(c′)` for every class `c′` of the deployment, smallest first: every class joins every class;
 2. the shape of every profile whose leaf class is `c`, by ascending root class, then in the order
@@ -134,40 +137,45 @@ its leaf class's table (§1.3).
 ### 1.3 What a table holds
 
 A class's table is a function of its menu ([recursion.md](recursion.md) §6.4), and each RX family's
-part of it must stay below the family's height ([rx.md](rx.md) §3.2). As the programs are built:
+part of it must stay below the family's height ([rx.md](rx.md) §3.2).
+`crates/recursion/tests/capacity.rs` measures, from their programs' records, the table of each class
+at each menu a deployment gives it, and holds every one below its heights. As the programs are
+built:
 
 - **`RX_CHAL`** holds only openings' challenges, exactly: `258·G + 12·B` a shape (two 128-entry
   power tables and the root's two entries a `GROUP` call, two challenges of six ops a root block),
-  and about 2,000 a tail (E).
-- **`RX_ARITH`** (E), with [recursion.md](recursion.md) §6.4's sharings: `SHARD(f, h)` once a
-  `(f, h)`, about 3 ops a `Fp2` product of its GKR pass and 1,000 besides, 3,000 to 28,000 (design
-  §2.3), and `SHARD_END` at its four positions, about 530 each; a shape's `ROOT` at four positions,
-  its `PROFILE`, about 10,500, its `GROUP`s, about 100 each for reading the profile and 12 a root
-  block, and `ROOT_END`; a tail's `FOLD`s and `TERMINAL`, which reads no response coefficient, and
-  the response's walk, about 22,500 a `k`; `OPEN`'s walk, once for both contexts, its programs at
-  the positions the statement moves its sponges to and one `FAMILY` and one `POSITION` for the key
-  table's families; and the fixed programs. Every phase program reads the ledger's record where it
-  lies.
-- **`RX_IO`** (E): `SHARD`'s permutations and proof lanes, once a `(f, h)`; the walks' absorbs and
+  and a tail's folds' challenges, 4,490 to 14,154 a tail.
+- **`RX_ARITH`**, with [recursion.md](recursion.md) §6.4's sharings. Of `N20`'s: a shape's
+  `GROUP`s, about 4,900 each, 23%; `SHARD(f, h)` once a `(f, h)`, 2,300 to 24,200, 20%, and
+  `SHARD_END` at its four positions, about 430 each; the tails' `FOLD`s, 17%; a shape's
+  `ROOT_END`, about 10,000 and 20 a root block, 13%; `OPEN`'s walk, once for both contexts, its
+  programs at the positions the statement moves its sponges to and one `FAMILY` and one `POSITION`
+  for the key table's families, 7%; `TERMINAL`, about 30,000 a tail, which reads no response
+  coefficient; and a shape's `ROOT` at four positions and its `PROFILE`, about 8,900, the
+  response's walk, `RESPONSE(w, n)` at 2,048, 256 and 64 lanes and `RESPONSE_END`, 51,216 at
+  `w = 19`, both strings' `WORDS`, the takeover's walks and the fixed programs. Every phase
+  program reads the ledger's record where it lies.
+- **`RX_IO`**: `SHARD`'s permutations and proof lanes, once a `(f, h)`; the walks' absorbs and
   seals; little else.
 
-| the reference deployment's table | `(f, h)` | shapes | tails | `RX_CHAL` | `RX_ARITH` (E) | `RX_IO` (E) |
-| --- | --- | --- | --- | --- | --- | --- |
-| `N20` | 31 | 3 | 3 | 131,500 | about 0.95 million | 210,000 |
-| `N22` | 12 | 2 | 2 | 51,300 | about 0.35 million | 80,000 |
+| the reference deployment's table | programs | `SHARD`s | shapes | tails | `RX_CHAL` | `RX_ARITH` | `RX_IO` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `N20` | 435 | 32 | 3 | 3 | 156,760 | 1,668,079 | 108,963 |
+| `N22` | 176 | 13 | 2 | 2 | 64,468 | 846,369 | 52,627 |
 
-The menu sets `RX_CHAL`'s height, its shapes 95% of the table: `2^18` holds `N20`'s, as its run
-needs. With each program holding its own parts, `N20`'s `RX_ARITH` was about 3.4 million and
-`N22`'s 1.5 million, above both classes' `2^20`; the sharings take out about 1.2 million (`SHARD`'s
+So `N20`'s is 80% of `2^21` in `RX_ARITH`, 60% and 42% of `2^18` in `RX_CHAL` and `RX_IO`, and
+`N22`'s 20% of `2^22`. The menu sets `RX_CHAL`'s height, its shapes 83% of the table: `2^18` holds
+`N20`'s, as its run needs. With each program holding its own parts, `N20`'s `RX_ARITH` was about
+3.4 million and `N22`'s 1.5 million (E); the sharings take out about 1.2 million (`SHARD`'s
 positions) and 0.6 million each (the response's walk, the run profile) of `N20`'s. `OPEN`'s walk,
 a program at each position and in each context, was about 720 programs a profile and 0.69 million
 of `N20`'s; shared across positions, contexts and the key table's families, its output read in
-two bulk sizes and its blob two sponges ([recursion.md](recursion.md) §6.4 item 4), it is about
-200 programs and 0.1 million. With every phase program reading the ledger's record where it lies
-(item 5), `N20`'s `RX_ARITH` is about 0.95 million, 91% of `2^20`, and `N22`'s about 0.35 million,
-a third (estimates, ±25%). The tables' rows are measured at the first run
-(`crates/recursion/tests/table.rs`); a table at or above a height is a class whose image does not
-derive (`RxTableTooShort`).
+two bulk sizes and its blob two sponges ([recursion.md](recursion.md) §6.4 item 4), it is 220
+programs and 0.11 million. The hand counts the sharings were made by put `N20`'s table at about
+0.95 million and `N22`'s at 0.35 million; first measured, at the heights before §1's, they were
+1.56 and 0.70 million, the root folds and the tails' folds, counted at about 0.45 million, taking
+1.0 million of `N20`'s, and `N20`'s image did not derive. A table at or above a height is a class
+whose image does not derive (`RxTableTooShort`).
 
 ### 1.4 What a node costs
 

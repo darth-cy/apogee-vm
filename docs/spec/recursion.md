@@ -727,12 +727,13 @@ universal table: a shape names its kinds, and a leaf verifies the configs of its
 each table another identity in the admitted list.
 
 Each RX family's part lies below the family's height ([rx.md](rx.md) §3.2). As the programs are
-built, [orchestration.md](orchestration.md) §1.3 estimates the reference deployment's tables:
-`RX_CHAL`'s 131,500 ops at `N20` and 51,300 at `N22`, within `2^18` and `2^20`, and `RX_IO`'s
-within its column; `RX_ARITH`'s about 3.4 and 1.5 million, above both classes' `2^20`, were each
-program to hold its own parts. The node's `RX_ARITH` table stays near `2^20` by sharing four
-program parts, each emitted once and run as calls of its own, its state carried between them in the
-batch blob (§4.3) or the walk blob (§4.2), and by reading the ledger's record where it lies:
+built, [orchestration.md](orchestration.md) §1.3 measures the reference deployment's tables:
+`RX_CHAL`'s 156,760 ops at `N20` and 64,468 at `N22`, within `2^18` and `2^20`; `RX_IO`'s
+108,963 and 52,627; and `RX_ARITH`'s 1,668,079 and 846,369, within `2^21` and `2^22`, where they
+would be about 3.4 and 1.5 million (E) were each program to hold its own parts. The node's
+`RX_ARITH` table stays below its height by sharing four program parts, each emitted once and run as
+calls of its own, its state carried between them in the batch blob (§4.3) or the walk blob (§4.2),
+and by reading the ledger's record where it lies:
 
 1. `SHARD`'s GKR pass, with all `SHARD` does but O2's absorb, is one program a `(f, h)`,
    `SHARD(f, h)`, shared by its four positions; O2's absorb, at the batch sponge's position `at`, is
@@ -828,7 +829,7 @@ shared, `N20`'s is about 1.0 million, 95% of `2^20`, and `N22`'s about 0.5 milli
 a shape, each `GROUP` about 100 for reading it where it held about 9,000; `TERMINAL` none a
 response coefficient where it held about 8, and the walk about 22,500 a `k`, `RESPONSE` 3,200,
 4,800 and 8,200 at 64, 128 and 256 lanes and `RESPONSE_END` 1,000 to 3,000 (as first built; the
-walk is now 51,576 at `w = 19`, below): `N20`'s about 0.95
+walk is now 51,216 at `w = 19`, below): `N20`'s about 0.95
 million, `N22`'s about 0.4 million.
 
 Item 4 is about 0.5 million of `N20`'s. `OPEN`'s walk as first built, a program at each position
@@ -851,7 +852,12 @@ which opens the node configs alone, about 4,500, 4,400, none, 6,100 and 1,600. A
 walk blob is now about 260 besides its lanes and a body about 530 besides its work; the profile's
 walk about 0.1 million in about 200 programs, the node classes' configs about 0.015 million,
 `N20`'s `OPEN` about 0.11 million and its table about 0.95 million, 91% of `2^20`, and `N22`'s
-about 0.35 million (estimates, ±25%).
+about 0.35 million (estimates, ±25%). Measured from the programs' records
+(`crates/recursion/tests/capacity.rs`), `N20`'s `OPEN` is 0.11 million, but its table was 1.56
+million and `N22`'s 0.70 million at those heights, the root folds and the tails' folds about 0.55
+million above the counts: `N20`'s image did not derive at `2^20`. At
+[orchestration.md](orchestration.md) §1's heights, raised for the tables and the runs, they are
+1.67 million, 80% of `2^21`, and 0.85 million, 20% of `2^22`.
 
 **As emitted** (`recursion::table`). Each program is emitted once, under its spec and the class's
 limits (§5), so a program beyond them is a compiler error, and named by its parameters
@@ -879,17 +885,18 @@ commitments have, seven in the reference profile; an `IDENTITY` a family; `FAMIL
 `INIT_TEARDOWN` and `ZERO_WINDOWS` and `FAMILY`; and `POSITION(f, h)` of each window family's
 `(f, h)` and `POSITION`: about 200 programs in all, where one program at each position and in each
 context made about 720. Every class's table holds `FAMILY` and `POSITION`, which the node configs'
-families share. The table's rows against the heights are measured at the first run
-(`crates/recursion/tests/table.rs`); until then the estimates above stand, and a table at or above a
-height is a class whose image does not derive (`RxTableTooShort`).
+families share. The table's rows against the heights are measured from the programs' records
+(`crates/recursion/tests/capacity.rs`, [orchestration.md](orchestration.md) §1.3), at every menu
+a deployment gives a class; a table at or above a height is a class whose image does not derive
+(`RxTableTooShort`).
 
 **What a run takes** is the sum of its calls' programs (`recursion::cost`), so a part a batch runs
 counts once a batch, in every leaf and every child of a join, where the table counts it once. The
 response's walk is one: every tail of every class has `m = 512` chunks of fields of `w = 19` bits,
 three a lane, 10,923 lanes. Item 2's walk takes them apart by `SPLIT` and sums the norm over the
 value `FIELD` bounds, 18 `RX_ARITH` ops a lane where hints took 25, in pieces of up to 2,048 lanes:
-`RESPONSE(19, n)` 2,743, 6,350 and 40,033 ops at 64, 256 and 2,048 lanes and `RESPONSE_END(19, 2)`
-2,450, 51,576 in the table; a batch's walk 10 calls and 220,801 ops, where pieces of at most 256
+`RESPONSE(19, n)` 2,653, 6,260 and 39,943 ops at 64, 256 and 2,048 lanes and `RESPONSE_END(19, 2)`
+2,360, 51,216 in the table; a batch's walk 10 calls and 219,901 ops, where pieces of at most 256
 lanes of hinted fields took 44 calls and 346,313 (`crates/recursion/tests/capacity.rs`).
 
 ### 6.5 The plan
