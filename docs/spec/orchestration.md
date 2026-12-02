@@ -219,7 +219,8 @@ image derives — the class's R-profile at its heights, or the deployment is ref
 identity ([program.md](program.md) §8), one a table. The **admitted list** is the classes'
 identities in that order; `Deployment::input(layer)` is the `NodeInput` every node of the
 deployment takes at `layer` ([recursion.md](recursion.md) §1.1), whose `fam` is the list's digest,
-and the list is what `verify_final` is handed ([proof.md](proof.md) §10.4).
+and the list is what a verifier of the deployment hands `verify_final`, from its own channel
+([proof.md](proof.md) §10.4), as `FinalProof::verify` takes it (§4).
 `Deployment::reference()` is §1.2's reference deployment, and `Deployment::cost(class, layer,
 items)` is `recursion::cost` at the class's table and that input.
 
@@ -344,7 +345,8 @@ proof covers a run of consecutive units.
   block's profile: a class closes only its own profiles' blocks ([recursion.md](recursion.md)
   §6.4), so in the reference deployment `N20` closes and `N22` does not.
 - **The top.** When one proof claims every block, it is the top: `Final` runs `verify_final`
-  under the deployment's admitted list, and its answer is the final proof. Depth is
+  under the deployment's admitted list, the prover's check of its own tree, and its answer is the
+  final proof, which whoever accepts it verifies under its own list (§4). Depth is
   `1 + ⌈log_F M⌉` layers for `M` leaves at fan-in `F`, the tree fixed (§6).
 
 ## 4. One machine
@@ -387,7 +389,11 @@ proof covers a run of consecutive units.
 `i` being `ios[i]` under `setups[i]`: it proves every block, builds the tree and returns the final
 proof, beside a report of each job's wall clock, memory and layer. It is `tree::prove(nodes, blocks,
 options)` over the deployment's `NodeSetup`, at the machine's options; a test's options fix a cut
-or the tree's shape (§6).
+or the tree's shape (§6). `FinalProof::verify(admitted)` is `verify_final` under `admitted`, the
+caller's trusted identities from a channel the prover does not control, as the `verifier` CLI's
+`<admitted>` is ([proof.md](proof.md) §10.4, [tools.md](../tools.md) §6). A final proof carries no
+list to be verified under: its top's public input records the prover's list, and F2 holds that
+record to the caller's.
 
 ## 5. Many machines
 
