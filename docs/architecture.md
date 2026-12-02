@@ -35,6 +35,14 @@ choosing, executes instruction by instruction to `EXIT` with status 0, having wr
 journal: no other status has a proof ([proof.md](spec/proof.md) §6). Nothing is claimed of the
 advice, and nothing is hidden: no proof is blinded.
 
+Blocks reach a verifier compressed by **recursion** into one **final proof**
+([proof.md](spec/proof.md) §10.4): the top proof of a tree of node programs that verified them,
+whose journal lists their **block claims**. Each claim is an identity and the digest of a public
+input and a journal, stating that program exited 0 on those bytes. Its verifier holds the **admitted
+list** in place of one identity: the identities of the node programs it trusts, from its own channel
+([recursion.md](spec/recursion.md) §1.4). The `verifier` CLI accepts a final proof and nothing else
+([tools.md](tools.md) §6).
+
 How the core coordinates with the other Apogee components is canonical in apogee-coordination
 (`../apogee-coordination/README.md` in the workspace, `github.com/darth-cy/apogee-coordination`).
 
@@ -66,6 +74,19 @@ How the core coordinates with the other Apogee components is canonical in apogee
    reconciliation over every shard's roots once, then batch by batch each shard's checks and the
    batch's opening, and last each batch's setup claim against the key's setup
    ([proof.md](spec/proof.md) §6).
+6. **Recursion.** A **node** is a guest whose execution verifies proofs: whole blocks, a block's
+   opening batches and lower nodes' proofs, each at a layer below its own. Its code only calls
+   `RX_RUN`, and the verification is RX programs that a verifier compiler writes from one
+   description of the verifier ([recursion.md](spec/recursion.md)). A node that verifies one batch
+   of a block it does not hold whole lists a **segment**: the batch's range, the chain of its
+   shards' records, the products of their roots and the challenges it ran under
+   ([proof.md](spec/proof.md) §10.2). A **closing** holds a block's segments to its statement —
+   every shard once and in order, the strings, the memory reconciliation — and makes them the
+   block's claim (§10.3). Leaves verify blocks and batches, joins verify nodes and close blocks,
+   and each opening merges its setup claim into its node's. The top node's proof, every segment
+   closed, is the **final proof**; `verify_final` checks it and the one setup claim every opening
+   below it merged into (§10.4). The scheduler forms the tree as its inputs become ready
+   ([orchestration.md](spec/orchestration.md)).
 
 The prover executes the guest twice: once to fix the statement and its challenges, and once to
 prove each shard as it fills, opening each batch as soon as its last shard is proved, its batches
@@ -106,14 +127,18 @@ too and absorbs its shards' digests before the opening's first challenge ([proof
 
 - **Cryptography.** Poseidon2 as a random oracle for Fiat–Shamir, and Module-SIS at 128 bits of
   quantum Core-SVP security for Akita's binding ([pcs.md](spec/pcs.md) §6).
-- **What a verifier must obtain itself.** The program identity. A key loads under whatever identity
-  its own contents give, so a key for another program is refused only by comparing identities; the
-  `verifier` CLI makes that comparison, and `host::verify` does not ([proof.md](spec/proof.md) §1).
+- **What a verifier must obtain itself.** The program identity, and for a final proof the admitted
+  list. A key loads under whatever identity its own contents give, so a key for another program is
+  refused only by comparing identities: `verify_final` holds the top key's identity to the admitted
+  list and the list to the top node's public input, the `verifier` CLI taking the list as a file
+  of its own, and `host::verify` compares nothing ([proof.md](spec/proof.md) §1, §10.4).
 - **Trusted code.** Soundness is the verifier's alone: `constants`, `field`, `transcript`, `poly`,
   `sumcheck`, `gkr-verify`, `pcs-verify`, `verifier-core`, `verifier`, and `constraints` — the circuits are part of
   the statement, and a missing gate is a soundness bug. Computing an identity from an ELF trusts
-  `loader`, `isa`, `program` and `pcs`. `prover`, `emulator`, `trace` and `host` are untrusted: the prover
-  validates nothing, and a wrong input costs an honest prover a proof that fails.
+  `loader`, `isa`, `program` and `pcs`. Admitting a node program trusts `recursion`, which compiles
+  it, as well: [recursion.md](spec/recursion.md) §6.6 holds its programs to `verifier-core`.
+  `prover`, `emulator`, `trace` and `host` are untrusted: the prover validates nothing, and a
+  wrong input costs an honest prover a proof that fails.
 - **Nothing is constant-time** ([primitives.md](spec/primitives.md)). No proof is zero-knowledge, so
   proving keeps nothing secret.
 
@@ -147,6 +172,7 @@ own independent oracle.
 | the memory and lookup arguments | native evaluators in `checker` over executed traces |
 | the executor | its own trace's self-check and the arguments above; there is no second executor |
 | an execution's witness, before it is proved | `host::check`: every row through `checker::evaluate_rows`, the flat relations rather than the layered gates the prover evaluates, every channel, the windows and the multiset ([streaming.md](spec/streaming.md) §7) |
+| the node programs | `verify_block`, natively, on honest blocks and the tamper twins; their RX form against the native back end, value for value; each `SHARD`'s final check against `gkr_verify::summand` ([recursion.md](spec/recursion.md) §6.6) |
 
 The suites that prove real shards need up to 22 GB and run outside CI;
 `.github/workflows/ci.yml` lists them.

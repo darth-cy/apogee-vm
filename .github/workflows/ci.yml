@@ -64,9 +64,10 @@ jobs:
       #   run: cargo test -p checker --test logup -- --include-ignored --test-threads=1
       #
       # - name: the add/sub statement, proved and verified
-      #   run: |
-      #     cargo test -p prover --test acceptance -- --include-ignored --test-threads=1
-      #     cargo test -p verifier --test cli -- --include-ignored --test-threads=1
+      #   run: cargo test -p prover --test acceptance -- --include-ignored --test-threads=1
+      #
+      # - name: a final proof through the verifier CLI (an N20 leaf: the dev server)
+      #   run: cargo test --release -p verifier --test cli -- --include-ignored --test-threads=1
       #
       # - name: the tamper twins
       #   run: cargo test --release -p checker --test tamper -- --include-ignored --test-threads=1
