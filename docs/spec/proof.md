@@ -754,8 +754,8 @@ calls by `Q + 1` times a proof's sum ([pcs.md](pcs.md) §7.3). Binding is Module
 | term | per | bound | page |
 | --- | --- | --- | --- |
 | GKR: `λ`, the rounds, `τ` | shard | below `2^14/\|E\| = 2^−114`, over a circuit's transitions at its default height | [gkr.md](gkr.md) §5.4 |
-| LogUp `g` | shard | fractions over `\|E\|`: about `2^−98` at most, for 239 lookups a row at `2^22` | [lookup.md](lookup.md) §8, §12 |
-| LogUp `β` | shard | looked-up tuples × table rows × (width − 1) over `\|E\|`, from the wide channels alone, `DECODER`, `GENERIC`, `RX_VALUE` and `RX_BINOMIAL`: a range channel is one column, so a window or precompile shard has none. Below `2^−79` at every menu height, `RX_CHAL` capped at `2^20` to keep it there | [lookup.md](lookup.md) §3, §12; [rx.md](rx.md) §4.3 |
+| LogUp `g` | shard | `F′ − 1` over `\|E\|` a channel of `L` lookups a row, `F′ = (L + 1)·2^n` its leaves but the padding: at most `2^−98.1`, for 239 lookups a row at `2^22` | [lookup.md](lookup.md) §8, §12.1 |
+| LogUp `β` | shard | `(w − 1)·D` over `\|E\|` a channel of width `w` whose table holds `D` distinct rows, at most its committed height: the wide channels alone, `DECODER`, `GENERIC`, `RX_VALUE` and `RX_BINOMIAL`, a range channel being one column, so a window or precompile shard has none. At most `2^−102.8`, `RX_ARITH` at `2^22`; by an argument new in this revision (§11.3) | [lookup.md](lookup.md) §3, §12.1 |
 | memory multiset | statement | `N` over `\|E\|` for `N` tuples, at most 85 a row and 66 more: `2^−98.0` for the reference block, below `2^−89.5` for any statement a verifier accepts, of at most `2^32` rows (§1.1) | [memory.md](memory.md) §4.2, §9 |
 | Akita, the paper's | batch | `ε_int`, the paper's (218): at each fold its challenges' blocks over `\|C_0\|` (212), its ring reduction `2d` over `\|E\|` (210), its range-tree, relation and tensor sumchecks (213); at the root the claims' batching, `Λ − 1` over `\|E\|` for `Λ` claims (217) | [pcs.md](pcs.md) §2, §4, §7.2 |
 | opening slices (R3) | | none: a slice binds as one Module-SIS instance at its width | [pcs.md](pcs.md) §4, §6 |
@@ -765,21 +765,23 @@ calls by `Q + 1` times a proof's sum ([pcs.md](pcs.md) §7.3). Binding is Module
 | evaluated terminal (R5) | batch | `2d + ⌈log₂ n_A⌉` over `\|E\|`, `d = 64`: 132 for `n_A` from 9 to 16 | [pcs.md](pcs.md) §7.2 |
 | a 512-bit digest | chain; a node's state handoff | a collision costs about `2^256` calls; two lists that take one transcript state to one state collide in its 512-bit capacity alike | [transcript.md](transcript.md) §5.1; [recursion.md](recursion.md) §6.4 items 2, 6 |
 
-**`β` by family.** The formula over a shard's wide lookups a row, a table's rows at its committed
-height as [rx.md](rx.md) §4.3 counts `RX_CHAL`'s: at `2^n`, an execution family's one `DECODER`
-lookup and its `GENERIC` ones give `(6 + 3·GENERIC)·4^n` over `|E|` (5 in place of 6 for `MUL_DIV`
-and `ATOMICS`, whose decoder tuple has no `imm`), `RX_IO` `6·4^n`, `RX_ARITH` `15·4^n`, `RX_CHAL`
-`47·4^n` and `RX_ROUNDS` none ([circuits.md](circuits.md) §1, [rx.md](rx.md) §5). So counted,
-`ATOMICS` at `2^22`, `41·4^22`, is `2^−78.6`, past the page's `2^−79`; counting the generic table's
-131,169 distinct rows it is `2^−81.4`, and `RX_CHAL` at `2^22` is `2^−79.3`.
+**`β` by family.** A channel's `β` term counts its table's distinct rows, not its lookups
+([lookup.md](lookup.md) §12.1): at `2^n` an execution family's `DECODER` and `GENERIC` give
+`6·2^n + 3·131,169` over `|E|` however many generic lookups it makes (5 in place of 6 for
+`MUL_DIV` and `ATOMICS`, whose decoder tuple has no `imm`), `2^−103.4` to `2^−103.7` at `2^22`;
+`RX_IO`'s is `6·2^n`, `RX_ARITH`'s `9·2^n`, `RX_CHAL`'s `8·2^n + 3·32,833` and `RX_ROUNDS` none
+([circuits.md](circuits.md) §1, [rx.md](rx.md) §5). The largest at any height is `RX_ARITH`'s at
+`2^22`, an `N22` node's, `2^−102.8`, and every shard's is below its own `g` term. Counted by
+pairs, the previous revision's `(6 + 3·GENERIC)·4^n`, `ATOMICS` at `2^22` was `2^−78.6` and that
+`RX_ARITH` `2^−80.1`.
 
 **Akita.** (218) over the schedule's levels, as [pcs.md](pcs.md) §5.1's ledger counts it, is
 `2^−114.31` for the reference block's one batch, its largest parts the root's ring reduction,
 4,096 over `|E|` (`2^−116`), its 3,696 claims' batching (`2^−116.2`) and its 5,587 root blocks over
-`|C_0| = 2^129.6` (`2^−117.2`); `2^−114.96` for an `N20` node's batch; and `2^−110.42` for the
-largest batch, 256 `POSEIDON2` shards at `2^22`, where its 301,056 root blocks and 75,264 claims
-lead at `2^−111.4` and `2^−111.8`. Akita-R's own terms, 445 over `|E|` a batch with the
-terminal's, are `2^−119.2`.
+`|C_0| = 2^129.6` (`2^−117.2`); `2^−114.95` and `2^−114.87` for an `N20` and an `N22` node's
+batch; and `2^−110.42` for the largest batch, 256 `POSEIDON2` shards at `2^22`, where its 301,056
+root blocks and 75,264 claims lead at `2^−111.4` and `2^−111.8`. Akita-R's own terms, 445 over
+`|E|` a batch with the terminal's, are `2^−119.2`.
 
 ### 11.2 A block, a node, a tree
 
@@ -788,35 +790,43 @@ Akita terms. A node's is its own block's, its class's one statement and batch
 ([orchestration.md](orchestration.md) §1.1), and 45 over `|E|` a `MERGE`. The reference block is
 [orchestration.md](orchestration.md) §1.2's: 43 shards in one batch.
 
-| proof | `β` | the rest | total |
-| --- | --- | --- | --- |
-| the reference block | `2^−80.1` | `2^−97.6`: memory `2^−98.0`, `g` `2^−99.6`, GKR `2^−108.6`, Akita `2^−114.3` | `2^−80.1` |
-| a node of `N20`, leaf or join, 12 shards | `2^−83.8` | `2^−98.9`: memory `2^−99.7`, GKR `2^−110.4`, Akita `2^−115.0` | `2^−83.8` |
-| a node of `N18`; of `N22` | `2^−86.0`; `2^−81.9` | below `2^−97.7` | `2^−86.0`; `2^−81.9` |
+| proof | shards, rows | memory | `g` | `β` | GKR | Akita | total |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| the reference block | 43, 12.7 M | `2^−98.0` | `2^−99.5` | `2^−102.1` | `2^−108.6` | `2^−114.3` | `2^−97.5` |
+| a node of `N20`, leaf or join | 12, 6.1 M | `2^−99.0` | `2^−101.9` | `2^−103.5` | `2^−110.4` | `2^−114.9` | `2^−98.8` |
+| a node of `N22`, leaf or join | 24, 15.0 M | `2^−97.8` | `2^−100.2` | `2^−102.3` | `2^−109.4` | `2^−114.9` | `2^−97.5` |
 
-A leaf's claims rest on its block and itself: `2^−80.0` for the reference block in `N20`. A join's
-rest on its own proof, its merges, one a claim it takes but the first (13 for seven children, under
-`2^−118.7`), and its children's. The final proof's own error is its top node's, `2^−83.8` for
-`N20`, the rest of `verify_final` drawing nothing; what it claims rests on the whole tree:
+A leaf's claims rest on its block and itself: `2^−97.0` for the reference block in `N20`. A join's
+rest on its own proof, its merges, 45 over `|E|` each, one a claim it takes but the first, and its
+children's. The final proof's own error is its top node's, `2^−98.8` for `N20` and `2^−97.5` for
+`N22`, the rest of `verify_final` drawing nothing; what it claims rests on the whole tree. Its
+leaves are in `N20`, the reference profile's leaf class ([orchestration.md](orchestration.md)
+§1.2), and a tree of `L` leaves has at most `L − 1` joins, each of two proofs or more, whatever its
+shape; counting each join at `N22`'s error, the larger class's, bounds every tree of the two
+classes:
 
-| tree, fan-in 7 | proofs | total | the rest |
-| --- | --- | --- | --- |
-| 64 reference blocks, the intended workload | 64 blocks, 64 leaves, 12 joins | `2^−74.0` | `2^−91.0` |
-| 1,526 leaves, each a reference block | 1,526 blocks, 1,526 leaves, 255 joins | `2^−69.4` | `2^−86.4` |
+| tree | proofs | total | memory | `g` | `β` |
+| --- | --- | --- | --- | --- | --- |
+| 64 reference blocks, the intended workload | 64 blocks, 64 leaves, at most 63 joins | `2^−90.2` | `2^−90.6` | `2^−92.7` | `2^−94.9` |
+| 1,526 leaves, each a reference block | 1,526 blocks, 1,526 leaves, at most 1,525 joins | `2^−85.6` | `2^−86.0` | `2^−88.1` | `2^−90.4` |
 
-The joins are the fixed shape's ([orchestration.md](orchestration.md) §6), 4 and 5 layers; any
-shape has fewer joins than leaves, which moves neither total by 0.1 bit, and the sum is the same
-at every depth up to the format's 255 layers. At lookup.md §12's ceiling in place of each family's
-`β`, a block of `S` shards is below `S·2^−79`: the two trees come to about `2^−67.2` and
-`2^−62.6`, 1,526 leaves of 256 shards at `2^22`, the batch ceiling, to about `2^−60.3`, and 256
-`ATOMICS` shards at `2^22` alone are `2^−70.6`.
+GKR, Akita and the merges are each 11 bits or more below a total. At the classes' fan-ins, 3 for
+`N20` and 7 for `N22` ([orchestration.md](orchestration.md) §1.4), a tree has fewer joins: the
+fixed shape at fan-in 7, its 12 and 255 joins in `N22` ([orchestration.md](orchestration.md) §6),
+comes to `2^−90.8` and `2^−86.3`. The sum is the same at every depth up to the format's 255
+layers. 1,526 leaves of 256 shards at `2^22`, the batch ceiling, come to about `2^−79.1`, their
+blocks' `g` terms leading: 256 `MUL_DIV_U256` shards at `2^22` alone are `2^−89.7`.
 
-**What dominates.** LogUp's `β` term is every total, the rest 15 bits or more below it, the memory
-argument first. Within `β` the tallest wide shards decide: the reference block's
-`ADD_SUB_LUI_AUIPC` at `2^22`, `2^−80.8`, is 60% of its `2^−80.1`. So a false claim of the intended
-workload passes honest challenges with probability at most `2^−74.0`, and of the large one
-`2^−69.4`; a Fiat–Shamir prover hunting the likeliest draw, a `β` near `2^−79`, needs about `2^79`
-permutation calls whatever the tree's size.
+**What dominates.** The memory argument, then LogUp's `g`, then its `β`, about 2 bits apart in
+each tree. A statement's rows decide the memory term, so an `N22` node's 15.0 million make its
+round the densest of the workload, `2^−97.8`; LogUp's densest at any height is `2^−98.1`, 239
+lookups a row at `2^22`. So a false claim of the intended workload passes honest challenges with
+probability at most `2^−90.2`, and of the large one `2^−85.6`; a Fiat–Shamir prover hunting the
+likeliest draw needs about `2^97.8` permutation calls whatever the tree's size, and `2^89.6` for a
+statement at the cap (§1.1), the densest memory round a verifier accepts. Counted by pairs
+([lookup.md](lookup.md) §12.1's remark), `β` led every total instead: the reference block
+`2^−80.1`, an `N22` node `2^−79.8`, the two trees `2^−72.8` and `2^−68.2`, and a draw near
+`2^−78.6`.
 
 ### 11.3 What the figures cover
 
@@ -826,14 +836,21 @@ beside `(Q + 1)·ε_int` and the setup's distance from uniform. Those of
 [transcript.md](transcript.md) §5.1 are the sponge's, its capacity and digests. Neither is a
 soundness error, and neither covers:
 
-- the terms of §11.1, a draw's at most about `2^−79`, summed in §11.2;
+- the terms of §11.1, a draw's at most about `2^−97.8` in the intended workload and `2^−89.6` in
+  any statement a verifier accepts, summed in §11.2;
 - the Fiat–Shamir loss, a prover's calls times a density;
 - a quantum prover: transcript.md §5.1 counts a draw at half its bits, at most 64 for a draw from
-  `E` and about 39.5 for the largest `β`, and no proof covers one (§5.3 there); Akita's theorem is
-  in the classical random-oracle model;
+  `E`, about 48.9 for the workload's densest, an `N22` node's memory challenges, and 44.8 at the
+  statement cap; no proof covers one (§5.3 there), and Akita's theorem is in the classical
+  random-oracle model;
 - recursive composition, an assumption ([architecture.md](../architecture.md) §4);
 - the paper's Fiat–Shamir budget, which [pcs.md](pcs.md) §5.1 records, a choice for the owner,
   `(λ_FS, Q_max) = (40, 2^64)`, and to which the planner holds every schedule, (219) and the
   extractor's tree bound (172): a prover of at most `2^64` permutation calls opens a false batch
   with probability at most `2^−40` beside the advantages above. It covers Akita alone, not
   §11.2's totals.
+
+**LogUp's `β` term rests on an argument new in this revision** ([lookup.md](lookup.md) §12.1),
+one tuple outside the table followed through both challenges, which awaits a second reader's
+check. Its fallback, the previous revision's count of pairs, gives the totals of §11.2 as
+`2^−72.8` and `2^−68.2` and the likeliest draw `2^−78.6`, 39.3 quantum bits.

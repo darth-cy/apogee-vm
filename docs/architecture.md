@@ -132,9 +132,9 @@ in the tree summed ([proof.md](spec/proof.md) §11).
 - **Cryptography.** Poseidon2 as a random oracle for Fiat–Shamir, in the classical model: no proof
   covers a quantum prover ([transcript.md](spec/transcript.md) §5.3). Module-SIS at 128 bits of
   quantum Core-SVP security for Akita's binding ([pcs.md](spec/pcs.md) §6). The 128 bits are that
-  lattice estimate's and the sponge's, not the soundness error, which is the arguments' own, LogUp's
-  the largest: about `2^−80` a reference block and `2^−74` over 64 of them
-  ([proof.md](spec/proof.md) §11).
+  lattice estimate's and the sponge's, not the soundness error, which is the arguments' own, the
+  memory argument's and LogUp's the largest: about `2^−97.5` a reference block and `2^−90` over a
+  tree of 64 of them ([proof.md](spec/proof.md) §11).
 - **Recursive composition.** A node's proof shows that its execution ran the verifier and accepted
   its advice. That the blocks below are true needs, at every layer, that whoever made the proof knew
   accepting proofs of its children, and that those are sound although their Fiat–Shamir hash is

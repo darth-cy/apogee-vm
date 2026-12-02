@@ -762,12 +762,16 @@ pub mod family {
     /// `constraints::family_circuit` has no circuit for it, so no key holds
     /// one.
     ///
-    /// **Its `β` term is the reason.** `RX_CHAL`'s seven `RX_VALUE` and seven
-    /// `RX_BINOMIAL` lookups a row, each four wide, and its `DECODER` lookup
-    /// would make `docs/spec/lookup.md` §12's collision term `2^−78.4` a shard
-    /// at `2^22`, above the `2^−79` every channel keeps; at `2^20` it is
-    /// `2^−82.4`. It costs nothing: a node's `RX_CHAL` rows, six or seven a
-    /// challenge, are far fewer (`docs/spec/rx.md` §4.3).
+    /// **What it rests on** (`docs/spec/rx.md` §4.3). It was set while
+    /// `docs/spec/lookup.md`'s `β` term counted pairs, under which `RX_CHAL`'s
+    /// seven `RX_VALUE` and seven `RX_BINOMIAL` lookups a row, each four wide,
+    /// made it `2^−78.4` a shard at `2^22`, past the `2^−79` a channel kept.
+    /// Counted from one wrong tuple (§12.1 there) it is `2^−103.0` at `2^22`,
+    /// and no soundness figure needs the cap. It stays: it costs nothing, a
+    /// call's fewer than `2^20` ops fitting one shard at it and a node's
+    /// `RX_CHAL` rows, six or seven a challenge, being far fewer; and should
+    /// §12.1's argument fail its review, it keeps `RX_CHAL` at `2^−82.4` a
+    /// shard under the pairs count.
     pub const RX_CHAL_MAX_HEIGHT: u32 = 1 << 20;
 
     /// The one height [`ADD_SUB_LUI_AUIPC`] has its **compact form** at, below

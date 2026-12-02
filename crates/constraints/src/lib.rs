@@ -107,9 +107,9 @@ impl FamilyCircuit {
 /// at all keeps a floor of 0, which is what the RAM window families take.
 ///
 /// **The maximum is `MAX_TRACE_VARS`, but one family's.** `RX_CHAL` is built
-/// at no height above `constants::family::RX_CHAL_MAX_HEIGHT`, where its `β`
-/// collision term would pass `2^−79` a shard (`docs/spec/rx.md` §4.3,
-/// `docs/spec/lookup.md` §12).
+/// at no height above `constants::family::RX_CHAL_MAX_HEIGHT`, a cap that
+/// costs nothing and keeps its `β` term within `2^−79` a shard even counted
+/// by pairs (`docs/spec/rx.md` §4.3, `docs/spec/lookup.md` §12.1).
 ///
 /// **One family has a second circuit below its floor.** `ADD_SUB_LUI_AUIPC`
 /// at `constants::family::ADD_SUB_COMPACT_HEIGHT` is its compact form

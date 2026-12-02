@@ -352,11 +352,20 @@ lookup gives a position's share of both levels of §2.4. `e′` is `e` at `2^(s+
 2 and 3 whole, and a challenge's sum of each, below `2^41`, never needs splitting.
 
 `RX_VALUE`'s and `RX_BINOMIAL`'s tuples are wider than one column, as `DECODER`'s are, so each
-adds [lookup.md](lookup.md) §12's `β` collision term. `RX_CHAL`'s 7 and 7 lookups a row would make
-it `2^−78.4` a shard at `2^22`, above that page's `2^−79`, so **`RX_CHAL` is capped at `2^20`**
-(`family::RX_CHAL_MAX_HEIGHT`), where it is `2^−82.4`: `family_circuit` builds it at no greater
-height, so a key naming `RX_CHAL` above it fails to load ([proof.md](proof.md) §7). The cap costs
-nothing, a node's `RX_CHAL` rows, six or seven a challenge, being far fewer.
+adds to [lookup.md](lookup.md) §12.1's `β` term, which counts a table's distinct rows: `RX_CHAL`'s
+is `8·2^n + 3·32,833` over `|Fp2|` at `2^n`, `2^−105.0` at `2^20` and `2^−103.0` at `2^22`, below
+its `g` term at either. **`RX_CHAL` is capped at `2^20`** (`family::RX_CHAL_MAX_HEIGHT`):
+`family_circuit` builds it at no greater height, so a key naming `RX_CHAL` above it fails to load
+([proof.md](proof.md) §7). The cap was set while that term counted pairs, under which `RX_CHAL`'s
+7 and 7 lookups a row made it `2^−78.4` a shard at `2^22`, past the `2^−79` a channel kept. No
+soundness figure needs it now, and nothing else in the circuit depends on its height. It stays
+because it costs nothing and keeps a margin:
+
+- a call runs fewer than `2^20` ops (§2.1), so its `RX_CHAL` rows, which fill one shard (§7),
+  always fit one at the cap, and a node's are far fewer, six or seven a challenge; `N22`, the
+  largest class, is at it ([orchestration.md](orchestration.md) §1);
+- under the pairs count, the fallback should [lookup.md](lookup.md) §12.1's argument not survive
+  its review, it keeps `RX_CHAL` at `2^−82.4` a shard, within that count's `2^−79`.
 
 ## 5. The circuits
 
