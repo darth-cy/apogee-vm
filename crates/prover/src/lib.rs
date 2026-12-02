@@ -2545,7 +2545,9 @@ mod tests {
         let [a, b, c] = three();
         let menu = vec![vec![a, b], vec![a, b, c], vec![a, c]];
         let cut = BatchCut::for_leaf(menu.clone(), BatchCut::DEFAULT);
-        assert_eq!(cut.menu.as_ref().map(Vec::len), Some(3));
+        // By ascending root class: `[a, b]`, then `[a, b, c]` and `[a, c]`,
+        // of one class, in the order given.
+        assert_eq!(cut.menu.as_ref(), Some(&menu));
         let at = |kinds: &[Kind], mask: &[bool]| BatchShape {
             kinds: kinds.to_vec(),
             mask: mask.to_vec(),
@@ -2554,14 +2556,7 @@ mod tests {
         // and third shapes alike, and the second, the first on the menu of
         // the two, takes it with `b` padded.
         let batches = under_menu(&[a, b, c, a, c], &cut);
-        let abc = cut
-            .menu
-            .as_ref()
-            .unwrap()
-            .iter()
-            .find(|s| s.len() == 3)
-            .unwrap()
-            .clone();
+        let abc = [a, b, c];
         assert_eq!(
             batches,
             [
@@ -2569,7 +2564,11 @@ mod tests {
                 ([3, 5], at(&abc, &[true, false, true])),
             ]
         );
-        // At two shards a batch: the run stops at `per`, the shape does not.
+        // At two shards a batch: the run stops at `per`, at `[a, b]`, and is
+        // opened under the first shape that embeds it, `[a, b]` itself, the
+        // least class — not under `[a, b, c]`, which embeds the statement past
+        // `per`. The shape does not stop at `per`: `[c]` is opened under
+        // `[a, b, c]`, three positions for its one shard.
         let two = BatchCut {
             per: 2,
             ..cut.clone()
@@ -2577,7 +2576,7 @@ mod tests {
         assert_eq!(
             under_menu(&[a, b, c], &two),
             [
-                ([0, 2], at(&abc, &[true, true, false])),
+                ([0, 2], at(&[a, b], &[true, true])),
                 ([2, 3], at(&abc, &[false, false, true])),
             ]
         );
