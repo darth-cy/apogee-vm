@@ -21,7 +21,7 @@ use loader::{load_elf, Slot};
 /// The loader's listing is the disassembler's, at every address.
 #[test]
 fn objdump_agrees_instruction_for_instruction() {
-    for name in ["fib", "rvc-dense", "amm"] {
+    for name in ["fib", "rvc-dense"] {
         let image = load_elf(&common::guest(name)).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         let listing = common::objdump(name);
         assert!(

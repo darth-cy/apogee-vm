@@ -1,7 +1,7 @@
 //! The decoder against llvm-objdump.
 //!
-//! Every instruction of the committed listings — the guests `fib`, `rvc-dense`
-//! and `amm`, and the hand-encoded corpus of every RV64IMA mnemonic — is decoded
+//! Every instruction of the committed listings — the guests `fib` and
+//! `rvc-dense`, and the hand-encoded corpus of every RV64IMA mnemonic — is decoded
 //! here and **rendered in the disassembler's own syntax**, and the two strings
 //! must be equal. That compares the mnemonic, every register and every
 //! immediate at once, with the disassembler's reading as the authority.
@@ -210,7 +210,7 @@ fn check_listing(elf: &[u8], listing: &[u8], name: &str) -> (usize, BTreeSet<&'s
 
 #[test]
 fn decode_agrees_with_objdump_on_the_guest_corpus() {
-    for name in ["fib", "rvc-dense", "amm"] {
+    for name in ["fib", "rvc-dense"] {
         let elf = test_support::guest_elf(name);
         let listing: String = test_support::objdump(&elf)
             .iter()

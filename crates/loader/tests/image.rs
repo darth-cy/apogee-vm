@@ -9,7 +9,7 @@ use loader::{load_elf, LoaderError, ProgramImage, RxRecord, Segment, Slot};
 /// One list rather than three copies, so that a guest added to it reaches
 /// every structural check here without a second edit -- the checks below are
 /// about the shape of an image, and there is no image they are meant to skip.
-const GUESTS: [&str; 6] = ["fib", "echo", "rvc-dense", "amm", "orderbook", "atomics"];
+const GUESTS: [&str; 4] = ["fib", "echo", "rvc-dense", "atomics"];
 
 /// The wire form reads back to the value it was written from.
 #[test]

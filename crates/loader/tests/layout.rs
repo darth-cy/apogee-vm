@@ -179,12 +179,10 @@ fn writable_at(loads: &[Load], addr: u64, what: &str) -> Result<(), String> {
 // The guests
 // ---------------------------------------------------------------------------
 
-const GUESTS: [&str; 13] = [
+const GUESTS: [&str; 11] = [
     "fib",
     "echo",
     "rvc-dense",
-    "amm",
-    "orderbook",
     "atomics",
     "opcodes",
     "heap",

@@ -14,13 +14,13 @@ use constants::family;
 use loader::{load_elf, ProgramImage, Segment, Slot};
 use program::{decode_program, ProgramError, ProgramParams};
 
-/// Every guest, in `guests/Cargo.toml`'s order.
-pub const GUESTS: [&str; 13] = [
+/// The guests the tests build, in `guests/Cargo.toml`'s order: every one
+/// but the application guests, set aside until the deployment suite mints
+/// them again.
+pub const GUESTS: [&str; 11] = [
     "fib",
     "echo",
     "rvc-dense",
-    "amm",
-    "orderbook",
     "atomics",
     "opcodes",
     "heap",

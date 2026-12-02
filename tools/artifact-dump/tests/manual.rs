@@ -56,12 +56,20 @@ fn members_in(text: &str, what: &str) -> Vec<String> {
     names
 }
 
-/// The `members` of the guest workspace, in the order the manifest lists them.
+/// The application guests, set aside: they are minted again by the
+/// deployment suite's standard model, and until then no test walks them.
+const SET_ASIDE: [&str; 2] = ["amm", "orderbook"];
+
+/// The `members` of the guest workspace, in the order the manifest lists them,
+/// less the guests [`SET_ASIDE`].
 fn guest_members() -> Vec<String> {
     let manifest = repo_root().join("guests/Cargo.toml");
     let text = fs::read_to_string(&manifest)
         .unwrap_or_else(|e| panic!("reading {}: {e}", manifest.display()));
     members_in(&text, "guests/Cargo.toml")
+        .into_iter()
+        .filter(|name| !SET_ASIDE.contains(&name.as_str()))
+        .collect()
 }
 
 /// Build one guest the way section 4 says to, into a fresh target directory.

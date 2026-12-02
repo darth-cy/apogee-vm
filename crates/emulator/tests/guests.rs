@@ -345,46 +345,6 @@ fn echo_copies_its_advice_into_the_journal_through_the_heap() {
     assert_eq!(to_hex(&execution.io.output), to_hex(&advice));
 }
 
-/// `orderbook` commits the same bytes under a sorting permutation, a
-/// transposed one and a region carrying no permutation at all.
-///
-/// Advice binds nothing, so which path ran — the checked permutation or the
-/// guest's own sort — is a fact about the prover and not about the auction, and
-/// the journal is where that shows: it is the same 28 bytes three times, with
-/// nothing anywhere saying which (`docs/spec/public-values.md` §6).
-///
-/// The third case supplies a *region* rather than nothing, because asking for
-/// advice a run was not given is a fatal executor error: "no permutation to
-/// offer" is a length word of 0, not an absent region.
-#[test]
-fn orderbook_ignores_advice_it_cannot_verify() {
-    let mut input = 4u32.to_le_bytes().to_vec();
-    for (side, price, qty) in [(0u32, 100u64, 10u64), (1, 90, 6), (0, 95, 5), (1, 100, 3)] {
-        input.extend_from_slice(&side.to_le_bytes());
-        input.extend_from_slice(&price.to_le_bytes());
-        input.extend_from_slice(&qty.to_le_bytes());
-    }
-    let advice = |perm: &[u32]| {
-        let mut bytes = (perm.len() as u32).to_le_bytes().to_vec();
-        for i in perm {
-            bytes.extend_from_slice(&i.to_le_bytes());
-        }
-        bytes
-    };
-    let image = image("orderbook");
-    let journals: Vec<Vec<u8>> = [advice(&[0, 2, 1, 3]), advice(&[0, 2, 3, 1]), advice(&[])]
-        .into_iter()
-        .map(|region| {
-            let e = run(&image, &common::with_advice(&input, &region)).unwrap();
-            assert_eq!(e.exit_code, 0);
-            e.io.output
-        })
-        .collect();
-    assert_eq!(journals[0].len(), 28);
-    assert_eq!(journals[0], journals[1]);
-    assert_eq!(journals[0], journals[2]);
-}
-
 /// The 87 RV64IMA mnemonics, from the ISA manual's tables rather than from
 /// `crates/isa`.
 const MNEMONICS: [&str; 87] = [

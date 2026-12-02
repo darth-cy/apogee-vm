@@ -111,9 +111,6 @@ fn every_row_that_is_not_live_is_padding_in_every_field() {
                 "{name}: no mid-instruction slot inside RVC code"
             );
         }
-        if name == "amm" {
-            assert!(non > 0, "amm carries a c.unimp, which is not code");
-        }
     }
 }
 

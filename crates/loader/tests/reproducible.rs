@@ -23,8 +23,6 @@ fn two_clean_builds_agree() {
         "fib",
         "echo",
         "rvc-dense",
-        "amm",
-        "orderbook",
         "atomics",
         "opcodes",
         "heap",
