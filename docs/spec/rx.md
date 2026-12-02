@@ -446,7 +446,7 @@ a word and every lane to a canonical lane, as `POSEIDON2` holds its output ([pre
 words. A masked-off word still owes its gap, where the fill writes the chunks of `4·call − live`, the gap at `rts_w = 0`. 293
 committed columns (151 `M`, 135 `W`, 7 `S`), 109 obligations (the `RANGE16` tree at 128 leaves, 18
 free), 35 and 50 leaves: 85 tuples a row, the most of any family, which [memory.md](memory.md)
-§4.2's ceiling of `2^65` tuples counts family by family.
+§4.2 counts for every row of a statement.
 
 ### 5.3 `RX_ARITH`
 

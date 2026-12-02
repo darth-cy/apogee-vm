@@ -184,6 +184,7 @@ in the tree summed ([proof.md](spec/proof.md) §11).
 | code is static | the instruction stream is the image decoded at load; one undecodable word in an executable segment refuses the program ([program.md](spec/program.md)) |
 | code size | `.text` within a decoded table's reach of its load address, 7.94 MiB at `2^22`, and the image within `bytecode_size_words`, 4 MiB by default ([program.md](spec/program.md) §5, §7) |
 | execution length | timestamps are 38 bits: `2^36 − 1` cycles ([execution-trace.md](spec/execution-trace.md) §1); a caller's cap stops a run sooner, `CycleLimit` ([execution-trace.md](spec/execution-trace.md) §10) |
+| statement size | at most `2^32` rows, each shard counted at its family's height: a verifier refuses more and the prover will not prove it, so every accepted statement keeps its memory argument below `2^−89.5` ([proof.md](spec/proof.md) §1.1) |
 | prover memory | set by the shards in flight, by each proved shard's committed columns, held until its batch is opened as soon as it closes, and by one opening, its batch cut to fit the machine's memory ([streaming.md](spec/streaming.md) §2, §5) |
 
 ## 6. How the code is checked

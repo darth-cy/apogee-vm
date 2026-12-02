@@ -301,12 +301,12 @@ its own verification.
 
 **The count.** Read each query as an edge from its read tuple to its write tuple. Inits are only
 written and finals only read, so a balanced multiset is paths from inits to finals plus loops. A
-statement has fewer than `2^59` rows, under `2^32` shards a family (a `u32` count), 27 families
-with RX's four ([rx.md](rx.md)), at most `2^22` rows (the menu's top). It has fewer than `2^65`
-tuples, counted family by family: a row reads and writes at most its family's tuples, 2 in a window
-family, 8 or 12 in an execution family and up to 85 in `RX_IO` ([rx.md](rx.md) §5.2); summed over
-the 27 families those are 678, so the shards hold fewer than `678·2^54 < 2^64` tuples, and there
-are 66 boundary tuples.
+statement has at most `2^32` rows, `Σ_f count_f·h_f`, every shard at its family's height with its
+padding rows ([proof.md](proof.md) §1.1), which the verifier holds at step 3 ([proof.md](proof.md)
+§6). It has at most `N = 85·2^32 + 66 < 2^38.5` tuples: a row reads and writes at most its family's
+tuples, 2 in a window family, 8 or 12 in an execution family and up to 85 in `RX_IO`
+([rx.md](rx.md) §5.2), and there are 66 boundary tuples. Without the cap, `u32` counts over 27
+families with RX's four, each at `2^22` rows at most, would admit fewer than `2^65`.
 
 - **The pc.** A live row is one pc edge, and `pc_step` advances it by exactly 4 (§2.4). A loop of
   `k` edges needs `4k ≡ 0 mod p`, so `k ≥ p` rows, more than a statement has. The live rows are
@@ -413,8 +413,9 @@ identity (§6.1).
 
 Both sides of §4.2 are products of linear forms in `(γ_M, α_addr, α_ts, α_val, α_hi)`, one per distinct
 tuple, every tuple fixed before those are drawn (§6.1, §8). By Schwartz–Zippel they agree on
-unequal multisets with probability at most `N/|Fp2| = N/p^2`, below `2^−63` at `N < 2^65` (§4.2),
-and on equal ones §4.2's paths give:
+unequal multisets with probability at most `N/|Fp2| = N/p^2`: below `2^−89.5` at §4.2's
+`N ≤ 85·2^32 + 66`, the statement cap's, and `2^−98.0` for the reference block's 12.7 million rows
+([proof.md](proof.md) §11.1). On equal ones §4.2's paths give:
 
 - **One init per address** of `REG`, `PC` and `RAM`: the 33 boundary inits once per statement,
   and §3.5's windows, disjoint and of one height. A second init would let a stale read balance.

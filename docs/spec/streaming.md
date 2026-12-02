@@ -56,9 +56,11 @@ multiplicities built. At exit it refuses an execution whose status is not 0,
 `ProverError::NonzeroExit` ([proof.md](proof.md) §6, step 0): the status exists only there, so the
 filled shards' commitments are spent and nothing else is, and `host::prove` runs the guest once
 untraced first to spend none. Otherwise it derives the window list, shard counts and boundary from
-the final state (§3), asserts the cut equals `trace::plan_shards`, commits the window families'
-shards over the final state in rounds of at most `max_in_flight`, puts every commitment in
-statement order and runs G1–G9 ([proof.md](proof.md) §2). A commitment reads no transcript, so
+the final state (§3) and refuses a statement of more than `2^32` rows, `ProverError::Rows`
+([proof.md](proof.md) §1.1), before committing anything more, as `prover::statement_inputs` does
+on the archived path (§6). Then it asserts the cut equals `trace::plan_shards`, commits the window
+families' shards over the final state in rounds of at most `max_in_flight`, puts every commitment
+in statement order and runs G1–G9 ([proof.md](proof.md) §2). A commitment reads no transcript, so
 only its place in the absorbed order matters, not when it was computed.
 
 **Pass 2** re-executes. The emulator is a pure function of `(image, io)`, with no clock,
@@ -401,7 +403,8 @@ probability about its degree over `|Fp2|`.
 | 9, each channel's root pair | the same pairs, folded from the rows |
 | 10c, the public windows | every word of the value column, rather than one evaluation |
 | 10b, the boundary and the reconciliation | `verify_global_memory` itself, over the folded roots |
-| 1, 3, 5, 6, 10a, 11, B1, B3 | not checked: they read commitments, the transcript or a proof's shape, which an honest prover's columns always meet |
+| 3, at most `2^32` rows | the prover's own refusal once the counts exist, `Prover(ProverError::Rows)` |
+| 1, 3's lists and shapes, 5, 6, 10a, 11, B1, B3 | not checked: they read commitments, the transcript or a proof's shape, which an honest prover's columns always meet |
 
 A refusal, `CheckFailure`, names what fails: `Execution(EmuError)`, `NonzeroExit { status }`,
 `Prover(ProverError)` (a column the fill refuses, such as an unassigned ecall's row),

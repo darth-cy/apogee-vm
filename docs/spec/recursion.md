@@ -331,8 +331,10 @@ does ([proof.md](proof.md) §6, steps 0–3, G1–G9) and with the identity reco
    config, its families ascending; one count per family; the window families found at an index
    the advice gives, at their heights (`window_height`), their counts and the advice windows' fit (step 2,
    `check_memory_windows`); `input` and `output` at most 16,380 bytes; the counts' total `n`,
-   below `2^32`. It absorbs identity messages 1–3 and G1–G3 with G4's frame, and starts the header
-   chain with each family's `(f, h, count)`. For `NODE`, only into `ctx0`: the child's layer from
+   below `2^32`, and the statement's rows, `Σ count·h`, at most `2^32` ([proof.md](proof.md)
+   §1.1), each `h` the one `IDENTITY(f, h)` takes from the header chain (item 3). It absorbs
+   identity messages 1–3 and G1–G3 with G4's frame, and starts the header chain with each
+   family's `(f, h, count)`. For `NODE`, only into `ctx0`: the child's layer from
    the advice, absorbed at G1 where a base block has 0, and the strings' lengths a `NodeInput`'s
    and a `NodeJournal`'s, 1,032 and 572 bytes; `STRING` parses the input (item 4).
 2. `WINDOW`, the window walk: absorbs the window ids into G4, each strictly above the last and in

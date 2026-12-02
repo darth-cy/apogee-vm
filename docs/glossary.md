@@ -65,7 +65,7 @@ the literature fixes (GKR, LogUp, RISC-V) are not listed.
 | slot | `Δ` in a cycle's timestamps `4c + Δ`; a `ProgramImage` halfword; a frame position | [execution-trace.md §1](spec/execution-trace.md), [program.md §2](spec/program.md), [memory.md §2](spec/memory.md) |
 | snapshot | a guest database's digest: its tables' roots folded by `poseidon2_compress` in the schema's order | [guest-program-manual.md §3.3](guest-program-manual.md) |
 | soundness error, term | a bad set's density for one draw; a proof's error is its draws' terms summed, a tree's its proofs'. LogUp's `β` term leads: about `2^−80` a reference block, `2^−74` over 64 | [proof.md §11](spec/proof.md) |
-| statement | `PublicInputs`: input, journal, exit status and the execution's record | [proof.md §1](spec/proof.md) |
+| statement | `PublicInputs`: input, journal, exit status and the execution's record; at most `2^32` rows, each shard at its family's height | [proof.md §1](spec/proof.md) |
 | statement shard, shard-set exactness | a `(family, index)` below its count; a block proves each once, in order | [proof.md §1](spec/proof.md) |
 | tamper twin | a forgery proved as an honest prover would, refused in its class | [circuits.md §3](spec/circuits.md) |
 | tape | `checker tape`'s listing of the global transcript's messages | [tools.md §4](tools.md) |

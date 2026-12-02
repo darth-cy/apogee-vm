@@ -43,6 +43,15 @@ one identity: `verifier::verify_final` checks it, and it is the only proof the `
 The first three are the claim; the rest is the execution's record, which the prover chooses. All of
 it but the roots and the exit status is absorbed before any challenge (§2).
 
+**At most `2^32` rows.** A statement's **rows** are `Σ_f count_f·h_f` over its config's families,
+every shard at its family's height `h_f`, padding rows included: the rows over which
+[memory.md](memory.md) §4.2 counts the memory argument's tuples, at most 85 a row. A statement of
+more than `MAX_STATEMENT_ROWS = 2^32` is refused (§1.3, §6 step 3), so one a verifier accepts has
+its memory term below `2^−89.5` and its LogUp `g` terms below `2^−88` summed (§11.1). The cap is
+338 times the reference block's 12.7 million rows and 4 times a batch of 256 shards at `2^22`.
+Without it the format would admit nearly `2^59` rows, `u32` counts over 27 families at `2^22`,
+and `2^65` tuples, where the memory term is `2^−63`.
+
 ### 1.2 Statement order
 
 `verifier_core::statement_shards(config, counts)`:
@@ -67,10 +76,10 @@ holds them to the key's and the verifier's.
 
 **Shard-set exactness**, `BlockProof::shape`, at decode and again in `verify_block`: one count per
 config family; the counts' total, summed in `u64` before any list is built from them, equal to the
-numbers of proofs and root pairs; the proofs naming `statement_shards` in order. No
-`(family, index)` is missing, repeated or extra. The same check holds the batches to a partition of
-the shards (§5.1), and a batch's shape, where it has one, to its bounds and its shards' count
-(§5.3).
+numbers of proofs and root pairs; at most `2^32` rows (§1.1); the proofs naming `statement_shards`
+in order. No `(family, index)` is missing, repeated or extra. The same check holds the batches to
+a partition of the shards (§5.1), and a batch's shape, where it has one, to its bounds and its
+shards' count (§5.3).
 
 `BlockProof::reconciliation` is the cross-shard record set, a `BlockReconciliation` of one
 `ShardRecord { family, shard_index, ts_window, roots }` per statement shard, assembled from the
@@ -320,7 +329,7 @@ otherwise the batch's setup claim, which step 12 has held:
 | 0 | `NonzeroExit { status }` | `exit_status = 0` |
 | 1 | `Statement` | `layer ≤ 256`; one shard count per config family; the key's circuits are its config's families, in order |
 | 2 | `Statement` | `check_memory_windows` ([memory.md](memory.md) §3.5); `input` and `output` each at most `PUBLIC_PAYLOAD_BYTES` |
-| 3 | `Statement` | one root pair and one memory commitment per statement shard, the total summed in `u64` first; each commitment of its family's `M` shape (§3) |
+| 3 | `Statement` | one root pair and one memory commitment per statement shard, the total summed in `u64` first; at most `2^32` rows (§1.1); each commitment of its family's `M` shape (§3) |
 | | | G1–G9 (§2) |
 | 4 | `Statement` | `ts_start ≤ ts_end ≤ 2^38` |
 | 5 | `Statement` | the replayed global state digest is `proof.global_digest` |
@@ -747,7 +756,7 @@ calls by `Q + 1` times a proof's sum ([pcs.md](pcs.md) §7.3). Binding is Module
 | GKR: `λ`, the rounds, `τ` | shard | below `2^14/\|E\| = 2^−114`, over a circuit's transitions at its default height | [gkr.md](gkr.md) §5.4 |
 | LogUp `g` | shard | fractions over `\|E\|`: about `2^−98` at most, for 239 lookups a row at `2^22` | [lookup.md](lookup.md) §8, §12 |
 | LogUp `β` | shard | looked-up tuples × table rows × (width − 1) over `\|E\|`, from the wide channels alone, `DECODER`, `GENERIC`, `RX_VALUE` and `RX_BINOMIAL`: a range channel is one column, so a window or precompile shard has none. Below `2^−79` at every menu height, `RX_CHAL` capped at `2^20` to keep it there | [lookup.md](lookup.md) §3, §12; [rx.md](rx.md) §4.3 |
-| memory multiset | statement | `N` over `\|E\|` for `N` tuples, at most 85 a row: `2^−98.0` for the reference block, `2^−63` at the format's `2^65` | [memory.md](memory.md) §4.2, §9 |
+| memory multiset | statement | `N` over `\|E\|` for `N` tuples, at most 85 a row and 66 more: `2^−98.0` for the reference block, below `2^−89.5` for any statement a verifier accepts, of at most `2^32` rows (§1.1) | [memory.md](memory.md) §4.2, §9 |
 | Akita, the paper's | batch | `ε_int`, the paper's (218): at each fold its challenges' blocks over `\|C_0\|` (212), its ring reduction `2d` over `\|E\|` (210), its range-tree, relation and tensor sumchecks (213); at the root the claims' batching, `Λ − 1` over `\|E\|` for `Λ` claims (217) | [pcs.md](pcs.md) §2, §4, §7.2 |
 | opening slices (R3) | | none: a slice binds as one Module-SIS instance at its width | [pcs.md](pcs.md) §4, §6 |
 | whole-shell sampler (R8) | | none of its own: an accepted coordinate is uniform on `C_0`, so the challenges' terms keep `\|C_0\|`; a refusal, `2^−62.9` or `2^−65.3` a coordinate, costs completeness | [pcs.md](pcs.md) §2; [rx.md](rx.md) §2.4 |
