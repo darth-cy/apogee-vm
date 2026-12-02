@@ -1,7 +1,7 @@
 //! An opening batch's folds as the node runs them (`docs/spec/recursion.md`
 //! §4.3 item 3, §6.6 check 1), held to `pcs_verify::verify` on the pcs
 //! tests' synthetic batches — one shard and several, under both groupings,
-//! and a batch whose tail has every fold kind: packing, then evaluation
+//! whose tails between them have every fold kind: packing, then evaluation
 //! trace with and without compression, on the Euclidean route.
 //!
 //! - every honest batch's folds accept, a call a program, and the consumer
@@ -51,10 +51,13 @@ use verifier_core::{commitment_digest, VerifyError};
 
 /// Three shards: column groups of 150 and 100 columns, then a family's `M`,
 /// `W` and `S` twice, the third holding the second's `S` opener. Two
-/// opening slices at the root, then every fold kind.
+/// opening slices at the root, then packing and evaluation-trace levels,
+/// each compressed.
 const THREE: [(u32, &[usize]); 3] = [(12, &[150, 100]), (13, &[3, 1, 2]), (13, &[3, 1, 2])];
 
-/// One shard of two column groups.
+/// One shard of two column groups, whose root successor's class is `2^20`:
+/// level 1 packs, compressed, and its evaluation-trace level, the final
+/// fold, is not compressed.
 const ONE: [(u32, &[usize]); 1] = [(12, &[3, 2])];
 
 /// Each batch's shards' groups, `0` (`M`), `1` (`W`), `2` (`S`), in layout
@@ -150,21 +153,42 @@ fn the_folds_accept_every_honest_batch_a_call_a_program() {
     }
 }
 
+/// Every fold kind after the root is in a tail the folds are altered on,
+/// under either grouping: `THREE`'s packs at level 1 and compresses its
+/// evaluation-trace levels, and `ONE`'s trace level has no compression, each
+/// on the Euclidean route. No one tail has both: over every root class the
+/// format admits, the planner (`docs/spec/pcs.md` §5) stops compressing only
+/// at class `2^20`, after level 1, and that tail has one trace level.
 #[test]
 fn the_tail_has_every_fold_kind() {
-    let o = three();
-    let shapes: Vec<Shape> = o.batch.shards.iter().map(|s| s.shape.clone()).collect();
-    let s = Schedule::new(&shapes, Grouping::Shard).expect("a table plans it");
-    assert!(s.levels.iter().any(|l| l.method == Method::Pack));
-    assert!(s
-        .levels
-        .iter()
-        .any(|l| l.method == Method::Trace && l.compress));
-    assert!(s
-        .levels
-        .iter()
-        .any(|l| l.method == Method::Trace && !l.compress));
-    assert!(s.levels.iter().any(|l| l.s_max.is_some()));
+    let tail = |batch: &[(u32, &[usize])], grouping| {
+        let shapes: Vec<Shape> = batch
+            .iter()
+            .map(|&(n, c)| Shape {
+                num_vars: n,
+                columns: c.to_vec(),
+            })
+            .collect();
+        Schedule::new(&shapes, grouping)
+            .expect("a table plans it")
+            .levels
+    };
+    for grouping in BOTH {
+        let three = tail(&THREE, grouping);
+        assert_eq!(three[0].method, Method::Pack, "{grouping:?}");
+        assert!(
+            three
+                .iter()
+                .any(|l| l.method == Method::Trace && l.compress && l.s_max.is_some()),
+            "{grouping:?}"
+        );
+        let one = tail(&ONE, grouping);
+        assert!(
+            one.iter()
+                .any(|l| l.method == Method::Trace && !l.compress && l.s_max.is_some()),
+            "{grouping:?}"
+        );
+    }
 }
 
 #[test]
@@ -310,7 +334,7 @@ fn alterations(proof: &Proof, s: &Schedule) -> Vec<Alter> {
 
 #[test]
 fn every_fold_message_altered_is_refused_as_natively() {
-    for o in [five(), three()] {
+    for o in [one(), five(), three()] {
         for (grouping, proof) in BOTH.iter().zip(&o.proofs) {
             let shapes: Vec<Shape> = o.batch.shards.iter().map(|s| s.shape.clone()).collect();
             let s = Schedule::new(&shapes, *grouping).expect("a table plans it");
@@ -956,7 +980,7 @@ fn the_folds_with_the_shared_profile_are_the_whole_folds() {
             assert_eq!(shared.calls.len(), whole.calls.len() + 1, "one PROFILE");
         }
     }
-    for o in [five(), three()] {
+    for o in [one(), five(), three()] {
         for (grouping, proof) in BOTH.iter().zip(&o.proofs) {
             let sh = shards(&o.batch);
             let kinds = o.kinds(&sh);
