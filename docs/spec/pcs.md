@@ -39,7 +39,8 @@ compressed on its own, not the stacked image once (§3). Not built: the paper's 
 (§9.2), which R4 replaces — it would need a registry of prefix commitments and a second group at
 every receiver, lose the squared-norm route there, and leave the last fold's and the terminal's
 scans in the verifier (packet §3e); chunked folds; and the planner's search over schedules. No
-transcript site grinds a proof of work.
+transcript site grinds a proof of work. Every schedule is held, as it is planned, to Def. 9.2's
+Fiat–Shamir budget, (219) and (172) (§5.1).
 
 ## 1. The ring
 
@@ -308,6 +309,70 @@ partial (R6), the quotients (R5), the response in lanes (R7) — a tie going to 
 against prover work and never security. A shape list with a rank no table row covers is refused
 (§7).
 
+### 5.1 The Fiat–Shamir budget
+
+Def. 9.2 admits a schedule only with a recorded **Fiat–Shamir profile** `(λ_FS, Q_max)` its exact
+error meets, (219), and an extraction tree within a fixed polynomial, (172) (p. 84). Here the
+profile and the polynomial are constants of the protocol, as the families are
+(`params::LAMBDA_FS`, `Q_MAX`, `TREE_DEGREE`): one for every schedule, which every transcript binds
+as it binds the families, absorbing nothing. [transcript.md](transcript.md) §5 bounds the sponge, not a prover's queries, and no page
+fixed a profile, so the values are **a choice for the owner**:
+
+- `λ_FS = 40`, `Q_max = 2^64`: the claim covers a classical prover making at most `2^64` calls to
+  the permutation in the Fiat–Shamir namespace — the transcript's sponge and the challenge streams
+  (§2), every nonce probe counted — but not the setup's stream, which anyone may recompute (p. 47).
+  (219) then asks `ε_int ≤ 2^−40/(2^64 + 1)`, about `2^−104`, of every schedule. Any pair with
+  `λ_FS + log₂(Q_max + 1)` at most a schedule's `−log₂ ε_int` would serve: about 110 over the
+  format's batches, 108 over every batch the tables plan.
+- `T_poly(λ, N) = N^128`: the paper fixes no polynomial, any fixed one is the condition, and 128
+  is twice the largest `log₂ Tree / log₂ N_exp` of any batch the tables plan, about 64.
+
+**(219)**, `(Q_max + 1)·ε_int ≤ 2^−λ_FS`. `ε_int` is (218) over the schedule's rounds in the
+verifier's order (`budget::Ledger`). At each fold (213): its blocks over its family's `|C_0|`
+(212) and, over `|E|`, the root's claim batching `Λ − 1` (217), the ring reduction
+`2·max(d_A, 64)` (210), the row batching `⌈log₂ rows⌉`, the range anchor `μ`, each range stage
+`μ·(fan + 1)` and each frontier `m − 1` (211), `γ`, 1, `ν = 2` on the Euclidean route, `1 + μ`
+with compression (the binary batching and the binary support's anchor), the relation's `3μ` and the
+scan's `2·22` (§4.1); at an evaluation-trace receiver its tensor reduction, `1 + 2(μ_in − 1)`
+(215), with one claim and so no `ε_grp` (216). At the terminal: its blocks over `|C_0|` (206), its
+tensor reduction, `2d + ⌈log₂ n_A⌉` (§7.2), its scan, and the merge's `J + 43` (§7.3). The check
+is in integers: `ε_int` in units of `2^−191`, every reciprocal rounded up, against the threshold
+rounded down.
+
+**(172)**, `Tree(sch) ≤ T_poly(λ, N_exp)`. `Tree` is (220) over the same rounds: a round needing
+`k` values of a coordinate multiplies it by `k` — a sumcheck round of degree `D` by `D + 1`, a
+batch of `Λ` claims by `Λ`, `α` by `ξ_ring` — a fold's challenges by `1 + B` (Cor. 3.17), and an
+`eq` point of `b` coordinates, `τ₀`, `τ₁` or `τ_T`, by `2^b`, each coordinate its own round: a
+zero test over `eq` is not coordinate-wise special sound. `N_exp` is the explicit length in
+base-field coordinates: the setup prefix, the root's committed entries and every fold's successor,
+padding included, so at least `2^µ_max`; the instance's points, values and payloads are left out,
+a lower bound. The check is to 64 bits, `Tree` rounded up and `N_exp^128` down.
+
+**The honest queries** (p. 84) need no check: `NONCES = 2^8` probes a response stage at most, each
+the stage's challenge and a permutation a coordinate, under `2^20` coordinates over a batch's
+stages, and the transcript's own permutations: below `2^29` a batch, far inside `Q_max`.
+
+`Schedule::plan` refuses a schedule past either inequality with its ledger, and the verifier its
+batch (§7.2); `Schedule::new` is the same without the reason. No schedule the tables plan has been
+found past either: their limits bound a root successor's class, and with it a batch's blocks,
+claims and folds — at most seven, `Tree` at most `2^2307.1`, and `ε_int` at most `2^−107.96`, 512
+shards of 1,536 columns at `2^12`, over every batch probed. The margins
+(`crates/verifier-core/tests/budget.rs`; a node's own batch by its class's shape,
+[orchestration.md](orchestration.md) §1.1):
+
+| schedules | folds | `ε_int` at most | (219) margin | (172) margin |
+| --- | --- | --- | --- | --- |
+| the reference block's batch, 43 shards | 5 | `2^−114.31` | 10.31 bits | 2,576 bits |
+| a node's own batch: `N18`; `N20`; `N22` | 5 | `2^−114.98`; `2^−114.96`; `2^−114.90` | 10.98; 10.96; 10.90 | 2,242; 2,372; 2,516 |
+| every menu shape alone | 1–5 | `2^−115.03`, `POSEIDON2` at `2^22` | 11.03 | 2,045 |
+| 256 shards of a menu shape | 5–6 | `2^−110.42`, `POSEIDON2` at `2^22` | 6.42 | 2,136 |
+| the format's worst: 256 kinds of 372 columns, `2^12` to `2^22` | 6–7 | `2^−110.03`, at `2^22` | 6.03 | 2,311 |
+| past the format: 512 shards of 1,536 columns at `2^12` | 7 | `2^−107.96` | 3.96 | 2,315 |
+
+Of these the setup's opening — every scan and the merge (R4, C4) — is `45F + 88` over `|E|` for
+`F` folds, `313/|E| = 2^−119.7` at five and `403/|E| = 2^−119.3` at seven, and multiplies `Tree` by
+`3^{22(F+2)}·(F + 1)`, `2^246.7` and `2^316.8`.
+
 ## 6. Module-SIS ranks
 
 Every rank — `n_A`, `n_B`, `n_D`, the terminal's — is the least whose instance at its ring
@@ -434,8 +499,9 @@ with probability at most `G·2^−40`, plus below `2^−62` for each of its coor
 **Refusals.** Before it reads a message, the verifier refuses a batch of no shard; a shard whose
 point has fewer than 12 variables, a column group of no column, or values not one per column; a
 commitment not of its root level's shape (§3); a shape list no table plans (§5), which includes
-one whose views pass `SETUP_LEN`; and a proof of another fold count. Every message's length but
-the Rice-coded response's is the schedule's, and is held to it before the message is read.
+one whose views pass `SETUP_LEN`, and one whose schedule is past the Fiat–Shamir budget (§5.1),
+each refused as such; and a proof of another fold count. Every message's length but the
+Rice-coded response's is the schedule's, and is held to it before the message is read.
 
 **Tags.** Every message is absorbed under `PCS_MESSAGE`, every challenge drawn under
 `PCS_CHALLENGE` ([transcript.md](transcript.md) §4), and every round polynomial is sent at
@@ -479,8 +545,9 @@ it, the Fiat–Shamir proof is knowledge-sound with error `(Q + 1)·ε_int` plus
 from uniform and the Module-SIS advantages of the schedule's views (Thm. 10.31), `ε_int` the
 paper's (218) with the terminal's term of §7.2 and, over `|E|`, `44` a scan and `n_sc + 43` for the
 merge (packet (C3.3)): `313/|E| ≈ 2^−119.7` at `n_sc = 6`, below the root fold's ring reduction,
-`4096/|E| = 2^−116`. [proof.md](proof.md) §11 evaluates `ε_int` for the reference block's batch,
-about `2^−114.2`, and the largest, about `2^−110.2`, beside the rest of a proof's error.
+`4096/|E| = 2^−116`. For `Q ≤ Q_max` the first term is at most `2^−λ_FS`, which every schedule
+meets (§5.1). [proof.md](proof.md) §11 sets the ledger's `ε_int` for the reference block's batch,
+`2^−114.31`, and the largest, `2^−110.42`, beside the rest of a proof's error.
 
 ## 8. The prover's arithmetic
 

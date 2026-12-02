@@ -764,13 +764,13 @@ and `ATOMICS`, whose decoder tuple has no `imm`), `RX_IO` `6·4^n`, `RX_ARITH` `
 `ATOMICS` at `2^22`, `41·4^22`, is `2^−78.6`, past the page's `2^−79`; counting the generic table's
 131,169 distinct rows it is `2^−81.4`, and `RX_CHAL` at `2^22` is `2^−79.3`.
 
-**Akita.** (218) over the schedule's levels ([pcs.md](pcs.md) §5) is about `2^−114.2` for the
-reference block's one batch, its largest parts the root's ring reduction, 4,096 over `|E|`
-(`2^−116`), its 3,696 claims' batching (`2^−116.2`) and its 5,587 root blocks over `|C_0| = 2^129.6`
-(`2^−117.2`); about `2^−114.9` for an `N20` node's batch; and about `2^−110.2` for the largest
-batch, 256 `POSEIDON2` shards at `2^22`, where its 301,056 root blocks and 75,264 claims lead at
-`2^−111.4` and `2^−111.8`. Akita-R's own terms, 445 over `|E|` a batch with the terminal's, are
-`2^−119.2`.
+**Akita.** (218) over the schedule's levels, as [pcs.md](pcs.md) §5.1's ledger counts it, is
+`2^−114.31` for the reference block's one batch, its largest parts the root's ring reduction,
+4,096 over `|E|` (`2^−116`), its 3,696 claims' batching (`2^−116.2`) and its 5,587 root blocks over
+`|C_0| = 2^129.6` (`2^−117.2`); `2^−114.96` for an `N20` node's batch; and `2^−110.42` for the
+largest batch, 256 `POSEIDON2` shards at `2^22`, where its 301,056 root blocks and 75,264 claims
+lead at `2^−111.4` and `2^−111.8`. Akita-R's own terms, 445 over `|E|` a batch with the
+terminal's, are `2^−119.2`.
 
 ### 11.2 A block, a node, a tree
 
@@ -781,8 +781,8 @@ Akita terms. A node's is its own block's, its class's one statement and batch
 
 | proof | `β` | the rest | total |
 | --- | --- | --- | --- |
-| the reference block | `2^−80.1` | `2^−97.6`: memory `2^−98.0`, `g` `2^−99.6`, GKR `2^−108.6`, Akita `2^−114.2` | `2^−80.1` |
-| a node of `N20`, leaf or join, 12 shards | `2^−83.8` | `2^−98.9`: memory `2^−99.7`, GKR `2^−110.4`, Akita `2^−114.9` | `2^−83.8` |
+| the reference block | `2^−80.1` | `2^−97.6`: memory `2^−98.0`, `g` `2^−99.6`, GKR `2^−108.6`, Akita `2^−114.3` | `2^−80.1` |
+| a node of `N20`, leaf or join, 12 shards | `2^−83.8` | `2^−98.9`: memory `2^−99.7`, GKR `2^−110.4`, Akita `2^−115.0` | `2^−83.8` |
 | a node of `N18`; of `N22` | `2^−86.0`; `2^−81.9` | below `2^−97.7` | `2^−86.0`; `2^−81.9` |
 
 A leaf's claims rest on its block and itself: `2^−80.0` for the reference block in `N20`. A join's
@@ -823,7 +823,8 @@ soundness error, and neither covers:
   `E` and about 39.5 for the largest `β`, and no proof covers one (§5.3 there); Akita's theorem is
   in the classical random-oracle model;
 - recursive composition, an assumption ([architecture.md](../architecture.md) §4);
-- the paper's Fiat–Shamir budget: its admissible schedules (Def. 9.2) record `(λ_FS, Q_max)` and
-  meet `(Q_max + 1)·ε_int ≤ 2^−λ_FS` (219). [pcs.md](pcs.md) §5's record none, and the planner
-  checks neither (219) nor the extractor's tree bound (172); §11.1's `ε_int` is the count such a
-  check would take.
+- the paper's Fiat–Shamir budget, which [pcs.md](pcs.md) §5.1 records, a choice for the owner,
+  `(λ_FS, Q_max) = (40, 2^64)`, and to which the planner holds every schedule, (219) and the
+  extractor's tree bound (172): a prover of at most `2^64` permutation calls opens a false batch
+  with probability at most `2^−40` beside the advantages above. It covers Akita alone, not
+  §11.2's totals.
