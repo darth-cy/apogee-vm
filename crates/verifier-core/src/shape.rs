@@ -380,7 +380,8 @@ impl Profile {
     /// The reference deployment's one profile, the reference block's
     /// statement (`docs/spec/orchestration.md` §1.2, the recursion design's
     /// `data/reference-block-model.py`): 43 shards, its shape's leaf class
-    /// `N20`.
+    /// `N20`. It serves the reference run's config, which is these 21
+    /// families at these heights and no other ([`Profile::serves`]).
     pub fn reference() -> Profile {
         use family as x;
         const W: u32 = 1 << 16;
@@ -410,13 +411,20 @@ impl Profile {
         Profile { families }
     }
 
-    /// Whether it is a profile of `config`: each of its families is one of
-    /// `config`'s, at the same height. A block of `config` is cut by the
-    /// shapes of its profiles.
+    /// Whether it **serves** `config`, a profile of it
+    /// (`docs/spec/orchestration.md` §1.2): it names exactly `config`'s
+    /// families, each once and at `config`'s height for it, a family of no
+    /// shard at 0 among them — none left out, none `config` lacks, none at
+    /// another height. A block of `config` is cut by the shapes of the
+    /// profiles that serve it alone: one of a family more or fewer names
+    /// another config, whose `OPEN` walks other families
+    /// (`docs/spec/recursion.md` §6.4), even where the two shapes agree.
     pub fn serves(&self, config: &crate::VmConfig) -> bool {
-        self.families
-            .iter()
-            .all(|&(f, h, _)| config.height(f) == Some(h))
+        let mut named: Vec<(u32, u32)> = self.families.iter().map(|&(f, h, _)| (f, h)).collect();
+        let mut families = config.families.clone();
+        named.sort_unstable();
+        families.sort_unstable();
+        named == families
     }
 
     /// Its shard count: its counts' sum.
