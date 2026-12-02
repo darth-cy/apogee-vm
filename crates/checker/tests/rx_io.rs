@@ -674,7 +674,9 @@ impl Shard {
 
     /// Lane `j` of `row` holding the words `lo` and `hi`, read and written
     /// where `read_too`, else written alone: the words, their halfwords, the
-    /// lane `v_j` mod `p` and its top test.
+    /// lane `v_j` mod `p` and its top test; and where `j` is 0 and the words
+    /// read move, `last = K·rv_1` and `end = rv_0 + rv_1`, which every row
+    /// computes, and the frame's `cnt`.
     fn set_lane(&self, row: &mut [Fp], j: usize, [lo, hi]: [u64; 2], read_too: bool) {
         for (w, value) in [(2 * j, lo), (2 * j + 1, hi)] {
             row[self.at(&format!("wv_{w}"))] = f(value);
@@ -691,6 +693,15 @@ impl Shard {
         };
         row[self.at(&format!("inv_{j}"))] = inv;
         row[self.at(&format!("top_{j}"))] = top;
+        if j == 0 && read_too {
+            let (prog, count) = (f(lo), f(hi));
+            row[self.at("last")] = count * f(K);
+            row[self.at("end")] = prog + count;
+            if row[self.at("frame")] == Fp::ONE {
+                row[self.at("cnt")] = count;
+                row[self.at("cnt_c0")] = f(hi >> 16);
+            }
+        }
     }
 
     /// `row`'s `Y` and `u` from its `X`, its slots' values and its `ar` and
