@@ -4,11 +4,14 @@
 //! - its pieces cover every lane and every chunk, at every `m` and `k`;
 //! - an honest response, its deferred checks true, returns the merged claim,
 //!   whatever its bulk and its tail;
-//! - each refusal with its class, in `verify::terminal`'s order: a lane not
-//!   its fields' (`LANE`), a field above `2Z` (`FIELD`), a nonzero tail
-//!   (`TAIL`), the lanes not the transcript's (`LANES`), the norm (`BOUND`),
-//!   (159), (160), (161), the scan, the merge; the deferred checks not their
-//!   seal, and the walk's sponge at another position.
+//! - each refusal with its class, in `verify::terminal`'s order: a lane with
+//!   a bit past its fields, or not its hinted fields' (`LANE`), a field above
+//!   `2Z` (`FIELD`), a nonzero tail (`TAIL`), the lanes not the transcript's
+//!   (`LANES`), the norm (`BOUND`), (159), (160), (161), the scan, the merge;
+//!   the deferred checks not their seal, and the walk's sponge at another
+//!   position;
+//! - each at both kinds of field: 20 bits, which `SPLIT` takes from its lane,
+//!   and 12, whose fields are hints.
 
 use constants::guest_memory::ADVICE_ORIGIN;
 use constants::recursion::seal;
@@ -18,7 +21,8 @@ use pcs_verify::ring::fp;
 use recursion::programs::frame::{self, native_lanes, Cursor};
 use recursion::programs::opening::Claim;
 use recursion::programs::response::{
-    end, last_lanes, piece, pieces, Deferred, Walk, AT, BITS, CHUNK, FORMS, LANES, PIECES,
+    end, last_lanes, per_lane, piece, pieces, Deferred, Walk, AT, BITS, CHUNK, FORMS, LANES,
+    PIECES, SPLIT_BITS,
 };
 use recursion::programs::terminal::{
     BOUND, EVALUATION, FIELD, IMAGES, LANE, MERGE, PARTIALS, SCAN, TAIL,
@@ -27,10 +31,10 @@ use recursion::{Builder, Lane, Native, Saved, Tape};
 use test_support::Rng;
 use verifier_core::VerifyError;
 
-/// A field's bits, and `Z`: `2Z = 800,000 < 2^20`, three fields a lane.
-const W: u32 = 20;
-const CENTRE: u64 = 400_000;
-const K: usize = (63 / W) as usize;
+/// A field's bits and `Z`, `2Z` of `w` bits: 20 bits, `2Z = 800,000`, three
+/// fields a lane, taken apart by `SPLIT`; and 12 bits, `2Z = 3,000`, five
+/// fields a lane, hints.
+const FIELDS: [(u32, u64); 2] = [(20, 400_000), (12, 1_500)];
 
 fn fp2(rng: &mut Rng) -> Fp2 {
     Fp2 {
@@ -47,6 +51,10 @@ fn base(x: u64) -> Fp2 {
 /// leaves the walk, and the walk's data, which a test may edit.
 #[derive(Clone)]
 struct Case {
+    /// A field's bits, `Z`, and the fields a lane.
+    w: u32,
+    centre: u64,
+    k: usize,
     m: usize,
     z: Vec<i64>,
     /// The walk's lanes and fields, as the advice lays them.
@@ -56,15 +64,15 @@ struct Case {
     deferred: Deferred<Fp2>,
 }
 
-/// Each lane's `K` fields' recomposition.
-fn recompose(fields: &[Fp]) -> Vec<Fp> {
+/// Each lane's `k` fields' recomposition, `w` bits a field.
+fn recompose(fields: &[Fp], w: u32, k: usize) -> Vec<Fp> {
     fields
-        .chunks(K)
+        .chunks(k)
         .map(|f| {
             let v = f
                 .iter()
                 .enumerate()
-                .fold(0u64, |a, (i, x)| a | x.to_u64() << (W as usize * i));
+                .fold(0u64, |a, (i, x)| a | x.to_u64() << (w as usize * i));
             Fp::from_u64(v)
         })
         .collect()
@@ -95,19 +103,21 @@ fn states(lanes: &[Fp]) -> (Saved<Fp2>, Saved<Fp2>) {
 }
 
 impl Case {
-    fn new(seed: u64, m: usize) -> Case {
+    fn new(seed: u64, m: usize, (w, centre): (u32, u64)) -> Case {
+        let k = per_lane(w);
+        assert_eq!(64 - (2 * centre).leading_zeros(), w, "2Z has w bits");
         let mut rng = Rng::new(seed);
         let n_z = CHUNK * m;
         let z: Vec<i64> = (0..n_z)
-            .map(|_| (rng.next_u64() % (2 * CENTRE + 1)) as i64 - CENTRE as i64)
+            .map(|_| (rng.next_u64() % (2 * centre + 1)) as i64 - centre as i64)
             .collect();
-        let count = n_z.div_ceil(K);
+        let count = n_z.div_ceil(k);
         let mut fields: Vec<Fp> = z
             .iter()
-            .map(|&x| Fp::from_u64((x + CENTRE as i64) as u64))
+            .map(|&x| Fp::from_u64((x + centre as i64) as u64))
             .collect();
-        fields.resize(count * K, Fp::ZERO);
-        let lanes = recompose(&fields);
+        fields.resize(count * k, Fp::ZERO);
+        let lanes = recompose(&fields, w, k);
         let (start, after) = states(&lanes);
 
         let alpha = fp2(&mut rng);
@@ -148,14 +158,16 @@ impl Case {
                 _ => start.lanes[j - 1],
             }),
             alpha,
-            centre: base(CENTRE),
-            place: base(1 << W),
+            centre: base(centre),
             points,
             sums: [Fp2::ZERO; FORMS],
             norm: Fp2::ZERO,
             deferred: [Fp2::ZERO; 8],
         };
         let mut case = Case {
+            w,
+            centre,
+            k,
             m,
             z,
             lanes,
@@ -177,8 +189,24 @@ impl Case {
     /// Field `t`'s lane recomposed from the fields: a lane and its fields
     /// moved alike.
     fn relane(&mut self, t: usize) {
-        let j = t / K;
-        self.lanes[j] = recompose(&self.fields[K * j..K * (j + 1)])[0];
+        let (w, k) = (self.w, self.k);
+        let j = t / k;
+        self.lanes[j] = recompose(&self.fields[k * j..k * (j + 1)], w, k)[0];
+    }
+
+    /// The fields are the walk's data: hints, below [`SPLIT_BITS`].
+    fn hinted(&self) -> bool {
+        self.w < SPLIT_BITS
+    }
+
+    /// The lanes from `at` on, `n` of them, and their fields if hinted.
+    fn data(&self, at: usize, n: usize) -> Vec<Fp> {
+        let k = self.k;
+        let mut data = self.lanes[at..at + n].to_vec();
+        if self.hinted() {
+            data.extend_from_slice(&self.fields[k * at..k * (at + n)]);
+        }
+        data
     }
 
     fn norm(&self) -> u64 {
@@ -188,29 +216,28 @@ impl Case {
     /// The walk, a call a piece, then its end: the end's claim or the first
     /// refusal's class.
     fn run(&self) -> Result<Claim<Fp2>, VerifyError> {
-        let (bulk, r) = pieces(self.m, K);
+        let (bits, k) = (self.w, self.k);
+        let (bulk, r) = pieces(self.m, k);
         let mut walk = self.start.clone();
         let mut at = 0;
         for &n in &bulk {
             let mut data = native_lanes(&walk.lanes());
-            data.extend_from_slice(&self.lanes[at..at + n]);
-            data.extend_from_slice(&self.fields[K * at..K * (at + n)]);
+            data.extend(self.data(at, n));
             walk = call(&data, |b, cur| {
                 let mut w = Walk::load(b, cur);
-                piece(b, K, n, &mut w, cur);
+                piece(b, bits, n, &mut w, cur);
                 w
             })?;
             at += n;
         }
-        let n = last_lanes(K, r);
+        let n = last_lanes(k, r);
         let mut data = native_lanes(&walk.lanes());
         data.extend(native_lanes(&self.deferred.lanes()));
-        data.extend_from_slice(&self.lanes[at..at + n]);
-        data.extend_from_slice(&self.fields[K * at..K * (at + n)]);
+        data.extend(self.data(at, n));
         assert_eq!(at + n, self.lanes.len(), "the walk reads every lane");
         call(&data, |b, cur| {
             let mut w = Walk::load(b, cur);
-            end(b, K, r, &mut w, cur)
+            end(b, bits, r, &mut w, cur)
         })
     }
 }
@@ -226,8 +253,9 @@ fn call<T>(
         .map_err(|f| f.class)
 }
 
-/// `m` of 1, 3, 8 and 64 chunks: no bulk, a tail of two fields; one bulk
-/// piece and no end lane; one bulk piece and a tail of one; six bulk pieces.
+/// `m` of 1, 3, 8 and 64 chunks; at three fields a lane: no bulk, a tail of
+/// two fields; one bulk piece and no end lane; one bulk piece and a tail of
+/// one; six bulk pieces.
 const MS: [usize; 4] = [1, 3, 8, 64];
 
 #[test]
@@ -249,13 +277,16 @@ fn the_walks_pieces_cover_every_lane_and_chunk() {
 
 #[test]
 fn an_honest_response_walks_to_the_merged_claim() {
-    for (i, m) in MS.into_iter().enumerate() {
-        let c = Case::new(i as u64 + 1, m);
-        assert_eq!(
-            c.run(),
-            Ok(c.deferred.claim.clone()),
-            "m {m}: the walk accepts"
-        );
+    for field in FIELDS {
+        for (i, m) in MS.into_iter().enumerate() {
+            let c = Case::new(i as u64 + 1, m, field);
+            assert_eq!(
+                c.run(),
+                Ok(c.deferred.claim.clone()),
+                "w {}, m {m}: the walk accepts",
+                c.w
+            );
+        }
     }
 }
 
@@ -264,13 +295,16 @@ type Edit = Box<dyn Fn(&mut Case)>;
 
 /// Every refusal of the walk, each alone, with its class.
 fn edits(c: &Case) -> Vec<(&'static str, Edit, VerifyError)> {
-    let twice = 2 * CENTRE;
+    let twice = 2 * c.centre;
+    let (w, k) = (c.w, c.k);
     let n_z = CHUNK * c.m;
     let tail = c.fields.len() - n_z;
     let mut out: Vec<(&'static str, Edit, VerifyError)> = vec![
         (
-            "a field not its lane's",
-            Box::new(|c| c.fields[4] += Fp::ONE),
+            "a lane with a bit past its fields",
+            Box::new(move |c| {
+                c.lanes[0] = Fp::from_u64(c.lanes[0].to_u64() | 1 << (w as usize * k));
+            }),
             LANE,
         ),
         (
@@ -290,20 +324,23 @@ fn edits(c: &Case) -> Vec<(&'static str, Edit, VerifyError)> {
             }),
             FIELD,
         ),
+        // A hinted field of `p − 1` recomposes to its lane in the field, and
+        // is refused as a field; the lane it makes is past its fields, and
+        // `SPLIT` refuses it so, as `unpack_lanes` does.
         (
             "a field below 0",
             Box::new(move |c| {
                 let t = n_z - 1;
                 c.fields[t] = -Fp::ONE;
-                let j = t / K;
-                c.lanes[j] = c.fields[K * j..K * (j + 1)]
+                let j = t / k;
+                c.lanes[j] = c.fields[k * j..k * (j + 1)]
                     .iter()
                     .enumerate()
                     .fold(Fp::ZERO, |a, (i, &x)| {
-                        a + x * Fp::from_u64(1 << (W as usize * i))
+                        a + x * Fp::from_u64(1 << (w as usize * i))
                     });
             }),
-            FIELD,
+            if c.hinted() { FIELD } else { LANE },
         ),
         (
             "S_max below the norm",
@@ -383,6 +420,13 @@ fn edits(c: &Case) -> Vec<(&'static str, Edit, VerifyError)> {
             FIELD,
         ),
     ];
+    if c.hinted() {
+        out.push((
+            "a hinted field not its lane's",
+            Box::new(|c| c.fields[4] += Fp::ONE),
+            LANE,
+        ));
+    }
     if tail > 0 {
         out.push((
             "a nonzero tail",
@@ -399,12 +443,14 @@ fn edits(c: &Case) -> Vec<(&'static str, Edit, VerifyError)> {
 
 #[test]
 fn every_refusal_of_the_walk_has_verifys_class_in_its_order() {
-    for (i, m) in MS.into_iter().enumerate() {
-        let honest = Case::new(10 + i as u64, m);
-        for (what, edit, class) in edits(&honest) {
-            let mut c = honest.clone();
-            edit(&mut c);
-            assert_eq!(c.run(), Err(class), "m {m}: {what}");
+    for field in FIELDS {
+        for (i, m) in MS.into_iter().enumerate() {
+            let honest = Case::new(10 + i as u64, m, field);
+            for (what, edit, class) in edits(&honest) {
+                let mut c = honest.clone();
+                edit(&mut c);
+                assert_eq!(c.run(), Err(class), "w {}, m {m}: {what}", c.w);
+            }
         }
     }
 }

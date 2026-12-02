@@ -42,7 +42,10 @@ use crate::programs::opening::run::{
     sponge_lanes, Folded, Lay,
 };
 use crate::programs::opening::{Claim, Kind, Passed};
-use crate::programs::response::{end, last_lanes, piece, pieces, Deferred, Walk};
+use crate::programs::response::{
+    end, last_lanes, piece, pieces, walk_lanes, Deferred, Walk, SPLIT_BITS,
+};
+use crate::table::names;
 
 /// What `TERMINAL` leaves: the terminal's setup claim `(ρ_T, s_T)`, and the
 /// merge of the proof's claims `(ρ*, s*)`, `pcs_verify::verify`'s answer,
@@ -125,18 +128,22 @@ pub(crate) fn lay_split(
     lay_terminal_with(term, images, p, w, false)
 }
 
-/// The response's walk's data, a call's each: its lanes, then their fields,
-/// the bulk pieces' then the end's (`programs::response`).
+/// The response's walk's data, a call's each: its lanes, then, for a field
+/// below 16 bits, their fields, the bulk pieces' then the end's
+/// (`programs::response`).
 pub(crate) fn lay_walk(term: &Term, p: &Terminal) -> Result<Vec<Vec<Fp>>, Refusal> {
     let packed = lanes_of(term, &p.response)?;
-    let (_, k, _) = term.lanes();
+    let (bits, k, _) = term.lanes();
     let (bulk, r) = pieces(term.tm.m, k);
     let mut out = Vec::with_capacity(bulk.len() + 1);
     let mut at = 0;
     for n in bulk.into_iter().chain([last_lanes(k, r)]) {
         let lanes = &packed[at..at + n];
         let mut data = lanes.to_vec();
-        data.extend(fields(term, lanes));
+        if bits < SPLIT_BITS {
+            data.extend(fields(term, lanes));
+        }
+        debug_assert_eq!(data.len(), walk_lanes(bits, n));
         out.push(data);
         at += n;
     }
@@ -263,8 +270,8 @@ pub fn run(
     })
 }
 
-/// The response's walk natively: `RESPONSE(k, n)` a bulk piece, then
-/// `RESPONSE_END(k, r)`, each a call over the walk's state, the end's over
+/// The response's walk natively: `RESPONSE(w, n)` a bulk piece, then
+/// `RESPONSE_END(w, r)`, each a call over the walk's state, the end's over
 /// the deferred checks too, then its data. The end's answer, or the first
 /// refusal.
 fn walk_native(
@@ -274,24 +281,24 @@ fn walk_native(
     deferred: &Deferred<Fp2>,
     data: &[Vec<Fp>],
 ) -> Result<Claim<Fp2>, Refusal> {
-    let (_, k, _) = term.lanes();
+    let (bits, k, _) = term.lanes();
     let (bulk, r) = pieces(term.tm.m, k);
     let mut walk = start;
     for (&n, d) in bulk.iter().zip(data) {
         let mut w = Lay(native_lanes(&walk.lanes()));
         w.lanes(d);
-        walk = call(native, format!("RESPONSE({k}, {n})"), &w.0, |b, cur| {
+        walk = call(native, names::response(bits, n), &w.0, |b, cur| {
             let mut next = Walk::load(b, cur);
-            piece(b, k, n, &mut next, cur);
+            piece(b, bits, n, &mut next, cur);
             next
         })?;
     }
     let mut w = Lay(native_lanes(&walk.lanes()));
     w.lanes(&native_lanes(&deferred.lanes()));
     w.lanes(data.last().expect("the end's data"));
-    call(native, format!("RESPONSE_END({k}, {r})"), &w.0, |b, cur| {
+    call(native, names::response_end(bits, r), &w.0, |b, cur| {
         let mut last = Walk::load(b, cur);
-        end(b, k, r, &mut last, cur)
+        end(b, bits, r, &mut last, cur)
     })
 }
 

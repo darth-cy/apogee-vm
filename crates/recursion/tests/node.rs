@@ -640,18 +640,18 @@ fn the_shared_parts_are_admitted_under_their_specs() {
         steps::terminal(b, &ledger, &schedule, 4);
     })
     .expect("TERMINAL");
-    let (_, k, _) = Term::new(&schedule).lanes();
+    let (bits, k, _) = Term::new(&schedule).lanes();
     for n in PIECES {
         emit::program("RESPONSE", &phase, |b| {
-            steps::response(b, &ledger, k, n);
+            steps::response(b, &ledger, bits, n);
         })
-        .unwrap_or_else(|e| panic!("RESPONSE({k}, {n}): {e}"));
+        .unwrap_or_else(|e| panic!("RESPONSE({bits}, {n}): {e}"));
     }
     for r in 0..k {
         emit::program("RESPONSE_END", &phase, |b| {
-            steps::response_end(b, &ledger, k, r);
+            steps::response_end(b, &ledger, bits, r);
         })
-        .unwrap_or_else(|e| panic!("RESPONSE_END({k}, {r}): {e}"));
+        .unwrap_or_else(|e| panic!("RESPONSE_END({bits}, {r}): {e}"));
     }
 }
 

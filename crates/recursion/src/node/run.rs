@@ -61,7 +61,7 @@ use crate::programs::frame::{self, initial_node, initial_record, native_lanes, C
 use crate::programs::open::{self, run::Step as OpenStep, Frame};
 use crate::programs::opening::run::{check, lay_fold, refused, shapes, Lay};
 use crate::programs::opening::{Kind, Plan, Root};
-use crate::programs::response::{last_lanes, pieces};
+use crate::programs::response::{last_lanes, pieces, walk_lanes};
 use crate::programs::shard::{self, run::Step as ShardStep, Batch};
 use crate::programs::terminal::run::{lay_merge, lay_split, lay_walk, merge_transcript};
 use crate::programs::terminal::Term;
@@ -1063,17 +1063,17 @@ impl Runner {
         })?;
 
         // The response's walk: its bulk pieces, then its end.
-        let (_, k, _) = term.lanes();
+        let (bits, k, _) = term.lanes();
         let (bulk, r) = pieces(term.tm.m, k);
         for (&n, data) in bulk.iter().zip(&walk) {
-            self.node_call(names::response(k, n), &state, data, |b| {
-                steps::response(b, &ledger, k, n)
+            self.node_call(names::response(bits, n), &state, data, |b| {
+                steps::response(b, &ledger, bits, n)
             })?;
         }
         let data = walk.last().expect("the walk's end");
-        debug_assert_eq!(data.len(), (k + 1) * last_lanes(k, r));
-        self.node_call(names::response_end(k, r), &grouped, data, |b| {
-            steps::response_end(b, &ledger, k, r)
+        debug_assert_eq!(data.len(), walk_lanes(bits, last_lanes(k, r)));
+        self.node_call(names::response_end(bits, r), &grouped, data, |b| {
+            steps::response_end(b, &ledger, bits, r)
         })?;
         self.merge()
     }

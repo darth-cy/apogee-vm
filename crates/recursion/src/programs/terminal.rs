@@ -437,7 +437,6 @@ pub fn split<B: Builder>(
         }),
         alpha: a.alpha,
         centre: konst(b, Fp::from_u64(top as u64)),
-        place: konst(b, Fp::from_u64(1 << w_bits)),
         points: [pad(rho_pos), pad(&bars), pad(cols)],
         sums: [z; response::FORMS],
         norm: z,

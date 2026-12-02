@@ -216,9 +216,10 @@ fn side_ext<B: Builder>(b: &mut B, cur: &mut Cursor, n: usize, sealed: &Digest<B
     xs
 }
 
-/// `P` in `RESPONSE`: `k`, then the walk.
-fn response_p<V: Copy>(k: usize, w: &Walk<V>) -> Vec<Lane<V>> {
-    let mut out = consts(&[Fp::from_u64(k as u64)]);
+/// `P` in `RESPONSE`: `w`, a field's bits, then the walk. A walk program
+/// of another `w` reads no state this one sealed.
+fn response_p<V: Copy>(bits: u32, w: &Walk<V>) -> Vec<Lane<V>> {
+    let mut out = consts(&[Fp::from_u64(bits.into())]);
     out.extend(w.lanes());
     out
 }
@@ -578,7 +579,7 @@ pub fn fold<B: Builder>(
 pub fn terminal<B: Builder>(b: &mut B, ledger: &Ledger, schedule: &Schedule, at: u8) -> Left<B::V> {
     let term = Term::new(schedule);
     let class = root_class(schedule);
-    let (_, k, _) = term.lanes();
+    let (bits, _, _) = term.lanes();
     let (r, anchor, mut batch) = resume(b, ledger, Some(stage::FOLDS));
     let mut cur = Cursor(P_AT);
     let last = Passed::load(b, term.vars(), &mut cur);
@@ -599,7 +600,7 @@ pub fn terminal<B: Builder>(b: &mut B, ledger: &Ledger, schedule: &Schedule, at:
     let z = b.zero();
     batch.sponge = [z; 1 + WIDTH];
     batch.stage = set(b, stage::RESPONSE);
-    let pending = pend(b, &mut batch, Some(response_p(k, &walk)));
+    let pending = pend(b, &mut batch, Some(response_p(bits, &walk)));
     finish(
         b,
         ledger,
@@ -610,37 +611,38 @@ pub fn terminal<B: Builder>(b: &mut B, ledger: &Ledger, schedule: &Schedule, at:
     )
 }
 
-/// `RESPONSE(k, n)`, a piece of the response's walk (§6.4 item 2). Its
-/// data: `R`, `B`, `P` (the walk's state), then the piece's `n` lanes and
-/// their `k` fields each (`response::piece`).
+/// `RESPONSE(w, n)`, a piece of the response's walk (§6.4 item 2). Its
+/// data: `R`, `B`, `P` (the walk's state), then the piece's `n` lanes and,
+/// for a field below 16 bits, their `k` fields each (`response::piece`).
 ///
-/// In the stage `RESPONSE`, `P` sealed with `k`: the lanes absorbed into the
-/// transcript the walk carries, each held to its fields, their chunks
-/// weighed into the walk's sums.
-pub fn response<B: Builder>(b: &mut B, ledger: &Ledger, k: usize, n: usize) -> Left<B::V> {
+/// In the stage `RESPONSE`, `P` sealed with `w`: the lanes absorbed into the
+/// transcript the walk carries, each taken apart into its fields, their
+/// chunks weighed into the walk's sums.
+pub fn response<B: Builder>(b: &mut B, ledger: &Ledger, bits: u32, n: usize) -> Left<B::V> {
     let (r, anchor, mut batch) = resume(b, ledger, Some(stage::RESPONSE));
     let mut cur = Cursor(P_AT);
     let mut walk = Walk::load(b, &mut cur);
-    held(b, &response_p(k, &walk), &batch);
-    response::piece(b, k, n, &mut walk, &mut cur);
-    let pending = pend(b, &mut batch, Some(response_p(k, &walk)));
+    held(b, &response_p(bits, &walk), &batch);
+    response::piece(b, bits, n, &mut walk, &mut cur);
+    let pending = pend(b, &mut batch, Some(response_p(bits, &walk)));
     finish(b, ledger, r, anchor, &batch, vec![pending])
 }
 
-/// `RESPONSE_END(k, r)`, the walk's end (§6.4 item 2). Its data: `R`, `B`,
+/// `RESPONSE_END(w, r)`, the walk's end (§6.4 item 2). Its data: `R`, `B`,
 /// `P` (the walk's state), `D` (the deferred checks, held to their seal in
-/// `P`), then the last lanes and their fields (`response::end`).
+/// `P`), then the last lanes and, for a field below 16 bits, their fields
+/// (`response::end`).
 ///
 /// The last `r` chunks and the tail; the walk's transcript held to the one
 /// `TERMINAL` absorbed; then the deferred checks in `verify`'s order. `P`
 /// becomes the merged claim `(ρ*, s*)`, the stage `MERGE`, and the side blob
 /// is done with.
-pub fn response_end<B: Builder>(b: &mut B, ledger: &Ledger, k: usize, r: usize) -> Left<B::V> {
+pub fn response_end<B: Builder>(b: &mut B, ledger: &Ledger, bits: u32, r: usize) -> Left<B::V> {
     let (rec, anchor, mut batch) = resume(b, ledger, Some(stage::RESPONSE));
     let mut cur = Cursor(P_AT);
     let mut walk = Walk::load(b, &mut cur);
-    held(b, &response_p(k, &walk), &batch);
-    let claim = response::end(b, k, r, &mut walk, &mut cur);
+    held(b, &response_p(bits, &walk), &batch);
+    let claim = response::end(b, bits, r, &mut walk, &mut cur);
     batch.stage = set(b, stage::MERGE);
     let pending = pend(b, &mut batch, Some(claim.lanes()));
     finish(

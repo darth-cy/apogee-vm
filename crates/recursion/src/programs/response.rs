@@ -1,27 +1,35 @@
 //! The terminal response's walk, `docs/spec/recursion.md` §6.4 item 2: the
 //! response (`docs/spec/pcs.md` §7.2, R7) checked by fixed programs that
-//! every tail of `k` fields a lane shares, as `WORDS` reads a window.
+//! every tail of `w`-bit fields shares, as `WORDS` reads a window.
 //!
 //! ```text
 //! TERMINAL          the terminal's messages, the response's lanes absorbed where they lie;
 //!                   every check after the response computed to a value, the walk begun
-//! RESPONSE(k, n)*   n lanes, 64, 128 or 256, from a chunk's start: k·n/64 whole chunks
-//! RESPONSE_END(k, r) the last ⌈64r/k⌉ lanes, r chunks and the tail; then the checks, in order
+//! RESPONSE(w, n)*   n lanes, 64, 128 or 256, from a chunk's start: k·n/64 whole chunks
+//! RESPONSE_END(w, r) the last ⌈64r/k⌉ lanes, r chunks and the tail; then the checks, in order
 //! ```
 //!
 //! The response's `N_z = 64·m` coefficients are `m` chunks of `d = 64`, one
-//! `z̃_x(α_T)` each, and 64 lanes of `k` fields hold `k` whole chunks: so a
-//! piece of `64·2^j` lanes reads whole chunks from a chunk's start, at the
-//! same places whatever the tail. Each piece holds each lane to its fields'
-//! recomposition `Σ_i f_i·2^{w·i}` (`LANE`), each field to `[0, 2Z]`
-//! (`FIELD`) — two 32-bit ranges, `2Z < 2^32` — or to 0 past `N_z` (`TAIL`),
-//! so the fields are the lane's one decomposition (`k·w ≤ 63`); sums
-//! `‖z‖²`, `z = f − Z`; and adds each chunk's `z̃_x(α_T)`, by Horner, into
-//! three sums `Σ_x eq(ρ, x)·z̃_x(α_T)`: at `ρ_pos` and its conjugate, which
-//! (160) weighs, and at the scan's columns' coordinates, which its last check
+//! `z̃_x(α_T)` each, and 64 lanes of `k = ⌊63/w⌋` fields hold `k` whole
+//! chunks: so a piece of `64·2^j` lanes reads whole chunks from a chunk's
+//! start, at the same places whatever the tail. Each piece takes each lane
+//! apart into its `k` fields, `Σ_i f_i·2^{w·i}`, and holds it to them
+//! (`LANE`): a field of 16 bits or more by `SPLIT`s, low field first, the
+//! top field held below `2^w`; a narrower one from hints, each held to
+//! `[0, 2^32)`, their recomposition the lane. Either way every field lies in
+//! `[0, 2^w)` and the fields are the lane's one decomposition (`k·w ≤ 63`).
+//! It holds each field to `[0, 2Z]` (`FIELD`), `2Z − f` below `2^32`, or to
+//! 0 past `N_z` (`TAIL`); sums `‖z‖²`, `z = f − Z`, as
+//! `Σ (Z² − f·(2Z − f))`, the product over the value `FIELD` bounds; and
+//! adds each chunk's `f̃_x(α_T)`, by Horner, into three sums
+//! `Σ_x eq(ρ, x)·f̃_x(α_T)`: at `ρ_pos` and its conjugate, which (160)
+//! weighs, and at the scan's columns' coordinates, which its last check
 //! weighs. `eq(ρ, x)` is `E_hi[x >> 6]·E_lo[x & 63]`, two 64-entry tables of
 //! `ρ`'s six low and six high coordinates, `ρ` padded with zeros to
-//! [`BITS`]: every terminal's `m` is at most `2^12`.
+//! [`BITS`]: every terminal's `m` is at most `2^12`. As `z̃_x(α_T) =
+//! f̃_x(α_T) − Z·Σ_{j<64} α_T^j` and `Σ_{x<m} eq(ρ, x) = 1` over the cube of
+//! `ρ`'s `log₂ m` coordinates, the zeros past them fixing the rest, each sum
+//! over `z` is the sum over `f` less `Z·Σ_j α_T^j`, which the end takes once.
 //!
 //! The walk's lanes are the transcript's: `TERMINAL` hands it the batch
 //! transcript's state before the lanes, after their message's frame, and the
@@ -60,6 +68,17 @@ pub const FORMS: usize = 3;
 /// A bulk piece's lanes, largest first: 64 lanes hold `k` chunks.
 pub const PIECES: [usize; 3] = [256, 128, 64];
 
+/// The narrowest field `SPLIT` takes from a lane: `SPLIT` splits at 16 to
+/// 32 bits (`docs/spec/rx.md` §2.2). A narrower field is a hint.
+pub const SPLIT_BITS: u32 = 16;
+
+/// A lane's fields of `w` bits: `⌊63/w⌋`, as `pcs_verify::params::lanes`
+/// packs them.
+pub fn per_lane(w: u32) -> usize {
+    assert!((1..CHUNK as u32).contains(&w), "a field of 1 to 63 bits");
+    (63 / w) as usize
+}
+
 /// The position of the walk's sponge between calls: after the response
 /// message's frame, whole rate blocks.
 pub const AT: u8 = 2;
@@ -79,11 +98,11 @@ pub struct Walk<V> {
     /// 16 lanes.
     pub sponge: [V; 1 + WIDTH],
     pub alpha: V,
-    /// `Z`, the fields' centre, and `2^w`, a field's place.
+    /// `Z`, the fields' centre.
     pub centre: V,
-    pub place: V,
     /// The sums' points, each padded with zeros to [`BITS`].
     pub points: [[V; BITS]; FORMS],
+    /// `Σ_x eq(ρ, x)·f̃_x(α_T)` so far, over the fields `f = z + Z`.
     pub sums: [V; FORMS],
     /// `‖z‖²` so far.
     pub norm: V,
@@ -92,14 +111,14 @@ pub struct Walk<V> {
 }
 
 impl<V: Copy> Walk<V> {
-    pub const LANES: usize = 1 + 1 + WIDTH + 2 + 2 + 2 * BITS * FORMS + 2 * FORMS + 1 + RATE;
+    pub const LANES: usize = 1 + 1 + WIDTH + 2 + 1 + 2 * BITS * FORMS + 2 * FORMS + 1 + RATE;
 
     /// Its lanes as a seal absorbs them.
     pub fn lanes(&self) -> Vec<Lane<V>> {
         let mut out = vec![Lane::Base(self.chunk)];
         out.extend(self.sponge.iter().map(|&x| Lane::Base(x)));
         out.push(Lane::Ext(self.alpha));
-        out.extend([Lane::Base(self.centre), Lane::Base(self.place)]);
+        out.push(Lane::Base(self.centre));
         for p in &self.points {
             out.extend(p.iter().map(|&x| Lane::Ext(x)));
         }
@@ -115,7 +134,7 @@ impl<V: Copy> Walk<V> {
     pub fn load<B: Builder<V = V>>(b: &mut B, cur: &mut Cursor) -> Walk<V> {
         let head = b.load(cur.take(2 + WIDTH), 2 + WIDTH);
         let alpha = b.load_ext(cur.take(2), 1)[0];
-        let cp = b.load(cur.take(2), 2);
+        let centre = b.load(cur.take(1), 1)[0];
         let pts = b.load_ext(cur.take(2 * BITS * FORMS), BITS * FORMS);
         let sums = b.load_ext(cur.take(2 * FORMS), FORMS);
         let tail = b.load(cur.take(1 + RATE), 1 + RATE);
@@ -123,8 +142,7 @@ impl<V: Copy> Walk<V> {
             chunk: head[0],
             sponge: core::array::from_fn(|j| head[1 + j]),
             alpha,
-            centre: cp[0],
-            place: cp[1],
+            centre,
             points: core::array::from_fn(|f| core::array::from_fn(|j| pts[BITS * f + j])),
             sums: core::array::from_fn(|f| sums[f]),
             norm: tail[0],
@@ -240,43 +258,52 @@ pub fn last_lanes(k: usize, r: usize) -> usize {
     (CHUNK * r).div_ceil(k)
 }
 
+/// The data a walk call reads for `n` lanes of `w`-bit fields: the lanes,
+/// and for a field below [`SPLIT_BITS`] their fields, `k` a lane.
+pub fn walk_lanes(bits: u32, n: usize) -> usize {
+    match bits < SPLIT_BITS {
+        true => n * (1 + per_lane(bits)),
+        false => n,
+    }
+}
+
 // -- the walk ---------------------------------------------------------------------
 
-/// `RESPONSE(k, n)`: `n` of the response's lanes, 64, 128 or 256, from a
-/// chunk's start, `k·n/64` whole chunks. Its data: the lanes, then their
-/// `k` fields each.
-pub fn piece<B: Builder>(b: &mut B, k: usize, n: usize, w: &mut Walk<B::V>, cur: &mut Cursor) {
+/// `RESPONSE(w, n)`: `n` of the response's lanes, 64, 128 or 256, from a
+/// chunk's start, `k·n/64` whole chunks, `k = ⌊63/w⌋`. Its data: the lanes,
+/// then, for a field below [`SPLIT_BITS`], their `k` fields each.
+pub fn piece<B: Builder>(b: &mut B, bits: u32, n: usize, w: &mut Walk<B::V>, cur: &mut Cursor) {
     assert!(PIECES.contains(&n), "a bulk piece is 64, 128 or 256 lanes");
+    let k = per_lane(bits);
     let mut sp = resume(b, &w.sponge, AT);
     let lanes = b.absorb_load(&mut sp, cur.take(n), n);
     w.sponge = park(b, sp);
-    let fields = b.hint(cur.take(n * k), n * k);
-    let z = check(b, k, w, &lanes, &fields, 0);
-    weigh(b, w, &z, k * n / CHUNK);
+    let f = check(b, bits, w, &lanes, cur, 0);
+    weigh(b, w, &f, k * n / CHUNK);
 }
 
-/// `RESPONSE_END(k, r)`: the last `⌈64r/k⌉` lanes, `r` chunks and the
+/// `RESPONSE_END(w, r)`: the last `⌈64r/k⌉` lanes, `r` chunks and the
 /// tail's fields; then, the walk's state held to the transcript's after the
 /// response, the deferred checks in `verify`'s order: `‖z‖² ≤ S_max`, (159),
 /// (160), (161), the scan's last check and the merge's. Returns the merged
 /// claim. Its data: the deferred checks `D`, held to the state's seal, then
-/// the lanes and their fields.
+/// the lanes and, for a field below [`SPLIT_BITS`], their fields.
 pub fn end<B: Builder>(
     b: &mut B,
-    k: usize,
+    bits: u32,
     r: usize,
     w: &mut Walk<B::V>,
     cur: &mut Cursor,
 ) -> Claim<B::V> {
+    let k = per_lane(bits);
     assert!(r < k, "the end reads fewer chunks than 64 lanes hold");
     let d = Deferred::load(b, cur, &w.deferred);
     let n = last_lanes(k, r);
     let tail = n * k - CHUNK * r;
     let mut sp = resume(b, &w.sponge, AT);
     let lanes = b.absorb_load(&mut sp, cur.take(n), n);
-    let fields = b.hint(cur.take(n * k), n * k);
-    let z = check(b, k, w, &lanes, &fields, tail);
-    weigh(b, w, &z, r);
+    let f = check(b, bits, w, &lanes, cur, tail);
+    weigh(b, w, &f, r);
 
     // The lanes read are the ones the transcript absorbed.
     let state = b.save(sp);
@@ -285,58 +312,132 @@ pub fn end<B: Builder>(
     b.bound(w.norm, 62, BOUND);
     let room = b.sub(d.s_max, w.norm);
     b.bound(room, 62, BOUND);
+    // The sums over `z`: each over `f` less `Z·Σ_j α_T^j`.
+    let zs = centred(b, w);
+    let sums: Vec<B::V> = w.sums.iter().map(|&s| b.sub(s, zs)).collect();
     // (159), (160), (161), the scan, the merge.
     b.assert_zero(d.images, IMAGES);
-    let t = b.mul(d.plus, w.sums[0]);
-    let psi = b.muladd(d.minus, w.sums[1], t);
+    let t = b.mul(d.plus, sums[0]);
+    let psi = b.muladd(d.minus, sums[1], t);
     b.assert_eq(d.partials, psi, PARTIALS);
     b.assert_zero(d.evaluation, EVALUATION);
-    let expect = b.mul(d.scale, w.sums[2]);
+    let expect = b.mul(d.scale, sums[2]);
     b.assert_eq(d.fin, expect, SCAN);
     b.assert_zero(d.merge, MERGE);
     d.claim
 }
 
-/// Each lane held to its `k` fields and each field to `[0, 2Z]`, the last
-/// lane's last `tail` fields to 0; `‖z‖²` summed. Returns the coefficients
-/// `z = f − Z`, the tail's left out.
+/// Each lane taken apart into its `k` fields (`LANE`) and each field held to
+/// `[0, 2Z]` (`FIELD`), the last lane's last `tail` fields to 0 (`TAIL`),
+/// lane by lane, as `unpack_lanes` refuses them; `‖z‖²` summed. Returns the
+/// fields `f = z + Z`, the tail's left out.
+///
+/// A field of [`SPLIT_BITS`] or more: `k − 1` `SPLIT`s at `w`, each high
+/// part split again and the last, the top field, held below `2^w`, so each
+/// high part is below `2^{63−w}` and is the lane's high part, and the fields
+/// are the lane's bits, as `unpack_lanes` reads them; no hint. A narrower
+/// one: the fields are hints after the lanes, each held below `2^32` and
+/// their recomposition held to the lane. Each field is then below `2^w`, so
+/// `2Z − f < 2^32` holds it at most `2Z`, `2Z < 2^w`, and the recomposition
+/// is below `2^{k·w} ≤ 2^63 < p`.
+///
+/// `‖z‖²` of the live fields is `live·Z² − Σ f·(2Z − f)`, each
+/// `(f − Z)² = Z² − f·(2Z − f)`: one product a field, over the value its
+/// `FIELD` bounds; the sum is below `2^62` (`terminal::split`), so the field
+/// sums it exactly.
 fn check<B: Builder>(
     b: &mut B,
-    k: usize,
+    bits: u32,
     w: &mut Walk<B::V>,
     lanes: &[B::V],
-    fields: &[B::V],
+    cur: &mut Cursor,
     tail: usize,
 ) -> Vec<B::V> {
-    let mut places = vec![w.place];
-    for _ in 2..k {
-        let last = *places.last().expect("a place");
-        places.push(b.mul(last, w.place));
-    }
-    let twice = b.add(w.centre, w.centre);
+    let k = per_lane(bits);
     let count = lanes.len();
-    let mut z = Vec::with_capacity(count * k);
-    for (j, (&lane, f)) in lanes.iter().zip(fields.chunks(k)).enumerate() {
-        let mut acc = f[0];
-        for (&fi, &place) in f[1..].iter().zip(&places) {
-            acc = b.muladd(fi, place, acc);
-        }
-        b.assert_eq(acc, lane, LANE);
+    let hints = (bits < SPLIT_BITS).then(|| b.hint(cur.take(count * k), count * k));
+    let places: Vec<B::V> = match hints {
+        Some(_) => (1..k)
+            .map(|i| konst(b, Fp::from_u64(1 << (bits as usize * i))))
+            .collect(),
+        None => Vec::new(),
+    };
+    let twice = b.add(w.centre, w.centre);
+    let mut products: Option<B::V> = None;
+    let mut out = Vec::with_capacity(count * k);
+    for (j, &lane) in lanes.iter().enumerate() {
+        let f = match &hints {
+            None => fields(b, lane, bits, k),
+            Some(h) => {
+                let f = &h[k * j..k * (j + 1)];
+                let mut acc = f[0];
+                for (&fi, &place) in f[1..].iter().zip(&places) {
+                    acc = b.muladd(fi, place, acc);
+                }
+                b.assert_eq(acc, lane, LANE);
+                f.to_vec()
+            }
+        };
         let live = if j + 1 == count { k - tail } else { k };
         for (i, &fi) in f.iter().enumerate() {
             if i < live {
-                b.range(fi, 32, FIELD);
+                if hints.is_some() {
+                    b.range(fi, 32, FIELD);
+                }
                 let room = b.sub(twice, fi);
                 b.range(room, 32, FIELD);
-                let zi = b.sub(fi, w.centre);
-                w.norm = b.muladd(zi, zi, w.norm);
-                z.push(zi);
+                products = Some(match products {
+                    None => b.mul(fi, room),
+                    Some(acc) => b.muladd(fi, room, acc),
+                });
+                out.push(fi);
             } else {
                 b.assert_zero(fi, TAIL);
             }
         }
     }
-    z
+    if let Some(s) = products {
+        let squared = b.mul(w.centre, w.centre);
+        let live = konst(b, Fp::from_u64(out.len() as u64));
+        let t = b.muladd(squared, live, w.norm);
+        w.norm = b.sub(t, s);
+    }
+    out
+}
+
+/// `lane`'s `k` fields of `bits ≥ 16` bits, low first, by `SPLIT`: each
+/// field below `2^bits`, the top one held there as `LANE`, a bit past the
+/// fields.
+fn fields<B: Builder>(b: &mut B, lane: B::V, bits: u32, k: usize) -> Vec<B::V> {
+    let mut out = Vec::with_capacity(k);
+    let mut rest = lane;
+    for _ in 1..k {
+        let hi = b.split(rest, bits, LANE);
+        out.push(b.low(rest, hi, bits));
+        rest = hi;
+    }
+    out.push(b.range(rest, bits, LANE));
+    out
+}
+
+/// `Z·Σ_{j<64} α_T^j`, by `Σ_{j<64} α^j = Π_{t<6} (1 + α^{2^t})`: what each
+/// chunk's `z̃_x(α_T)` falls short of its fields' `f̃_x(α_T)`, and so each
+/// sum over `z` of the sum over `f`, `Σ_{x<m} eq(ρ, x)` being 1.
+fn centred<B: Builder>(b: &mut B, w: &Walk<B::V>) -> B::V {
+    let one = b.one();
+    let mut power = w.alpha;
+    let mut acc = b.add(one, power);
+    for _ in 1..log2_chunk() {
+        power = b.mul(power, power);
+        let factor = b.add(one, power);
+        acc = b.mul(acc, factor);
+    }
+    b.mul(acc, w.centre)
+}
+
+/// `log₂ d`, a chunk's bits.
+const fn log2_chunk() -> usize {
+    CHUNK.trailing_zeros() as usize
 }
 
 /// `eq(r, ·)` over the cube as a block `READ` indexes: `eq_table`'s values,
@@ -351,11 +452,11 @@ fn eq_block<B: Builder>(b: &mut B, r: &[B::V]) -> B::Block {
     b.block(&out)
 }
 
-/// `chunks` whole chunks of `z` from the walk's next: each one's
-/// `z̃_x(α_T)` by Horner, added into each sum at its point's `eq(ρ, x)`,
+/// `chunks` whole chunks of the fields `f` from the walk's next: each one's
+/// `f̃_x(α_T)` by Horner, added into each sum at its point's `eq(ρ, x)`,
 /// `x >> 6` and `x & 63` the two tables' indices.
-fn weigh<B: Builder>(b: &mut B, w: &mut Walk<B::V>, z: &[B::V], chunks: usize) {
-    debug_assert_eq!(z.len(), CHUNK * chunks);
+fn weigh<B: Builder>(b: &mut B, w: &mut Walk<B::V>, f: &[B::V], chunks: usize) {
+    debug_assert_eq!(f.len(), CHUNK * chunks);
     if chunks == 0 {
         return;
     }
@@ -369,7 +470,7 @@ fn weigh<B: Builder>(b: &mut B, w: &mut Walk<B::V>, z: &[B::V], chunks: usize) {
     let up = konst(b, Fp::from_u64(1 << (16 - half)));
     let down = konst(b, -Fp::from_u64(1 << half));
     for c in 0..chunks {
-        let h = horner(b, &z[CHUNK * c..CHUNK * (c + 1)], w.alpha);
+        let h = horner(b, &f[CHUNK * c..CHUNK * (c + 1)], w.alpha);
         let x = match c {
             0 => w.chunk,
             _ => {

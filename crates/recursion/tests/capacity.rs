@@ -470,10 +470,10 @@ fn batch_calls(s: usize, kinds: &[Kind], profile: &Profile, strings: [usize; 2])
     calls.extend((1..schedule.folds()).map(|h| names::fold(mu, h, TAIL_AT)));
     calls.push(names::terminal(mu, TAIL_AT));
     let term = Term::new(schedule);
-    let (_, k, _) = term.lanes();
+    let (bits, k, _) = term.lanes();
     let (bulk, r) = pieces(term.tm.m, k);
-    calls.extend(bulk.into_iter().map(|n| names::response(k, n)));
-    calls.push(names::response_end(k, r));
+    calls.extend(bulk.into_iter().map(|n| names::response(bits, n)));
+    calls.push(names::response_end(bits, r));
     calls.push(names::merge(false).into());
     calls.push(names::batch_end(Sink::Ctx(0)));
     calls

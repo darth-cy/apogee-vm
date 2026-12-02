@@ -200,14 +200,14 @@ pub mod names {
         format!("TERMINAL(2^{mu}, {at})")
     }
 
-    /// `RESPONSE(k, n)`, `k` fields a lane.
-    pub fn response(k: usize, n: usize) -> String {
-        format!("RESPONSE({k}, {n})")
+    /// `RESPONSE(w, n)`, fields of `w` bits, `⌊63/w⌋` a lane.
+    pub fn response(w: u32, n: usize) -> String {
+        format!("RESPONSE({w}, {n})")
     }
 
-    /// `RESPONSE_END(k, r)`.
-    pub fn response_end(k: usize, r: usize) -> String {
-        format!("RESPONSE_END({k}, {r})")
+    /// `RESPONSE_END(w, r)`.
+    pub fn response_end(w: u32, r: usize) -> String {
+        format!("RESPONSE_END({w}, {r})")
     }
 
     /// A batch's `MERGE`, the node's first claim or not.
@@ -628,15 +628,15 @@ pub fn table(class: Class, menu: &Menu) -> Result<Table, TableError> {
             batch::terminal(b, &ledger, schedule, TAIL_AT);
         })?;
         let term = Term::new(schedule);
-        let (_, k, _) = term.lanes();
+        let (bits, k, _) = term.lanes();
         let (bulk, r) = pieces(term.tm.m, k);
         for n in bulk {
-            t.add(names::response(k, n), &phase, |b| {
-                batch::response(b, &ledger, k, n);
+            t.add(names::response(bits, n), &phase, |b| {
+                batch::response(b, &ledger, bits, n);
             })?;
         }
-        t.add(names::response_end(k, r), &phase, |b| {
-            batch::response_end(b, &ledger, k, r);
+        t.add(names::response_end(bits, r), &phase, |b| {
+            batch::response_end(b, &ledger, bits, r);
         })?;
     }
     for first in [true, false] {
