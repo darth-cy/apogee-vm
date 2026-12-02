@@ -251,7 +251,7 @@ pub fn run(
     let mut native = Native::new(Tape::default());
     let (t, walk, deferred) = call(&mut native, "TERMINAL".into(), &w.0, |b, cur| {
         let (sp, _) = b.restore_load(cur.take(WIDTH), pos_a, pos_s);
-        let last = Passed::load(b, term.vars(), cur);
+        let last = Passed::load(b, term.vars(), true, cur);
         let mut claims: Vec<Claim<Fp2>> = (0..term.folds).map(|_| Claim::load(b, cur)).collect();
         let (split, mut sp) = split_body(b, &term, sp, &last, cur);
         claims.push(split.claim.clone());
@@ -323,7 +323,7 @@ pub fn run_whole(
     let mut native = Native::new(Tape::default());
     let (t, m) = call(&mut native, "TERMINAL".into(), &w.0, |b, cur| {
         let (mut sp, _) = b.restore_load(cur.take(WIDTH), pos_a, pos_s);
-        let last = Passed::load(b, term.vars(), cur);
+        let last = Passed::load(b, term.vars(), true, cur);
         let mut claims: Vec<Claim<Fp2>> = (0..term.folds).map(|_| Claim::load(b, cur)).collect();
         let t = terminal_body(b, &term, &mut sp, &last, cur);
         claims.push(t.clone());
@@ -396,7 +396,7 @@ pub fn terminal(
     let mut native = Native::new(Tape::default());
     let (walk, deferred) = call(&mut native, "TERMINAL".into(), &w.0, |b, cur| {
         let (sp, _) = b.restore_load(cur.take(WIDTH), pos_a, pos_s);
-        let last = Passed::load(b, term.vars(), cur);
+        let last = Passed::load(b, term.vars(), true, cur);
         let (split, _) = split_body(b, term, sp, &last, cur);
         let mut walk = split.walk;
         walk.deferred = split.deferred.seal(b);
@@ -422,7 +422,7 @@ pub fn terminal_whole(
     let mut native = Native::new(Tape::default());
     let t = call(&mut native, "TERMINAL".into(), &w.0, |b, cur| {
         let (mut sp, _) = b.restore_load(cur.take(WIDTH), pos_a, pos_s);
-        let last = Passed::load(b, term.vars(), cur);
+        let last = Passed::load(b, term.vars(), true, cur);
         terminal_body(b, term, &mut sp, &last, cur)
     })?;
     Ok(setup_claim(&t))

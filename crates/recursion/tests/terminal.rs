@@ -44,7 +44,7 @@ use pcs_verify::{check_claim, setup_eval, verify_grouped, Schedule, SetupClaim, 
 use poly::eq_table;
 use recursion::programs::open::run::Refusal;
 use recursion::programs::opening::run::{fresh, kinds_of, Folded};
-use recursion::programs::opening::{chain_native, Kind, Passed, CARRY};
+use recursion::programs::opening::{Kind, Passed, Successor, CARRY};
 use recursion::programs::terminal::run::{
     fields, merge_pair, merge_pair_native, merge_transcript, opening, opening_whole, run,
     run_whole, terminal, terminal_whole, Ended,
@@ -519,28 +519,38 @@ fn case(seed: u64, m: usize, n_a: usize, blocks: usize) -> Case {
     }
 }
 
-/// The transcript the terminal starts from: the final fold's, which absorbed
-/// every block's inner image (R6).
+/// The transcript the terminal starts from: the final fold's, which drew its
+/// root challenge and then absorbed every block's inner image (R6).
 fn before(images: &[Vec<Fp>]) -> Transcript {
     let mut t = Transcript::new();
     t.append_ext(PCS_MESSAGE, &[Fp2::ONE]);
+    let _ = t.challenge(PCS_CHALLENGE);
     for image in images {
         t.append_scalars(PCS_MESSAGE, image);
     }
     t
 }
 
-/// [`before`]'s sponge, as the batch blob carries it.
-fn sponge(images: &[Vec<Fp>]) -> Saved<Fp2> {
+/// [`before`]'s sponge before the images and after them: what the final
+/// fold passes the terminal (`opening::Successor::States`).
+fn states(images: &[Vec<Fp>]) -> (Saved<Fp2>, Saved<Fp2>) {
     let mut b = Native::new(Tape::default());
     let mut sp = b.fresh();
     let one = b.one();
     b.append_ext(&mut sp, PCS_MESSAGE, &[one]);
+    b.challenge(&mut sp, PCS_CHALLENGE);
+    let start = b.save(sp);
+    let mut sp = b.restore(&start);
     for image in images {
         let xs: Vec<Fp2> = image.iter().map(|&x| Fp2::from(x)).collect();
         b.append_scalars(&mut sp, PCS_MESSAGE, &xs);
     }
-    b.save(sp)
+    (start, b.save(sp))
+}
+
+/// [`before`]'s sponge, as the batch blob carries it.
+fn sponge(images: &[Vec<Fp>]) -> Saved<Fp2> {
+    states(images).1
 }
 
 impl Case {
@@ -584,7 +594,10 @@ impl Case {
         Passed {
             point: self.point.clone(),
             value: self.value,
-            successor: chain_native(&self.images.concat()).map(Fp2::from),
+            successor: {
+                let (start, end) = states(&self.images);
+                Successor::States(start.lanes, end.lanes)
+            },
         }
     }
 

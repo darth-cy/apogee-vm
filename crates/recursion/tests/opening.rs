@@ -41,7 +41,7 @@ use recursion::programs::opening::run::{fresh, kinds_of, run, run_whole, Folded}
 use recursion::programs::opening::terms::{kappa, profile, profile_len, Open, Weigh};
 use recursion::programs::opening::{
     chain, chain_at, chain_native, claim_link, fold, o1, root_entry, Kind, Passed, Plan, Read,
-    CARRY, COMMITMENT_TAGS,
+    Successor, CARRY, COMMITMENT_TAGS,
 };
 use recursion::programs::shard::run::claim_link as claim_link_native;
 use recursion::programs::shard::{stage, Batch as BatchBlob};
@@ -833,7 +833,7 @@ fn a_fold_whose_input_is_not_its_predecessors_successor_is_refused() {
             let prev = Passed {
                 point: vec![Fp2::ONE; vars],
                 value: Fp2::ONE,
-                successor: [Fp2::ONE; RATE],
+                successor: Successor::Chain([Fp2::ONE; RATE]),
             };
             let mut sp = b.fresh();
             fold(b, &plan, &mut sp, &prev, &mut Cursor(0));

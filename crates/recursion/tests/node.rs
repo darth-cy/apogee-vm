@@ -690,13 +690,13 @@ fn a_shared_part_takes_its_ops_out_of_the_programs_that_share_it() {
     let whole = arith("the whole terminal", |b| {
         let mut cur = Cursor(0);
         let (mut sp, _) = b.restore_load(cur.take(16), 4, 8);
-        let last = Passed::load(b, term.vars(), &mut cur);
+        let last = Passed::load(b, term.vars(), true, &mut cur);
         terminal::terminal(b, &term, &mut sp, &last, &mut cur);
     });
     let split = arith("TERMINAL's terminal", |b| {
         let mut cur = Cursor(0);
         let (sp, _) = b.restore_load(cur.take(16), 4, 8);
-        let last = Passed::load(b, term.vars(), &mut cur);
+        let last = Passed::load(b, term.vars(), true, &mut cur);
         terminal::split(b, &term, sp, &last, &mut cur);
     });
     assert!(split < whole, "TERMINAL: {split} ≥ {whole}");

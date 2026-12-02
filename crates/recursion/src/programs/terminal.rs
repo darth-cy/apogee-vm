@@ -56,11 +56,11 @@ use super::opening::arith::{
     conj, eq_at, eq_eval, eq_table, geometric, horner, konst, log2, pow, replay, HALF, IOTA,
 };
 use super::opening::{
-    absorb_rounds, at_most, block_challenges, chain_at, challenges, payload, tensor, Claim, Passed,
-    Traced, CARRY,
+    absorb_rounds, at_most, block_challenges, challenges, payload, tensor, Claim, Passed,
+    Successor, Traced, CARRY, SUCCESSOR_AT,
 };
 use super::response::{self, Deferred, Walk};
-use crate::builder::{Builder, Class, Lane};
+use crate::builder::{Builder, Class, Lane, Saved};
 
 // -- classes ------------------------------------------------------------------
 
@@ -152,10 +152,25 @@ fn before<B: Builder>(
     let tm = &term.tm;
     let (d, n_a, blocks) = (tm.d_a, tm.n_a, term.blocks());
     assert_eq!(last.point.len(), term.vars(), "a claim on the successor");
-    // The inner images (R6), the final fold's successor, held to its chain.
+    // The inner images (R6), the final fold's successor: absorbed from the
+    // transcript's state before its messages, as the fold absorbed them, and
+    // held to its state after them.
     let width = n_a * d;
-    let (images, carried) = chain_at(b, cur.take(blocks * width), blocks * width, true);
-    b.assert_all_eq(&carried, &last.successor, CARRY);
+    let Successor::States(before, after) = &last.successor else {
+        panic!("the terminal reads the final fold's successor as its states")
+    };
+    let mut s = b.restore(&Saved {
+        lanes: *before,
+        absorbed: SUCCESSOR_AT.0,
+        squeezed: SUCCESSOR_AT.1,
+    });
+    let at = cur.take(blocks * width);
+    let mut images = Vec::with_capacity(blocks * width);
+    for i in 0..blocks {
+        images.extend(b.append_load(&mut s, tags::PCS_MESSAGE, at.lane(i * width), width));
+    }
+    let state = b.save(s);
+    b.assert_all_eq(&state.lanes, after, CARRY);
     // 1. The tensor reduction, to `θ·f̄(ρ)` at `ρ = (ρ_pack, ρ_pos, ρ_blk)`.
     let traced = tensor(b, (d, tm.m), sp, cur, &last.point, last.value);
     // 2. Every block's partial (R6), before the nonce.

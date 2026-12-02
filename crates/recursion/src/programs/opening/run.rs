@@ -438,7 +438,7 @@ fn run_with(
         let name = format!("FOLD({h})");
         let (out, saved) = call(&mut native, name.clone(), &w.0, |b, cur| {
             let (mut sp, _) = b.restore_load(cur.take(WIDTH), pos_a, pos_s);
-            let prev = Passed::load(b, vars, cur);
+            let prev = Passed::load(b, vars, false, cur);
             let out = fold(b, &plan, &mut sp, &prev, cur);
             (out, b.save(sp))
         })?;

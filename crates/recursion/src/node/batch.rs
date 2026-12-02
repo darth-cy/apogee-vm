@@ -547,7 +547,7 @@ pub fn fold<B: Builder>(
     let class = root_class(schedule);
     let (r, anchor, mut batch) = resume(b, ledger, Some(stage::FOLDS));
     let mut cur = Cursor(P_AT);
-    let prev = Passed::load(b, vars, &mut cur);
+    let prev = Passed::load(b, vars, false, &mut cur);
     let mut claims: Vec<Claim<B::V>> = (0..h).map(|_| Claim::load(b, &mut cur)).collect();
     held(b, &folds_p(class, &prev, &claims), &batch);
     assert_is(b, batch.s, h as u64, ORDER);
@@ -580,7 +580,12 @@ pub fn terminal<B: Builder>(b: &mut B, ledger: &Ledger, schedule: &Schedule, at:
     let (bits, _, _) = term.lanes();
     let (r, anchor, mut batch) = resume(b, ledger, Some(stage::FOLDS));
     let mut cur = Cursor(P_AT);
-    let last = Passed::load(b, term.vars(), &mut cur);
+    assert_eq!(
+        Plan::new(schedule.clone(), term.folds - 1).successor(),
+        (term.blocks(), term.tm.n_a * term.tm.d_a),
+        "the terminal's images are the final fold's successor's payloads"
+    );
+    let last = Passed::load(b, term.vars(), true, &mut cur);
     let mut claims: Vec<Claim<B::V>> = (0..term.folds).map(|_| Claim::load(b, &mut cur)).collect();
     held(b, &folds_p(class, &last, &claims), &batch);
     assert_is(b, batch.s, term.folds as u64, ORDER);

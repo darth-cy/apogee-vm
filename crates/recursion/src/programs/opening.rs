@@ -44,7 +44,7 @@ use field::{Fp, Fp2};
 use pcs_verify::params::{Grouping, Level, Method, Schedule, Shape, D_C, D_F2, SETUP_VARS};
 use pcs_verify::relation::Layout;
 use pcs_verify::verify::{levels, log2_ceil, successor_shape, tree};
-use transcript::RATE;
+use transcript::{RATE, WIDTH};
 use verifier_core::VerifyError;
 
 use self::arith::{affine, bit, conj, eq_eval, konst, log2, node_sum, pow, replay, HALF, IOTA};
@@ -124,6 +124,11 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// Whether the terminal reads this fold's successor: the last fold's.
+    pub fn terminal_next(&self) -> bool {
+        self.h + 1 == self.schedule.folds()
+    }
+
     /// Fold `h` of `schedule`.
     pub fn new(schedule: Schedule, h: usize) -> Plan {
         assert!(h < schedule.folds(), "a fold of the schedule");
@@ -359,14 +364,13 @@ pub struct Pending<V> {
     /// `m_local(r₂)` and `ω̃(ρ)` so far.
     pub local: V,
     pub omega: V,
-    /// The successor's payloads' chain, which level 1 reads its input
-    /// against.
-    pub successor: Digest<V>,
+    /// The successor, as level 1 or the terminal reads it.
+    pub successor: Successor<V>,
 }
 
 impl<V: Copy> Pending<V> {
     /// Its lanes: every value two lanes but the nonce and the successor's
-    /// chain, base lanes.
+    /// lanes, base lanes.
     pub fn lanes(&self) -> Vec<Lane<V>> {
         let mut out: Vec<Lane<V>> = [self.alpha]
             .iter()
@@ -391,7 +395,7 @@ impl<V: Copy> Pending<V> {
             ]
             .map(Lane::Ext),
         );
-        out.extend(self.successor.iter().map(|&x| Lane::Base(x)));
+        out.extend(self.successor.lanes());
         out
     }
 
@@ -403,7 +407,7 @@ impl<V: Copy> Pending<V> {
         let nonce = b.load(cur.take(1), 1)[0];
         let claim = Claim::load(b, cur);
         let tail = b.load_ext(cur.take(18), 9);
-        let succ = b.load(cur.take(RATE), RATE);
+        let successor = Successor::load(b, plan.terminal_next(), cur);
         Pending {
             alpha: head[0],
             r2: head[1..1 + mu].to_vec(),
@@ -420,24 +424,78 @@ impl<V: Copy> Pending<V> {
             sigma: tail[6],
             local: tail[7],
             omega: tail[8],
-            successor: core::array::from_fn(|j| succ[j]),
+            successor,
+        }
+    }
+}
+
+/// The batch transcript's position at a fold's successor: just after the
+/// fold's root challenge, which leaves two lanes squeezed and none absorbed
+/// (`docs/spec/transcript.md` §3).
+pub const SUCCESSOR_AT: (u8, u8) = (0, 2);
+
+/// How a fold passes its successor on (`docs/spec/recursion.md` §6.4 item
+/// 6): the chain of its payloads, which the next fold reads its input
+/// against; or, for the terminal, whose images they are (R6), the batch
+/// transcript's states before the successor's messages, at
+/// [`SUCCESSOR_AT`], and after them, which the terminal absorbs its images
+/// from and holds its state to, the fold having read no value of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Successor<V> {
+    Chain(Digest<V>),
+    States([V; WIDTH], [V; WIDTH]),
+}
+
+impl<V: Copy> Successor<V> {
+    /// Its lanes, base lanes: the chain, or the two states.
+    pub fn lanes(&self) -> Vec<Lane<V>> {
+        let xs: Vec<V> = match self {
+            Successor::Chain(d) => d.to_vec(),
+            Successor::States(before, after) => before.iter().chain(after).copied().collect(),
+        };
+        xs.into_iter().map(Lane::Base).collect()
+    }
+
+    /// The successor at the cursor, each lane read once: the two states if
+    /// `terminal` reads it, else the chain.
+    pub fn load<B: Builder<V = V>>(b: &mut B, terminal: bool, cur: &mut Cursor) -> Successor<V> {
+        match terminal {
+            true => {
+                let xs = b.load(cur.take(2 * WIDTH), 2 * WIDTH);
+                Successor::States(
+                    core::array::from_fn(|j| xs[j]),
+                    core::array::from_fn(|j| xs[WIDTH + j]),
+                )
+            }
+            false => {
+                let xs = b.load(cur.take(RATE), RATE);
+                Successor::Chain(core::array::from_fn(|j| xs[j]))
+            }
+        }
+    }
+
+    /// The chain a fold reads its input against.
+    pub fn chain(&self) -> &Digest<V> {
+        match self {
+            Successor::Chain(d) => d,
+            Successor::States(..) => panic!("a fold reads its input against a chain"),
         }
     }
 }
 
 /// What a fold passes on (`pcs_verify::verify`'s next `Incoming`): its claim
-/// `w̃(r₂) = value` on its successor, and the chain of the successor's
-/// payloads, which the next fold — or the terminal, whose images they are
-/// (R6) — reads its input against.
+/// `w̃(r₂) = value` on its successor, and the successor as the next fold or
+/// the terminal reads it ([`Successor`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Passed<V> {
     pub point: Vec<V>,
     pub value: V,
-    pub successor: Digest<V>,
+    pub successor: Successor<V>,
 }
 
 impl<V: Copy> Passed<V> {
-    /// Its lanes: the point and the value, two lanes each, then the chain.
+    /// Its lanes: the point and the value, two lanes each, then the
+    /// successor's.
     pub fn lanes(&self) -> Vec<Lane<V>> {
         let mut out: Vec<Lane<V>> = self
             .point
@@ -445,18 +503,23 @@ impl<V: Copy> Passed<V> {
             .chain([&self.value])
             .map(|&x| Lane::Ext(x))
             .collect();
-        out.extend(self.successor.iter().map(|&x| Lane::Base(x)));
+        out.extend(self.successor.lanes());
         out
     }
 
-    /// What a fold of a `vars`-variable successor passed on, at the cursor.
-    pub fn load<B: Builder<V = V>>(b: &mut B, vars: usize, cur: &mut Cursor) -> Passed<V> {
+    /// What a fold of a `vars`-variable successor passed on, at the cursor:
+    /// to the terminal (`terminal`) or to the next fold.
+    pub fn load<B: Builder<V = V>>(
+        b: &mut B,
+        vars: usize,
+        terminal: bool,
+        cur: &mut Cursor,
+    ) -> Passed<V> {
         let xs = b.load_ext(cur.take(2 * (vars + 1)), vars + 1);
-        let succ = b.load(cur.take(RATE), RATE);
         Passed {
             point: xs[..vars].to_vec(),
             value: xs[vars],
-            successor: core::array::from_fn(|j| succ[j]),
+            successor: Successor::load(b, terminal, cur),
         }
     }
 }
@@ -754,7 +817,7 @@ fn range<B: Builder>(
 /// What a fold reads from its successor on (items 4–7 of
 /// `docs/spec/pcs.md` §4).
 struct Tail<V> {
-    successor: Digest<V>,
+    successor: Successor<V>,
     alpha: V,
     tau1: Vec<V>,
     range: RangeOut<V>,
@@ -777,11 +840,34 @@ fn tail<B: Builder>(b: &mut B, plan: &Plan, sp: &mut B::Sponge, cur: &mut Cursor
     let l = plan.level();
     // 4. The successor: its class, padding included, is the next input.
     let (count, each) = plan.successor();
-    let mut lanes = Vec::with_capacity(count * each);
-    for _ in 0..count {
-        lanes.extend(payload(b, sp, cur, each));
-    }
-    let successor = chain(b, &lanes);
+    let successor = match plan.terminal_next() {
+        // The terminal's images: absorbed where they lie, no value read,
+        // and the transcript's states around them passed on.
+        true => {
+            let held = b.fresh();
+            let before = b.save(core::mem::replace(sp, held));
+            assert_eq!(
+                (before.absorbed, before.squeezed),
+                SUCCESSOR_AT,
+                "a fold's successor follows its root challenge"
+            );
+            let mut s = b.restore(&before);
+            let at = cur.take(count * each);
+            for i in 0..count {
+                b.append_ram(&mut s, tags::PCS_MESSAGE, at.lane(i * each), each);
+            }
+            let after = b.save(s);
+            *sp = b.restore(&after);
+            Successor::States(before.lanes, after.lanes)
+        }
+        false => {
+            let mut lanes = Vec::with_capacity(count * each);
+            for _ in 0..count {
+                lanes.extend(payload(b, sp, cur, each));
+            }
+            Successor::Chain(chain(b, &lanes))
+        }
+    };
     // 5. α, τ₀, τ₁, the range tree.
     let alpha = b.challenge(sp, tags::PCS_CHALLENGE);
     let tau0 = challenges(b, sp, plan.mu());
@@ -1181,7 +1267,7 @@ pub fn root_end<B: Builder>(
         Passed {
             point: p.r2.clone(),
             value: p.value,
-            successor: p.successor,
+            successor: p.successor.clone(),
         },
         p.claim.clone(),
     )
@@ -1235,7 +1321,7 @@ pub fn fold<B: Builder>(
     // The input: the predecessor's successor, held to its chain.
     let (count, len) = plan.inputs(0)[0];
     let (input, carried) = chain_at(b, cur.take(count * len), count * len, true);
-    b.assert_all_eq(&carried, &prev.successor, CARRY);
+    b.assert_all_eq(&carried, prev.successor.chain(), CARRY);
     let slices: Vec<Vec<B::V>> = input.chunks(len).map(<[B::V]>::to_vec).collect();
     let h = head(b, plan, sp, cur, Some((&prev.point, prev.value)));
     let t = tail(b, plan, sp, cur);
