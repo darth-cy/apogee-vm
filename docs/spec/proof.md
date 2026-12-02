@@ -208,12 +208,15 @@ with the opening of the batch `[p, p + 1)`, `p` its position.
 the prover's ([streaming.md](streaming.md) §2). Three things bound it:
 
 - **Every batch within it plans.** A batch's root successor grows with its shards, and the planner
-  plans only while the terminal it weighs at the root successor has a rank: its Euclidean bound
-  `η² = 64·‖c‖₁²·S_max` within the rank table's last row, `⌈log2 η²⌉ = 66` ([pcs.md](pcs.md) §6),
-  so at most about `8.9·10^10` entries. The height menu's costliest shard, `POSEIDON2` at
-  `2^22`, adds `1.02·10^8` under `Grouping::Shard` and `1.44·10^8` under `Grouping::Commitment`:
-  256 of it are `2.6·10^10` and `3.7·10^10`, twice as many still plan, and four times as many do
-  not (`crates/verifier-core/tests/plan.rs`). `n_D` is ranked at one opening slice's width and every
+  plans only while the terminal it weighs at the root successor's class has a rank: its Euclidean
+  bound `η² = 64·‖c‖₁²·S_max` within the rank table's last row, `⌈log2 η²⌉ = 66`
+  ([pcs.md](pcs.md) §6), about `8.9·10^10` entries, so a class of at most `2^36` (R10 plans the
+  tail from the class, [pcs.md](pcs.md) §5). The height menu's costliest shard, `POSEIDON2` at
+  `2^22`, adds `1.29·10^8` under `Grouping::Shard` and `1.71·10^8` under `Grouping::Commitment`:
+  256 of it are `3.3·10^10` and `4.4·10^10`, of class `2^35` and `2^36`. Twice as many of every
+  menu shape still plan under `Grouping::Shard`; under `Grouping::Commitment` a quarter more do,
+  `RX_IO` at `2^22` the fewest at 322; and four times as many of `POSEIDON2` plan under neither
+  (`crates/verifier-core/tests/plan.rs`). `n_D` is ranked at one opening slice's width and every
   view lies in `SETUP_LEN` whatever the batch ([pcs.md](pcs.md) §5, §6).
 - **The verifier's work for one batch** is its shards' steps 4–10c and one opening, whose root
   draws a challenge a block and holds them at once: at most 256 shards of 1,176 root blocks, about
