@@ -39,12 +39,12 @@ fn alone() -> Table {
 // -- the classes -------------------------------------------------------------------
 
 /// orchestration.md §1.1: each class's node shape has `G` positions, `k`
-/// advice windows among them; §1's heights, `K` and `k`, every height of
-/// its R-profile on the trace-height menu, or no image of it derives
-/// (`HeightNotOnMenu`).
+/// advice windows among them, `N20`'s payload `4(k·h − 1)` bytes; §1's
+/// heights, `K` and `k`, every height of its R-profile on the trace-height
+/// menu, or no image of it derives (`HeightNotOnMenu`).
 #[test]
 fn each_class_has_its_node_shape() {
-    for (class, g) in [(Class::N20, 12), (Class::N22, 24)] {
+    for (class, g) in [(Class::N20, 14), (Class::N22, 24)] {
         let shape = class
             .shape()
             .expect("the registry holds every R-profile circuit");
@@ -78,7 +78,8 @@ fn each_class_has_its_node_shape() {
         rows([1 << 20, 1 << 22, 1 << 20, 1 << 22])
     );
     assert_eq!(Class::N20.slots(), 1 << 11);
-    assert_eq!(Class::N20.windows(), 4);
+    assert_eq!(Class::N20.windows(), 6);
+    assert_eq!(Class::N20.advice_bytes(), 6_291_452, "4(k·h − 1)");
 }
 
 /// orchestration.md §1.2: `N20`'s menu is `𝔫(N20)`, `𝔫(N22)` and the
@@ -727,11 +728,11 @@ fn each_tables_rows_against_the_spec() {
     // (RX_IO, RX_ARITH, RX_CHAL) as `tests/capacity.rs` measures them,
     // orchestration.md §1.3.
     let measured = [
-        (Class::N20, [105_858u64, 1_652_899, 159_352]),
-        (Class::N22, [49_477, 830_765, 67_060]),
+        (Class::N20, [106_255u64, 1_660_652, 160_444]),
+        (Class::N22, [50_050, 839_905, 68_152]),
     ];
     // orchestration.md §1.1: a node shape's GROUP calls' RX_CHAL ops.
-    let node_chal = [(Class::N20, 21_372u64), (Class::N22, 33_636)];
+    let node_chal = [(Class::N20, 22_464u64), (Class::N22, 33_636)];
     for (class, [io, arith, chal]) in measured {
         let t = reference(class);
         let rows = t.rows();
