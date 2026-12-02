@@ -33,13 +33,17 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::OnceLock;
 
 use constants::family;
 use constants::recursion::{NODE_INPUT_BYTES, NODE_JOURNAL_BYTES};
+use field::Fp;
 use pcs_verify::params::GROUPING;
+use program::rx::{IoMask, RxOp};
 use transcript::RATE;
 use verifier_core::{Kind, Profile};
 
+use crate::builder::LANE_BYTES;
 use crate::class::{Class, Menu, Rows, WINDOW_HEIGHT};
 use crate::emit::{self, Emit, EmitError, Program, Spec};
 use crate::node::take::TAKE_MAX;
@@ -307,12 +311,15 @@ fn pieces_of(mut lanes: usize, bulk: &[usize]) -> Vec<(usize, bool)> {
 }
 
 /// One program of a table: its name, its first op's rpc, its records and
-/// counts, and the spec it was emitted under.
+/// counts, and the spec it was emitted under; and, once asked, the data a
+/// call of it reads.
 #[derive(Clone, Debug)]
 pub struct Entry {
     pub rpc: u64,
     pub program: Program,
     pub spec: Spec,
+    /// [`Entry::data`], read from the records once it is asked.
+    data: OnceLock<u64>,
 }
 
 impl Entry {
@@ -325,6 +332,39 @@ impl Entry {
     pub fn rows(&self) -> Rows {
         Rows::of(&self.program.counts)
     }
+
+    /// The bytes a call of it reads at its data pointer: the end of the
+    /// furthest lane its loads reach past `dp` (`docs/spec/rx.md` §2.3), so
+    /// the data the plan lays out for one of its calls
+    /// (`docs/spec/recursion.md` §2.4, §6.5). A load at an absolute address,
+    /// the ledger's, reads none.
+    pub fn data(&self) -> u64 {
+        *self.data.get_or_init(|| data_of(&self.program.records))
+    }
+}
+
+/// The end of the furthest lane `records`' loads reach past `dp`.
+fn data_of(records: &[loader::RxRecord]) -> u64 {
+    let lane = u64::from(LANE_BYTES);
+    let mut end = 0;
+    for record in records {
+        let RxOp::Io(io) = RxOp::decode(record) else {
+            continue;
+        };
+        let mask = IoMask::unpack(io.mask_a, io.mask_b).expect("an admitted op's masks");
+        if mask.abs {
+            continue;
+        }
+        for (j, slot) in mask.lanes.iter().enumerate() {
+            if slot.acc && !slot.st {
+                // Slot j's lane at base + 8j, in `Fp`: the base is below 0
+                // where slot 0 is not the op's first lane.
+                let at = Fp::from_u64(io.base) + Fp::from_u64(lane * j as u64);
+                end = end.max(at.to_u64() + lane);
+            }
+        }
+    }
+    end
 }
 
 /// A class's table at its menu: its programs in order, op `t` of program `j`
@@ -341,6 +381,8 @@ pub struct Table {
     /// configs the table opens, the circuit digest among them.
     pub circuits: BTreeMap<(u32, u32), Circuit>,
     index: BTreeMap<String, usize>,
+    /// The menu's shapes, made once as the table is emitted.
+    shapes: Vec<Vec<Kind>>,
 }
 
 impl Table {
@@ -362,9 +404,11 @@ impl Table {
         self.entries.iter().map(|e| &e.program)
     }
 
-    /// The menu's shapes, as the native run takes them.
+    /// The menu's shapes, as the native run takes them: `Menu::shapes`,
+    /// made once when the table was emitted, for each shape's kinds are its
+    /// families' circuits, built from the registry.
     pub fn shapes(&self) -> Vec<Vec<Kind>> {
-        self.menu.shapes()
+        self.shapes.clone()
     }
 }
 
@@ -499,7 +543,12 @@ impl Emitted {
         let rpc = self.rpc;
         self.rpc += program.records.len() as u64;
         self.index.insert(name, self.entries.len());
-        self.entries.push(Entry { rpc, program, spec });
+        self.entries.push(Entry {
+            rpc,
+            program,
+            spec,
+            data: OnceLock::new(),
+        });
         Ok(())
     }
 
@@ -594,8 +643,9 @@ pub fn table(class: Class, menu: &Menu) -> Result<Table, TableError> {
     }
 
     // Each shape's root fold, and one tail a root class.
+    let shapes = menu.shapes();
     let mut tails = BTreeMap::new();
-    for (s, kinds) in menu.shapes().iter().enumerate() {
+    for (s, kinds) in shapes.iter().enumerate() {
         let root = Root::new(kinds, GROUPING).ok_or_else(|| TableError::NoPlan(kinds.clone()))?;
         for at in BATCH_POSITIONS {
             t.add(names::root(s, at), &phase, |b| {
@@ -702,6 +752,7 @@ pub fn table(class: Class, menu: &Menu) -> Result<Table, TableError> {
         entries: t.entries,
         circuits: t.circuits,
         index: t.index,
+        shapes,
     })
 }
 

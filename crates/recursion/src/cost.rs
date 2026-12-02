@@ -15,9 +15,15 @@
 //! it verified, its padding rows as any other. What grows with the items is
 //! what they take of the capacity — rows, calls, advice — which decides
 //! whether the class holds them ([`Cost::over`]).
+//!
+//! Without items, a run is [`estimate`]d from the table alone, each call by
+//! its name, and a class's [`fan_in`] is the most children a join of it
+//! holds by that estimate.
 
 use std::sync::OnceLock;
 
+use constants::family;
+use constants::recursion::{NODE_INPUT_BYTES, NODE_JOURNAL_BYTES};
 use constraints::CircuitArtifact;
 use pcs_verify::params::GROUPING;
 use pcs_verify::relation::Layout as Successor;
@@ -27,9 +33,17 @@ use verifier_core::{Kind, NodeInput};
 use crate::builder::LANE_BYTES;
 use crate::class::{Class, Rows};
 use crate::image::FRAME_BYTES;
-use crate::node::run::{run_in, Item, Run};
+use crate::node::batch::root_class;
+use crate::node::run::{run_in, Item, Refusal, Run};
+use crate::node::Sink;
 use crate::plan::PlanError;
-use crate::table::{names, Table};
+use crate::programs::frame::NODE;
+use crate::programs::open::rank;
+use crate::programs::opening::Root;
+use crate::programs::response::pieces;
+use crate::programs::shard::{INPUT_STRING, OUTPUT_STRING};
+use crate::programs::terminal::Term;
+use crate::table::{names, output_pieces, position, string_pieces, Table, TAIL_AT};
 
 /// GKR, forward and backward: cells a CPU-second (the recursion design's
 /// §8.1, 228 shard-seconds over the reference run's 3.62 billion cells).
@@ -260,4 +274,196 @@ pub fn cost_of(table: &Table, run: &Run) -> Result<Cost, PlanError> {
         table: table.rows(),
         price: Price::of(class),
     })
+}
+
+// -- an estimate from the table ----------------------------------------------------------
+
+/// [`cost_of`] of a run known only by its phase calls' names, in order
+/// (`docs/spec/orchestration.md` §1.4): `START`, each call then its `FLIP`,
+/// `FINISH`, a frame row a slot among `RX_IO`'s, each call's data the most
+/// its program reads at its data pointer (`table::Entry::data`), `FINISH`'s
+/// too. Refused where a call's program is not in the table.
+pub fn estimate(table: &Table, calls: &[String]) -> Result<Cost, PlanError> {
+    let class = table.class;
+    let entry = |name: &str| {
+        table
+            .get(name)
+            .ok_or_else(|| PlanError::NoProgram(name.into()))
+    };
+    let (flip, finish) = (entry(names::FLIP)?, entry(names::FINISH)?);
+    let slots = u64::from(class.slots()) - 2;
+    let mut advice = u64::from(FRAME_BYTES) * slots + finish.data();
+    let mut rows = entry(names::START)?.rows().plus(&finish.rows());
+    for name in calls {
+        let e = entry(name)?;
+        rows = rows.plus(&e.rows()).plus(&flip.rows());
+        advice += e.data();
+    }
+    rows.io += u64::from(class.slots());
+    Ok(Cost {
+        class,
+        rows,
+        calls: 2 * calls.len() as u64,
+        advice,
+        table: table.rows(),
+        price: Price::of(class),
+    })
+}
+
+/// A child's calls in a join (`docs/spec/recursion.md` §4.2–§4.4), named as
+/// the native run names them (`node::run`), its node of class `child`:
+/// `OPEN(0, NODE)` of its statement, at the positions its class fixes; its
+/// one batch under `𝔫(child)`, every position marked, its `MERGE` the
+/// node's first claim where `first`; then `CLOSE(0, NODE)`, `TAKE`, the
+/// takeover's `MERGE` and its lists' walks, at one claim and no segment, a
+/// leaf's lists. Refused, `Refusal::Menu`, where the table's menu does not
+/// join `child`.
+pub fn child_calls(table: &Table, child: Class, first: bool) -> Result<Vec<String>, PlanError> {
+    let (mut calls, merge) = child_of(table, child)?;
+    if first {
+        calls[merge] = names::merge(true).into();
+    }
+    Ok(calls)
+}
+
+/// [`child_calls`] of a child after the first, and where its `MERGE` is.
+fn child_of(table: &Table, child: Class) -> Result<(Vec<String>, usize), PlanError> {
+    // The menu's shapes begin with its classes' node shapes, in its order
+    // (`Menu::shapes`).
+    let Some(s) = table.menu.classes.iter().position(|&c| c == child) else {
+        return Err(PlanError::Refused(Refusal::Menu(child.shape())));
+    };
+    let kinds = table.shapes().swap_remove(s);
+    // The table opens its menu's classes' configs.
+    let circuit = |f: u32, h: u32| &table.circuits[&(f, h)];
+
+    // OPEN(0, NODE): the identity sponge holds 2m + 9 lanes after HEADER,
+    // the global sponge 3m + 11, io's 2 + 148 + 2 after the child's input
+    // (`table::open_programs`).
+    let config = child.config();
+    let m = config.len();
+    let mut calls = vec![names::header(0, NODE, m)];
+    let mut a = 2 * m + 9;
+    for &(f, h) in &config {
+        calls.push(names::identity(f, h, position(a)));
+        a += 2 + circuit(f, h).setup_lanes;
+    }
+    calls.push(names::admit(NODE, m, position(a)));
+    calls.push(names::child_input(2));
+    let at = position(2 + NODE_INPUT_BYTES.div_ceil(7) + 2);
+    for (n, last) in output_pieces(NODE_JOURNAL_BYTES.div_ceil(7)) {
+        calls.push(names::output(n, at, 2, last));
+    }
+    let mut g = 3 * m + 11;
+    calls.push(names::global(position(g)));
+    g += 20;
+    let mut statement = child.profile().families;
+    statement.sort_by_key(|&(f, ..)| rank(f));
+    for &(f, h, count) in &statement {
+        calls.push(names::family(f));
+        let lanes = circuit(f, h).memory_lanes;
+        for _ in 0..count {
+            calls.push(names::commitment(lanes, position(g)));
+            g += 2 + lanes;
+            calls.push(names::position(f, h));
+        }
+    }
+    calls.push(names::boundary(position(g)));
+    calls.push(names::statement_end(0));
+
+    // Its batch: a SHARD and its SHARD_END a shard, the batch sponge at 6
+    // lanes after O1 and 10 more after each O2; a public window's string's
+    // WORDS, a node input and a journal; the root fold, the tail, the
+    // response's walk, MERGE and BATCH_END(0).
+    calls.push(names::BATCH_BEGIN.into());
+    let mut shards = 0;
+    for &(f, h, count) in &statement {
+        for _ in 0..count {
+            calls.push(names::shard(f, h.trailing_zeros()));
+            calls.push(names::shard_end(position(6 + 10 * shards)));
+            shards += 1;
+            let string = match f {
+                family::PUBLIC_INPUT => Some((INPUT_STRING, NODE_INPUT_BYTES)),
+                family::PUBLIC_OUTPUT => Some((OUTPUT_STRING, NODE_JOURNAL_BYTES)),
+                _ => None,
+            };
+            if let Some((string, bytes)) = string {
+                for (n, last) in string_pieces(bytes.div_ceil(7)) {
+                    calls.push(names::words(string, n, last));
+                }
+            }
+        }
+    }
+    let root = Root::new(&kinds, GROUPING).expect("the table plans its menu's shapes");
+    calls.push(names::root(s, position(6 + 10 * shards)));
+    calls.push(names::profile(s));
+    calls.extend((0..root.groups()).map(|g| names::group(s, g)));
+    calls.push(names::root_end(s));
+    let schedule = &root.plan.schedule;
+    let mu = root_class(schedule).trailing_zeros();
+    calls.extend((1..schedule.folds()).map(|h| names::fold(mu, h, TAIL_AT)));
+    calls.push(names::terminal(mu, TAIL_AT));
+    let term = Term::new(schedule);
+    let (bits, k, _) = term.lanes();
+    let (bulk, r) = pieces(term.tm.m, k);
+    calls.extend(bulk.into_iter().map(|n| names::response(bits, n)));
+    calls.push(names::response_end(bits, r));
+    let merge = calls.len();
+    calls.push(names::merge(false).into());
+    calls.push(names::batch_end(Sink::Ctx(0)));
+
+    // The takeover: one claim, no segment.
+    calls.extend([
+        names::CLOSE_NODE.to_string(),
+        names::TAKE.to_string(),
+        names::take_merge(false).to_string(),
+        names::take_claims(1, false),
+        names::take_claims(0, true),
+        names::take_segments(0, Sink::Segs, true),
+    ]);
+    Ok((calls, merge))
+}
+
+/// A join's calls over children of `children`'s classes, in order, each a
+/// leaf's lists ([`child_calls`]): the first child's batch makes the node's
+/// first claim.
+pub fn join_calls(table: &Table, children: &[Class]) -> Result<Vec<String>, PlanError> {
+    let mut each: Vec<(Class, Vec<String>, usize)> = Vec::new();
+    let mut calls = Vec::new();
+    for (j, &child) in children.iter().enumerate() {
+        if !each.iter().any(|e| e.0 == child) {
+            let (list, merge) = child_of(table, child)?;
+            each.push((child, list, merge));
+        }
+        let (_, list, merge) = each.iter().find(|e| e.0 == child).expect("made above");
+        calls.extend(list.iter().cloned());
+        if j == 0 {
+            calls[*merge] = names::merge(true).into();
+        }
+    }
+    Ok(calls)
+}
+
+/// `table`'s class's **fan-in** (`docs/spec/orchestration.md` §1, §1.4):
+/// the most children a join of it holds by its table's [`estimate`], of the
+/// class on its menu that it holds most of, each child's lists a leaf's;
+/// 0 where it holds none. What holds a join's real items is [`cost`] over
+/// them, asked as the join forms; a smaller program table raises this.
+pub fn fan_in(table: &Table) -> usize {
+    let mut most = 0;
+    for &child in &table.menu.classes {
+        let Ok((later, merge)) = child_of(table, child) else {
+            continue;
+        };
+        let mut calls = later.clone();
+        calls[merge] = names::merge(true).into();
+        let mut n = 0;
+        // Each child takes slots, so the slots end the count.
+        while estimate(table, &calls).is_ok_and(|c| c.fits()) {
+            n += 1;
+            calls.extend(later.iter().cloned());
+        }
+        most = most.max(n);
+    }
+    most
 }
