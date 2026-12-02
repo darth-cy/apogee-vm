@@ -3,7 +3,9 @@
 //! `docs/spec/orchestration.md` §1.3, §1.5): each class's table at each
 //! menu a deployment gives it holds fewer ops of `RX_IO`, `RX_ARITH` and
 //! `RX_CHAL` than the family's height, or its image does not derive
-//! (`RxTableTooShort`). And what the tables take: each family's ops by
+//! (`RxTableTooShort`). **Every supported run fits its class**
+//! (`docs/spec/orchestration.md` §1, §1.4): the reference leaf, and a join
+//! of its class's fan-in. And what the tables take: each family's ops by
 //! program kind, the largest programs, the frame each phase program
 //! carries, what a node's run would take of its class, and what other
 //! menus take. From the tables alone: no image is derived, no setup
@@ -23,7 +25,7 @@ use constants::recursion::{seal, NODE_INPUT_BYTES, NODE_JOURNAL_BYTES};
 use pcs_verify::params::GROUPING;
 use recursion::builder::{Builder, LANE_BYTES};
 use recursion::class::{Class, Menu, Rows};
-use recursion::cost::Price;
+use recursion::cost::{self, Price};
 use recursion::emit::{self, Spec};
 use recursion::node::batch::root_class;
 use recursion::node::{specs, Sink};
@@ -130,6 +132,82 @@ fn every_supported_table_keeps_a_minus_one_row() {
         "tables whose images do not derive (RxTableTooShort):\n{}",
         over.join("\n")
     );
+}
+
+/// **Every supported run fits its class** (`docs/spec/orchestration.md` §1,
+/// §1.4), by the estimate below, each call its program's rows: the reference
+/// leaf, where the menu has its profile, passes none of its class's limits,
+/// the prover slots or a family's height. The class's fan-in,
+/// `recursion::cost::fan_in`, is two at least and the most children of a
+/// class on its menu a join holds: of each class, a join of its most passes
+/// no limit and one of a child more passes one, by
+/// `recursion::cost::estimate`, which holds the advice to the windows too.
+#[test]
+fn every_supported_run_fits_its_class() {
+    for m in measured() {
+        let (t, class, name) = (&m.table, m.class, m.name());
+        let heights = class.heights();
+        let shapes = t.shapes();
+        if t.menu.profiles.contains(&Profile::reference()) {
+            let leaf = leaf_calls(t, &shapes, &Profile::reference(), [0, 0]);
+            let (rows, calls) = run_rows(t, std::slice::from_ref(&leaf));
+            assert_eq!(
+                run_over(class, &heights, &rows, calls),
+                None,
+                "{name}: the reference leaf"
+            );
+            let c = cost::estimate(t, &leaf).expect("its programs are the table's");
+            assert_eq!(c.rows, rows, "{name}: one count of the leaf's rows");
+            assert_eq!(c.over(), None, "{name}: the reference leaf");
+            println!(
+                "{name}: the reference leaf, {} calls, {}, advice {} of {}",
+                c.calls,
+                line(&c.rows),
+                c.advice,
+                class.advice_bytes()
+            );
+        }
+        let f = cost::fan_in(t);
+        assert!(f >= 2, "{name}: its fan-in, {f}, joins two");
+        let mut most = 0;
+        for &child in &t.menu.classes {
+            let join = |n: usize| {
+                let calls = cost::join_calls(t, &vec![child; n]).expect("on the menu");
+                cost::estimate(t, &calls).expect("its programs are the table's")
+            };
+            // The most children of this class a join holds, and the limit
+            // one more passes.
+            let n = (1..=f).rev().find(|&n| join(n).fits()).unwrap_or(0);
+            let past = join(n + 1).over();
+            assert!(
+                past.is_some(),
+                "{name}: {} children of {}",
+                n + 1,
+                child.name()
+            );
+            if n > 0 {
+                let at = join(n);
+                let one = child_calls(t, &shapes, child);
+                let (rows, calls) = run_rows(t, &vec![one; n]);
+                assert_eq!(
+                    run_over(class, &heights, &rows, calls),
+                    None,
+                    "{name}: {n} children of {}",
+                    child.name()
+                );
+                println!(
+                    "{name}: a join of {n} {} children, {} calls, {}, advice {} of {}; one more: {past:?}",
+                    child.name(),
+                    at.calls,
+                    line(&at.rows),
+                    at.advice,
+                    class.advice_bytes(),
+                );
+            }
+            most = most.max(n);
+        }
+        assert_eq!(most, f, "{name}: the most children of a class on its menu");
+    }
 }
 
 // -- what the tables take ------------------------------------------------------------
