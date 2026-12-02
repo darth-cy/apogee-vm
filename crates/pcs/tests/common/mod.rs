@@ -191,6 +191,14 @@ pub fn zero_case(seed: u64, n: u32, groups: &[usize]) -> Case {
 
 /// The case's opening, a batch of its one shard, in `t`.
 pub fn prove(c: &Case, t: &mut Transcript) -> pcs::Proof {
+    prove_over(c, &c.setup, t)
+}
+
+/// [`prove`] over `setup`, of which the case's setup is a prefix, such as
+/// the key's whole setup. The two openings agree up to the first scan's
+/// rounds: a scan's rounds and `s`, and the merge, read `S̃` on all of
+/// `{0,1}^22`, past the prefix (`docs/spec/pcs.md` §4.1, §7.3).
+pub fn prove_over(c: &Case, setup: &[Fp], t: &mut Transcript) -> pcs::Proof {
     let refs: Vec<Vec<&MultilinearPoly>> = c.groups.iter().map(|g| g.iter().collect()).collect();
     let shard = ShardOpener {
         commitments: c
@@ -202,7 +210,7 @@ pub fn prove(c: &Case, t: &mut Transcript) -> pcs::Proof {
         point: &c.point,
         values: &c.values,
     };
-    pcs::open(t, &c.setup, &[shard])
+    pcs::open(t, setup, &[shard])
 }
 
 /// The two groupings: a group a shard, the protocol's, and a group a column

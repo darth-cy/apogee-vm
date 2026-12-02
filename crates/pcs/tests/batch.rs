@@ -11,11 +11,11 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use common::{batch, case, check, open, prove, shards, Batch, BOTH, FIVE};
+use common::{batch, case, check, open, prove_over, shards, Batch, BOTH, FIVE};
 use constants::transcript_tags::PCS_CHALLENGE;
 use pcs::params::OPEN_SLICE;
 use pcs::relation::Layout;
-use pcs::{Grouping, Proof, Schedule, Shape};
+use pcs::{shared_setup, Grouping, Proof, Schedule, Shape};
 use transcript::Transcript;
 
 fn schedule(b: &Batch, grouping: Grouping) -> Schedule {
@@ -157,34 +157,52 @@ fn opening_slices_cut_at_256_batch_blocks() {
     }
 }
 
-/// A batch of one shard is the opening the prover made of a shard alone
-/// before batches, at `f0fd1df`, byte for byte: the transcript's challenge
-/// after it, which every message of the proof fixes, is the one recorded
-/// there for each shape — two, one and three column groups, more than 256
-/// root blocks, and every fold kind at `n = 16`.
+/// A batch of one shard is the lone shard's opening, byte for byte: a shard
+/// made alone, as `tests/open.rs` makes one, and opened by `pcs::open` over
+/// the key's setup, is the opening of the same shard as a batch of one under
+/// `Grouping::Shard`, and it verifies. The transcript's challenge after it,
+/// which every message of the proof fixes, is the one recorded at `d1cfbc9`
+/// for each shape — two, one and three column groups, more than 256 root
+/// blocks, and every fold kind: the root alone at one column, a trace fold
+/// without compression at `2^12` by `[4, 2]` and `2^13` by `[3, 1, 2]`, and
+/// with it at `2^16` and at 260 columns.
+///
+/// Through stage A the values here were the openings v2.0.0's prover made of
+/// a shard alone, before batches, at `a8dc9e5`; Akita-R changed every
+/// opening (`docs/spec/pcs.md` §4, §7.2). The lone shard is opened over the
+/// key's whole setup, not the prefix its case holds: a scan's rounds and `s`,
+/// and the merge, read `S̃` on all of `{0,1}^22` (§4.1, §7.3).
 #[test]
 fn a_batch_of_one_shard_is_the_lone_shards_opening() {
     let recorded: [(u64, u32, &[usize], [u64; 2]); 5] = [
-        (1, 12, &[4, 2], [10757013038108158888, 15162145335459113193]),
-        (2, 16, &[4, 2], [11563946247486676183, 7046083340645001780]),
-        (4, 12, &[260], [3059454467937703041, 12240688263652889342]),
-        (5, 12, &[1], [8178341836601629478, 7743228434839393098]),
+        (1, 12, &[4, 2], [2732845112571869419, 14532296251567215167]),
+        (2, 16, &[4, 2], [3794425699810671035, 7764730667982889753]),
+        (4, 12, &[260], [5697757241272357410, 14919249849855666195]),
+        (5, 12, &[1], [13704195181451229633, 16658143264089158300]),
         (
             6,
             13,
             &[3, 1, 2],
-            [2039150379235602736, 1976525314217635469],
+            [10964695260907730803, 3231600729751413520],
         ),
     ];
+    let setup = shared_setup();
     for (seed, n, groups, after) in recorded {
         let c = case(seed, n, groups);
         let mut t = Transcript::new();
-        let _ = prove(&c, &mut t);
+        let lone = prove_over(&c, &setup.0, &mut t);
         let got = t.challenge(PCS_CHALLENGE);
         assert_eq!(
             [got.c0.to_u64(), got.c1.to_u64()],
             after,
-            "({n}, {groups:?}) opens as before batches"
+            "({n}, {groups:?}) opens as recorded"
         );
+        let b = batch(seed, &[(n, groups)], &[]);
+        assert_eq!(
+            open(&b, Grouping::Shard),
+            lone,
+            "({n}, {groups:?}): a batch of one is the lone shard's opening"
+        );
+        assert_eq!(check(&b, &shards(&b), Grouping::Shard, &lone), Ok(()));
     }
 }
