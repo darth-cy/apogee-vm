@@ -466,7 +466,7 @@ and makes a segment of it ([proof.md](proof.md) §10.2):
    the next shard and `κ` the kind `𝔰` has at `g`; at a padding position it holds all three to
    zero, the padding shard's ([proof.md](proof.md) §5.3), and extends nothing. `ROOT_END(𝔰)` makes
    the fold's last checks; one `FOLD` a level of the tail, a fixed program of the successor's class
-   (R10); `TERMINAL`, then the walk of its response, `RESPONSE(k, n)` and `RESPONSE_END(k, r)`
+   (R10); `TERMINAL`, then the walk of its response, `RESPONSE(w, n)` and `RESPONSE_END(w, r)`
    (§6.4), which ends with the terminal's and [pcs.md](pcs.md) §7.3's merge's last checks: the
    merge of the proof's claims to one, which `MERGE` (§4.5) takes into the node's.
 
@@ -481,7 +481,7 @@ and makes a segment of it ([proof.md](proof.md) §10.2):
    | 7 `PROFILE`, from `ROOT` | `PROFILE(𝔰)` | `a` | as in `GROUPS`, the profile's seal not yet among it |
    | 2 `GROUPS`, from `PROFILE` | `GROUP(𝔰, g)` for `g < G` in order, then `ROOT_END(𝔰)` | the next shard: `a` plus the marked positions before `g` | the shape; `g`; the mask's lanes `ROOT` absorbed, and the bits taken, packed alike; the root fold's state; the consumer claim chain; the seal of the `B` profile, beside it |
    | 3 `FOLDS`, from `ROOT_END` | `FOLD(h)`, then `TERMINAL` | `h` | the class; the last fold's claim and successor chain; the folds' setup claims |
-   | 8 `RESPONSE`, from `TERMINAL` | `RESPONSE(k, n)` while the bulk of the lanes remains, then `RESPONSE_END(k, r)` | — | the walk: the next chunk, the transcript's state as it absorbs the lanes, `α_T`, `Z`, `2^w`, three points and their sums, `‖z‖²` so far; the seal of the deferred checks, beside it |
+   | 8 `RESPONSE`, from `TERMINAL` | `RESPONSE(w, n)` while the bulk of the lanes remains, then `RESPONSE_END(w, r)` | — | the walk, sealed with `w`: the next chunk, the transcript's state as it absorbs the lanes, `α_T`, `Z`, three points and their sums over the fields, `‖z‖²` so far; the seal of the deferred checks, beside it |
    | 4 `MERGE`, from `RESPONSE_END` | `MERGE` | — | the opening's claim `(ρ*, s*)` |
    | 5 `END`, from `MERGE` | `BATCH_END` | — | none |
 
@@ -588,7 +588,7 @@ are `constants::recursion::seal`.
 | `ROOT`, `PROFILE`, `ROOT_END` | the batch shape `𝔰` (§5.1); `ROOT` also the position | 1, 1, 1 a batch | O2a; [pcs.md](pcs.md) §7.2's root fold; `B`'s run profile |
 | `GROUP` | `(𝔰, g)` | 1 a position of `𝔰` | a group's terms (R8, R9) |
 | `FOLD`, `TERMINAL` | level class; terminal class, position | 1 a level; 1 | the tail (R10); §7.2's terminal (R5, R6) |
-| `RESPONSE`, `RESPONSE_END` | fields a lane `k`; lanes a call `n`, or chunks left `r` | 1 a piece of the response | the response (R7); (159)–(161), the terminal's scan, the proof's merge |
+| `RESPONSE`, `RESPONSE_END` | a field's bits `w`; lanes a call `n`, or chunks left `r` | 1 a piece of the response | the response (R7); (159)–(161), the terminal's scan, the proof's merge |
 | `MERGE` | first | 1 a claim | [pcs.md](pcs.md) §7.3 |
 | `CLOSE` | `k`, kind | 1 a context | 10b; [proof.md](proof.md) §10.3 |
 | `TAKE`, `TAKE_CLAIMS`, `TAKE_SEGMENTS` | —; entries a call, last; entries a call, sink, last | 1; walks | §4.4 |
@@ -720,7 +720,7 @@ order, concatenated into `.apogee.rx`; a program's `rpc_0` is its offset. It is 
 class's menu ([orchestration.md](orchestration.md) §1.2): `SHARD(f, h)`, and `IDENTITY` and
 `POSITION` at their walk positions (§3.5), for every `(f, h)` of the menu's shapes, which hold the
 R-profile's at every class's heights; §5.1's programs for each shape; one tail a root class; the
-response's walk for each `k` its tails have; and the fixed programs, `SHARD_END` at its four
+response's walk for each `w` its tails have; and the fixed programs, `SHARD_END` at its four
 positions among them. The circuits' digests `IDENTITY` absorbs are constants
 of the table, from `verifier_core::circuit_digest` over the registry at emission. There is no
 universal table: a shape names its kinds, and a leaf verifies the configs of its class's profiles,
@@ -739,18 +739,40 @@ batch blob (§4.3) or the walk blob (§4.2), and by reading the ledger's record 
    `SHARD_END(at)`, a small program of each position. `SHARD` seals its digest and the seal of a
    public window's walk to come as the pending state of the stage `SHARD_END`; `SHARD_END`
    absorbs the digest and leaves the walk's seal pending.
-2. `TERMINAL`'s response (R7) is checked by a walk of fixed programs that every tail of `k` fields
-   a lane shares, as `WORDS` reads a window. The response's `N_z = 64·m` coefficients are `m`
-   chunks of `d = 64`, and 64 lanes hold `k` whole chunks: `RESPONSE(k, n)` reads `n` lanes, 64,
-   128 or 256, from a chunk's start, `RESPONSE_END(k, r)` the last `⌈64r/k⌉`, `r = m mod k` chunks
-   and the tail. `TERMINAL` absorbs the lanes into the batch transcript where they lie, reading no
-   value, and hands the walk the transcript's state before them and after them; the walk absorbs
-   its lanes from the first and holds its state at its end to the second, so its lanes are the
-   transcript's. Each lane is held to its `k` fields (`LANE`), each field to `[0, 2Z]` (`FIELD`)
-   or to 0 past `N_z` (`TAIL`), and the walk sums `‖z‖²` and, a chunk at a time, `z̃_x(α_T)` into
-   the three sums (160) and the scan read, `Σ_x eq(ρ, x)·z̃_x(α_T)` at `ρ_pos`, its conjugate and
-   the scan's `ρ_T` coordinates of the columns, each `eq(ρ, x)` the product of two 64-entry tables
-   of `ρ`'s six low and six high coordinates, `ρ` padded with zeros to twelve (`m ≤ 2^12`).
+2. `TERMINAL`'s response (R7) is checked by a walk of fixed programs that every tail of `w`-bit
+   fields shares, as `WORDS` reads a window. The response's `N_z = 64·m` coefficients are `m`
+   chunks of `d = 64`, and 64 lanes of `k = ⌊63/w⌋` fields hold `k` whole chunks:
+   `RESPONSE(w, n)` reads `n` lanes, 64, 128 or 256, from a chunk's start, `RESPONSE_END(w, r)`
+   the last `⌈64r/k⌉`, `r = m mod k` chunks and the tail. `TERMINAL` absorbs the lanes into the
+   batch transcript where they lie, reading no value, and hands the walk the transcript's state
+   before them and after them; the walk absorbs its lanes from the first and holds its state at its
+   end to the second, so its lanes are the transcript's. The walk's state is sealed with `w`, so a
+   walk program of another `w` reads none of it.
+
+   Each lane is taken apart into its `k` fields, low first (`LANE`). At `w ≥ 16`, `SPLIT` takes
+   them: `k − 1` `SPLIT`s at `w`, each high part split again, the last, the top field, held below
+   `2^w` by `RANGE`. Each low part is in `[0, 2^w)`, so every high part is below `2^{(k−1)·w} ≤
+   2^{63−w}` and is the lane's high part ([rx.md](rx.md) §2.2): the lane is `Σ_i f_i·2^{w·i}` on
+   the integers, below `2^{k·w} ≤ 2^63`, and the fields are its bits as `unpack_lanes` reads them,
+   a lane with a bit past them refused as `LANE` at its top field. Below 16 bits, which `SPLIT`
+   cannot split at, the fields are hints after the lanes, each held below `2^32` and their
+   recomposition held to the lane. Each field is then held to `[0, 2Z]` (`FIELD`), `2Z − f` below
+   `2^32` (`2Z < 2^w`, so a field above `2Z` makes it `p − (f − 2Z)`), or to 0 past `N_z`
+   (`TAIL`); lane by lane, as `unpack_lanes` refuses them. A piece sums `‖z‖²`, `z = f − Z`, as
+   `live·Z² − Σ f·(2Z − f)`, each `(f − Z)² = Z² − f·(2Z − f)` a product over the value `FIELD`
+   bounds; it is below `N_z·Z² < 2^62`, which `TERMINAL`'s emission holds of its terminal, so the
+   field sums it exactly. A chunk at a time, the walk adds `f̃_x(α_T) = Σ_j f_{64x+j}·α_T^j`, by Horner, into
+   three sums `Σ_x eq(ρ, x)·f̃_x(α_T)`: at `ρ_pos`, its conjugate and the scan's `ρ_T` coordinates
+   of the columns, each `eq(ρ, x)` the product of two 64-entry tables of `ρ`'s six low and six high
+   coordinates, `ρ` padded with zeros to twelve (`m ≤ 2^12`). (160) and the scan weigh the sums over
+   `z`: `z̃_x(α_T) = f̃_x(α_T) − Z·Σ_{j<64} α_T^j`, and `Σ_{x<m} eq(ρ, x) = 1`, the padding's zeros
+   fixing the bits past `log₂ m` and each of the others summing to `(1 − ρ_b) + ρ_b`; so each sum
+   over `z` is its sum over `f` less `Z·Σ_j α_T^j`, which the end takes once,
+   `Σ_{j<64} α^j = Π_{t<6} (1 + α^{2^t})`. The walk covers every chunk below `m` once: the
+   transcript's state at its end fixes the lanes it absorbed, and with them its calls' chunks.
+   These are identities on the integers and in the field: the walk refuses what `verify::terminal`
+   refuses, with its class, and draws nothing.
+
    `TERMINAL` computes every check `verify::terminal` makes after the response, and the proof's
    merge's, to a value, and seals them beside the walk's state; `RESPONSE_END` makes them in
    `verify`'s order once the walk is done: `‖z‖² ≤ S_max` (`BOUND`), (159), (160), (161), the
@@ -788,7 +810,8 @@ shared, `N20`'s is about 1.0 million, 95% of `2^20`, and `N22`'s about 0.5 milli
 ±25%). As built, by the programs' ops: `SHARD_END` about 530 a position; `PROFILE` about 10,500
 a shape, each `GROUP` about 100 for reading it where it held about 9,000; `TERMINAL` none a
 response coefficient where it held about 8, and the walk about 22,500 a `k`, `RESPONSE` 3,200,
-4,800 and 8,200 at 64, 128 and 256 lanes and `RESPONSE_END` 1,000 to 3,000: `N20`'s about 0.95
+4,800 and 8,200 at 64, 128 and 256 lanes and `RESPONSE_END` 1,000 to 3,000 (as first built; the
+walk's run is measured below): `N20`'s about 0.95
 million, `N22`'s about 0.4 million.
 
 Item 4 is about 0.5 million of `N20`'s. `OPEN`'s walk as first built, a program at each position
@@ -842,6 +865,13 @@ context made about 720. Every class's table holds `FAMILY` and `POSITION`, which
 families share. The table's rows against the heights are measured at the first run
 (`crates/recursion/tests/table.rs`); until then the estimates above stand, and a table at or above a
 height is a class whose image does not derive (`RxTableTooShort`).
+
+**What a run takes** is the sum of its calls' programs (`recursion::cost`), so a part a batch runs
+counts once a batch, in every leaf and every child of a join, where the table counts it once. The
+response's walk is one: every tail of every class has `m = 512` chunks of fields of `w = 19` bits,
+three a lane, 10,923 lanes. Item 2's walk takes them apart by `SPLIT` and sums the norm over the
+value `FIELD` bounds, 18 `RX_ARITH` ops a lane where hints took 25: a batch's walk 44 calls and
+273,095 ops, where hinted fields took 346,313 (`crates/recursion/tests/capacity.rs`).
 
 ### 6.5 The plan
 
