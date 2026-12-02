@@ -1163,8 +1163,9 @@ pub fn verify_grouped(
 
 /// The setup prefix every view of a schedule reads: its root groups', with
 /// the batch's opening matrix, every later level's, and the terminal's — what
-/// the prover's scans run over and a claim's check reads; the verifier reads
-/// none of it.
+/// the prover's products with the setup read. The scans and the claims they
+/// leave range over the whole setup, [`crate::params::SETUP_LEN`]
+/// coefficients (`docs/spec/pcs.md` §4.1); the verifier reads none of it.
 pub fn setup_need(s: &Schedule) -> usize {
     let tm = &s.terminal;
     s.groups
