@@ -1089,7 +1089,7 @@ fn proved_leaves(
 /// `close_segments`' claim, no segment open, its setup claim holding; a join
 /// of the four without the statement carries the segments up, open.
 #[test]
-#[ignore = "proves the add/sub statement (3.9 GB), sets up N20's image and proves four N20 leaves, an N20 node is about 0.7 billion cells (orchestration.md §1.4): the dev server, --test-threads=1"]
+#[ignore = "proves the add/sub statement (3.9 GB), sets up N20's image and proves four N20 leaves, an N20 node is about 1.5 billion cells (orchestration.md §1.4): the dev server, --test-threads=1"]
 fn a_closing_join_takes_proved_leaves_and_closes_the_block() {
     let setup = common::setup();
     let vk = &setup.vk;
@@ -1143,7 +1143,7 @@ fn a_closing_join_takes_proved_leaves_and_closes_the_block() {
 /// closes; a leaf's list not its journal's chain. The leaf unaltered is
 /// taken.
 #[test]
-#[ignore = "proves the add/sub statement (3.9 GB), sets up N20's image and proves five N20 leaves, an N20 node is about 0.7 billion cells (orchestration.md §1.4): the dev server, --test-threads=1"]
+#[ignore = "proves the add/sub statement (3.9 GB), sets up N20's image and proves five N20 leaves, an N20 node is about 1.5 billion cells (orchestration.md §1.4): the dev server, --test-threads=1"]
 fn a_join_refuses_proved_leaves_it_cannot_take() {
     let setup = common::setup();
     let vk = &setup.vk;
@@ -1200,7 +1200,7 @@ fn a_join_refuses_proved_leaves_it_cannot_take() {
 /// `verify_final`, admitting `N20`'s identity, accepts it with that claim,
 /// the setup claim every opening below merged into holding.
 #[test]
-#[ignore = "proves the add/sub statement (3.9 GB), sets up N20's image and proves five N20 nodes, an N20 node is about 0.7 billion cells (orchestration.md §1.4): the dev server, --test-threads=1"]
+#[ignore = "proves the add/sub statement (3.9 GB), sets up N20's image and proves five N20 nodes, an N20 node is about 1.5 billion cells (orchestration.md §1.4): the dev server, --test-threads=1"]
 fn a_closing_join_over_proved_leaves_is_a_final_proof() {
     let setup = common::setup();
     let vk = &setup.vk;

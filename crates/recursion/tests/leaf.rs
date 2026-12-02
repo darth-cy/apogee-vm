@@ -287,7 +287,7 @@ fn public_io_advice() -> Vec<u8> {
 /// it. A smaller check than the reference block's, and one that needs no
 /// archive.
 #[test]
-#[ignore = "proves guests/public-io's block (a 2^20 statement), sets up N20's image and proves an N20 node, an N20 node is about 0.7 billion cells (orchestration.md §1.4): the dev server, --test-threads=1"]
+#[ignore = "proves guests/public-io's block (a 2^20 statement), sets up N20's image and proves an N20 node, an N20 node is about 1.5 billion cells (orchestration.md §1.4): the dev server, --test-threads=1"]
 fn a_public_io_blocks_leaf_proves_and_verifies() {
     let setup = common::public_io_setup();
     let io = common::public_io_io(&public_io_advice());
@@ -522,7 +522,7 @@ fn reference_block() -> (VerifyingKey, BlockProof) {
 /// held as `holds_the_leaf` holds it: its claim the block's `(identity,
 /// io)`, its setup claim holding, a final proof of that claim.
 #[test]
-#[ignore = "needs APOGEE_REFERENCE_LEAF, the archive the_reference_block_proved_for_recursion_is_archived writes; sets up N20's image and proves an N20 node, an N20 node is about 0.7 billion cells (orchestration.md §1.4): the dev server, --test-threads=1"]
+#[ignore = "needs APOGEE_REFERENCE_LEAF, the archive the_reference_block_proved_for_recursion_is_archived writes; sets up N20's image and proves an N20 node, an N20 node is about 1.5 billion cells (orchestration.md §1.4): the dev server, --test-threads=1"]
 fn the_reference_blocks_leaf_proves_and_verifies() {
     let (vk, block) = reference_block();
     let shape = Profile::reference().shape().expect("the reference shape");

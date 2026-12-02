@@ -39,7 +39,9 @@ fn alone() -> Table {
 // -- the classes -------------------------------------------------------------------
 
 /// orchestration.md §1.1: each class's node shape has `G` positions, `k`
-/// advice windows among them; §1's heights, `K` and `k`.
+/// advice windows among them; §1's heights, `K` and `k`, every height of
+/// its R-profile on the trace-height menu, or no image of it derives
+/// (`HeightNotOnMenu`).
 #[test]
 fn each_class_has_its_node_shape() {
     for (class, g) in [(Class::N20, 12), (Class::N22, 24)] {
@@ -54,8 +56,27 @@ fn each_class_has_its_node_shape() {
         let params = class.params();
         for (f, h) in config {
             assert_eq!(params.heights[f as usize], h);
+            assert!(
+                family::HEIGHT_MENU.contains(&h),
+                "{}: family {f} at {h}, off the menu",
+                class.name()
+            );
         }
     }
+    let rows = |[io, arith, chal, rounds]: [u64; 4]| Rows {
+        io,
+        arith,
+        chal,
+        rounds,
+    };
+    assert_eq!(
+        Class::N20.heights(),
+        rows([1 << 18, 1 << 22, 1 << 18, 1 << 22])
+    );
+    assert_eq!(
+        Class::N22.heights(),
+        rows([1 << 20, 1 << 22, 1 << 20, 1 << 22])
+    );
     assert_eq!(Class::N20.slots(), 1 << 11);
     assert_eq!(Class::N20.windows(), 4);
 }
@@ -706,11 +727,11 @@ fn each_tables_rows_against_the_spec() {
     // (RX_IO, RX_ARITH, RX_CHAL) as `tests/capacity.rs` measures them,
     // orchestration.md §1.3.
     let measured = [
-        (Class::N20, [108_963u64, 1_668_079, 156_760]),
-        (Class::N22, [52_627, 846_369, 64_468]),
+        (Class::N20, [105_858u64, 1_652_899, 159_352]),
+        (Class::N22, [49_477, 830_765, 67_060]),
     ];
     // orchestration.md §1.1: a node shape's GROUP calls' RX_CHAL ops.
-    let node_chal = [(Class::N20, 18_780u64), (Class::N22, 33_636)];
+    let node_chal = [(Class::N20, 21_372u64), (Class::N22, 33_636)];
     for (class, [io, arith, chal]) in measured {
         let t = reference(class);
         let rows = t.rows();

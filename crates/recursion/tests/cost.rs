@@ -232,9 +232,9 @@ const RECORDED: [(Class, u64, u64, u64); 2] = [(Class::N20, 0, 0, 0), (Class::N2
 
 /// **The two prices, recorded**, beside the design's §8.2 for `N20` (0.35
 /// billion cells, 82 million successor entries, 151 CPU-s) and
-/// orchestration.md §1.4's at the classes' heights (`N20` 0.99 billion
-/// cells, 0.46 billion committed entries, 0.18 billion successor entries,
-/// about 400 CPU-s).
+/// orchestration.md §1.4's at the classes' heights (`N20` 1.55 billion
+/// cells, 0.80 billion committed entries, 0.21 billion successor entries,
+/// about 585 CPU-s).
 #[test]
 #[ignore = "record at the first dev-server run"]
 fn each_class_price_is_recorded() {
