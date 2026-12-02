@@ -20,12 +20,12 @@ Every entry point is `(&VerifyingKey, proof, &PublicInputs, layer)`: `verifier::
 whose proof is a `BlockProof`, and `verifier::verify_shard` and `verifier_core::reduce_shard`, whose
 proof is a `ShardProof` with an opening of its own, the batch of that shard alone (§5.1); the layer
 is the caller's (§2). A verifier holds one value from a channel the prover does not control, the
-program identity, and compares it with the key's; the key itself may come from anyone (§7). The
-`verifier` CLI makes that comparison ([tools.md](../tools.md) §6); `host::verify(vk, block)`, which
-is `verify_block(vk, block, block.statement(), 0)`, does not, and leaves its caller to check the
-identity and the statement's input and output too. A tree of recursion nodes ends in a final proof,
-which `verifier::verify_final` checks and which, once recursion is built, is the only proof the CLI
-reads (§10.4).
+program identity, and compares it with the key's; the key itself may come from anyone (§7).
+`host::verify(vk, block)`, which is `verify_block(vk, block, block.statement(), 0)`, does not
+compare it, and leaves its caller to check the identity and the statement's input and output too.
+A tree of recursion nodes ends in a final proof, whose verifier holds the admitted list in place of
+one identity: `verifier::verify_final` checks it, and it is the only proof the `verifier` CLI reads
+(§10.4, [tools.md](../tools.md) §6).
 
 ### 1.1 `PublicInputs`
 

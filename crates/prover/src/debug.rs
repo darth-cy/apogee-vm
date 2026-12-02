@@ -430,14 +430,14 @@ pub fn circuit(c: &FamilyCircuit, h: u32) -> String {
 ///
 /// Bare hex in this log is always a wire form's bytes — a field element's
 /// canonical little-endian ones, or the identity's, its lanes' in order —
-/// which is what the `verifier` CLI takes as its `<identity-hex>` argument and
-/// what every wire form in this repository carries
+/// which is how a line of the `verifier` CLI's `<admitted>` spells an
+/// identity and what every wire form in this repository carries
 /// (`docs/spec/primitives.md` §1). So a value this log prints can be pasted
-/// into the CLI without reversing anything.
+/// into an admitted list without reversing anything.
 ///
 /// In full, not truncated, for the identity, which a reader compares against
-/// the value the `verifier` CLI is handed, and for the global digest, where two
-/// runs that should agree diverge first.
+/// the identities the `verifier` CLI is handed, and for the global digest,
+/// where two runs that should agree diverge first.
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
