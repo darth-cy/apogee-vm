@@ -177,6 +177,38 @@ impl<V: Copy> Batch<V> {
         Batch::assemble(&head, &glob, &chains, &products, &tail)
     }
 
+    /// [`Batch::load`], held to `sealed = seal(BATCH, ·)` of its lanes: the
+    /// lanes absorbed into the seal where they lie, as the ledger's record
+    /// is (`docs/spec/recursion.md` §6.4 item 5), each word touched once and
+    /// no op to move a value back to the sponge. A seal not `sealed` is
+    /// refused as `class`.
+    pub fn load_held<B: Builder<V = V>>(
+        b: &mut B,
+        at: u32,
+        sealed: &Digest<V>,
+        class: Class,
+    ) -> Batch<V> {
+        let mut sp = b.fresh();
+        b.absorb(
+            &mut sp,
+            &[
+                Lane::Const(Fp::from_u64(tags::NODE_SEAL)),
+                Lane::Const(Fp::from_u64(1 + Self::LANES as u64)),
+                Lane::Const(Fp::from_u64(seal::BATCH)),
+            ],
+        );
+        let mut cur = Cursor(at);
+        let head = b.absorb_load(&mut sp, cur.take(4 + RATE), 4 + RATE);
+        let glob = b.absorb_load_ext(&mut sp, cur.take(12), 6);
+        let chains = b.absorb_load(&mut sp, cur.take(2 * RATE), 2 * RATE);
+        let products = b.absorb_load_ext(&mut sp, cur.take(4), 2);
+        let n = RATE + 2 * (1 + RATE) + RATE + 1 + WIDTH;
+        let tail = b.absorb_load(&mut sp, cur.take(n), n);
+        let digest = b.digest(sp);
+        b.assert_all_eq(&digest, sealed, class);
+        Batch::assemble(&head, &glob, &chains, &products, &tail)
+    }
+
     fn assemble(head: &[V], glob: &[V], chains: &[V], products: &[V], tail: &[V]) -> Batch<V> {
         let d = |xs: &[V]| -> Digest<V> { core::array::from_fn(|j| xs[j]) };
         let s = |xs: &[V]| -> [V; 1 + RATE] { core::array::from_fn(|j| xs[j]) };
@@ -916,9 +948,7 @@ fn resume_batch<B: Builder>(
 ) -> (Record<B::V>, B::V, Batch<B::V>) {
     let e = enter(b, ledger);
     assert_is(b, e.record.phase, phase::BATCH, ORDER);
-    let batch = Batch::load(b, BATCH_AT);
-    let sealed = seal_lanes(b, seal::BATCH, &batch.lanes());
-    b.assert_all_eq(&sealed, &e.record.batch, BLOB);
+    let batch = Batch::load_held(b, BATCH_AT, &e.record.batch, BLOB);
     assert_is(b, batch.stage, stage, ORDER);
     (e.record, e.anchor, batch)
 }

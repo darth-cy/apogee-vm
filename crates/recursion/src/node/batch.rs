@@ -253,9 +253,7 @@ fn resume<B: Builder>(
 ) -> (Record<B::V>, B::V, Batch<B::V>) {
     let e = enter(b, ledger);
     assert_is(b, e.record.phase, phase::BATCH, ORDER);
-    let batch = Batch::load(b, BATCH_AT);
-    let sealed = seal_lanes(b, seal::BATCH, &batch.lanes());
-    b.assert_all_eq(&sealed, &e.record.batch, BLOB);
+    let batch = Batch::load_held(b, BATCH_AT, &e.record.batch, BLOB);
     if let Some(s) = stage {
         assert_is(b, batch.stage, s, ORDER);
     }
