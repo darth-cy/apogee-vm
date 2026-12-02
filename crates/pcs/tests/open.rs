@@ -12,7 +12,7 @@ mod common;
 use common::{case, prove, schedule, zero_case, Case};
 use constants::transcript_tags::{PCS_CHALLENGE, PCS_MESSAGE};
 use field::{Fp, Fp2};
-use pcs::params::{lanes, OPEN_SLICE};
+use pcs::params::{lanes, Method, OPEN_SLICE};
 use pcs::proof::{Profile, Response};
 use pcs::relation::Layout;
 use pcs::verify::{log2_ceil, recode};
@@ -130,19 +130,27 @@ fn an_honest_opening_verifies_and_a_false_value_does_not() {
 
 /// Every fold kind: the packing root, packing level 1, evaluation-trace folds
 /// on the Euclidean route with and without compression, multi-stage range
-/// trees, and the terminal.
+/// trees, and the terminal. No one schedule has them all: over every root
+/// class the format admits, the planner (`docs/spec/pcs.md` §5) stops
+/// compressing only at class `2^20`, after level 1, and that tail has one
+/// trace level. So `2^16` rows give the trace fold with compression, and
+/// `2^12`, of class `2^20`, the one without.
 #[test]
 fn a_full_schedule_verifies() {
-    let c = case(2, 16, &[4, 2]);
-    let (s, _) = schedule(16, &[4, 2]);
-    assert!(s
-        .levels
-        .iter()
-        .any(|l| l.method == pcs::params::Method::Trace && l.s_max.is_some()));
-    assert!(s.levels.iter().any(|l| !l.compress));
-    let proof = prove(&c, &mut Transcript::new());
-    let commitments: Vec<Commitment> = c.openers.iter().map(|o| o.commitment.clone()).collect();
-    assert_eq!(check(&c, &commitments, &c.values, &proof), Ok(()));
+    for (seed, n, compress) in [(2, 16, true), (8, 12, false)] {
+        let c = case(seed, n, &[4, 2]);
+        let (s, _) = schedule(n, &[4, 2]);
+        assert_eq!(s.levels[0].method, Method::Pack, "2^{n}: level 1 packs");
+        assert!(
+            s.levels
+                .iter()
+                .any(|l| l.method == Method::Trace && l.s_max.is_some() && l.compress == compress),
+            "2^{n}: a trace fold, compressed {compress}"
+        );
+        let proof = prove(&c, &mut Transcript::new());
+        let commitments: Vec<Commitment> = c.openers.iter().map(|o| o.commitment.clone()).collect();
+        assert_eq!(check(&c, &commitments, &c.values, &proof), Ok(()), "2^{n}");
+    }
 }
 
 /// Every message the verifier reads is bound: changing any one field of an

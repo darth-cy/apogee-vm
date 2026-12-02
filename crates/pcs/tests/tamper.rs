@@ -18,7 +18,7 @@ use std::sync::OnceLock;
 
 use common::{batch, check, columns, open, shards, Batch, BOTH, FIVE};
 use field::{Fp, Fp2};
-use pcs::params::Method;
+use pcs::params::{Method, D_C};
 use pcs::proof::{Fold, Merge, Profile, Response, Scan, Stage, Tensor, Terminal};
 use pcs::verify::recode;
 use pcs::{commit, Commitment, Grouping, Proof, Schedule, Shape, Shard, Source};
@@ -28,9 +28,14 @@ use rayon::prelude::*;
 /// Three shards: two column groups of 150 and 100 columns, then a family's
 /// `M`, `W` and `S` twice, the third shard holding the second's `S` opener at
 /// its own point. Its root has 262 blocks, so two opening slices, and after
-/// the root come every fold kind: packing, then evaluation trace with and
-/// without compression.
+/// the root come packing, then evaluation trace, each with compression.
 const THREE: [(u32, &[usize]); 3] = [(12, &[150, 100]), (13, &[3, 1, 2]), (13, &[3, 1, 2])];
+
+/// Two shards, of two column groups and of one, whose root successor's class
+/// is `2^20` under either grouping, the one class whose tail stops
+/// compressing (`docs/spec/pcs.md` §5): level 1 compresses, and its one
+/// evaluation-trace level, the final fold, does not.
+const TWO: [(u32, &[usize]); 2] = [(12, &[2, 1]), (12, &[1])];
 
 /// A batch and its opening under each grouping of [`BOTH`], made once for
 /// every test of the file.
@@ -82,6 +87,11 @@ fn three() -> &'static Opened {
 fn five() -> &'static Opened {
     static OPENED: OnceLock<Opened> = OnceLock::new();
     OPENED.get_or_init(|| Opened::new(13, &FIVE, &[(0, 3)]))
+}
+
+fn two() -> &'static Opened {
+    static OPENED: OnceLock<Opened> = OnceLock::new();
+    OPENED.get_or_init(|| Opened::new(17, &TWO, &[]))
 }
 
 /// A shard as the verifier is given it, owned so that it can be altered: its
@@ -159,6 +169,14 @@ fn not_refused<T: Sync>(
 /// and its `s` by the scan's close; the terminal scan's last round by its
 /// close; and the merge's first round at 0 and at 2, its last round and `s*`
 /// by the merge's close.
+///
+/// No one batch has a trace level with compression and one without: over
+/// every root class the format admits, the planner (`docs/spec/pcs.md` §5)
+/// stops compressing only at class `2^20`, after level 1, and that tail has
+/// one trace level. So [`THREE`] holds the root's two opening slices, level
+/// 1, its compressed trace level and its final fold, and [`TWO`] the trace
+/// level without compression: its input commitment's payloads and its
+/// opening payload, uncompressed, and its scan.
 #[test]
 fn every_message_of_a_batch_proof_is_bound() {
     let o = three();
@@ -171,16 +189,15 @@ fn every_message_of_a_batch_proof_is_bound() {
         node(&s, &mut lanes_proof.terminal);
         assert_eq!(check(&o.batch, &honest, g, &lanes_proof), Ok(()), "{g:?}");
         assert_eq!(proof.folds[0].opening.len(), 2, "two opening slices");
-        // Every fold kind after the root: level 1 packs, and the first trace
-        // level compresses, a later one does not.
-        let kind = |f: fn(&pcs::params::Level) -> bool| {
-            1 + s.levels.iter().position(f).expect("a fold of each kind")
-        };
-        let trace = kind(|l| l.method == Method::Trace);
-        let raw = kind(|l| !l.compress);
+        // Every fold kind after the root but one: level 1 packs, and the
+        // first trace level compresses. `TWO`'s, below, does not.
+        let trace = 1 + s
+            .levels
+            .iter()
+            .position(|l| l.method == Method::Trace)
+            .expect("a trace level");
         assert_eq!(s.levels[0].method, Method::Pack);
         assert!(s.levels[trace - 1].compress && s.levels[trace - 1].s_max.is_some());
-        assert!(raw > trace);
         let last = s.folds() - 1;
         let mut variants: Vec<Variant<Proof>> = Vec::new();
         let mut alter = |name: &str, want: Option<pcs::Error>, edit: &dyn Fn(&mut Proof)| {
@@ -254,12 +271,6 @@ fn every_message_of_a_batch_proof_is_bound() {
         alter("a trace level's opening payload", None, &|p| {
             p.folds[trace].opening[0][0] += Fp::ONE
         });
-        alter("an uncompressed level's opening payload", None, &|p| {
-            *p.folds[raw].opening[0].last_mut().unwrap() += Fp::ONE
-        });
-        alter("an uncompressed level's successor payload", None, &|p| {
-            p.folds[raw].successor[0][0] += Fp::ONE
-        });
         alter("the terminal's inner image", None, &|p| {
             p.folds[last].successor[0][0] += Fp::ONE
         });
@@ -302,30 +313,11 @@ fn every_message_of_a_batch_proof_is_bound() {
         alter("the terminal's s_T", None, &|p| {
             p.terminal.setup.s += Fp2::ONE
         });
-        let fused = Some("the fused sumcheck does not close");
         let scanned = Some("the setup sumcheck does not close");
         let merged = Some("the merge does not close");
-        let kinds: BTreeSet<usize> = [0, 1, trace, raw, last].into_iter().collect();
+        let kinds: BTreeSet<usize> = [0, 1, trace, last].into_iter().collect();
         for &h in &kinds {
-            alter(&format!("fold {h}'s σ_S"), fused, &|p| {
-                p.folds[h].setup.sigma += Fp2::ONE
-            });
-            alter(
-                &format!("fold {h}'s first setup round at 0"),
-                scanned,
-                &|p| p.folds[h].setup.rounds[0][0] += Fp2::ONE,
-            );
-            alter(
-                &format!("fold {h}'s first setup round at 2"),
-                scanned,
-                &|p| p.folds[h].setup.rounds[0][1] += Fp2::ONE,
-            );
-            alter(&format!("fold {h}'s last setup round"), scanned, &|p| {
-                p.folds[h].setup.rounds.last_mut().unwrap()[1] += Fp2::ONE
-            });
-            alter(&format!("fold {h}'s s"), scanned, &|p| {
-                p.folds[h].setup.s += Fp2::ONE
-            });
+            alter_scan(h, &mut alter);
         }
         alter("the terminal's last setup round", scanned, &|p| {
             p.terminal.setup.rounds.last_mut().unwrap()[1] += Fp2::ONE
@@ -343,6 +335,71 @@ fn every_message_of_a_batch_proof_is_bound() {
         let wrong = not_refused(&variants, |p| check(&o.batch, &honest, g, p));
         assert!(wrong.is_empty(), "not refused: {wrong:#?}");
     }
+    // `TWO`'s trace level, without compression: the payloads of its input,
+    // which the fold before it commits under it, and its opening payload,
+    // each uncompressed, and its scan.
+    let o = two();
+    let honest = shards(&o.batch);
+    for (g, proof) in BOTH.into_iter().zip(&o.proofs) {
+        assert_eq!(check(&o.batch, &honest, g, proof), Ok(()), "{g:?}");
+        let s = o.schedule(g);
+        let raw = 1 + s
+            .levels
+            .iter()
+            .position(|l| !l.compress)
+            .expect("a level without compression");
+        let l = &s.levels[raw - 1];
+        assert!(l.method == Method::Trace && l.s_max.is_some(), "{g:?}");
+        assert_eq!(proof.folds[raw - 1].successor[0].len(), l.n_b * D_C);
+        assert_eq!(proof.folds[raw].opening[0].len(), l.n_d * D_C);
+        let mut variants: Vec<Variant<Proof>> = Vec::new();
+        let mut alter = |name: &str, want: Option<pcs::Error>, edit: &dyn Fn(&mut Proof)| {
+            let mut p = proof.clone();
+            edit(&mut p);
+            variants.push((format!("{g:?}: {name}"), p, want));
+        };
+        alter("an uncompressed level's input payload", None, &|p| {
+            p.folds[raw - 1].successor[0][0] += Fp::ONE
+        });
+        alter("an uncompressed level's input's last lane", None, &|p| {
+            let input = p.folds[raw - 1].successor.last_mut().unwrap();
+            *input.last_mut().unwrap() += Fp::ONE
+        });
+        alter("an uncompressed level's opening payload", None, &|p| {
+            *p.folds[raw].opening[0].last_mut().unwrap() += Fp::ONE
+        });
+        alter_scan(raw, &mut alter);
+        let wrong = not_refused(&variants, |p| check(&o.batch, &honest, g, p));
+        assert!(wrong.is_empty(), "not refused: {wrong:#?}");
+    }
+}
+
+/// Fold `h`'s stage B messages altered by `alter`, each with the check that
+/// holds it (`docs/spec/pcs.md` §4.1): its `σ_S` by the fused check, which
+/// reads it before the scan; its scan's first round at 0 and at 2, its last
+/// round and its `s` by the scan's close.
+fn alter_scan(h: usize, alter: &mut impl FnMut(&str, Option<pcs::Error>, &dyn Fn(&mut Proof))) {
+    let fused = Some("the fused sumcheck does not close");
+    let scanned = Some("the setup sumcheck does not close");
+    alter(&format!("fold {h}'s σ_S"), fused, &|p| {
+        p.folds[h].setup.sigma += Fp2::ONE
+    });
+    alter(
+        &format!("fold {h}'s first setup round at 0"),
+        scanned,
+        &|p| p.folds[h].setup.rounds[0][0] += Fp2::ONE,
+    );
+    alter(
+        &format!("fold {h}'s first setup round at 2"),
+        scanned,
+        &|p| p.folds[h].setup.rounds[0][1] += Fp2::ONE,
+    );
+    alter(&format!("fold {h}'s last setup round"), scanned, &|p| {
+        p.folds[h].setup.rounds.last_mut().unwrap()[1] += Fp2::ONE
+    });
+    alter(&format!("fold {h}'s s"), scanned, &|p| {
+        p.folds[h].setup.s += Fp2::ONE
+    });
 }
 
 /// Every input of every shard is bound, though a fresh transcript absorbs
