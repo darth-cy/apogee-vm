@@ -18,8 +18,8 @@ use verifier_core::{
     absorb_commitment, absorb_statement_descriptor, batch_transcript, boundary_scalars,
     committed_groups, derive_global_phase, global_commit, identity_digest, memory_slots,
     reduce_shard, shard_challenges, shard_transcript, statement_shards, verify_global_memory,
-    verify_opening_batch, ColumnClaims, Commitment, Opening, OpeningBatch, VerifyError,
-    MAX_BATCH_SHARDS, TRIVIAL_TS_WINDOW,
+    verify_opening_batch, BatchShape, ColumnClaims, Commitment, Kind, Opening, OpeningBatch,
+    VerifyError, MAX_BATCH_SHARDS, MAX_KIND_COLUMNS, TRIVIAL_TS_WINDOW,
 };
 
 fn refusal(
@@ -959,4 +959,47 @@ fn an_opening_batch_not_of_its_shards_is_refused_as_statement() {
         ),
         Err(VerifyError::Opening("the proof has the wrong folds"))
     );
+}
+
+/// **Under a shape, the opening's kinds are bounded before anything is
+/// sized from them** (`docs/spec/proof.md` §5.3): the four-shard batch under
+/// a shape of its four kinds and one padding position. A padding kind of
+/// `2^28` columns at `2^12`, whose root the planner would lay out in
+/// 8,388,608 outer slices before refusing it, of `2^30` rows, which it
+/// would plan, or of 373 columns is refused as `Statement` by name, as B3
+/// refuses it, before `Padding::new` runs: in microseconds. Under a bounded
+/// padding kind, the public input's or the widest at `2^12`, the batch
+/// reaches its opening, which refuses the empty one by its folds.
+#[test]
+fn a_shape_out_of_bounds_is_refused_before_the_opening_sizes_it() {
+    let (key, public, shards, claims) = four_shard_batch();
+    let global = derive_global_phase(&key, &public, 0).expect("the statement is the key's");
+    let marked: Vec<Kind> = shards
+        .iter()
+        .map(|p| Kind::of_family(&key, p.family).expect("a key family"))
+        .collect();
+    let under = |padding: Kind| {
+        let mut kinds = marked.clone();
+        kinds.push(padding);
+        let mut mask = vec![true; marked.len()];
+        mask.push(false);
+        let batch = OpeningBatch {
+            start: 0,
+            end: 4,
+            shape: Some(BatchShape { kinds, mask }),
+            opening: Opening::default(),
+        };
+        verify_opening_batch(&key, &global, &public, &shards, &claims, &batch)
+    };
+    let kind = |num_vars: u32, columns: [usize; 3]| Kind { num_vars, columns };
+    let rows =
+        VerifyError::Statement("a batch shape's kind has fewer rows than 2^12 or more than 2^22");
+    let columns =
+        VerifyError::Statement("a batch shape's kind has more than MAX_KIND_COLUMNS columns");
+    assert_eq!(under(kind(12, [1 << 28, 0, 0])), Err(columns));
+    assert_eq!(under(kind(30, [1, 0, 0])), Err(rows));
+    assert_eq!(under(kind(12, [MAX_KIND_COLUMNS + 1, 0, 0])), Err(columns));
+    let folds = Err(VerifyError::Opening("the proof has the wrong folds"));
+    assert_eq!(under(marked[2]), folds);
+    assert_eq!(under(kind(12, [MAX_KIND_COLUMNS, 0, 0])), folds);
 }

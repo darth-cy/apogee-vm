@@ -6,11 +6,11 @@
 
 mod common;
 
-use common::{statement, vk, wide_block, ADD, INIT, JBS, ZERO};
+use common::{statement, vk, wide_block, ADD, INIT, JBS, PIN, POUT, ZERO};
 use field::{Fp, Fp2};
 use verifier_core::{
-    check_ts_windows, BlockProof, BlockReconciliation, ShardRecord, MAX_BATCH_SHARDS,
-    TRIVIAL_TS_WINDOW,
+    check_ts_windows, BatchShape, BlockProof, BlockReconciliation, Kind, ShardRecord,
+    MAX_BATCH_SHARDS, MAX_KIND_COLUMNS, TRIVIAL_TS_WINDOW,
 };
 
 /// A block of the synthetic statement — its `INIT_TEARDOWN` shard, its
@@ -302,5 +302,96 @@ fn a_batch_bound_moved_alone_is_refused() {
                 );
             }
         }
+    }
+}
+
+/// **A shape's kinds are bounded before anything is sized from them**
+/// (`docs/spec/proof.md` §5.3, §9): the four-shard block, its one batch
+/// under a shape of its four kinds marked and padding after them. A padding
+/// kind outside 12 to 22 variables — `2^11`, `2^23` or `2^40` rows,
+/// `u32::MAX` variables — or of more than `MAX_KIND_COLUMNS` columns — 373,
+/// `2^40`, `u32::MAX` — is refused by `BlockProof::shape` by name, and so at
+/// decode where the wire can carry it; so are 252 padding positions of
+/// `2^28` columns at `2^12`, for whose root layout the planner would ask
+/// about 64 GiB. Each is a check of the shape's lists, in microseconds; the
+/// widest kinds at the bounds are admitted and read back.
+#[test]
+fn a_shape_out_of_bounds_is_refused_before_anything_is_sized() {
+    let key = vk();
+    let marked: Vec<Kind> = [INIT, ADD, PIN, POUT]
+        .map(|f| Kind::of_family(&key, f).expect("a key family"))
+        .to_vec();
+    let honest = common::block(&[[0, 4]]);
+    let shaped = |padding: &[Kind]| {
+        let mut b = honest.clone();
+        let mut kinds = marked.clone();
+        kinds.extend_from_slice(padding);
+        let mut mask = vec![true; marked.len()];
+        mask.resize(kinds.len(), false);
+        b.openings[0].shape = Some(BatchShape { kinds, mask });
+        b
+    };
+    let kind = |num_vars: u32, columns: [usize; 3]| Kind { num_vars, columns };
+    let rows = "a batch shape's kind has fewer rows than 2^12 or more than 2^22";
+    let columns = "a batch shape's kind has more than MAX_KIND_COLUMNS columns";
+    let wide = MAX_KIND_COLUMNS + 1;
+    let wire = u32::MAX as usize;
+    let cases = [
+        ("2^11 rows", vec![kind(11, [3, 0, 0])], rows, true),
+        ("2^23 rows", vec![kind(23, [3, 0, 0])], rows, true),
+        ("2^40 rows", vec![kind(40, [1, 0, 0])], rows, true),
+        (
+            "u32::MAX variables",
+            vec![kind(u32::MAX, [1, 0, 0])],
+            rows,
+            true,
+        ),
+        ("373 columns", vec![kind(12, [wide, 0, 0])], columns, true),
+        (
+            "373 over three groups",
+            vec![kind(22, [124, 124, 125])],
+            columns,
+            true,
+        ),
+        (
+            "u32::MAX columns",
+            vec![kind(12, [wire, 0, 0])],
+            columns,
+            true,
+        ),
+        (
+            "u32::MAX columns a group",
+            vec![kind(22, [wire; 3])],
+            columns,
+            true,
+        ),
+        (
+            "2^40 columns",
+            vec![kind(12, [1 << 40, 0, 0])],
+            columns,
+            false,
+        ),
+        (
+            "252 positions of 2^28 columns",
+            vec![kind(12, [1 << 28, 0, 0]); MAX_BATCH_SHARDS as usize - 4],
+            columns,
+            true,
+        ),
+    ];
+    for (name, padding, want, on_the_wire) in cases {
+        let b = shaped(&padding);
+        assert_eq!(b.shape(), Err(want), "{name}");
+        if on_the_wire {
+            assert_eq!(BlockProof::from_bytes(&b.to_bytes()), Err(want), "{name}");
+        }
+    }
+
+    for padding in [
+        vec![kind(12, [MAX_KIND_COLUMNS, 0, 0])],
+        vec![kind(22, [124, 124, 124]), marked[2]],
+    ] {
+        let b = shaped(&padding);
+        assert_eq!(b.shape(), Ok(()), "{padding:?}");
+        assert_eq!(BlockProof::from_bytes(&b.to_bytes()), Ok(b));
     }
 }

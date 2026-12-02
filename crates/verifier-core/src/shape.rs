@@ -548,7 +548,9 @@ mod tests {
     }
 
     /// The wire form reads back what it wrote, `4 + 17·G` bytes, and a mask
-    /// byte other than 0 or 1 is refused.
+    /// byte other than 0 or 1 is refused; so are a count past the bytes
+    /// left, `u32::MAX` among them, and one of `MAX_BATCH_SHARDS + 1`
+    /// positions whose bytes are all there, before anything is reserved.
     #[test]
     fn the_wire_form_reads_back() {
         let shape = BatchShape {
@@ -568,6 +570,110 @@ mod tests {
             Err("a batch shape's mask bit is not 0 or 1")
         );
         assert!(read_batch_shape(&mut Reader::new(&w.bytes[..20])).is_err());
+
+        let mut huge = w.bytes.clone();
+        huge[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(
+            read_batch_shape(&mut Reader::new(&huge)),
+            Err("a count is longer than the bytes left")
+        );
+        let wide = BatchShape::whole(vec![kind(16, 3, 0, 1); MAX_BATCH_SHARDS as usize + 1]);
+        let mut w = Writer::new();
+        write_batch_shape(&mut w, &wide);
+        assert_eq!(
+            read_batch_shape(&mut Reader::new(&w.bytes)),
+            Err("a batch shape has more than MAX_BATCH_SHARDS positions")
+        );
+    }
+
+    /// **A kind is bounded** (`docs/spec/proof.md` §5.3): `v` from 12 to
+    /// 22 and at most `MAX_KIND_COLUMNS` columns, each bound refused by
+    /// name at one past it, at `2^40` rows and at `u32::MAX` and `usize::MAX`
+    /// of either; a shape with such a kind at any position, marked or not,
+    /// is refused by `holds` before its mask's count is read, and
+    /// `Padding::new` refuses it, and a shape of more than
+    /// `MAX_BATCH_SHARDS` positions, before the planner sees them — two of
+    /// the cases one the planner would plan. Bounded kinds pad as before.
+    #[test]
+    fn a_kind_out_of_bounds_is_refused_before_anything_is_sized() {
+        let rows = Err("a batch shape's kind has fewer rows than 2^12 or more than 2^22");
+        let columns = Err("a batch shape's kind has more than MAX_KIND_COLUMNS columns");
+        let most = MAX_KIND_COLUMNS;
+        for k in [
+            kind(12, 3, 0, 0),
+            kind(13, 3, 0, 1),
+            kind(22, 1, 0, 0),
+            kind(12, most, 0, 0),
+            kind(22, 124, 124, 124),
+        ] {
+            assert_eq!(k.bounded(), Ok(()), "{k:?}");
+        }
+        for (k, want) in [
+            (kind(0, 1, 0, 0), rows),
+            (kind(11, 3, 0, 0), rows),
+            (kind(23, 3, 0, 0), rows),
+            (kind(40, 1, 0, 0), rows),
+            (kind(u32::MAX, 1, 0, 0), rows),
+            (kind(12, most + 1, 0, 0), columns),
+            (kind(16, 124, 124, 125), columns),
+            (kind(12, 1 << 28, 0, 0), columns),
+            (kind(12, 1 << 40, 0, 0), columns),
+            (kind(22, u32::MAX as usize, 0, 0), columns),
+            (kind(22, usize::MAX, usize::MAX, 0), columns),
+        ] {
+            assert_eq!(k.bounded(), want, "{k:?}");
+            let marked = kind(12, 3, 0, 0);
+            for (kinds, mask) in [
+                (vec![marked, k], vec![true, false]),
+                (vec![k, marked], vec![true, false]),
+            ] {
+                let shape = BatchShape { kinds, mask };
+                assert_eq!(shape.holds(1), want, "{k:?}");
+                assert_eq!(shape.holds(2), want, "{k:?}, a count wrong too");
+                assert!(Padding::new(&shape).is_none(), "{k:?}");
+            }
+        }
+
+        // Two the planner plans: `2^30` rows of one column, and 400 columns
+        // at `2^12`. And a shape a position past the ceiling.
+        for k in [kind(30, 1, 0, 0), kind(12, 400, 0, 0)] {
+            assert!(Schedule::new(&[k.shape()], GROUPING).is_some(), "{k:?}");
+            let shape = BatchShape {
+                kinds: vec![kind(12, 3, 0, 0), k],
+                mask: vec![true, false],
+            };
+            assert!(Padding::new(&shape).is_none(), "{k:?}");
+        }
+        let small = kind(12, 3, 0, 0);
+        let mut long = BatchShape::whole(vec![small; MAX_BATCH_SHARDS as usize + 1]);
+        long.mask[0] = false;
+        assert!(Padding::new(&long).is_none());
+
+        let padded = BatchShape {
+            kinds: vec![small, kind(12, most, 0, 0), kind(16, 2, 0, 1)],
+            mask: vec![true, false, false],
+        };
+        assert_eq!(padded.holds(1), Ok(()));
+        let padding = Padding::new(&padded).expect("bounded kinds pad");
+        let shard = padding.shard(&kind(12, most, 0, 0));
+        assert_eq!((shard.point.len(), shard.values.len()), (12, most));
+    }
+
+    /// Every family's kind at every height of the menu it has a circuit at
+    /// is bounded (`docs/spec/proof.md` §5.3), so B3 refuses no shard's.
+    #[test]
+    fn every_family_kind_at_a_menu_height_is_bounded() {
+        let mut kinds = 0;
+        for f in (0..family::COUNT).filter(|f| !family::RETIRED.contains(f)) {
+            for vars in family::HEIGHT_MENU.map(u32::trailing_zeros) {
+                if let Some(c) = constraints::family_circuit(f, vars) {
+                    let k = Kind::of(&c.artifact);
+                    assert_eq!(k.bounded(), Ok(()), "family {f} at 2^{vars}: {k:?}");
+                    kinds += 1;
+                }
+            }
+        }
+        assert!(kinds > 0, "the registry has circuits");
     }
 
     /// A profile names its config's every family, one of no shard at 0
