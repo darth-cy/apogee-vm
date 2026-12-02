@@ -59,6 +59,7 @@ use field::{Fp, Fp2};
 use transcript::{Digest as LaneDigest, RATE, WIDTH};
 use verifier_core::{
     advice_first_window, committed_groups, opening_shape, FamilyCircuit, VerifyError,
+    MAX_STATEMENT_ROWS,
 };
 
 use super::frame::{
@@ -89,6 +90,9 @@ const ADVICE_FIT: Class =
     VerifyError::Statement("the advice windows do not fit below the top of the address space");
 const COUNT: Class = VerifyError::Statement("a shard count is not a u32");
 const TOTAL: Class = VerifyError::Statement("the counts' total is not below 2^32");
+/// Step 3's refusal of a statement of more than `MAX_STATEMENT_ROWS` rows
+/// (`docs/spec/proof.md` §1.1), word for word.
+const ROWS: Class = VerifyError::Statement("the statement has more than 2^32 rows");
 const INPUT_LEN: Class = VerifyError::Statement("the public input is longer than its window");
 const OUTPUT_LEN: Class = VerifyError::Statement("the public output is longer than its window");
 const WINDOW_COUNT: Class =
@@ -560,8 +564,9 @@ fn decrement<B: Builder>(b: &mut B, x: B::V, class: Class) -> B::V {
 /// bytecode_size_words, entry_pc, count[m], len_in, len_out
 /// ```
 ///
-/// Steps 0 and 2 and the counts' total (§4.2 item 1); identity messages 1–3;
-/// G1–G3 and G4's frame; the header chain over each `(f, h, count)`. `ctx_k`
+/// Steps 0 and 2, the counts' total and the statement's rows (§4.2 item 1);
+/// identity messages 1–3; G1–G3 and G4's frame; the header chain over each
+/// `(f, h, count)`. `ctx_k`
 /// must be closed, `R.batch` 0 and the phase `IDLE`; it enters `OPEN_k`, the
 /// walk blob in `R.batch`.
 ///
@@ -641,6 +646,17 @@ pub fn header<B: Builder>(b: &mut B, fr: &Frame, kind: u64, m: usize) -> Left<B:
         n = b.add(n, c);
     }
     b.bound(n, 32, TOTAL);
+    // The statement's rows, Σ count·h, at most 2^32 (proof.md §1.1). Each h
+    // is the one IDENTITY(f, h) takes from the header chain, at most 2^22,
+    // so the sum is exact, below 2^60, and the cap less it is below 2^33
+    // exactly where the cap holds.
+    let mut rows = b.zero();
+    for (&c, &h) in cs.iter().zip(&hs) {
+        rows = b.muladd(c, h, rows);
+    }
+    let cap = b.base(MAX_STATEMENT_ROWS);
+    let room = b.sub(cap, rows);
+    b.bound(room, 33, ROWS);
     let c_init = b.read(&bc, j0, INIT_COUNT);
     assert_is(b, c_init, 1, INIT_COUNT);
     let i = at(b, 1);

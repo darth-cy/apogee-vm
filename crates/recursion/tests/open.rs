@@ -26,9 +26,9 @@ use recursion::programs::open::{lanes, position, stage, walk, Frame, HAND_LANES}
 use transcript::io_digest;
 use verifier_core::{
     committed_groups, derive_global_phase, identity_digest, memory_slots, opening_shape,
-    record_chain, statement_shards, string_digest, BoundaryFinals, Commitment, FamilyCircuit,
-    NodeInput, ProgramIdentity, PublicInputs, Setup, VerifyError, VerifyingKey, VmConfig,
-    ZERO_DIGEST,
+    record_chain, statement_rows, statement_shards, string_digest, BoundaryFinals, Commitment,
+    FamilyCircuit, NodeInput, ProgramIdentity, PublicInputs, Setup, VerifyError, VerifyingKey,
+    VmConfig, ZERO_DIGEST,
 };
 
 /// The window families' height in every key here.
@@ -538,6 +538,54 @@ fn a_statement_the_walk_cannot_lay_out_is_refused_by_the_plan() {
             "{what}: {node:?}"
         );
     }
+}
+
+/// **`HEADER` holds a statement to `2^32` rows, as step 3 does**
+/// (`docs/spec/recursion.md` §4.2 item 1, `docs/spec/proof.md` §1.1). On a
+/// key with add/sub at `2^22`, 1,023 add/sub shards, the window shards and
+/// 63 advice windows are `2^32 + 2^13` rows, the least past the cap a
+/// statement the window rules admit can have: refused natively at step 3 and
+/// by `HEADER`, its first call, with the same class. With 62 advice windows,
+/// `2^32 − 2^16 + 2^13` rows, the most below it: `HEADER` passes.
+#[test]
+fn header_refuses_a_statement_past_the_row_cap_with_the_native_class() {
+    let vk = key_of(families(&[(ADD, 1 << 22)]));
+    let tall = |advice: u32| {
+        statement(
+            &vk,
+            &counts(&[(ADD, 1023), (ADV, advice)]),
+            vec![],
+            vec![],
+            vec![],
+        )
+    };
+    let over = tall(63);
+    assert_eq!(
+        statement_rows(&vk.config, &over.shard_counts),
+        (1 << 32) + (1 << 13)
+    );
+    let (native, node) = classes(&vk, &over);
+    assert_eq!(
+        native,
+        VerifyError::Statement("the statement has more than 2^32 rows")
+    );
+    let Refusal::Call(fail) = &node else {
+        panic!("a program refuses, not the plan: {node:?}");
+    };
+    assert_eq!(fail.class, native, "{fail}");
+    assert!(fail.program.starts_with("HEADER("), "{fail}");
+
+    let under = tall(62);
+    assert_eq!(
+        statement_rows(&vk.config, &under.shard_counts),
+        (1 << 32) - (1 << 16) + (1 << 13)
+    );
+    derive_global_phase(&vk, &under, 0).expect("below the cap natively");
+    let steps = plan(&vk, &under, &input().admitted).expect("the plan lays it out");
+    assert!(matches!(steps[0], Step::Header { .. }));
+    Runner::new(frame(), &input())
+        .step(&steps[0])
+        .expect("HEADER passes below the cap");
 }
 
 /// Runs `steps` from `START`'s ledger: the first refusal, if any.

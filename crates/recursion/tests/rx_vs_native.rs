@@ -66,9 +66,9 @@ use recursion::table::{self, names, Table, TableError};
 use trace::FamilyTraces;
 use verifier_core::{
     committed_groups, identity_digest, opening_shape, public_io_words, seal as seal_of,
-    statement_shards, BlockProof, BoundaryFinals, Commitment, FamilyCircuit, NodeInput,
-    NodeJournal, NodeLists, Profile, ProgramIdentity, PublicInputs, Setup, VerifyingKey, VmConfig,
-    ZERO_DIGEST,
+    statement_rows, statement_shards, BlockProof, BoundaryFinals, Commitment, FamilyCircuit,
+    NodeInput, NodeJournal, NodeLists, Profile, ProgramIdentity, PublicInputs, Setup, VerifyingKey,
+    VmConfig, ZERO_DIGEST,
 };
 
 // ---------------------------------------------------------------------------
@@ -1250,6 +1250,34 @@ fn a_lie_in_any_open_calls_advice_is_refused_in_rx_where_it_is_refused_natively(
                 "{k}, lane {lane}: a lie accepted"
             );
         }
+    }
+}
+
+/// **A statement past the row cap is refused in RX where it is refused
+/// natively** (§6.6 item 2; `docs/spec/proof.md` §1.1): 4,096 add/sub shards
+/// at `2^20` and the window shards, `2^32 + 2^16 + 2^13` rows, opened into
+/// `ctx1`, which `HEADER`, its first call, refuses natively and in RX at its
+/// slot.
+#[test]
+fn a_statement_past_the_row_cap_is_refused_in_rx_where_it_is_refused_natively() {
+    let l = light();
+    let public = statement(&l.vk, &counts(&[(ADD, 4096)]), vec![], vec![], vec![]);
+    assert_eq!(
+        statement_rows(&l.vk.config, &public.shard_counts),
+        (1 << 32) + (1 << 16) + (1 << 13)
+    );
+    let items = [Item::Open {
+        vk: &l.vk,
+        public: &public,
+    }];
+    match differential(&l.vm, &node_input(), &items, None, false).0 {
+        Verdict::Refused { program, .. } => {
+            assert!(
+                program.starts_with("HEADER("),
+                "refused natively by {program}"
+            );
+        }
+        Verdict::Accepted => panic!("a statement past the row cap accepted"),
     }
 }
 
