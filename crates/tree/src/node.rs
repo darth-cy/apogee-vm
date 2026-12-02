@@ -10,7 +10,7 @@ use std::fmt;
 use prover::{ProverError, ProverSetup};
 use recursion::class::{class_of, Class};
 use recursion::native::Item;
-use recursion::{NodeProof, ProveError};
+use recursion::{NodeProof, ProveError, Table};
 use verifier_core::{Kind, NodeInput, Profile, ProgramIdentity, VmConfig};
 
 use crate::Deployment;
@@ -21,15 +21,12 @@ use crate::Deployment;
 /// own cut counts them.
 pub const BYTES_PER_ENTRY: u64 = 32;
 
-/// `class`'s fan-in: the most children a join of it takes, the recursion
-/// design's estimates in `docs/spec/orchestration.md` §1's table. What a
-/// join's capacity holds is `recursion::cost`'s, asked as each join forms.
-pub fn fan_in(class: Class) -> usize {
-    match class {
-        Class::N18 => 1,
-        Class::N20 => 7,
-        Class::N22 => 28,
-    }
+/// A deployed class's fan-in (`docs/spec/orchestration.md` §1, §1.4): the
+/// most children a join of it takes, as its table at its menu estimates
+/// them, `recursion::cost::fan_in`. What a join's capacity holds is
+/// `recursion::cost`'s, asked as each join forms.
+pub fn fan_in(table: &Table) -> usize {
+    recursion::cost::fan_in(table)
 }
 
 /// A route of a block bound for recursion (`docs/spec/orchestration.md` §4,

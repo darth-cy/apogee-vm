@@ -20,7 +20,8 @@ use crate::job::{Closing, Job, JobId, Leaf, Unit};
 
 /// What a deployment's class is to the scheduler (`docs/spec/orchestration.md`
 /// §4): its node job's memory estimate, and its fan-in, the most children a
-/// join of it takes (§1's table; its capacity, [`Fit`], holds each join).
+/// join of it takes (§1.4, its table's estimate; its capacity, [`Fit`],
+/// holds each join).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClassPolicy {
     pub class: Class,

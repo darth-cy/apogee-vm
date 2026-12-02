@@ -522,7 +522,7 @@ pub fn policy(nodes: &NodeSetup, options: &Options) -> Policy {
                 memory: nodes
                     .memory(n.class(), options.max_in_flight)
                     .expect("a deployed class"),
-                fan_in: fan_in(n.class()),
+                fan_in: fan_in(&n.table),
             })
             .collect(),
     }
