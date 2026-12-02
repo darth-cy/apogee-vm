@@ -69,7 +69,8 @@ holds them to the key's and the verifier's.
 config family; the counts' total, summed in `u64` before any list is built from them, equal to the
 numbers of proofs and root pairs; the proofs naming `statement_shards` in order. No
 `(family, index)` is missing, repeated or extra. The same check holds the batches to a partition of
-the shards (§5.1), and a batch's shape, where it has one, to its shards (§5.3).
+the shards (§5.1), and a batch's shape, where it has one, to its bounds and its shards' count
+(§5.3).
 
 `BlockProof::reconciliation` is the cross-shard record set, a `BlockReconciliation` of one
 `ShardRecord { family, shard_index, ts_window, roots }` per statement shard, assembled from the
@@ -252,7 +253,12 @@ or shape proves nothing there.
 A shard's **kind** is `κ = (v, |M|, |W|, |S|)`, `verifier_core::Kind`: its trace variables and its
 circuit's `M`, `W` and `S` column counts, 0 for a group it has not. A family at a height has one,
 and the kind alone fixes the shard's commitments' shapes and root level (§3, [pcs.md](pcs.md) §5).
-A **batch shape** is a list of kinds, `𝔰 = [κ_0, …, κ_{G−1}]`, `G ≤ MAX_BATCH_SHARDS`. A batch
+A kind is **bounded**, `Kind::bounded`, when `v` is from 12 to 22, the variables of the height
+menu's least and greatest heights (`constants::family::HEIGHT_MENU`), and `|M| + |W| + |S|` is at
+most `MAX_KIND_COLUMNS = 372`, the widest commitment Akita plans at `2^22`
+(`constraints::delegation::MAX_COMMITTED`). Every family's kind at a height of the menu is
+([circuits.md](circuits.md) §1). A **batch shape** is a list of bounded kinds,
+`𝔰 = [κ_0, …, κ_{G−1}]`, `G ≤ MAX_BATCH_SHARDS`. A batch
 `[a, b)` may be opened **under** a shape with a **mask** `m ∈ {0, 1}^G` of `b − a` ones: its shards,
 in order, at the marked positions, each of the kind there, and at every unmarked position a
 **padding shard** of its kind:
@@ -267,7 +273,19 @@ A batch a recursion node verifies is opened under a shape of its class's menu
 ([recursion.md](recursion.md) §5.1, [orchestration.md](orchestration.md) §1.2), and any other
 batch, `verify_shard`'s among them, under none. The shape and its mask are O2a's message (§5.2) and
 the wire's (§9). B3 refuses, as `Statement`, a shape of more than `MAX_BATCH_SHARDS` positions, a
-mask without exactly `b − a` ones, and a marked position whose kind is not its shard's.
+position whose kind is not bounded, a mask without exactly `b − a` ones, and a marked position
+whose kind is not its shard's.
+
+**Bounded before anything is sized.** An unmarked position's kind is the prover's to write, and the
+schedule, the root's layout and the padding shards are sized from it: a kind of `2^28` columns at
+`2^12` has a root level of `2^28` blocks, whose layout lists 8,388,608 outer slices before the
+planner finds no terminal for the batch, and 255 such positions ask for about 64 GiB. So the bounds
+are checked before anything is formed from a shape: its reader refuses more than
+`MAX_BATCH_SHARDS` positions before it reserves any (§9); `BlockProof::shape` holds every kind to
+its bounds, without the key, at decode and at B3; and `Padding::new` holds them again and sizes
+each zero commitment in checked arithmetic before it allocates it. A shape read from a proof then
+sizes no more than `G` kinds of 372 columns at `2^22` do, about what a batch of `G` of the menu's
+widest shards does.
 
 **Padding is sound.** A padding shard is a group of the batched fold whose commitments, point and
 values are constants of the shape, which O2a binds before O3's first challenge, as
@@ -515,7 +533,8 @@ BlockProof     config bytes                        VmConfig, program.md §7
                openings list<(a u32, b u32, shape opt<BatchShape>, opening bytes)>
                                                    each an Opening; then BlockProof::shape
 BatchShape     list<(v u32, m u32, w u32, s u32, marked u8)>
-                                                   a position's kind and mask bit, 0 or 1, §5.3
+                                                   a position's kind and mask bit, 0 or 1, §5.3;
+                                                   a count above MAX_BATCH_SHARDS refused
 
 VerifyingKey   code_version u32, config bytes, entry_pc u32, identity Fp[8],
                setup_commitments list<Commitment>,
@@ -541,7 +560,9 @@ which [circuits.md](circuits.md) §1 tabulates per family. The witness commitmen
 `4 + s·(4 + 8ℓ)` bytes for its schedule's `s` payloads of `ℓ` lanes. A block's `openings` are a
 4-byte count, then per batch 13 bytes, `4 + 17·G` more for a shape of `G` positions, and its
 `Opening`: [pcs.md](pcs.md) §7's messages in transcript order, a fold's `opening` one payload an
-opening slice, every length the batch's schedule's but the Rice-coded response's.
+opening slice, every length the batch's schedule's but the Rice-coded response's. A shape's reader
+refuses more than `MAX_BATCH_SHARDS` positions before it reserves any, and `BlockProof::shape`
+holds every position's kind to its bounds before anything is sized from it (§5.3).
 
 **The proof archive.** `verifier::proof_archive::write_proof(dir, stem, vk, block)`, re-exported
 as `host::proof_archive`, writes four files, each a bare `to_bytes` with no header of its own:
