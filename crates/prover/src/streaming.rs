@@ -76,9 +76,9 @@ use program::FamilyId;
 use crate::debug;
 use crate::eager::Eager;
 use crate::{
-    global_commit_of, memory_commitment, open_batch, public_inputs, shard_counts, window_of,
-    BatchCut, GlobalCommitState, HeldShard, PlannedBatch, ProverError, ProverSetup, ProvingContext,
-    ShardRows, ShardSource,
+    check_rows, global_commit_of, memory_commitment, open_batch, public_inputs, shard_counts,
+    window_of, BatchCut, GlobalCommitState, HeldShard, PlannedBatch, ProverError, ProverSetup,
+    ProvingContext, ShardRows, ShardSource,
 };
 
 /// What a streaming run measured about itself.
@@ -576,6 +576,9 @@ fn record(
     if status != 0 {
         return Err(ProverError::NonzeroExit { status });
     }
+    // A statement no verifier accepts, past `2^32` rows (`docs/spec/proof.md`
+    // §1.1), is refused here too, before a window shard is committed.
+    check_rows(config, &counts)?;
 
     // The cut the streaming executor made is the plan's, family by family. It
     // cannot differ -- both are `ceil(rows / height)` over the same rows, or

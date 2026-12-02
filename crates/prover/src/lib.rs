@@ -153,6 +153,11 @@ pub enum ProverError {
     /// this machine cannot prove the block for that menu. Refused after pass
     /// 1, before any shard is proved.
     Menu { position: u32, kind: Kind },
+    /// The statement has more than `verifier_core::MAX_STATEMENT_ROWS`,
+    /// `2^32`, rows (`docs/spec/proof.md` §1.1): no verifier accepts it, so
+    /// the prover refuses it as soon as its counts exist, before committing
+    /// anything more (`docs/spec/streaming.md` §2).
+    Rows { rows: u64 },
 }
 
 impl std::fmt::Display for ProverError {
@@ -184,6 +189,10 @@ impl std::fmt::Display for ProverError {
                  statement position {position}, of kind {kind:?}: this machine cannot prove the \
                  block for that menu"
             ),
+            ProverError::Rows { rows } => write!(
+                f,
+                "the statement has {rows} rows, more than 2^32: no verifier accepts it"
+            ),
         }
     }
 }
@@ -196,6 +205,17 @@ pub(crate) fn check_layer(layer: u32) -> Result<(), ProverError> {
         return Err(ProverError::Layer { layer });
     }
     Ok(())
+}
+
+/// `counts`, if a verifier accepts a statement of them under `config`: at
+/// most `verifier_core::MAX_STATEMENT_ROWS` rows (`docs/spec/proof.md` §1.1).
+/// Both paths check it as soon as an execution's counts exist.
+pub(crate) fn check_rows(config: &VmConfig, counts: &[u32]) -> Result<(), ProverError> {
+    verifier_core::check_statement_rows(config, counts)
+        .map(|_| ())
+        .map_err(|_| ProverError::Rows {
+            rows: verifier_core::statement_rows(config, counts),
+        })
 }
 
 // ---------------------------------------------------------------------------
@@ -543,6 +563,7 @@ pub fn statement_inputs(
     if status != 0 {
         return Err(ProverError::NonzeroExit { status });
     }
+    check_rows(config, &counts)?;
     // Every statement shard's `M` columns, filled and committed, each in its
     // own rayon task.
     let shards = statement_shards(config, &counts);
@@ -2777,5 +2798,21 @@ mod tests {
     #[should_panic(expected = "1 to MAX_BATCH_SHARDS shards, not 0")]
     fn a_batch_of_no_shard_is_refused() {
         let _ = opening_batches(&[small()], 0, &cut(0));
+    }
+
+    /// A statement of more than `2^32` rows is refused once its counts exist
+    /// (`docs/spec/proof.md` §1.1), naming its rows; one of exactly `2^32`
+    /// is not.
+    #[test]
+    fn a_statement_past_2_32_rows_is_refused_naming_its_rows() {
+        let config = VmConfig {
+            families: vec![(family::ADD_SUB_LUI_AUIPC, 1 << 22)],
+            bytecode_size_words: 1 << 20,
+        };
+        assert_eq!(check_rows(&config, &[1024]), Ok(()));
+        assert_eq!(
+            check_rows(&config, &[1025]),
+            Err(ProverError::Rows { rows: 1025 << 22 })
+        );
     }
 }
