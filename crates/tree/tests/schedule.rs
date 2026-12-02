@@ -671,3 +671,100 @@ fn a_fixed_tree_that_cannot_progress_is_refused() {
     let refused = run(shape(), &blocks[..2], LENGTHS, &mut Below(2)).err();
     assert_eq!(refused, Some((20, ScheduleError::NoProgress { level: 2 })));
 }
+
+/// The top's layer at most, for `m` leaves (`docs/spec/orchestration.md`
+/// §3.1, "Depth"): `1 + ⌊log₂ m⌋` for a balanced join, every join before
+/// the end, and one more for each round at the end, `⌈log₂ m⌉` at most.
+fn depth_bound(m: u64) -> u32 {
+    1 + m.ilog2() + m.next_power_of_two().ilog2()
+}
+
+/// What the depth rule leaves of a run of `m` blocks, a leaf each: every
+/// join started before the last leaf ended balanced, its weight at least
+/// `2^(ℓ−1)` at its layer `ℓ`; the top's weight every leaf and its layer
+/// within [`depth_bound`]; the tree whole. Answers the top's layer.
+fn holds_the_depth(t: &Trace, m: usize) -> u32 {
+    let g = t.s.graph();
+    let leaves = t.picked(|j| matches!(j, Job::Leaf { .. }));
+    assert_eq!(leaves.len(), m, "a leaf a block");
+    let last = leaves.iter().map(|l| t.ends[&l.1]).max().expect("leaves");
+    for (at, id, _) in t.joins() {
+        let n = g.node(id).expect("a node");
+        assert!(
+            at >= last || n.layer <= 1 + n.leaves.ilog2(),
+            "join {id:?} at {at}, before the end, is balanced"
+        );
+    }
+    let top = g.node(t.top()).expect("the top");
+    assert_eq!(top.leaves, m as u64, "the top's weight");
+    assert!(
+        top.layer <= depth_bound(m as u64),
+        "{m} leaves: layer {} above {}",
+        top.layer,
+        depth_bound(m as u64)
+    );
+    holds_the_tree(t, m);
+    top.layer
+}
+
+/// **Depth grows with the log of the leaves** (`docs/spec/orchestration.md`
+/// §3.1, "Depth"): 1,526 blocks of one batch, a leaf each, fan-in 7 and
+/// memory for one job at a time, where a full join of a node and six leaves
+/// once added a layer every six leaves, layer 256 at the 1,526th leaf; and
+/// 600 blocks ending one by one with memory for all, where an idle worker
+/// once joined each leaf to the proof before it, a layer a leaf. Both stay
+/// within `1 + ⌊log₂ M⌋ + ⌈log₂ M⌉`, 22 and 20, every join before the end
+/// balanced; the first ends at layer 13 in as many joins, 255, as before.
+#[test]
+fn depth_grows_with_the_log_of_the_leaves() {
+    let blocks: Vec<Stub> = (0..1526).map(|_| one(10, 10)).collect();
+    let t = simulate(Scheduler::new(policy(10, 10, 7)), &blocks, LENGTHS);
+    assert_eq!(depth_bound(1526), 22);
+    assert_eq!(holds_the_depth(&t, 1526), 13);
+    assert_eq!(t.joins().len(), 255, "full joins of seven, as before");
+
+    let blocks: Vec<Stub> = (0..600).map(|b| one(10, 10 * (b + 1))).collect();
+    let t = simulate(Scheduler::new(policy(1 << 40, 10, 7)), &blocks, LENGTHS);
+    assert_eq!(depth_bound(600), 20);
+    holds_the_depth(&t, 600);
+}
+
+/// A capacity under which the only tree is a chain, a join of two, the
+/// first the leaf of block 0 (`first`) or a join, the second a leaf: a
+/// join of two leaves at layer 2 only if the first is `first`, every join
+/// above it of two; a leaf of one block.
+struct Chain {
+    first: JobId,
+}
+
+impl Fit for Chain {
+    fn leaf(&mut self, _: Class, leaf: &Leaf) -> bool {
+        matches!(leaf, Leaf::Blocks(bs) if bs.len() == 1)
+    }
+
+    fn join(&mut self, _: Class, layer: u32, children: &[JobId], _: &[Closing]) -> bool {
+        children.len() == 2 && (layer > 2 || children[0] == self.first)
+    }
+}
+
+/// **A join above layer 255 is refused** (`docs/spec/orchestration.md`
+/// §3.1, "Depth"): blocks of one batch ending together, under a capacity
+/// that holds only a chain. Only `[A, B]` is balanced, so the chain forms
+/// at the end, a join a round: 255 blocks end in a top at layer 255, which
+/// a node takes, and 256 need a join at layer 256, which the scheduler
+/// refuses, `Layer`.
+#[test]
+fn a_join_above_layer_255_is_refused() {
+    let blocks = |n: usize| -> Vec<Stub> { (0..n).map(|_| one(10, 10)).collect() };
+    // The blocks are the first jobs, and block 0's leaf the next.
+    let chain = |n: usize| Chain { first: JobId(n) };
+    let s = || Scheduler::new(policy(1000, 10, 7));
+    let t = simulate_with(s(), &blocks(255), LENGTHS, &mut chain(255));
+    assert_eq!(t.s.graph().node(t.top()).expect("the top").layer, 255);
+    holds_the_tree(&t, 255);
+    let refused = run(s(), &blocks(256), LENGTHS, &mut chain(256)).err();
+    assert_eq!(
+        refused.map(|r| r.1),
+        Some(ScheduleError::Layer { layer: 256 })
+    );
+}
