@@ -89,7 +89,11 @@ config and a count for each of its families, 1 for `INIT_TEARDOWN`, `PUBLIC_INPU
 position, but it stays: a block's `OPEN` walks every family of its config, so a class's table opens
 each of a profile's families, and a profile that left one out would name another config, whose
 programs no block of this one reaches ([recursion.md](recursion.md) §6.4;
-`verifier_core::Profile::of`). A profile's **shape** is its statement order at those counts
+`verifier_core::Profile::of`). So a profile **serves** a config, `Profile::serves`, only where it
+names exactly the config's families, each once and at the config's height: none left out, none
+the config lacks, none at another height. Two configs a family apart are served by different
+profiles even where their shapes agree, for their blocks' `OPEN` walks different families. A
+profile's **shape** is its statement order at those counts
 ([proof.md](proof.md) §1.2), each position the kind of its family at the config's height. Its
 **leaf class** is the smallest class whose capacity holds a leaf of one
 batch under that shape, every position marked: the deployment names it (§1.5), and
@@ -100,11 +104,11 @@ class holds it and the class below does not. The menu of class `c` is, in order,
 2. the shape of every profile whose leaf class is `c`, by ascending root class, then in the order
    the deployment names them.
 
-A block bound for recursion is cut by the shapes of its config's profiles (§4,
+A block bound for recursion is cut by the shapes of the profiles that serve its config (§4,
 [streaming.md](streaming.md) §2): one whose counts are at most a profile's is one batch, padded
 where it has fewer ([proof.md](proof.md) §5.3); a larger one is several, each a run a shape embeds,
-each padded. A block of a config no profile names has no shape to be cut by: the prover refuses it,
-`ProverError::Menu`, after pass 1.
+each padded. A block of a config no profile serves has no shape to be cut by: the prover refuses
+it, `ProverError::Menu`, after pass 1.
 
 **The reference deployment** runs `N20` and `N22` and names one profile, the reference block's
 statement (the recursion design's `data/reference-block-model.py`):
