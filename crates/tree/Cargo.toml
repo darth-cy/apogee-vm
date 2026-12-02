@@ -31,3 +31,11 @@ prover.workspace = true
 recursion.workspace = true
 # `NodeInput`, `Profile` and `ProgramIdentity`.
 verifier-core.workspace = true
+
+[dev-dependencies]
+# `host::prove_final`, which the 64 blocks are aggregated by.
+host.workspace = true
+# The guests built from source and the executor's archive, through
+# `crates/prover/tests/common`, included by path.
+test-support.workspace = true
+trace.workspace = true
