@@ -449,9 +449,9 @@ pub fn join_calls(table: &Table, children: &[Class]) -> Result<Vec<String>, Plan
 /// the most children a join of it holds by its table's [`estimate`], of the
 /// class on its menu that it holds most of, each child's lists a leaf's;
 /// 0 where it holds none. The first limit a child more passes
-/// ([`Cost::over`]) sets it: at the reference menus `N20`'s advice windows
-/// and `N22`'s `RX_ARITH`. What holds a join's real items is [`cost`] over
-/// them, asked as the join forms.
+/// ([`Cost::over`]) sets it: at the reference menus `RX_ARITH`, at a
+/// seventh `N20` child in either class. What holds a join's real items is
+/// [`cost`] over them, asked as the join forms.
 pub fn fan_in(table: &Table) -> usize {
     let mut most = 0;
     for &child in &table.menu.classes {

@@ -115,10 +115,12 @@ impl Class {
     }
 
     /// `k`, its advice windows: the host pads a node's advice to exactly
-    /// these (`docs/spec/orchestration.md` §1.1).
+    /// these (`docs/spec/orchestration.md` §1.1). `N20`'s are the owner's 6
+    /// (§1 there): at 4 they bound its joins, at five children, and at 6 its
+    /// `RX_ARITH` does, at six (`tests/capacity.rs`).
     pub fn windows(self) -> u32 {
         match self {
-            Class::N20 => 4,
+            Class::N20 => 6,
             Class::N22 => 16,
         }
     }
