@@ -86,14 +86,14 @@ pub const NONCES: u32 = 1 << 8;
 /// Fiat–Shamir namespace — the transcript's sponge and the challenge
 /// streams, every nonce probe counted — then opens a false claim with
 /// probability at most `2^−LAMBDA_FS` beside the Module-SIS advantages and
-/// the setup's distance from uniform (Thm. 10.31). A choice for the owner:
-/// no page fixed either value before (§5.1).
+/// the setup's distance from uniform (Thm. 10.31). Fixed by the owner
+/// (§5.1); no page fixed either value before.
 pub const LAMBDA_FS: u32 = 40;
 pub const Q_MAX: u128 = 1 << 64;
 
 /// (172)'s polynomial, `T_poly(λ, N) = N^TREE_DEGREE`: every schedule's
 /// extraction tree (220) is at most its explicit length to this power
-/// (`docs/spec/pcs.md` §5.1). A choice for the owner: any fixed degree meets
+/// (`docs/spec/pcs.md` §5.1). Fixed with the profile: any fixed degree meets
 /// the paper's condition, and 128 is twice the largest `log Tree/log N_exp`
 /// of any batch the tables plan, about 64.
 pub const TREE_DEGREE: u32 = 128;

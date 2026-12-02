@@ -316,7 +316,7 @@ error meets, (219), and an extraction tree within a fixed polynomial, (172) (p. 
 profile and the polynomial are constants of the protocol, as the families are
 (`params::LAMBDA_FS`, `Q_MAX`, `TREE_DEGREE`): one for every schedule, which every transcript binds
 as it binds the families, absorbing nothing. [transcript.md](transcript.md) §5 bounds the sponge, not a prover's queries, and no page
-fixed a profile, so the values are **a choice for the owner**:
+fixed a profile before this one. The owner fixed these values (2026-12-01):
 
 - `λ_FS = 40`, `Q_max = 2^64`: the claim covers a classical prover making at most `2^64` calls to
   the permutation in the Fiat–Shamir namespace — the transcript's sponge and the challenge streams
