@@ -323,12 +323,14 @@ proof covers a run of consecutive units.
   most `F`, the fan-in of the largest affordable class (§4); the order held; and a class that
   holds it, the smallest affordable class whose fan-in reaches the prefix's length, whose
   capacity holds its items (`Cost::fits`) and which closes what it closes. The join forms as soon
-  as the prefix reaches `F`, or cannot grow — the next proof would break the order or the
-  capacity, or no proof follows it — or a node worker is idle and the prefix holds two proofs:
-  once admission has started every ready job that fits, memory remains for the join. A proof
-  that starts no join of two waits, and the run is read on from the next proof. A join that is
-  not full is not delayed: it holds fewer items, and its unused slots run nothing. Its layer is
-  one more than its highest child's.
+  as the prefix reaches the fan-in of the class that would take it, or cannot grow — the next
+  proof would break the order, or no proof follows it — or a node worker is idle and the prefix
+  holds two proofs: once admission has started every ready job that fits, memory remains for the
+  join. The capacity is asked as the join forms, and a prefix no class holds whole gives the
+  longest part of it one holds. A proof that starts no join of two waits, and the run is read on
+  from the next proof; past a prefix that waits, from the proof after it. A join that is not
+  full is not delayed: it holds fewer items, and its unused slots run nothing. Its layer is one
+  more than its highest child's.
 - **Closings.** A block's segments close in the first join whose children carry all of them, once
   the block has ended (E3): the join opens `ctx1` for the block from its statement and key before
   the first child carrying them and closes it after the last, each child's segments sunk into
