@@ -716,4 +716,70 @@ mod tests {
         assert_eq!(Some(&shape), counted.shape().as_ref());
         assert_eq!(shape.len(), 5);
     }
+
+    /// **A profile serves exactly its config** (`docs/spec/orchestration.md`
+    /// §1.2): `Profile::of`'s serves its config, its families in any order,
+    /// and no profile serves the config with a family left out — one of no
+    /// shard among them, whose shape is the same — or with a family the
+    /// config lacks, at another height or named twice. The reference
+    /// profile serves the config of its 21 families at its heights, one
+    /// `VmConfig::from_bytes` admits, and not that config with `ATOMICS`
+    /// beside them, though each of its families is one of that config's.
+    #[test]
+    fn a_profile_serves_exactly_its_config() {
+        let config = crate::VmConfig {
+            families: vec![
+                (family::ADD_SUB_LUI_AUIPC, 1 << 20),
+                (family::BITWISE, 1 << 20),
+                (family::INIT_TEARDOWN, 1 << 16),
+                (family::ZERO_WINDOWS, 1 << 16),
+                (family::PUBLIC_INPUT, family::PUBLIC_WINDOW_HEIGHT),
+                (family::PUBLIC_OUTPUT, family::PUBLIC_WINDOW_HEIGHT),
+            ],
+            bytecode_size_words: 1 << 20,
+        };
+        let p = Profile::of(&config, &[2, 0, 1, 0, 1, 1]);
+        assert!(p.serves(&config));
+        let mut reversed = p.clone();
+        reversed.families.reverse();
+        assert!(reversed.serves(&config));
+
+        let without = |f: u32| Profile {
+            families: p.families.iter().copied().filter(|g| g.0 != f).collect(),
+        };
+        assert_eq!(without(family::BITWISE).shape(), p.shape());
+        assert!(!without(family::BITWISE).serves(&config));
+        assert!(!without(family::ADD_SUB_LUI_AUIPC).serves(&config));
+        let mut extra = p.clone();
+        extra.families.push((family::MUL_DIV, 1 << 20, 0));
+        assert!(!extra.serves(&config));
+        let mut taller = p.clone();
+        taller.families[1].1 = 1 << 22;
+        assert!(!taller.serves(&config));
+        let mut twice = p.clone();
+        twice.families.push(p.families[0]);
+        assert!(!twice.serves(&config));
+
+        let reference = Profile::reference();
+        let mut families: Vec<(u32, u32)> =
+            reference.families.iter().map(|&(f, h, _)| (f, h)).collect();
+        families.sort_unstable();
+        let own = crate::VmConfig {
+            families,
+            bytecode_size_words: family::DEFAULT_BYTECODE_SIZE_WORDS,
+        };
+        assert_eq!(
+            crate::VmConfig::from_bytes(&own.to_bytes()).as_ref(),
+            Some(&own)
+        );
+        assert!(reference.serves(&own));
+        let mut more = own.clone();
+        more.families.push((family::ATOMICS, 1 << 20));
+        more.families.sort_unstable();
+        assert!(reference
+            .families
+            .iter()
+            .all(|&(f, h, _)| more.height(f) == Some(h)));
+        assert!(!reference.serves(&more));
+    }
 }
