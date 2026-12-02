@@ -796,12 +796,12 @@ Akita terms. A node's is its own block's, its class's one statement and batch
 | proof | shards, rows | memory | `g` | `β` | GKR | Akita | total |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | the reference block | 43, 12.7 M | `2^−98.0` | `2^−99.5` | `2^−102.1` | `2^−108.6` | `2^−114.3` | `2^−97.5` |
-| a node of `N20`, leaf or join | 12, 10.3 M | `2^−98.3` | `2^−101.4` | `2^−102.7` | `2^−110.4` | `2^−114.9` | `2^−98.1` |
+| a node of `N20`, leaf or join | 14, 10.8 M | `2^−98.2` | `2^−101.4` | `2^−102.7` | `2^−110.2` | `2^−114.9` | `2^−98.0` |
 | a node of `N22`, leaf or join | 24, 15.0 M | `2^−97.8` | `2^−100.2` | `2^−102.3` | `2^−109.4` | `2^−114.9` | `2^−97.5` |
 
-A leaf's claims rest on its block and itself: `2^−96.8` for the reference block in `N20`. A join's
+A leaf's claims rest on its block and itself: `2^−96.7` for the reference block in `N20`. A join's
 rest on its own proof, its merges, 45 over `|E|` each, one a claim it takes but the first, and its
-children's. The final proof's own error is its top node's, `2^−98.1` for `N20` and `2^−97.5` for
+children's. The final proof's own error is its top node's, `2^−98.0` for `N20` and `2^−97.5` for
 `N22`, the rest of `verify_final` drawing nothing; what it claims rests on the whole tree. Its
 leaves are in `N20`, the reference profile's leaf class ([orchestration.md](orchestration.md)
 §1.2), and a tree of `L` leaves has at most `L − 1` joins, each of two proofs or more, whatever its
@@ -813,13 +813,12 @@ classes:
 | 64 reference blocks, the intended workload | 64 blocks, 64 leaves, at most 63 joins | `2^−90.1` | `2^−90.4` | `2^−92.6` | `2^−94.8` |
 | 1,526 leaves, each a reference block | 1,526 blocks, 1,526 leaves, at most 1,525 joins | `2^−85.5` | `2^−85.8` | `2^−88.0` | `2^−90.2` |
 
-GKR, Akita and the merges are each 11 bits or more below a total. At the classes' fan-ins, 5 for
-`N20` and 7 for `N22` ([orchestration.md](orchestration.md) §1.4), a tree has fewer joins: the
-fixed shape at fan-in 7, its 12 and 255 joins in `N22` ([orchestration.md](orchestration.md) §6),
-comes to `2^−90.6` and `2^−86.0`, as does fan-in 5, its 17 and 383 joins in `N20`. The sum is
-the same at every depth up to the format's 255 layers. 1,526 leaves of 256 shards at `2^22`, the
-batch ceiling, come to about `2^−79.1`, their blocks' `g` terms leading: 256 `MUL_DIV_U256`
-shards at `2^22` alone are `2^−89.7`.
+GKR, Akita and the merges are each 11 bits or more below a total. At the classes' fan-ins, 6 for
+each ([orchestration.md](orchestration.md) §1.4), a tree has fewer joins: the fixed shape at
+fan-in 6, its 14 and 308 joins in `N20` or in `N22` ([orchestration.md](orchestration.md) §6),
+comes to `2^−90.6` and `2^−86.0`. The sum is the same at every depth up to the format's 255
+layers. 1,526 leaves of 256 shards at `2^22`, the batch ceiling, come to about `2^−79.1`, their
+blocks' `g` terms leading: 256 `MUL_DIV_U256` shards at `2^22` alone are `2^−89.7`.
 
 **What dominates.** The memory argument, then LogUp's `g`, then its `β`, about 2 bits apart in
 each tree. A statement's rows decide the memory term, so an `N22` node's 15.0 million make its
