@@ -480,7 +480,7 @@ and makes a segment of it ([proof.md](proof.md) §10.2):
    | 6 `SHARD_END`, from `SHARD` | `SHARD_END(at)`, back to 1 `SHARDS` | the next shard | the shard's digest; the seal of the walk to come, 0 for none |
    | 7 `PROFILE`, from `ROOT` | `PROFILE(𝔰)` | `a` | as in `GROUPS`, the profile's seal not yet among it |
    | 2 `GROUPS`, from `PROFILE` | `GROUP(𝔰, g)` for `g < G` in order, then `ROOT_END(𝔰)` | the next shard: `a` plus the marked positions before `g` | the shape; `g`; the mask's lanes `ROOT` absorbed, and the bits taken, packed alike; the root fold's state; the consumer claim chain; the seal of the `B` profile, beside it |
-   | 3 `FOLDS`, from `ROOT_END` | `FOLD(h)`, then `TERMINAL` | `h` | the class; the last fold's claim and successor chain; the folds' setup claims |
+   | 3 `FOLDS`, from `ROOT_END` | `FOLD(h)`, then `TERMINAL` | `h` | the class; the last fold's claim and its successor, the chain of its payloads or, from the final fold, the transcript's states around them (§6.4 item 6); the folds' setup claims |
    | 8 `RESPONSE`, from `TERMINAL` | `RESPONSE(w, n)` while the bulk of the lanes remains, then `RESPONSE_END(w, r)` | — | the walk, sealed with `w`: the next chunk, the transcript's state as it absorbs the lanes, `α_T`, `Z`, three points and their sums over the fields, `‖z‖²` so far; the seal of the deferred checks, beside it |
    | 4 `MERGE`, from `RESPONSE_END` | `MERGE` | — | the opening's claim `(ρ*, s*)` |
    | 5 `END`, from `MERGE` | `BATCH_END` | — | none |
@@ -807,6 +807,20 @@ batch blob (§4.3) or the walk blob (§4.2), and by reading the ledger's record 
    `R.batch`: 87 ops fewer a call, in every call of every batch a run makes. Each word is touched
    once ([rx.md](rx.md) §2.5): a lane two sponges absorb, such as a successor's, which the
    transcript absorbs and its chain seals, is read once and moved to the second as a value.
+6. The final fold's successor, the terminal's inner images (R6), is not chained. The fold
+   absorbs its payloads into the batch transcript where they lie, reading no value, and passes on
+   in `P` the transcript's states before them, just after its root challenge (two lanes squeezed,
+   none absorbed, a position the fold asserts as it is emitted), and after them. `TERMINAL`
+   restores the first, absorbs its images from it as the same messages, reading them as values,
+   and holds its state to the second: images not the fold's successor are refused as `CARRY`, as
+   their chain refused them. Both states are the transcript's, computed by the fold and sealed in
+   `P`, so the prover chooses neither; two lists that take one state to one state are a collision
+   of the permutation, as two lists with one chain are (§3.5), and the 16-lane state is wider than
+   the chain's 8-lane digest. The same message, so the same transcript: the fold's later
+   challenges are drawn after the images it absorbed. Where the chain took two ops a lane in the
+   fold, a load and a move to the chain's sponge, and the chain's permutations, the states take
+   about 70 ops a batch: of `N20`'s, 9,216 lanes, 18,300 `RX_ARITH` ops and 18,400 `RX_ROUNDS`
+   rows fewer a batch.
 
 Item 1 saves about 1.2 million of `N20`'s `RX_ARITH` ops, items 2 and 3 about 0.6 million each:
 shared, `N20`'s is about 1.0 million, 95% of `2^20`, and `N22`'s about 0.5 million (estimates,
