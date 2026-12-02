@@ -18,15 +18,15 @@ deployment (§1.5: `tree::Deployment`), and `crates/tree`'s jobs, graph and sche
 A **class** fixes a node's R-profile heights ([recursion.md](recursion.md) §2.1), its slot count
 `K`, its window height and its advice windows `k`, and so its statement's shape (§1.1), its menu
 (§1.2), its identity and what it can verify. `K` and `k` are the recursion design's (§3.4, §8
-there); the heights are measured, each family's a height of the trace-height menu
-([program.md](program.md) §7) that holds the reference deployment's tables (§1.3) and its runs
-(§1.4). They are fixed as `recursion::class::Class` builds them; the permutations are
-`RX_ROUNDS`' height over 16, and the fan-ins §1.4's estimate:
+there), but for `N20`'s `k`, the owner's (below); the heights are measured, each family's a height
+of the trace-height menu ([program.md](program.md) §7) that holds the reference deployment's
+tables (§1.3) and its runs (§1.4). They are fixed as `recursion::class::Class` builds them; the
+permutations are `RX_ROUNDS`' height over 16, and the fan-ins §1.4's estimate:
 
 | class | `RX_ROUNDS` | `RX_ARITH` | `RX_IO` | `RX_CHAL` | `K` | `k` | permutations | typical use |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `N20` | `2^22` | `2^22` | `2^18` | `2^18` | `2^11` | 4 | 262,144 | the reference block's leaf; a join of 5 |
-| `N22` | `2^22` | `2^22` | `2^20` | `2^20` | `2^12` | 16 | 262,144 | a 40-to-60-shard block of `2^22` shards; a join of 7 |
+| `N20` | `2^22` | `2^22` | `2^18` | `2^18` | `2^11` | 6 | 262,144 | the reference block's leaf; a join of 6 |
+| `N22` | `2^22` | `2^22` | `2^20` | `2^20` | `2^12` | 16 | 262,144 | a 40-to-60-shard block of `2^22` shards; a join of 6 |
 
 Every class runs `ADD_SUB_LUI_AUIPC` at `2^16` and its window families at `2^18`. `RX_CHAL` is at
 `2^18` or more, since a leaf draws twelve challenge rows a root block ([recursion.md](recursion.md)
@@ -37,9 +37,10 @@ built below each height, `RX_ARITH`'s by sharing program parts, and §1.4 estima
 them. `N20`'s `RX_ARITH` and `RX_ROUNDS` were `2^20`, and `N22`'s `RX_ARITH` `2^20`, until the
 tables were first measured: `N20`'s table did not derive, and its run of the reference leaf, and a
 join of two children in either class, did not fit. `2^21` would hold `N20`'s table and runs, but
-no image derives at a height off the menu (`HeightNotOnMenu`), so `N20`'s are `2^22`, where its
-`k` windows, not its heights, bound its joins (§1.4). The Groth16 wrap (stage F, not built) is no
-class here: its class is chosen with stage F.
+no image derives at a height off the menu (`HeightNotOnMenu`), so `N20`'s are `2^22`. There its
+four advice windows, not its heights, bound its joins, at five children, so the owner raised its
+`k` to 6: its joins hold six, its `RX_ARITH` binding, and its proof costs 0.6% more (§1.4). The
+Groth16 wrap (stage F, not built) is no class here: its class is chosen with stage F.
 
 A class's identity is one per table ([recursion.md](recursion.md) §6.4), a function of its menu. A
 **deployment's admitted list** is the identities of the classes it runs, at most 16, and every node
@@ -67,15 +68,15 @@ ZERO_WINDOWS                                 none: a node touches no stack and n
 
 The host pads the advice to exactly `k` windows, `k·h` words with the length word first
 ([public-values.md](public-values.md) §6; `recursion::prove::io`, a payload of `4(k·h − 1)`
-bytes), so `ADVICE_WINDOWS` counts `k` whatever the node reads;
-`INIT_TEARDOWN` and the public pair count 1 in every statement, and the driver fits one shard. A
-node whose run would need a second shard of an RX family, or more advice, is not of the class:
-`recursion::plan` refuses its items as beyond the capacity. So a class has one statement shape,
-`𝔫(c)` ([proof.md](proof.md) §5.3), at the root-geometry blocks of its heights:
+bytes, 6,291,452 for `N20` and 16,777,212 for `N22`), so `ADVICE_WINDOWS` counts `k` whatever the
+node reads; `INIT_TEARDOWN` and the public pair count 1 in every statement, and the driver fits
+one shard. A node whose run would need a second shard of an RX family, or more advice, is not of
+the class: `recursion::plan` refuses its items as beyond the capacity. So a class has one
+statement shape, `𝔫(c)` ([proof.md](proof.md) §5.3), at the root-geometry blocks of its heights:
 
 | shape | positions `G` | root blocks `B` | `RX_CHAL` ops, `258·G + 12·B` | root class |
 | --- | --- | --- | --- | --- |
-| `𝔫(N20)` | 12 | 1,523 | 21,372 | `2^28` |
+| `𝔫(N20)` | 14 | 1,571 | 22,464 | `2^28` |
 | `𝔫(N22)` | 24 | 2,287 | 33,636 | `2^29` |
 
 **A node block is one batch.** A child is verified as one batch ([recursion.md](recursion.md)
@@ -149,7 +150,7 @@ built:
   power tables and the root's two entries a `GROUP` call, two challenges of six ops a root block),
   and a tail's folds' challenges, 4,490 to 14,154 a tail.
 - **`RX_ARITH`**, with [recursion.md](recursion.md) §6.4's sharings. Of `N20`'s: a shape's
-  `GROUP`s, about 4,900 each, 23%; `SHARD(f, h)` once a `(f, h)`, 2,300 to 24,200, 19%, and
+  `GROUP`s, about 4,800 each, 24%; `SHARD(f, h)` once a `(f, h)`, 2,300 to 24,200, 19%, and
   `SHARD_END` at its four positions, about 430 each; the tails' `FOLD`s, 18%; a shape's
   `ROOT_END`, about 10,000 and 20 a root block, 13%; `OPEN`'s walk, once for both contexts, its
   programs at the positions the statement moves its sponges to and one `FAMILY` and one `POSITION`
@@ -163,10 +164,10 @@ built:
 
 | the reference deployment's table | programs | `SHARD`s | shapes | tails | `RX_CHAL` | `RX_ARITH` | `RX_IO` |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `N20` | 431 | 30 | 3 | 3 | 159,352 | 1,652,899 | 105,858 |
-| `N22` | 171 | 11 | 2 | 2 | 67,060 | 830,765 | 49,477 |
+| `N20` | 433 | 30 | 3 | 3 | 160,444 | 1,660,652 | 106,255 |
+| `N22` | 176 | 11 | 2 | 2 | 68,152 | 839,905 | 50,050 |
 
-So `N20`'s is 39% of `2^22` in `RX_ARITH`, 61% and 40% of `2^18` in `RX_CHAL` and `RX_IO`, and
+So `N20`'s is 40% of `2^22` in `RX_ARITH`, 61% and 41% of `2^18` in `RX_CHAL` and `RX_IO`, and
 `N22`'s 20% of `2^22`; the two node configs' `RX_ARITH` and `RX_ROUNDS` are at one height, so their
 `SHARD`s are shared. The menu sets `RX_CHAL`'s height, its shapes 84% of the table: `2^18` holds
 `N20`'s, as its run needs. With each program holding its own parts, `N20`'s `RX_ARITH` was about
@@ -218,18 +219,21 @@ empty, a lower bound):
 | run | class | calls | `RX_ARITH` | `RX_ROUNDS` | `RX_IO` | `RX_CHAL` | advice |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | the reference leaf | `N20` | 578 | 1,198,379 | 1,038,928 | 84,218 | 92,292 | 1.90 MB |
-| a join of 5 `N20` children | `N20` | 1,230 | 2,950,996 | 1,956,608 | 156,309 | 129,310 | 4.16 MB |
-| a join of 3 `N22` children | `N20` | 1,098 | 2,183,424 | 1,696,368 | 141,987 | 123,594 | 3.30 MB |
-| a join of 7 `N20` children | `N22` | 1,722 | 4,136,140 | 2,739,232 | 220,665 | 181,034 | 5.84 MB |
+| a join of 6 `N20` children | `N20` | 1,596 | 3,650,760 | 2,492,016 | 201,945 | 161,724 | 5.23 MB |
+| a join of 5 `N22` children | `N20` | 1,830 | 3,633,296 | 2,827,248 | 234,579 | 205,990 | 5.48 MB |
+| a join of 6 `N20` children | `N22` | 1,596 | 3,658,952 | 2,492,016 | 205,017 | 161,724 | 5.27 MB |
 | a join of 5 `N22` children | `N22` | 1,830 | 3,641,488 | 2,827,248 | 237,651 | 205,990 | 5.52 MB |
 
-So `N20`'s fan-in is 5, or 3 of `N22` children, and `N22`'s 7, or 5 of `N22` children. A child
-more passes `N20`'s four advice windows, 4.19 MB, and `N22`'s `RX_ARITH`: a child takes about
-0.83 MB of advice and 0.59 million `RX_ARITH` ops (an `N20` node), or 1.09 MB and 0.72 million
-(an `N22`), so `N20`'s `RX_ARITH` alone would hold 7 `N20` children or 5 `N22`, and its slots 8
-or 5. 37% of an `N20` child's `RX_ARITH` is the terminal response's walk, 219,901 in 10 calls;
-the leaf's 578 calls are 28% of `N20`'s 2,046 prover slots, and its advice 45% of the four
-windows.
+So `N20`'s fan-in is 6, or 5 of `N22` children, and `N22`'s 6, or 5 of `N22` children. A seventh
+`N20` child passes `RX_ARITH` in either class; a sixth `N22` child passes `N22`'s `RX_ARITH`, and
+`N20`'s slots, windows and `RX_ARITH` at once, the slots first in `Cost::over`'s order. A child
+takes about 0.61 million `RX_ARITH` ops, 266 calls and 0.87 MB of advice (an `N20` node), or 0.72
+million, 366 and 1.09 MB (an `N22`): `N20`'s six windows, 6.29 MB, alone would hold 7 `N20`
+children or 5 `N22`, and its 2,046 prover slots 7 or 5. At four windows, 4.19 MB, the windows bound
+`N20`'s joins, at 5 children of 12 positions or 3 `N22`; an `N20` child is now two positions
+larger, and `N22`'s fan-in, 7 at four, is 6. 36% of an `N20` child's `RX_ARITH` is the terminal
+response's walk, 219,901 in 10 calls; the leaf's 578 calls are 28% of `N20`'s prover slots, and its
+advice 30% of the six windows.
 
 The **price** is the node's proof at its class, `recursion::cost::Price::of(class)`: the recursion
 design's §8.1 constants over the class's statement `𝔫(c)` (§1.1) at its heights.
@@ -247,12 +251,12 @@ rows committed and proved as any other row ([gkr.md](gkr.md) §4.3), so the pric
 items move what a node takes of the capacity, never its CPU-s, and a class is cheaper an item the
 fuller its nodes. The design put `N20`'s near 151 CPU-s (§8.2 there) with `RX_IO` and `RX_CHAL` at
 `2^16` and its own cells a row. At §1's heights and [rx.md](rx.md) §8's cells a row, `Price::of`
-puts `N20`'s at 585.0 CPU-s (E): 1.55 billion cells, 0.80 billion committed entries and 0.21
+puts `N20`'s at 588.6 CPU-s (E): 1.55 billion cells, 0.80 billion committed entries and 0.22
 billion successor entries; and `N22`'s at 973.5: 2.79 billion, 1.18 billion and 0.30 billion. At
-the heights before (§1) they were 300.3 and 855.6, and `N20`'s 398.8 at `2^21`. At fan-in 5 a
-tree of `M` blocks in `N20` has `M` leaves and about `M/4` joins, about 730 CPU-s a block (E)
-beside the block's own proof; with `N22`'s joins of 7, about 750. The two prices are recorded at
-the first run (`crates/recursion/tests/cost.rs`).
+the heights before (§1) they were 300.3 and 855.6, and `N20`'s 398.8 at `2^21` and 585.0 at four
+windows. At fan-in 6 a tree of `M` blocks in `N20` has `M` leaves and about `M/5` joins, about 706
+CPU-s a block (E) beside the block's own proof, where fan-in 5 took about 731; with `N22`'s joins
+of 6, about 783. The two prices are recorded at the first run (`crates/recursion/tests/cost.rs`).
 
 ### 1.5 A deployment
 

@@ -730,8 +730,8 @@ each table another identity in the admitted list.
 
 Each RX family's part lies below the family's height ([rx.md](rx.md) §3.2). As the programs are
 built, [orchestration.md](orchestration.md) §1.3 measures the reference deployment's tables:
-`RX_CHAL`'s 159,352 ops at `N20` and 67,060 at `N22`, within `2^18` and `2^20`; `RX_IO`'s
-105,858 and 49,477; and `RX_ARITH`'s 1,652,899 and 830,765, both within `2^22`, where they would
+`RX_CHAL`'s 160,444 ops at `N20` and 68,152 at `N22`, within `2^18` and `2^20`; `RX_IO`'s
+106,255 and 50,050; and `RX_ARITH`'s 1,660,652 and 839,905, both within `2^22`, where they would
 be about 3.4 and 1.5 million (E) were each program to hold its own parts. The node's
 `RX_ARITH` table stays below its height by sharing four program parts, each emitted once and run as
 calls of its own, its state carried between them in the batch blob (§4.3) or the walk blob (§4.2),
@@ -859,7 +859,8 @@ about 0.35 million (estimates, ±25%). Measured from the programs' records
 million and `N22`'s 0.70 million at those heights, the root folds and the tails' folds about 0.55
 million above the counts: `N20`'s image did not derive at `2^20`. At
 [orchestration.md](orchestration.md) §1's heights, raised for the tables and the runs to `2^22`,
-the menu's next height, they are 1.65 million, 39% of `2^22`, and 0.83 million, 20%.
+the menu's next height, and `N20`'s advice windows at 6, they are 1.66 million, 40% of `2^22`,
+and 0.84 million, 20%.
 
 **As emitted** (`recursion::table`). Each program is emitted once, under its spec and the class's
 limits (§5), so a program beyond them is a compiler error, and named by its parameters
