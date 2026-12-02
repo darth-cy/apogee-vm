@@ -220,27 +220,37 @@ fn a_batch_of_max_batch_shards_plans() {
 
 /// **The ceiling leaves the planner room** (`docs/spec/proof.md` §5.1). The
 /// planner plans a batch only while the terminal it weighs at the root
-/// successor has a rank: `η² = 64·‖c‖₁²·S_max` within the rank table's last
-/// Euclidean row, `⌈log2 η²⌉ = 66`, which is a root successor of about
-/// 8.9·10^10 entries. Twice `MAX_BATCH_SHARDS` shards of every menu shape
-/// still plan under either grouping, so the ceiling is at most half of what
-/// the planner takes; four times as many of the menu's costliest shard, the
-/// one with the most entries, do not plan under either, so the limit is real
-/// and the ceiling is what keeps a batch under it.
+/// successor's class has a rank: `η² = 64·‖c‖₁²·S_max` within the rank
+/// table's last Euclidean row, `⌈log2 η²⌉ = 66`, about 8.9·10^10 entries, so
+/// a class of at most `2^36` (R10 plans the tail from the class). Twice
+/// `MAX_BATCH_SHARDS` shards of every menu shape still plan under
+/// `Grouping::Shard`, the protocol's, so there the ceiling is at most half of
+/// what the planner takes. Under `Grouping::Commitment`, the three-group
+/// path, a shard's root successor is longer, and a quarter more than
+/// `MAX_BATCH_SHARDS` plan: `RX_IO` at `2^22`, the fewest, plans 322. Four
+/// times as many of the menu's costliest shard, the one with the most
+/// entries, do not plan under either, so the limit is real and the ceiling is
+/// what keeps a batch under it.
 #[test]
 fn the_ceiling_leaves_the_planner_room() {
     let menu = menu();
     let mut short = Vec::new();
-    for g in GROUPINGS {
+    for (g, room) in [
+        (Grouping::Shard, 2 * MAX_BATCH_SHARDS),
+        (
+            Grouping::Commitment,
+            MAX_BATCH_SHARDS + MAX_BATCH_SHARDS / 4,
+        ),
+    ] {
         for (f, vars, shape) in &menu {
-            if !plans(&vec![shape.clone(); 2 * MAX_BATCH_SHARDS], g) {
-                short.push(format!("family {f} at 2^{vars}, {g:?}"));
+            if !plans(&vec![shape.clone(); room], g) {
+                short.push(format!("{room} shards of family {f} at 2^{vars}, {g:?}"));
             }
         }
     }
     assert!(
         short.is_empty(),
-        "batches of twice {MAX_BATCH_SHARDS} shards that do not plan:\n{}",
+        "batches past the ceiling of {MAX_BATCH_SHARDS} that do not plan:\n{}",
         short.join("\n")
     );
 
