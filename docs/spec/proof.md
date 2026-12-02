@@ -754,7 +754,7 @@ calls by `Q + 1` times a proof's sum ([pcs.md](pcs.md) §7.3). Binding is Module
 | setup sumcheck (R4) | scan | `2·22` over `\|E\|`; a proof of `F` folds scans `F + 1` times | [pcs.md](pcs.md) §4.1, §7.3 |
 | merged claims | merge | `J + 43` over `\|E\|` for `J` claims: `n_sc + 43` in a proof, 45 a node's `MERGE` | [pcs.md](pcs.md) §7.3; [recursion.md](recursion.md) §4.5 |
 | evaluated terminal (R5) | batch | `2d + ⌈log₂ n_A⌉` over `\|E\|`, `d = 64`: 132 for `n_A` from 9 to 16 | [pcs.md](pcs.md) §7.2 |
-| a 512-bit digest | chain | a collision costs about `2^256` calls | [transcript.md](transcript.md) §5.1 |
+| a 512-bit digest | chain; a node's state handoff | a collision costs about `2^256` calls; two lists that take one transcript state to one state collide in its 512-bit capacity alike | [transcript.md](transcript.md) §5.1; [recursion.md](recursion.md) §6.4 items 2, 6 |
 
 **`β` by family.** The formula over a shard's wide lookups a row, a table's rows at its committed
 height as [rx.md](rx.md) §4.3 counts `RX_CHAL`'s: at `2^n`, an execution family's one `DECODER`
