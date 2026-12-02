@@ -1297,6 +1297,24 @@ impl BatchCut {
         }
     }
 
+    /// The largest in-flight window at which [`BatchCut::for_machine`] of
+    /// `memory` gives a budget of at least `entries`: `None` where no window
+    /// does, `u64::MAX` where the floor does at any window. A smaller window
+    /// leaves a larger budget, so a statement whose window is known only by
+    /// a bound may be cut under a larger class than the bound admits, up to
+    /// the largest class whose window here is within it: what a scheduler
+    /// reserves for before pass 1 (`docs/spec/orchestration.md` §4).
+    pub fn max_window(memory: u64, entries: usize) -> Option<u64> {
+        if entries <= CUT_BUDGET_FLOOR {
+            return Some(u64::MAX);
+        }
+        let usable = memory.saturating_sub(memory / 8);
+        let opening = u64::try_from(entries)
+            .ok()?
+            .checked_mul(CUT_BYTES_PER_ENTRY)?;
+        usable.checked_sub(opening)
+    }
+
     /// This cut with what `spec` names replaced: `per=<shards>`, 1 to
     /// [`MAX_BATCH_SHARDS`], and `budget=<entries>`, separated by a comma,
     /// either alone, digits optionally grouped by `_`. [`BATCH_CUT_VAR`]'s
@@ -2408,6 +2426,36 @@ mod tests {
                         wider.per == cut.per && wider.budget <= cut.budget,
                         "{m} {c} {w}: {wider:?} above {cut:?}"
                     );
+                }
+            }
+        }
+    }
+
+    /// `max_window` is `for_machine`'s budget read backwards: at the window
+    /// it gives, the budget holds the entries, and one byte more it does
+    /// not; a class within the floor is held at any window, and one whose
+    /// opening is past the usable memory at none. On 64 GiB the usable 56
+    /// GiB less a `2^30` class's 32 GiB is a window of 24 GiB.
+    #[test]
+    fn the_largest_window_a_budget_holds() {
+        assert_eq!(BatchCut::max_window(64 * GIB, 1 << 30), Some(24 * GIB));
+        assert_eq!(BatchCut::max_window(64 * GIB, 7 << 28), Some(0));
+        assert_eq!(BatchCut::max_window(64 * GIB, (7 << 28) + 1), None);
+        assert_eq!(
+            BatchCut::max_window(0, CUT_BUDGET_FLOOR),
+            Some(u64::MAX),
+            "the floor, at any window"
+        );
+        let memories = [GIB, 16 * GIB, 64 * GIB, 96 * GIB, 1024 * GIB];
+        let classes = [CUT_BUDGET_FLOOR + 1, 1 << 27, 1 << 29, 1 << 30, 1 << 33];
+        for &m in &memories {
+            for &e in &classes {
+                match BatchCut::max_window(m, e) {
+                    Some(w) => {
+                        assert!(BatchCut::for_machine(m, 18, w).budget >= e, "{m} {e}");
+                        assert!(BatchCut::for_machine(m, 18, w + 1).budget < e, "{m} {e}");
+                    }
+                    None => assert!(BatchCut::for_machine(m, 18, 0).budget < e, "{m} {e}"),
                 }
             }
         }

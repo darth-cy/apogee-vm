@@ -263,8 +263,9 @@ impl Scheduler {
     /// Running job `id` has estimated its memory again, `memory`, knowing
     /// more than at admission: a block once pass 1 has fixed its statement
     /// (`docs/spec/orchestration.md` §4). Its promise is lowered to it, and
-    /// what that frees admits other jobs. Never raised: a job sizes itself
-    /// within what it was promised, so a larger estimate changes nothing.
+    /// what that frees admits other jobs. Never raised: admission reserved
+    /// the most the estimate can come to (a block's, the most at any window
+    /// up to its bound), so a larger one changes nothing.
     pub fn planned(&mut self, id: JobId, memory: u64) {
         let promised = self.graph.memory(id);
         if self.graph.state(id) == State::Running && memory < promised {

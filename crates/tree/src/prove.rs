@@ -541,47 +541,63 @@ fn window_bound(setup: &ProverSetup, max_in_flight: usize) -> u64 {
     setup.window_bytes(&bound, max_in_flight)
 }
 
-/// A block's cut and memory estimate at an in-flight window of `window`
-/// bytes (`docs/spec/orchestration.md` §4): `BatchCut::for_leaf` of
-/// `shapes`, its routes', over the machine's cut at that window, or over
-/// `options.cut` where a test gives one; and the window with
-/// [`BYTES_PER_ENTRY`] an entry of the largest root class among the shapes
-/// the cut's budget admits. Where admission has promised the job `promised`
-/// bytes, the machine's budget is held within what the promise leaves past
-/// the window, so the job never needs more than it was promised.
-///
-/// Admission estimates a block at [`window_bound`], before pass 1; once
-/// pass 1 has fixed the statement, its cut is made at its own window,
-/// `ProverSetup::window_bytes` of its shard counts, and its estimate there
-/// lowers its promise ([`Scheduler::planned`]). A bound that leaves the
-/// machine no budget for any shape refuses no block that fits.
-fn leaf_cut(
-    shapes: &[Vec<Kind>],
-    options: &Options,
-    window: u64,
-    promised: Option<u64>,
-) -> (BatchCut, u64) {
-    let machine = match &options.cut {
-        Some(cut) => cut.clone(),
-        None => {
-            let mut machine = BatchCut::for_machine(options.memory, options.cores, window);
-            if let Some(promised) = promised {
-                let room = promised.saturating_sub(window) / BYTES_PER_ENTRY;
-                machine.budget = machine
-                    .budget
-                    .min(usize::try_from(room).unwrap_or(usize::MAX));
-            }
-            machine
-        }
-    };
-    let largest = shapes
+/// The machine's cut at an in-flight window of `window` bytes
+/// (`BatchCut::for_machine`), or `options.cut` where a test gives one.
+fn machine_cut(options: &Options, window: u64) -> BatchCut {
+    options
+        .cut
+        .clone()
+        .unwrap_or_else(|| BatchCut::for_machine(options.memory, options.cores, window))
+}
+
+/// A block's memory estimate at an in-flight window of `window` bytes
+/// (`docs/spec/orchestration.md` §4), its routes' shapes of root classes
+/// `classes`: the window with [`BYTES_PER_ENTRY`] an entry of the largest
+/// class the cut's budget admits there.
+fn leaf_estimate(classes: &[usize], options: &Options, window: u64) -> u64 {
+    let budget = machine_cut(options, window).budget;
+    let largest = classes
         .iter()
-        .map(|s| class_of(s))
-        .filter(|&c| c <= machine.budget)
+        .copied()
+        .filter(|&c| c <= budget)
         .max()
         .unwrap_or(0);
-    let memory = window.saturating_add(BYTES_PER_ENTRY.saturating_mul(largest as u64));
-    (BatchCut::for_leaf(shapes.to_vec(), machine), memory)
+    window.saturating_add(BYTES_PER_ENTRY.saturating_mul(largest as u64))
+}
+
+/// A block's cut and memory estimate at an in-flight window of `window`
+/// bytes (`docs/spec/orchestration.md` §4): `BatchCut::for_leaf` of
+/// `shapes`, its routes', over [`machine_cut`] at that window, and
+/// [`leaf_estimate`] there. Made once pass 1 has fixed the statement, at its
+/// own window, `ProverSetup::window_bytes` of its shard counts: the
+/// machine's cut the prover itself would make there. Its estimate is at
+/// most what admission reserved ([`leaf_reserve`]) and lowers the promise
+/// ([`Scheduler::planned`]).
+fn leaf_cut(shapes: &[Vec<Kind>], options: &Options, window: u64) -> (BatchCut, u64) {
+    let classes: Vec<usize> = shapes.iter().map(|s| class_of(s)).collect();
+    let cut = BatchCut::for_leaf(shapes.to_vec(), machine_cut(options, window));
+    (cut, leaf_estimate(&classes, options, window))
+}
+
+/// What admission reserves for a block whose in-flight window is at most
+/// `bound`, [`window_bound`], before pass 1 has fixed it, its routes'
+/// shapes of root classes `classes` (`docs/spec/orchestration.md` §4): the
+/// most [`leaf_estimate`] can come to at any window up to the bound. Under
+/// the machine's cut a smaller window leaves a larger budget, which may
+/// admit a larger shape: the estimate peaks at the bound, or at the largest
+/// window that still admits some class (`BatchCut::max_window`), whichever
+/// is more. Under a test's cut the budget is fixed, and it peaks at the
+/// bound. So the cut pass 1 allows always fits what was reserved, and the
+/// promise only falls.
+fn leaf_reserve(classes: &[usize], options: &Options, bound: u64) -> u64 {
+    let at = |window: u64| leaf_estimate(classes, options, window);
+    classes
+        .iter()
+        .filter(|_| options.cut.is_none())
+        .filter_map(|&c| BatchCut::max_window(options.memory, c))
+        .filter(|&window| window < bound)
+        .map(at)
+        .fold(at(bound), u64::max)
 }
 
 /// Every block of `blocks`, `(setup, io)` in submission order, proved for
@@ -614,9 +630,9 @@ pub fn prove(
         }
         let shapes: Vec<Vec<Kind>> = routed.iter().map(|r| r.shape.clone()).collect();
         let bound = window_bound(setup, options.max_in_flight);
-        let (_, memory) = leaf_cut(&shapes, options, bound, None);
         routes.push(routed);
-        scheduler.submit(memory);
+        let classes: Vec<usize> = shapes.iter().map(|s| class_of(s)).collect();
+        scheduler.submit(leaf_reserve(&classes, options, bound));
     }
     scheduler.close();
 
@@ -808,16 +824,16 @@ fn spawn<'scope, 's: 'scope>(
         Job::Block(b) => {
             let (setup, io) = store.blocks[b];
             let shapes: Vec<Vec<Kind>> = routes[b].iter().map(|r| r.shape.clone()).collect();
-            let (options, promised) = (options.clone(), s.memory);
+            let options = options.clone();
             scope.spawn(move || {
                 guarded(inbox, id, || {
                     // The block's cut, once pass 1 has fixed its statement:
-                    // at the statement's own in-flight window, within what
-                    // admission promised the job, whose promise its
-                    // estimate there lowers.
+                    // at the statement's own in-flight window, its estimate
+                    // there, within what admission reserved, lowering the
+                    // job's promise.
                     let cut = |counts: &[u32]| {
                         let window = setup.window_bytes(counts, mif);
-                        let (cut, memory) = leaf_cut(&shapes, &options, window, Some(promised));
+                        let (cut, memory) = leaf_cut(&shapes, &options, window);
                         inbox.push(Event::Planned(id, memory));
                         cut
                     };
@@ -875,84 +891,186 @@ fn spawn<'scope, 's: 'scope>(
 mod tests {
     use super::*;
     use constants::family;
-    use prover::{opening_batches, PlannedBatch};
+    use prover::{opening_batches, FamilyRegistration, PlannedBatch};
     use verifier_core::{Profile, VmConfig};
 
     const GIB: u64 = 1 << 30;
 
-    /// **The reference block is one batch on a machine of 96 GiB**
-    /// (`docs/spec/orchestration.md` §4): the reference profile's config at
-    /// `DEFAULT_MAX_IN_FLIGHT`, its shape the block's one route. Admission's
-    /// bound, eight shards of each family, about 124.5 GiB, is past the
-    /// machine: it leaves no budget for any shape, and a cut made at it
-    /// refused the block after pass 1. The statement's own window, about
-    /// 49.4 GiB, leaves the machine's cut room for the shape's `2^30`
-    /// entries within what admission promised the job, the machine, as it
-    /// runs alone: one batch of all 43 shards, at an estimate of the window
-    /// and 32 bytes an entry, below the promise. A promise short of that
-    /// estimate holds the budget below the shape.
-    #[test]
-    fn the_reference_block_is_one_batch_on_96_gib() {
-        let profile = Profile::reference();
-        let mut families: Vec<(u32, u32)> =
-            profile.families.iter().map(|&(f, h, _)| (f, h)).collect();
-        families.sort_unstable();
-        let config = VmConfig {
-            families,
-            bytecode_size_words: 0,
-        };
-        let registered = prover::register(&config).expect("every family registers");
-        let count = |f: u32| {
-            profile
-                .families
-                .iter()
-                .find(|p| p.0 == f)
-                .map_or(0, |p| p.2)
-        };
-        let counts: Vec<u32> = config.families.iter().map(|&(f, _)| count(f)).collect();
-        let lead = (count(family::INIT_TEARDOWN) + count(family::ZERO_WINDOWS)) as usize;
-        let mif = prover::DEFAULT_MAX_IN_FLIGHT;
-        let options = Options {
+    /// The reference block: its config, its families registered, its shard
+    /// counts in config order, its leading window shards and its shape, the
+    /// reference profile's (`Profile::reference`).
+    struct Reference {
+        config: VmConfig,
+        registered: Vec<FamilyRegistration>,
+        counts: Vec<u32>,
+        lead: usize,
+        shape: Vec<Kind>,
+    }
+
+    impl Reference {
+        fn new() -> Reference {
+            let profile = Profile::reference();
+            let mut families: Vec<(u32, u32)> =
+                profile.families.iter().map(|&(f, h, _)| (f, h)).collect();
+            families.sort_unstable();
+            let config = VmConfig {
+                families,
+                bytecode_size_words: 0,
+            };
+            let registered = prover::register(&config).expect("every family registers");
+            let count = |f: u32| {
+                profile
+                    .families
+                    .iter()
+                    .find(|p| p.0 == f)
+                    .map_or(0, |p| p.2)
+            };
+            let counts = config.families.iter().map(|&(f, _)| count(f)).collect();
+            let lead = (count(family::INIT_TEARDOWN) + count(family::ZERO_WINDOWS)) as usize;
+            let shape = profile.shape().expect("the reference shape");
+            Reference {
+                config,
+                registered,
+                counts,
+                lead,
+                shape,
+            }
+        }
+
+        /// Admission's bound on the window at `mif` shards in flight
+        /// ([`window_bound`]'s counts), and the statement's own window.
+        fn windows(&self, mif: usize) -> (u64, u64) {
+            let bounds = vec![u32::try_from(mif).unwrap(); self.config.families.len()];
+            let at = |counts: &[u32]| {
+                prover::window_bytes_of(&self.registered, &self.config, counts, mif)
+            };
+            (at(&bounds), at(&self.counts))
+        }
+    }
+
+    /// A machine of `memory` bytes and 18 cores, at `mif` shards in flight.
+    fn machine(memory: u64, mif: usize) -> Options {
+        Options {
             max_in_flight: mif,
-            memory: 96 * GIB,
+            memory,
             cores: 18,
             cut: None,
             shape: None,
-        };
-        let shape = profile.shape().expect("the reference shape");
-        let class = class_of(&shape) as u64;
-        assert_eq!((shape.len(), class), (43, 1 << 30));
-        let shapes = [shape.clone()];
+        }
+    }
 
-        let bounds = vec![u32::try_from(mif).unwrap(); config.families.len()];
-        let bound = prover::window_bytes_of(&registered, &config, &bounds, mif);
-        let window = prover::window_bytes_of(&registered, &config, &counts, mif);
-        println!(
-            "bound {:.2} GiB, window {:.2} GiB",
-            bound as f64 / GIB as f64,
-            window as f64 / GIB as f64
+    /// **The reference block is one batch on an idle machine its model fits**
+    /// (`docs/spec/orchestration.md` §4): the reference profile's config,
+    /// its shape the block's one route, 43 shards at `2^30` entries, 32 GiB
+    /// of opening. On 96 GiB at eight shards in flight, admission's bound,
+    /// about 124.5 GiB, is past the machine: the block runs alone, the
+    /// machine promised. On 64 GiB at two, the bound, about 31.1 GiB, leaves
+    /// 24.9 GiB of the usable 56, short of the opening, but any window up to
+    /// 24 GiB would admit the shape: admission reserves 56 GiB, which the
+    /// idle machine admits. A cut made at either bound refuses the block.
+    /// Once pass 1 has fixed the statement, its own window, about 49.4 GiB
+    /// at eight and 22.8 GiB at two, admits the shape: one batch of all 43
+    /// shards, at an estimate of the window and 32 GiB, 81.4 and 54.8 GiB,
+    /// within the promise, which falls to it.
+    #[test]
+    fn the_reference_block_is_one_batch_on_an_idle_machine_its_model_fits() {
+        let r = Reference::new();
+        let shapes = [r.shape.clone()];
+        let class = class_of(&r.shape) as u64;
+        assert_eq!((r.shape.len(), class), (43, 1 << 30));
+        for (memory, mif) in [(96 * GIB, 8), (64 * GIB, 2)] {
+            let options = machine(memory, mif);
+            let (bound, window) = r.windows(mif);
+            let (before, at_bound) = leaf_cut(&shapes, &options, bound);
+            assert_eq!(at_bound, bound, "no shape within the bound's budget");
+            assert!(matches!(
+                opening_batches(&r.shape, r.lead, &before),
+                Err(ProverError::Menu { .. })
+            ));
+
+            let promised = leaf_reserve(&[class as usize], &options, bound).min(memory);
+            let (after, estimate) = leaf_cut(&shapes, &options, window);
+            let planned = opening_batches(&r.shape, r.lead, &after).expect("the shape fits");
+            assert_eq!(PlannedBatch::ranges(&planned), [[0, 43]]);
+            assert_eq!(estimate, window + BYTES_PER_ENTRY * class);
+            assert!(estimate <= promised, "within the promise");
+            let gib = |b: u64| b as f64 / GIB as f64;
+            println!(
+                "{} GiB, {mif} in flight: bound {:.2}, promised {:.2}, window {:.2}, estimate {:.2}",
+                memory / GIB,
+                gib(bound),
+                gib(promised),
+                gib(window),
+                gib(estimate)
+            );
+        }
+        let (bound, _) = r.windows(8);
+        let reserved = leaf_reserve(&[class as usize], &machine(96 * GIB, 8), bound);
+        assert_eq!(reserved, bound, "past the machine: alone");
+        let (bound, _) = r.windows(2);
+        let reserved = leaf_reserve(&[class as usize], &machine(64 * GIB, 2), bound);
+        assert!(bound + BYTES_PER_ENTRY * class > 56 * GIB);
+        assert_eq!(
+            reserved,
+            56 * GIB,
+            "the usable memory, at a window of 24 GiB"
         );
-        assert!(bound > options.memory, "the bound is past the machine");
+    }
 
-        let (before, estimate) = leaf_cut(&shapes, &options, bound, None);
-        assert_eq!(estimate, bound, "no shape within the bound's budget");
-        assert!(matches!(
-            opening_batches(&shape, lead, &before),
-            Err(ProverError::Menu { .. })
-        ));
-
-        let promised = estimate.min(options.memory);
-        let (after, memory) = leaf_cut(&shapes, &options, window, Some(promised));
-        let planned = opening_batches(&shape, lead, &after).expect("the shape fits");
-        assert_eq!(PlannedBatch::ranges(&planned), [[0, 43]]);
-        assert_eq!(memory, window + BYTES_PER_ENTRY * class);
-        assert!(memory < promised, "the promise is lowered");
-
-        let (short, _) = leaf_cut(&shapes, &options, window, Some(memory - 1));
-        assert!((short.budget as u64) < class, "held within the promise");
-        assert!(matches!(
-            opening_batches(&shape, lead, &short),
-            Err(ProverError::Menu { .. })
-        ));
+    /// **The reserve bounds every estimate pass 1 can give**
+    /// (`docs/spec/orchestration.md` §4): on machines of 16 to 256 GiB, at
+    /// one to eight shards in flight, for the reference shape alone and
+    /// beside a smaller one, the estimate at every window up to admission's
+    /// bound — every sixteenth of a GiB, the bound, and each class's largest
+    /// window (`BatchCut::max_window`) within it — is at most the reserve,
+    /// which one of them reaches. A test's cut, its budget fixed, peaks at
+    /// the bound. `leaf_cut`'s estimate is `leaf_estimate`'s.
+    #[test]
+    fn the_reserve_bounds_every_estimate_pass_1_can_give() {
+        let r = Reference::new();
+        let small = r.shape[..22].to_vec();
+        let (big, little) = (class_of(&r.shape), class_of(&small));
+        assert!(little < big);
+        for memory in [16, 32, 64, 96, 128, 192, 256] {
+            for mif in [1, 2, 4, 8] {
+                let (bound, window) = r.windows(mif);
+                for classes in [vec![big], vec![little, big]] {
+                    let mut options = machine(memory * GIB, mif);
+                    let mut windows: Vec<u64> = (0..=bound / (GIB / 16))
+                        .map(|k| k * (GIB / 16))
+                        .chain([bound])
+                        .collect();
+                    windows.extend(
+                        classes
+                            .iter()
+                            .filter_map(|&c| BatchCut::max_window(memory * GIB, c))
+                            .filter(|&w| w <= bound),
+                    );
+                    let most = |options: &Options| {
+                        let at = |&w: &u64| leaf_estimate(&classes, options, w);
+                        windows.iter().map(at).max().expect("a window")
+                    };
+                    let what = format!("{memory} GiB, {mif} in flight, {classes:?}");
+                    assert_eq!(
+                        most(&options),
+                        leaf_reserve(&classes, &options, bound),
+                        "{what}"
+                    );
+                    options.cut = Some(BatchCut::DEFAULT);
+                    assert_eq!(
+                        most(&options),
+                        leaf_reserve(&classes, &options, bound),
+                        "{what}"
+                    );
+                    assert_eq!(leaf_estimate(&classes, &options, bound), most(&options));
+                }
+                let options = machine(memory * GIB, mif);
+                let shapes = [small.clone(), r.shape.clone()];
+                for w in [0, window, bound] {
+                    let estimate = leaf_estimate(&[little, big], &options, w);
+                    assert_eq!(leaf_cut(&shapes, &options, w).1, estimate);
+                }
+            }
+        }
     }
 }
