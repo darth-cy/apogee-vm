@@ -411,6 +411,17 @@ proof covers a run of consecutive units.
   which pass 1 fixes; before pass 1 the scheduler bounds it by `max_in_flight` shards of each of the
   program's families (`ProverSetup::window_bytes`), and passes the cut to
   `prove_block_streaming_events`.
+- **What the loop keeps.** A job's inputs are kept only until the last job that reads them has
+  started, as its memory is promised only while it runs. An opening batch of a block of several
+  batches is kept from its event until its leaf starts; after that only its shards' roots remain,
+  two `F_{p^2}` values a shard, until the block's last leaf starts, since the chain `h_a` of a
+  later batch's leaf reads them (§3). Of a block of one batch, nothing of its batch is kept, its
+  leaf being the block's (E2), and its proof from its end until its leaf starts. Of a block of
+  several batches, only what closing it needs is kept, from its end until the join closing it
+  starts (E3): its statement, the `PublicInputs` its proof carries, with every shard's roots
+  gathered. Its key is its setup's, which the caller holds, and its shard proofs and openings are
+  dropped when it ends. A node proof is kept from its end until the join taking it starts (E4),
+  and the top's until the final proof is returned (E5).
 - **Failure.** A job's refusal stops the run with its error, the earliest in submission order, as
   the streaming pipeline returns its earliest failure ([streaming.md](streaming.md) §5); no partial
   final proof is written. The scheduler's refusal stops it too, `TreeError::Schedule`: a join above
