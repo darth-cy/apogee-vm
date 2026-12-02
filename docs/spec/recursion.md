@@ -803,7 +803,10 @@ batch blob (§4.3) or the walk blob (§4.2), and by reading the ledger's record 
    program reads and reseals 17 lanes fewer.
 5. Every phase program's entry, and `FINISH`'s, absorbs `R` into the ledger's seal where it lies
    (L2), as item 4's blobs are absorbed, where it loaded `R`'s 33 lanes and sealed the values: 33
-   ops fewer a program.
+   ops fewer a program. A `BATCH` program's entry reads the batch blob `B` so too, held to
+   `R.batch`: 87 ops fewer a call, in every call of every batch a run makes. Each word is touched
+   once ([rx.md](rx.md) §2.5): a lane two sponges absorb, such as a successor's, which the
+   transcript absorbs and its chain seals, is read once and moved to the second as a value.
 
 Item 1 saves about 1.2 million of `N20`'s `RX_ARITH` ops, items 2 and 3 about 0.6 million each:
 shared, `N20`'s is about 1.0 million, 95% of `2^20`, and `N22`'s about 0.5 million (estimates,
