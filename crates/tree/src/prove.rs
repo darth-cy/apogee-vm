@@ -220,13 +220,32 @@ impl Inbox {
     }
 }
 
-/// The proofs the jobs made, as the loop keeps them.
+/// The proofs the jobs made, as the loop keeps them: each only until the
+/// last job that reads it has started (`docs/spec/orchestration.md` §4,
+/// "What the loop keeps"), since admission promises a job's memory only
+/// while it runs. A started job holds what it reads itself.
 struct Store<'s> {
     nodes: &'s NodeSetup,
     blocks: &'s [(&'s ProverSetup, &'s GuestIo)],
-    /// Each block's batches, as they opened.
+    /// A block of several batches' batches, each from its event until its
+    /// leaf starts. A block of one batch keeps none: its leaf is the
+    /// block's (E2).
     batches: Vec<Vec<Option<Arc<BatchReady>>>>,
+    /// A block of several batches' shard roots by statement position, read
+    /// and write, from its batches' shard proofs as they open: what the
+    /// chain `h_a` of a later batch's leaf reads, until its last leaf
+    /// starts.
+    roots: Vec<Vec<[Fp2; 2]>>,
+    /// A block of several batches' batches whose leaf has not started.
+    unled: Vec<usize>,
+    /// A block of one batch's proof, from its end until its leaf starts.
     proofs: Vec<Option<Arc<BlockProof>>>,
+    /// A block of several batches' statement, every shard's roots gathered,
+    /// from its end until the join closing it starts: all of its proof that
+    /// a closing reads (E3), its key being its setup's.
+    statements: Vec<Option<Arc<PublicInputs>>>,
+    /// Each node proof, from its end until the join taking it starts (E4);
+    /// the top's until the final proof is made (E5).
     node_proofs: HashMap<JobId, (Class, Arc<NodeProof>)>,
 }
 
@@ -240,9 +259,9 @@ enum Inputs<'s> {
     Join {
         /// Each child: its class's key, its proof, its segments' sink.
         children: Vec<(&'s VerifyingKey, Arc<NodeProof>, Vec<Sink>)>,
-        /// Each block closed, by its first child, and after which child it
-        /// closes.
-        opens: Vec<(usize, &'s VerifyingKey, Arc<BlockProof>)>,
+        /// Each block closed, by its first child, with its key and
+        /// statement, and after which child it closes.
+        opens: Vec<(usize, &'s VerifyingKey, Arc<PublicInputs>)>,
         closes: Vec<usize>,
     },
 }
@@ -273,11 +292,8 @@ impl Inputs<'_> {
             } => {
                 let mut items = Vec::new();
                 for (t, (vk, child, sinks)) in children.iter().enumerate() {
-                    for (_, vk, block) in opens.iter().filter(|o| o.0 == t) {
-                        items.push(Item::Open {
-                            vk,
-                            public: block.statement(),
-                        });
+                    for (_, vk, public) in opens.iter().filter(|o| o.0 == t) {
+                        items.push(Item::Open { vk, public });
                     }
                     items.push(Item::Child {
                         vk,
@@ -296,22 +312,17 @@ impl Inputs<'_> {
 }
 
 /// `h_a` of `ready`'s batch (`docs/spec/proof.md` §10.1): the record chain
-/// over every position below its start, the roots from the shard proofs of
-/// the batches `before` it, which cover those positions.
-fn chain_at(ready: &BatchReady, before: &[Arc<BatchReady>]) -> Digest {
+/// over every position below its start, `roots` its block's shard roots by
+/// position, those below it from the shard proofs of the batches before it.
+fn chain_at(ready: &BatchReady, roots: &[[Fp2; 2]]) -> Digest {
     let a = ready.opening.start as usize;
     if a == 0 {
         return ZERO_DIGEST;
     }
     let mut public = (*ready.statement).clone();
-    let mut roots = vec![[Fp2::ZERO; 2]; public.memory_commitments.len()];
-    for batch in before {
-        for (i, shard) in batch.shards.iter().enumerate() {
-            roots[batch.opening.start as usize + i] =
-                [shard.outputs[READ_ROOT], shard.outputs[WRITE_ROOT]];
-        }
-    }
-    public.memory_roots = roots;
+    let mut below = vec![[Fp2::ZERO; 2]; public.memory_commitments.len()];
+    below[..a].copy_from_slice(&roots[..a]);
+    public.memory_roots = below;
     record_chain(&ready.vk, &public)[a]
 }
 
@@ -321,16 +332,45 @@ impl<'s> Store<'s> {
         nodes.get(class).expect("a class of the deployment").vk()
     }
 
+    /// Batch `ready` of the `b`-th block opened: kept, and its shards' roots
+    /// with it, if the block has several batches; a block of one batch's is
+    /// dropped, its leaf being the block's.
+    fn opened(&mut self, b: usize, ready: BatchReady) {
+        let (k, n) = (ready.batch, ready.batches);
+        self.batches[b].resize(n, None);
+        if n < 2 {
+            return;
+        }
+        if self.roots[b].is_empty() {
+            let positions = ready.statement.memory_commitments.len();
+            self.roots[b] = vec![[Fp2::ZERO; 2]; positions];
+            self.unled[b] = n;
+        }
+        let start = ready.opening.start as usize;
+        for (i, shard) in ready.shards.iter().enumerate() {
+            self.roots[b][start + i] = [shard.outputs[READ_ROOT], shard.outputs[WRITE_ROOT]];
+        }
+        self.batches[b][k] = Some(Arc::new(ready));
+    }
+
+    /// The `b`-th block's proof, at its end: a block of one batch's kept for
+    /// its leaf; of a block of several, only its statement, for the join
+    /// closing it, the rest dropped.
+    fn ended(&mut self, b: usize, block: BlockProof) {
+        if self.batches[b].len() < 2 {
+            self.proofs[b] = Some(Arc::new(block));
+        } else {
+            self.statements[b] = Some(Arc::new(block.statement));
+        }
+    }
+
     fn leaf(&self, leaf: &Leaf) -> Inputs<'s> {
         match leaf {
             Leaf::Batch(u) => {
-                let batches = &self.batches[u.block];
-                let ready = batches[u.batch].clone().expect("an opened batch");
-                let before: Vec<Arc<BatchReady>> = batches[..u.batch]
-                    .iter()
-                    .map(|b| b.clone().expect("the batches before it opened"))
-                    .collect();
-                let chain_a = chain_at(&ready, &before);
+                let ready = self.batches[u.block][u.batch]
+                    .clone()
+                    .expect("an opened batch");
+                let chain_a = chain_at(&ready, &self.roots[u.block]);
                 Inputs::Batch { ready, chain_a }
             }
             Leaf::Blocks(bs) => Inputs::Blocks(
@@ -360,9 +400,11 @@ impl<'s> Store<'s> {
         let opens = closes
             .iter()
             .map(|c| {
-                let proof = self.proofs[c.block].clone().expect("an ended block");
+                let statement = self.statements[c.block]
+                    .clone()
+                    .expect("an ended block's statement");
                 let setup: &'s ProverSetup = self.blocks[c.block].0;
-                (c.first, &setup.vk, proof)
+                (c.first, &setup.vk, statement)
             })
             .collect();
         Inputs::Join {
@@ -370,6 +412,39 @@ impl<'s> Store<'s> {
             opens,
             closes: closes.iter().map(|c| c.last).collect(),
         }
+    }
+
+    /// A leaf's inputs, taken as it starts, and the store's own copies
+    /// dropped, the leaf being the last to read them: its batch, and its
+    /// block's roots once it is the block's last leaf; or its blocks'
+    /// proofs.
+    fn take_leaf(&mut self, leaf: &Leaf) -> Inputs<'s> {
+        let inputs = self.leaf(leaf);
+        match leaf {
+            Leaf::Batch(u) => {
+                self.batches[u.block][u.batch] = None;
+                self.unled[u.block] -= 1;
+                if self.unled[u.block] == 0 {
+                    self.roots[u.block] = Vec::new();
+                }
+            }
+            Leaf::Blocks(bs) => bs.iter().for_each(|&b| self.proofs[b] = None),
+        }
+        inputs
+    }
+
+    /// A join's inputs, taken as it starts, and the store's own copies
+    /// dropped, the join being the last to read them: its children's
+    /// proofs, and the statements of the blocks it closes.
+    fn take_join(&mut self, children: &[JobId], closes: &[Closing]) -> Inputs<'s> {
+        let inputs = self.join(children, closes);
+        for id in children {
+            self.node_proofs.remove(id);
+        }
+        for c in closes {
+            self.statements[c.block] = None;
+        }
+        inputs
     }
 }
 
@@ -521,7 +596,10 @@ pub fn prove(
         nodes,
         blocks,
         batches: vec![Vec::new(); blocks.len()],
+        roots: vec![Vec::new(); blocks.len()],
+        unled: vec![0; blocks.len()],
         proofs: vec![None; blocks.len()],
+        statements: vec![None; blocks.len()],
         node_proofs: HashMap::new(),
     };
     let mut memo = HashMap::new();
@@ -548,9 +626,7 @@ pub fn prove(
                                 .find(|r| r.shape == s.kinds)
                                 .map(|r| r.class)
                         });
-                        let batches = &mut store.batches[b];
-                        batches.resize(n, None);
-                        batches[k] = Some(Arc::from(ready));
+                        store.opened(b, *ready);
                         match class {
                             Some(class) => scheduler.opened(b, k, n, class),
                             None => record(
@@ -562,7 +638,7 @@ pub fn prove(
                         continue;
                     }
                     Event::Block(id, b, Ok(block)) => {
-                        store.proofs[b] = Some(Arc::new(block));
+                        store.ended(b, block);
                         id
                     }
                     Event::Block(id, b, Err(error)) => {
@@ -617,7 +693,7 @@ pub fn prove(
                                 start_ns: ns(Instant::now()),
                                 end_ns: 0,
                             });
-                            spawn(scope, &inbox, &store, &cuts, s, mif);
+                            spawn(scope, &inbox, &mut store, &cuts, s, mif);
                         }
                         if scheduler.running() == 0 {
                             record(&mut failed, LAST, TreeError::Stuck);
@@ -681,11 +757,13 @@ fn guarded(inbox: &Inbox, id: JobId, work: impl FnOnce() -> Event) {
     inbox.push(event);
 }
 
-/// Start `s` on a thread of `scope`, its inputs taken from `store` now.
+/// Start `s` on a thread of `scope`, its inputs taken from `store` now, and
+/// what it is the last to read dropped from the store: the job holds its
+/// own (`docs/spec/orchestration.md` §4, "What the loop keeps").
 fn spawn<'scope, 's: 'scope>(
     scope: &'scope std::thread::Scope<'scope, '_>,
     inbox: &'scope Inbox,
-    store: &Store<'s>,
+    store: &mut Store<'s>,
     cuts: &[BatchCut],
     s: Started,
     mif: usize,
@@ -705,7 +783,7 @@ fn spawn<'scope, 's: 'scope>(
             });
         }
         Job::Leaf { class, leaf } => {
-            let inputs = store.leaf(&leaf);
+            let inputs = store.take_leaf(&leaf);
             scope.spawn(move || {
                 guarded(inbox, id, || {
                     Event::Node(id, nodes.prove(class, 1, &inputs.items(), mif))
@@ -718,7 +796,7 @@ fn spawn<'scope, 's: 'scope>(
             children,
             closes,
         } => {
-            let inputs = store.join(&children, &closes);
+            let inputs = store.take_join(&children, &closes);
             scope.spawn(move || {
                 guarded(inbox, id, || {
                     Event::Node(id, nodes.prove(class, layer, &inputs.items(), mif))
@@ -726,6 +804,7 @@ fn spawn<'scope, 's: 'scope>(
             });
         }
         Job::Final(top) => {
+            // The top stays in the store: the final proof is made of it.
             let (class, proof) = store.node_proofs[&top].clone();
             let vk = store.vk(class);
             scope.spawn(move || {
