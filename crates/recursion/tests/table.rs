@@ -405,6 +405,12 @@ fn the_statement_walk_is_shared_across_families() {
         v
     };
     let tables: Vec<Table> = Class::ALL.iter().map(|&c| reference(c)).collect();
+    let of = |class: Class| {
+        tables
+            .iter()
+            .find(|t| t.class == class)
+            .expect("every class's table")
+    };
     for t in &tables {
         let want = sorted(vec![
             names::family(INIT),
@@ -424,7 +430,7 @@ fn the_statement_walk_is_shared_across_families() {
         names::position(ADV, r),
         names::position(ADV, w),
     ]);
-    assert_eq!(named(&tables[1], "POSITION"), n20);
+    assert_eq!(named(of(Class::N20), "POSITION"), n20);
     let n22 = sorted(vec![
         "POSITION".into(),
         names::position(INIT, w),
@@ -432,7 +438,7 @@ fn the_statement_walk_is_shared_across_families() {
         names::position(POUT, P),
         names::position(ADV, w),
     ]);
-    assert_eq!(named(&tables[2], "POSITION"), n22);
+    assert_eq!(named(of(Class::N22), "POSITION"), n22);
     // Every family the tables' configs hold finds its FAMILY, and every
     // other than the window families the one POSITION.
     for t in &tables {
