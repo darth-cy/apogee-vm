@@ -1,0 +1,507 @@
+//! The scheduler on one machine (`docs/spec/orchestration.md` §3.1, §4,
+//! §6): it holds the [`JobGraph`], forms leaves and joins as their inputs
+//! come to exist, and admits ready jobs against the machine's memory,
+//! downstream first.
+//!
+//! It runs nothing and keeps no clock: a caller tells it what happened — a
+//! block submitted, a batch opened, a job done — and asks it what to start
+//! ([`Scheduler::start`]). `tree::prove` drives it with threads and proofs;
+//! `tests/schedule.rs` drives it on a simulated clock with stub jobs. The
+//! capacity of a class, which only a native run over real items knows, is
+//! asked of a [`Fit`].
+
+use recursion::class::Class;
+
+use crate::graph::{Formed, JobGraph, State, Why};
+use crate::job::{Closing, Job, JobId, Leaf, Unit};
+
+/// What a deployment's class is to the scheduler (`docs/spec/orchestration.md`
+/// §4): its node job's memory estimate, and its fan-in, the most children a
+/// join of it takes (§1's table; its capacity, [`Fit`], holds each join).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClassPolicy {
+    pub class: Class,
+    pub memory: u64,
+    pub fan_in: usize,
+}
+
+/// The machine and the deployment as the scheduler sees them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Policy {
+    /// The machine's memory, in bytes, which admission promises to running
+    /// jobs.
+    pub memory: u64,
+    /// The deployment's classes, smallest first.
+    pub classes: Vec<ClassPolicy>,
+}
+
+impl Policy {
+    /// `class`'s, where it is affordable: its node job's estimate within the
+    /// machine's memory (`docs/spec/orchestration.md` §4).
+    pub fn affordable(&self, class: Class) -> Option<&ClassPolicy> {
+        self.classes
+            .iter()
+            .find(|c| c.class == class && c.memory <= self.memory)
+    }
+
+    /// `F`, the largest affordable class's fan-in.
+    pub fn fan_in(&self) -> usize {
+        self.classes
+            .iter()
+            .filter(|c| c.memory <= self.memory)
+            .map(|c| c.fan_in)
+            .max()
+            .unwrap_or(0)
+    }
+}
+
+/// The capacity of a class (`docs/spec/orchestration.md` §1.4): whether a
+/// node of it holds a candidate's items, `recursion::cost`'s `Cost::fits`
+/// over them. Asked as a shared leaf or a join forms, smallest class first.
+pub trait Fit {
+    /// Whether a leaf of `class` holds `leaf`'s items.
+    fn leaf(&mut self, class: Class, leaf: &Leaf) -> bool;
+    /// Whether a join of `class` at `layer` over `children`, closing
+    /// `closes`, holds its items.
+    fn join(&mut self, class: Class, layer: u32, children: &[JobId], closes: &[Closing]) -> bool;
+}
+
+/// A [`Fit`] that holds every candidate: the fan-ins are the only bound.
+pub struct Unbounded;
+
+impl Fit for Unbounded {
+    fn leaf(&mut self, _: Class, _: &Leaf) -> bool {
+        true
+    }
+
+    fn join(&mut self, _: Class, _: u32, _: &[JobId], _: &[Closing]) -> bool {
+        true
+    }
+}
+
+/// A job admitted: what to run, and the memory promised it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Started {
+    pub id: JobId,
+    pub job: Job,
+    pub memory: u64,
+}
+
+/// Why a prefix of a run stops where it does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stop {
+    /// It reached the fan-in of the class that would take it.
+    Cap,
+    /// The next proof would break the order (§3.1).
+    Broken,
+    /// The next proof would carry every segment of a block not yet ended.
+    Pending,
+    /// No proof follows it in the run.
+    End,
+}
+
+/// `tree::Scheduler` (`docs/spec/orchestration.md` §4).
+#[derive(Clone, Debug)]
+pub struct Scheduler {
+    policy: Policy,
+    /// `with_shape`'s fan-in: joins by level, each waiting for its group.
+    shape: Option<usize>,
+    graph: JobGraph,
+    /// The memory promised to running jobs.
+    promised: u64,
+    /// The `Final` job, once made.
+    last: Option<JobId>,
+    /// `with_shape`: the first unit of each level's next group, the leaves'
+    /// first.
+    cursors: Vec<Unit>,
+}
+
+impl Scheduler {
+    /// The eager scheduler (`docs/spec/orchestration.md` §3.1, §4).
+    pub fn new(policy: Policy) -> Scheduler {
+        Scheduler {
+            policy,
+            shape: None,
+            graph: JobGraph::default(),
+            promised: 0,
+            last: None,
+            cursors: Vec::new(),
+        }
+    }
+
+    /// The scheduler of a fixed tree (`docs/spec/orchestration.md` §6): a
+    /// leaf a batch or a block of one batch, never shared; and joins by
+    /// level, `fan_in` proofs of one level at a time, each formed once all
+    /// its proofs exist, fewer at the level's end or where the order or a
+    /// class's capacity cuts the group, a group of one passed up unjoined.
+    pub fn with_shape(policy: Policy, fan_in: usize) -> Scheduler {
+        assert!(fan_in >= 2, "a join takes two proofs at least");
+        Scheduler {
+            shape: Some(fan_in),
+            ..Scheduler::new(policy)
+        }
+    }
+
+    pub fn policy(&self) -> &Policy {
+        &self.policy
+    }
+
+    pub fn graph(&self) -> &JobGraph {
+        &self.graph
+    }
+
+    /// The memory not yet promised to running jobs.
+    pub fn free(&self) -> u64 {
+        self.policy.memory - self.promised
+    }
+
+    /// The jobs running.
+    pub fn running(&self) -> usize {
+        self.graph
+            .jobs()
+            .filter(|(id, _)| self.graph.state(*id) == State::Running)
+            .count()
+    }
+
+    /// The top proof, once `Final` has run on it.
+    pub fn finished(&self) -> Option<JobId> {
+        let last = self.last?;
+        match (self.graph.state(last), self.graph.job(last)) {
+            (State::Done, Job::Final(top)) => Some(*top),
+            _ => None,
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // What happened
+    // -----------------------------------------------------------------------
+
+    /// A block submitted, its `Block` job's memory estimate `memory`: the
+    /// job, ready. Blocks are numbered in the order submitted.
+    pub fn submit(&mut self, memory: u64) -> JobId {
+        let id = self.graph.submit();
+        self.graph.set(id, State::Ready, memory);
+        id
+    }
+
+    /// No block follows: the last unit is known once its batches are.
+    pub fn close(&mut self) {
+        self.graph.close();
+    }
+
+    /// Batch `batch` of the `block`-th block, one of `batches`, has opened
+    /// (`on_batch`), its leaf of `class`, the class whose menu holds its
+    /// shape.
+    pub fn opened(&mut self, block: usize, batch: usize, batches: usize, class: Class) {
+        self.graph.opened(block, batch, batches, class);
+    }
+
+    /// Job `id` has ended: a block's proof, a node proof or the final proof
+    /// exists, and its memory is free.
+    pub fn done(&mut self, id: JobId) {
+        assert_eq!(self.graph.state(id), State::Running, "a job ends once");
+        self.promised -= self.graph.memory(id);
+        let memory = self.graph.memory(id);
+        self.graph.set(id, State::Done, memory);
+    }
+
+    // -----------------------------------------------------------------------
+    // What to start
+    // -----------------------------------------------------------------------
+
+    /// Form what can be formed and admit what fits
+    /// (`docs/spec/orchestration.md` §3.1, §4): joins full or that cannot
+    /// grow, `Final` once the top exists; then, downstream first and within
+    /// a kind in order, `Final`, the joins, the leaves whose inputs exist
+    /// (a leaf of a block of one batch taking the shareable blocks after
+    /// it), and new blocks, each started where its estimate fits the memory
+    /// not yet promised; and last, while memory remains, the joins a run of
+    /// two or more proofs would wait for (an idle node worker's).
+    pub fn start(&mut self, fit: &mut dyn Fit) -> Vec<Started> {
+        let waiting = match self.shape {
+            Some(fan_in) => {
+                self.levels(fan_in, fit);
+                Vec::new()
+            }
+            None => self.joins(fit),
+        };
+        if self.last.is_none() {
+            if let Some(top) = self.graph.top() {
+                self.last = Some(self.graph.last(top));
+            }
+        }
+
+        let mut started = Vec::new();
+        // `Final` and the joins, in order.
+        let mut ready: Vec<JobId> = self
+            .graph
+            .jobs()
+            .filter(|(id, job)| self.graph.state(*id) == State::Ready && job.rank() <= 1)
+            .map(|(id, _)| id)
+            .collect();
+        ready.sort_by_key(|&id| {
+            let job = self.graph.job(id);
+            (job.rank(), self.graph.node(id).map(|n| n.span.0), id)
+        });
+        for id in ready {
+            let memory = match self.graph.job(id) {
+                Job::Final(_) => 0,
+                job => self.class_memory(job.class().expect("a join's class")),
+            };
+            self.admit(id, memory, &mut started);
+        }
+
+        // The leaves.
+        for (unit, class) in self.graph.leaves() {
+            let memory = self.class_memory(class);
+            if !self.fits(memory) || self.taken(unit) {
+                continue;
+            }
+            let leaf = match self.graph.batches(unit.block) {
+                Some(1) => Leaf::Blocks(self.shared(unit.block, class, fit)),
+                _ => Leaf::Batch(unit),
+            };
+            let id = self.graph.leaf(class, leaf);
+            self.admit(id, memory, &mut started);
+        }
+
+        // New blocks.
+        for b in 0..self.graph.blocks() {
+            let id = self.graph.block_job(b);
+            if self.graph.state(id) == State::Ready {
+                let memory = self.graph.memory(id);
+                self.admit(id, memory, &mut started);
+            }
+        }
+
+        // An idle node worker's joins.
+        for run in waiting {
+            if let Some((k, class, formed)) = self.fitted(&run, fit) {
+                let memory = self.class_memory(class);
+                if self.fits(memory) {
+                    let id = self.graph.join(class, &run[..k], formed);
+                    self.admit(id, memory, &mut started);
+                }
+            }
+        }
+        started
+    }
+
+    /// A class's node job's memory. The scheduler names only the
+    /// deployment's classes.
+    fn class_memory(&self, class: Class) -> u64 {
+        self.policy
+            .classes
+            .iter()
+            .find(|c| c.class == class)
+            .map(|c| c.memory)
+            .expect("a class of the deployment")
+    }
+
+    /// Whether `memory` fits what is not yet promised; one above the
+    /// machine's fits only when nothing runs, and then runs alone.
+    fn fits(&self, memory: u64) -> bool {
+        if memory > self.policy.memory {
+            self.running() == 0
+        } else {
+            memory <= self.free()
+        }
+    }
+
+    /// Start `id` if `memory` fits.
+    fn admit(&mut self, id: JobId, memory: u64, started: &mut Vec<Started>) -> bool {
+        if !self.fits(memory) {
+            return false;
+        }
+        let memory = memory.min(self.policy.memory);
+        self.promised += memory;
+        self.graph.set(id, State::Running, memory);
+        started.push(Started {
+            id,
+            job: self.graph.job(id).clone(),
+            memory,
+        });
+        true
+    }
+
+    /// Whether a leaf made earlier in this pass took `unit`.
+    fn taken(&self, unit: Unit) -> bool {
+        !self.graph.leaves().iter().any(|(u, _)| *u == unit)
+    }
+
+    /// The blocks a leaf of the `b`-th block takes (`docs/spec/orchestration.md`
+    /// §3.1): it, then each next block of one batch that has ended and waits
+    /// for a leaf of `class`, while the class holds them. Under `with_shape`,
+    /// it alone.
+    fn shared(&self, b: usize, class: Class, fit: &mut dyn Fit) -> Vec<usize> {
+        let mut blocks = vec![b];
+        if self.shape.is_some() {
+            return blocks;
+        }
+        let mut next = b + 1;
+        while self.graph.shareable(next, class) {
+            blocks.push(next);
+            if !fit.leaf(class, &Leaf::Blocks(blocks.clone())) {
+                blocks.pop();
+                break;
+            }
+            next += 1;
+        }
+        blocks
+    }
+
+    /// How far a join over `run`'s start reaches by the order and the
+    /// fan-ins alone, at most `cap` proofs, and why it stops there.
+    fn reach(&self, run: &[JobId], cap: usize) -> (usize, Stop) {
+        let mut best = 1;
+        for m in 2..=run.len() {
+            match self.graph.formed(&run[..m]) {
+                Err(Why::Pending) => return (best, Stop::Pending),
+                Err(Why::Broken) => return (best, Stop::Broken),
+                Ok(formed) => {
+                    let room = match formed.class {
+                        Some(c) => self.policy.affordable(c).map_or(0, |c| c.fan_in),
+                        None => cap,
+                    }
+                    .min(cap);
+                    if m > room {
+                        return (best, Stop::Cap);
+                    }
+                    best = m;
+                    // Full: its class's fan-in reached.
+                    if m == room {
+                        return (best, Stop::Cap);
+                    }
+                }
+            }
+        }
+        (best, Stop::End)
+    }
+
+    /// The longest join over `run`'s start, of two proofs or more, that a
+    /// class holds: the smallest affordable class whose fan-in reaches it,
+    /// the one its closings need if it closes a block, and whose capacity
+    /// holds it ([`Fit`]).
+    fn fitted(&self, run: &[JobId], fit: &mut dyn Fit) -> Option<(usize, Class, Formed)> {
+        for m in (2..=run.len()).rev() {
+            let Ok(formed) = self.graph.formed(&run[..m]) else {
+                continue;
+            };
+            let layer = 1 + run[..m]
+                .iter()
+                .map(|&c| self.graph.node(c).expect("a node").layer)
+                .max()
+                .expect("children");
+            let classes: Vec<Class> = match formed.class {
+                Some(c) => vec![c],
+                None => self.policy.classes.iter().map(|c| c.class).collect(),
+            };
+            let found = classes.into_iter().find(|&c| {
+                self.policy.affordable(c).is_some_and(|p| p.fan_in >= m)
+                    && fit.join(c, layer, &run[..m], &formed.closes)
+            });
+            if let Some(class) = found {
+                return Some((m, class, formed));
+            }
+        }
+        None
+    }
+
+    /// The eager formation (`docs/spec/orchestration.md` §3.1): over each run
+    /// of consecutive ready proofs, from its start, a join over the longest
+    /// prefix, formed where it is full or cannot grow; a proof that starts
+    /// no join of two waits. Answers the prefixes that wait, for an idle
+    /// worker.
+    fn joins(&mut self, fit: &mut dyn Fit) -> Vec<Vec<JobId>> {
+        let cap = self.policy.fan_in();
+        let mut waiting = Vec::new();
+        let pool = self.graph.pool();
+        for run in self.graph.runs(&pool) {
+            let mut i = 0;
+            while i < run.len() {
+                let (m, stop) = self.reach(&run[i..], cap);
+                if m < 2 {
+                    i += 1;
+                    continue;
+                }
+                let prefix = &run[i..i + m];
+                let now = match stop {
+                    Stop::Cap | Stop::Broken => true,
+                    Stop::End => self.graph.is_last(self.graph.span(prefix[m - 1]).1),
+                    Stop::Pending => false,
+                };
+                if !now {
+                    waiting.push(prefix.to_vec());
+                    i += m;
+                    continue;
+                }
+                match self.fitted(prefix, fit) {
+                    Some((k, class, formed)) => {
+                        self.graph.join(class, &prefix[..k], formed);
+                        i += k;
+                    }
+                    None => i += 1,
+                }
+            }
+        }
+        waiting
+    }
+
+    /// `with_shape`'s formation (`docs/spec/orchestration.md` §6): at each
+    /// level, from its cursor, the next group of `fan_in` proofs once they
+    /// all exist, fewer at the level's end or where the order or the
+    /// capacity cuts it, and one alone passed up unjoined.
+    fn levels(&mut self, fan_in: usize, fit: &mut dyn Fit) {
+        let first = Unit { block: 0, batch: 0 };
+        'again: loop {
+            let pool = self.graph.pool();
+            let top = pool
+                .iter()
+                .map(|&id| self.graph.node(id).expect("a node").level)
+                .max()
+                .unwrap_or(0);
+            for level in 1..=top {
+                if self.cursors.len() < level as usize {
+                    self.cursors.resize(level as usize, first);
+                }
+                let at = self.cursors[level as usize - 1];
+                let here: Vec<JobId> = pool
+                    .iter()
+                    .copied()
+                    .filter(|&id| self.graph.node(id).expect("a node").level == level)
+                    .collect();
+                let Some(run) = self
+                    .graph
+                    .runs(&here)
+                    .into_iter()
+                    .find(|r| self.graph.span(r[0]).0 == at)
+                else {
+                    continue;
+                };
+                let (m, stop) = self.reach(&run, fan_in);
+                let end = self.graph.is_last(self.graph.span(run[m - 1]).1);
+                let group = match stop {
+                    Stop::Cap | Stop::Broken => true,
+                    Stop::End => end,
+                    Stop::Pending => false,
+                };
+                if !group || (m == 1 && end && self.graph.top() == Some(run[0])) {
+                    continue;
+                }
+                let k = match (m >= 2).then(|| self.fitted(&run[..m], fit)).flatten() {
+                    Some((k, class, formed)) => {
+                        self.graph.join(class, &run[..k], formed);
+                        k
+                    }
+                    None => {
+                        self.graph.pass_up(run[0]);
+                        1
+                    }
+                };
+                self.cursors[level as usize - 1] = self.graph.next(self.graph.span(run[k - 1]).1);
+                continue 'again;
+            }
+            return;
+        }
+    }
+}

@@ -506,6 +506,7 @@ dependencies = [
  "test-support",
  "trace",
  "transcript",
+ "tree",
  "verifier",
  "verifier-core",
 ]
@@ -1070,10 +1071,15 @@ dependencies = [
 name = "tree"
 version = "0.1.0"
 dependencies = [
+ "constants",
+ "emulator",
+ "field",
  "loader",
  "program",
  "prover",
  "recursion",
+ "transcript",
+ "verifier",
  "verifier-core",
 ]
 

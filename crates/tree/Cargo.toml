@@ -6,9 +6,19 @@ publish.workspace = true
 
 # The proof tree (`docs/spec/orchestration.md`), `std`: a deployment's
 # classes, each with its table, its derived program and its identity, and the
-# admitted list every node takes. The jobs, their graph and the scheduler are
-# to come.
+# admitted list every node takes; its nodes as they are proved; the jobs, the
+# job graph and the scheduler, and the tree proved on one machine.
 [dependencies]
+# `memory::{READ_ROOT, WRITE_ROOT}`: a shard proof's roots, which a batch's
+# record chain reads.
+constants.workspace = true
+# `GuestIo`, a block's input.
+emulator.workspace = true
+field.workspace = true
+# `Digest`, a record chain's link.
+transcript.workspace = true
+# `verify_final`, `Final`'s; `proof_archive::write_final`.
+verifier.workspace = true
 # `load_elf`, which reads a node's image as any image.
 loader.workspace = true
 # `decode_program` and `program_identity`: the config a node's image derives,

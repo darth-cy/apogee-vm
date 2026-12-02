@@ -1,9 +1,28 @@
 //! The proof tree, `docs/spec/orchestration.md`: how a list of blocks
-//! becomes one final proof. Built so far, the [`Deployment`] (§1.5): the
-//! classes it runs, each [`Deployed`] with its menu, its table, the program
-//! its image derives and its identity; the admitted list those identities
-//! make, and the `NodeInput` every node of the deployment takes. The jobs,
-//! their graph and the scheduler (§2–§4) are to come.
+//! becomes one final proof.
+//!
+//! - The [`Deployment`] (§1.5): the classes it runs, each [`Deployed`] with
+//!   its menu, its table, the program its image derives and its identity;
+//!   the admitted list those identities make, and the `NodeInput` every
+//!   node of the deployment takes.
+//! - Its nodes as they are proved, [`NodeSetup`] (§2.1, [`node`]).
+//! - The jobs and the order they keep ([`job`], §2, §3.1), the
+//!   [`JobGraph`] (§3, [`graph`]) and the [`Scheduler`] (§3.1, §4, §6,
+//!   [`schedule`]), which decides and runs nothing.
+//! - [`prove`] (§4): the scheduler driven by real jobs on one machine, to a
+//!   [`FinalProof`].
+
+pub mod graph;
+pub mod job;
+pub mod node;
+pub mod prove;
+pub mod schedule;
+
+pub use graph::{JobGraph, Node, State};
+pub use job::{Closing, Content, Edge, Job, JobId, Leaf, Open, Unit};
+pub use node::{fan_in, NodeSetup, NodeSetupError};
+pub use prove::{prove, FinalProof, JobReport, Options, TreeError};
+pub use schedule::{ClassPolicy, Fit, Policy, Scheduler, Started, Unbounded};
 
 use std::fmt;
 

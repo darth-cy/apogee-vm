@@ -51,16 +51,27 @@
 //! failed: the executor's error, the exit status, or the family, shard, row
 //! and relation or channel.
 //!
+//! # Many blocks, one final proof
+//!
+//! [`prove_final`] proves a list of blocks for recursion and joins them to
+//! one final proof (`docs/spec/orchestration.md` §4): `tree::prove` over the
+//! deployment's nodes at this machine's options, every block's job, every
+//! leaf and join, and `Final`, scheduled by `tree::Scheduler`.
+//!
 //! # The proof archive
 //!
-//! [`proof_archive`] is the four files a proved block leaves on disk, which are
-//! exactly what the `verifier` CLI reads back. **The proof is the only thing a
-//! proving run archives.** It is `verifier::proof_archive`, re-exported: the
-//! format's reader is the CLI, so its writer lives beside the reader and there
-//! is one definition of it.
+//! [`proof_archive`] is the files a proof leaves on disk: a block's four
+//! (`write_proof`), and a final proof's four (`write_final`,
+//! [`FinalProof::write`]), which are exactly what the `verifier` CLI's one
+//! form, `verifier final <admitted> <dir> <stem>`, reads back
+//! (`docs/tools.md` §6). **The proof is the only thing a proving run
+//! archives.** It is `verifier::proof_archive`, re-exported: the format's
+//! reader is the CLI, so its writer lives beside the reader and there is one
+//! definition of it.
 
 pub use check::{check, CheckFailure, CheckReport};
 pub use prover::DEFAULT_MAX_IN_FLIGHT;
+pub use tree::FinalProof;
 pub use verifier::proof_archive;
 
 mod check;
@@ -185,8 +196,42 @@ pub fn prove(setup: &ProverSetup, io: &GuestIo, max_in_flight: usize) -> Result<
 /// identity when it loads, so it is not its own authority for it: what makes a
 /// proof a proof *of a particular program* is `vk.identity.to_bytes()` compared
 /// against a value from a channel the prover does not control. That is one
-/// comparison and the caller writes it, exactly as the `verifier` CLI makes it
-/// a separate argument.
+/// comparison and the caller writes it, exactly as the `verifier` CLI takes
+/// the identities it admits as a separate argument: `verifier final
+/// <admitted> <dir> <stem>`, `<admitted>` a file of 1 to 16 lines, each an
+/// identity's 64 bytes as 128 lowercase hex digits (`docs/tools.md` §6).
 pub fn verify(vk: &VerifyingKey, block: &BlockProof) -> Result<(), VerifyError> {
     verifier::verify_block(vk, block, block.statement(), 0).map(|_| ())
+}
+
+/// Prove every block for recursion and join them to one final proof
+/// (`docs/spec/orchestration.md` §4): block `i` is `ios[i]` under
+/// `setups[i]`, and the blocks are submitted in that order, which the final
+/// proof's claims keep. The deployment's nodes are set up once
+/// (`tree::NodeSetup`: each class's key, heavy), then `tree::prove` runs the
+/// tree at this machine's options (`tree::Options::machine`): each block cut
+/// by its config's profiles' shapes, each batch's leaf started as soon as its
+/// inputs exist, joins formed over consecutive proofs, and `Final`, which
+/// holds the top proof to `verify_final` under the deployment's admitted
+/// list. The answer carries each job's wall clock, memory and layer.
+///
+/// Refused, naming why, where the lengths differ, a block's config has no
+/// profile, or a job fails: the earliest in submission order, once every
+/// running job has ended. No partial final proof is returned.
+pub fn prove_final(
+    setups: &[&ProverSetup],
+    ios: &[GuestIo],
+    deployment: &tree::Deployment,
+) -> Result<FinalProof, String> {
+    if setups.len() != ios.len() {
+        return Err(format!(
+            "{} setups for {} inputs: one a block",
+            setups.len(),
+            ios.len()
+        ));
+    }
+    let nodes =
+        tree::NodeSetup::new(deployment).map_err(|e| format!("the deployment's nodes: {e}"))?;
+    let blocks: Vec<(&ProverSetup, &GuestIo)> = setups.iter().copied().zip(ios).collect();
+    tree::prove(&nodes, &blocks, &tree::Options::machine()).map_err(|e| e.to_string())
 }

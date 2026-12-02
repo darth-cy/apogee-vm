@@ -25,6 +25,8 @@ gkr.workspace = true
 loader.workspace = true
 program.workspace = true
 prover.workspace = true
+# `host::prove_final`: the proof tree over many blocks.
+tree.workspace = true
 verifier.workspace = true
 verifier-core.workspace = true
 # The check's own challenges, squeezed under `CIRCUIT_CHECK`.
