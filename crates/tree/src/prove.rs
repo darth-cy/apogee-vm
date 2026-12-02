@@ -30,7 +30,7 @@ use verifier_core::{
 
 use crate::job::{Closing, Job, JobId, Leaf, Unit};
 use crate::node::{fan_in, NodeSetup, BYTES_PER_ENTRY};
-use crate::schedule::{ClassPolicy, Fit, Policy, Scheduler, Started};
+use crate::schedule::{ClassPolicy, Fit, Policy, ScheduleError, Scheduler, Started};
 
 /// The memory a machine whose memory does not read is taken to have: about
 /// what the prover's default cut asks of one, `prover::DEFAULT_BATCH_BUDGET`
@@ -154,6 +154,9 @@ pub enum TreeError {
     /// Nothing runs and nothing can start: no affordable class holds a join
     /// of two of the proofs left.
     Stuck,
+    /// The scheduler refuses to form the tree (`docs/spec/orchestration.md`
+    /// §3.1, §6).
+    Schedule(ScheduleError),
 }
 
 impl fmt::Display for TreeError {
@@ -173,6 +176,7 @@ impl fmt::Display for TreeError {
             TreeError::Final(e) => write!(f, "the top proof is refused: {e}"),
             TreeError::Panic { job } => write!(f, "job {} panicked", job.0),
             TreeError::Stuck => write!(f, "no affordable class joins the proofs left"),
+            TreeError::Schedule(e) => write!(f, "the tree cannot form: {e}"),
         }
     }
 }
@@ -597,18 +601,25 @@ pub fn prove(
                     store: &store,
                     memo: &mut memo,
                 });
-                for s in started {
-                    report.push(JobReport {
-                        id: s.id,
-                        job: s.job.clone(),
-                        memory: s.memory,
-                        start_ns: ns(Instant::now()),
-                        end_ns: 0,
-                    });
-                    spawn(scope, &inbox, &store, &cuts, s, mif);
-                }
-                if scheduler.running() == 0 {
-                    record(&mut failed, LAST, TreeError::Stuck);
+                match started {
+                    Ok(started) => {
+                        for s in started {
+                            report.push(JobReport {
+                                id: s.id,
+                                job: s.job.clone(),
+                                memory: s.memory,
+                                start_ns: ns(Instant::now()),
+                                end_ns: 0,
+                            });
+                            spawn(scope, &inbox, &store, &cuts, s, mif);
+                        }
+                        if scheduler.running() == 0 {
+                            record(&mut failed, LAST, TreeError::Stuck);
+                        }
+                    }
+                    // Nothing was admitted: what runs ends, and the run
+                    // with it.
+                    Err(e) => record(&mut failed, LAST, TreeError::Schedule(e)),
                 }
             }
             if scheduler.running() == 0 {

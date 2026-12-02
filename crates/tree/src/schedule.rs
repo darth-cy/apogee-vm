@@ -5,10 +5,13 @@
 //!
 //! It runs nothing and keeps no clock: a caller tells it what happened — a
 //! block submitted, a batch opened, a job done — and asks it what to start
-//! ([`Scheduler::start`]). `tree::prove` drives it with threads and proofs;
+//! ([`Scheduler::start`]), or learns that the tree cannot form
+//! ([`ScheduleError`]). `tree::prove` drives it with threads and proofs;
 //! `tests/schedule.rs` drives it on a simulated clock with stub jobs. The
 //! capacity of a class, which only a native run over real items knows, is
 //! asked of a [`Fit`].
+
+use std::fmt;
 
 use recursion::class::Class;
 
@@ -86,6 +89,31 @@ pub struct Started {
     pub job: Job,
     pub memory: u64,
 }
+
+/// Why the scheduler cannot form the tree (`docs/spec/orchestration.md`
+/// §3.1, §6). [`Scheduler::start`] answers one before it admits anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScheduleError {
+    /// `with_shape`: the proofs of the top level, from the first unit, are
+    /// the ones that were there at the level below, with no join since.
+    /// Passing a proof up changes its level and nothing a join of it holds,
+    /// so every level above would repeat them: no class joins them.
+    NoProgress { level: u32 },
+}
+
+impl fmt::Display for ScheduleError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            ScheduleError::NoProgress { level } => write!(
+                f,
+                "the fixed tree cannot progress: its proofs at level {level} are passed up \
+                 unjoined as they were at the level below"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ScheduleError {}
 
 /// Why a prefix of a run stops where it does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,11 +244,12 @@ impl Scheduler {
     /// (a leaf of a block of one batch taking the shareable blocks after
     /// it), and new blocks, each started where its estimate fits the memory
     /// not yet promised; and last, while memory remains, the joins a run of
-    /// two or more proofs would wait for (an idle node worker's).
-    pub fn start(&mut self, fit: &mut dyn Fit) -> Vec<Started> {
+    /// two or more proofs would wait for (an idle node worker's). Refused,
+    /// with nothing admitted, where the tree cannot form ([`ScheduleError`]).
+    pub fn start(&mut self, fit: &mut dyn Fit) -> Result<Vec<Started>, ScheduleError> {
         let waiting = match self.shape {
             Some(fan_in) => {
-                self.levels(fan_in, fit);
+                self.levels(fan_in, fit)?;
                 Vec::new()
             }
             None => self.joins(fit),
@@ -284,7 +313,7 @@ impl Scheduler {
                 }
             }
         }
-        started
+        Ok(started)
     }
 
     /// A class's node job's memory. The scheduler names only the
@@ -451,8 +480,18 @@ impl Scheduler {
     /// level, from its cursor, the next group of `fan_in` proofs once they
     /// all exist, fewer at the level's end or where the order or the
     /// capacity cuts it, and one alone passed up unjoined.
-    fn levels(&mut self, fan_in: usize, fit: &mut dyn Fit) {
+    ///
+    /// Refused, [`ScheduleError::NoProgress`], where the top level, read
+    /// from the first unit, holds the same proofs as the top level last read
+    /// that way, a lower one, with no join since. Levels are read lowest
+    /// first, so every level below that one was waiting and still is, and
+    /// the proofs passed up from it are its own, whose joins hold what they
+    /// held: every level above would pass them up again, without end.
+    fn levels(&mut self, fan_in: usize, fit: &mut dyn Fit) -> Result<(), ScheduleError> {
         let first = Unit { block: 0, batch: 0 };
+        // The top level read from the first unit, and its proofs, since the
+        // last join.
+        let mut fresh: Option<(u32, Vec<JobId>)> = None;
         'again: loop {
             let pool = self.graph.pool();
             let top = pool
@@ -470,6 +509,15 @@ impl Scheduler {
                     .copied()
                     .filter(|&id| self.graph.node(id).expect("a node").level == level)
                     .collect();
+                if level == top && at == first {
+                    if fresh
+                        .as_ref()
+                        .is_some_and(|(below, was)| *below < level && *was == here)
+                    {
+                        return Err(ScheduleError::NoProgress { level });
+                    }
+                    fresh = Some((level, here.clone()));
+                }
                 let Some(run) = self
                     .graph
                     .runs(&here)
@@ -491,6 +539,7 @@ impl Scheduler {
                 let k = match (m >= 2).then(|| self.fitted(&run[..m], fit)).flatten() {
                     Some((k, class, formed)) => {
                         self.graph.join(class, &run[..k], formed);
+                        fresh = None;
                         k
                     }
                     None => {
@@ -501,7 +550,7 @@ impl Scheduler {
                 self.cursors[level as usize - 1] = self.graph.next(self.graph.span(run[k - 1]).1);
                 continue 'again;
             }
-            return;
+            return Ok(());
         }
     }
 }

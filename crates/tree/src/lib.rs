@@ -22,7 +22,7 @@ pub use graph::{JobGraph, Node, State};
 pub use job::{Closing, Content, Edge, Job, JobId, Leaf, Open, Unit};
 pub use node::{fan_in, NodeSetup, NodeSetupError};
 pub use prove::{prove, FinalProof, JobReport, Options, TreeError};
-pub use schedule::{ClassPolicy, Fit, Policy, Scheduler, Started, Unbounded};
+pub use schedule::{ClassPolicy, Fit, Policy, ScheduleError, Scheduler, Started, Unbounded};
 
 use std::fmt;
 

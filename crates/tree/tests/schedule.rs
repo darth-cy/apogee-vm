@@ -135,7 +135,8 @@ fn simulate_with(mut s: Scheduler, blocks: &[Stub], lengths: Lengths, fit: &mut 
     };
     let mut now = 0;
     loop {
-        for st in s.start(fit) {
+        let started = s.start(fit).unwrap_or_else(|e| panic!("at {now}: {e}"));
+        for st in started {
             trace.starts.push((now, st.id, st.job.clone()));
             let after = match st.job {
                 Job::Block(b) => {
