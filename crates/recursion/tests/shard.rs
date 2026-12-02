@@ -576,10 +576,13 @@ fn shard_end_runs_after_each_shard_and_only_then() {
 }
 
 /// **`SHARD_END` is the O2 the whole `SHARD` made.** At each of the four
-/// positions, from a blob in the stage `SHARD_END` whose pending state is a
-/// digest and a walk's seal: the batch transcript is the one that absorbed
-/// `SHARD_DIGEST` of the digest at that position, the walk's seal is pending
-/// and the stage is `SHARDS` again, every other lane as it was.
+/// positions of a batch `[0, 4)`, from a blob in the stage `SHARD_END` whose
+/// pending state is a digest and a walk's seal: the batch transcript is the
+/// one that absorbed `SHARD_DIGEST` of the digest at that position, the
+/// walk's seal is pending and the stage is `SHARDS` again, every other lane
+/// as it was. The batch transcript through a position is O1 and the O2s up
+/// to it, `batch_transcript`'s first messages, and at the last position its
+/// whole, which takes a digest for every position of the range.
 #[test]
 fn shard_end_absorbs_the_digest_and_leaves_the_walk_pending() {
     let mut rng = Rng::new(45);
@@ -588,13 +591,20 @@ fn shard_end_absorbs_the_digest_and_leaves_the_walk_pending() {
             memory: core::array::from_fn(|_| fp2(&mut rng)),
             digest: fp2(&mut rng),
         };
-        let digests: Vec<transcript::Digest> = (0..=shards_before)
+        let digests: Vec<transcript::Digest> = (0..4)
             .map(|_| core::array::from_fn(|_| Fp::from_u64(rng.next_u64())))
             .collect();
         let walk: transcript::Digest = core::array::from_fn(|_| Fp::from_u64(rng.next_u64()));
         // The transcript after O1 and the O2s before this shard's.
         let earlier = &digests[..shards_before as usize];
-        let t = batch_transcript(glob.digest, 0, 4, earlier, None);
+        let mut t = transcript::Transcript::new();
+        t.append_scalars(
+            tags::OPENING_BATCH,
+            &[glob.digest.c0, glob.digest.c1, Fp::ZERO, Fp::from_u64(4)],
+        );
+        for d in earlier {
+            t.append_scalars(tags::SHARD_DIGEST, d);
+        }
         let mut blob = begin(&ZERO_DIGEST, &glob, [0, 4], &ZERO_DIGEST);
         let sponge = native(|b| {
             let mut sp = b.fresh();
@@ -631,9 +641,12 @@ fn shard_end_absorbs_the_digest_and_leaves_the_walk_pending() {
         assert_eq!(after.stage, Fp2::from(Fp::from_u64(sh::stage::SHARDS)));
         assert_eq!(after.pending, walk.map(Fp2::from), "the walk's seal");
         assert!(runner.pending.is_empty(), "no walk blob laid out here");
-        let mut t = t;
         t.append_scalars(tags::SHARD_DIGEST, &digests[shards_before as usize]);
         let want = t.digest();
+        if shards_before == 3 {
+            let whole = batch_transcript(glob.digest, 0, 4, &digests, None);
+            assert_eq!(want, whole.digest(), "the last O2 ends batch_transcript's");
+        }
         let s = after.sponge;
         let got = native(|b| {
             let sp = b.restore(&Saved {

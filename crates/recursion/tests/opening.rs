@@ -757,17 +757,28 @@ fn the_terms_are_local_contract_and_weights_at_random_inputs() {
 
 // -- O1, the chains and the carry ---------------------------------------------------
 
+/// `o1` is O1, the first of `batch_transcript`'s messages: after it, each
+/// position's O2 as `SHARD_END` absorbs it, `SHARD_DIGEST` of its shard's
+/// digest, leaves `batch_transcript`'s transcript of `[a, end)`, which takes
+/// a digest for every position of the range.
 #[test]
 fn o1_is_the_batch_transcripts_first_message() {
     let mut rng = Rng(9);
     let digest = rng.fp2();
     let (a, end) = (17u32, 60u32);
-    let mut t = verifier_core::batch_transcript(digest, a, end, &[], None);
+    let digests: Vec<[Fp; RATE]> = (a..end)
+        .map(|_| core::array::from_fn(|_| rng.fp()))
+        .collect();
+    let mut t = verifier_core::batch_transcript(digest, a, end, &digests, None);
     let want = t.challenge(constants::transcript_tags::PCS_CHALLENGE);
     let mut b = Native::new(Tape::default());
     let mut sp = b.fresh();
     let (va, vb) = (b.base(a.into()), b.base(end.into()));
     o1(&mut b, &mut sp, digest, va, vb);
+    for d in &digests {
+        let lanes = d.map(Fp2::from);
+        b.append_scalars(&mut sp, constants::transcript_tags::SHARD_DIGEST, &lanes);
+    }
     let got = b.challenge(&mut sp, constants::transcript_tags::PCS_CHALLENGE);
     assert_eq!(got, want);
 }
