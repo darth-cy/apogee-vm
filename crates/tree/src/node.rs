@@ -193,3 +193,93 @@ impl NodeSetup {
         Some(window.saturating_add(opening))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use constants::family;
+
+    /// The config whose families are `profile`'s, at its heights.
+    fn config_of(profile: &Profile) -> VmConfig {
+        let mut families: Vec<(u32, u32)> =
+            profile.families.iter().map(|&(f, h, _)| (f, h)).collect();
+        families.sort_unstable();
+        VmConfig {
+            families,
+            bytecode_size_words: 0,
+        }
+    }
+
+    /// The reference profile with `ATOMICS` at `2^20` and no shard: another
+    /// config, the reference's shape.
+    fn with_atomics() -> Profile {
+        let mut p = Profile::reference();
+        p.families.push((family::ATOMICS, 1 << 20, 0));
+        p
+    }
+
+    /// **A batch's class is its own block's route** (`docs/spec/orchestration.md`
+    /// §3.1, §4): two configs' profiles of one shape, the other config's named
+    /// first with `N22`. A block of the reference config routes the shape to
+    /// `N20`, its own profile's class, where a lookup by shape among every
+    /// profile found `N22`; a block of the other config routes it to `N22`.
+    #[test]
+    fn a_batch_class_is_its_own_blocks_route() {
+        let reference = Profile::reference();
+        let other = with_atomics();
+        let shape = reference.shape().expect("the reference shape");
+        assert_eq!(
+            other.shape().as_ref(),
+            Some(&shape),
+            "one shape, two configs"
+        );
+        let profiles = [(other.clone(), Class::N22), (reference.clone(), Class::N20)];
+        let all = |_: Class| true;
+        assert_eq!(
+            routes(&profiles, &config_of(&reference), all),
+            [Route {
+                shape: shape.clone(),
+                class: Class::N20
+            }]
+        );
+        assert_eq!(
+            routes(&profiles, &config_of(&other), all),
+            [Route {
+                shape,
+                class: Class::N22
+            }]
+        );
+    }
+
+    /// **Routes keep affordable classes, each shape once**
+    /// (`docs/spec/orchestration.md` §4): one config's two profiles of one
+    /// shape route it to the first one's class; one whose class is not
+    /// affordable drops out and the other routes the block, where the block
+    /// used to be refused; and none affordable, or a config no profile
+    /// serves, one without a family the profiles name, leaves no route,
+    /// which refuses the block.
+    #[test]
+    fn routes_keep_affordable_classes_each_shape_once() {
+        let reference = Profile::reference();
+        let config = config_of(&reference);
+        let shape = reference.shape().expect("the reference shape");
+        let profiles = [(reference.clone(), Class::N22), (reference, Class::N20)];
+        let route = |class| Route {
+            shape: shape.clone(),
+            class,
+        };
+        assert_eq!(routes(&profiles, &config, |_| true), [route(Class::N22)]);
+        assert_eq!(
+            routes(&profiles, &config, |c| c != Class::N22),
+            [route(Class::N20)],
+            "an unaffordable class refuses no block another serves"
+        );
+        assert!(routes(&profiles, &config, |_| false).is_empty());
+        let mut fewer = config;
+        fewer.families.retain(|&(f, _)| f != family::MPT_ROUNDS);
+        assert!(
+            routes(&profiles, &fewer, |_| true).is_empty(),
+            "a config no profile serves"
+        );
+    }
+}
