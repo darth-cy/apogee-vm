@@ -199,6 +199,32 @@ family), then the table's, an RX family's part at or above its height, which der
 (`RxTableTooShort`). `Cost::fits` is that there is none. An item adds calls and the data they read
 and takes none away, so a node's rows, calls and advice grow with its items.
 
+**Without items**, `recursion::cost::estimate(table, calls)` counts a run known by its phase calls'
+names alone, as `cost` counts the plan's: each call its program's rows and a `FLIP`'s, `START`,
+`FINISH` and a frame row a slot, and each call's data the most its program reads at its data
+pointer (`table::Entry::data`). `cost::child_calls(table, c, first)` names a child's calls as the
+native run does: `OPEN(0, NODE)` of its statement, its one batch under `𝔫(c)`, every position
+marked, then `CLOSE(0, NODE)`, `TAKE`, the takeover's `MERGE` and its lists' walks, at one claim
+and no segment, a leaf's lists. A class's **fan-in**, `recursion::cost::fan_in(table)`, is the most
+children of one class on its menu that a join of it holds by that estimate: the scheduler's cap on
+a join (§3.1, §4), which a smaller program table raises; `Cost::fits` over the join's real items
+decides each join as it forms. At the reference deployment's menus (E; the leaf's strings empty, a
+lower bound):
+
+| run | class | calls | `RX_ARITH` | `RX_ROUNDS` | `RX_IO` | `RX_CHAL` | advice |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| the reference leaf | `N20` | 578 | 1,198,351 | 1,038,928 | 84,218 | 92,292 | 1.90 MB |
+| a join of 3 `N20` children | `N20` | 738 | 1,752,882 | 1,146,048 | 94,263 | 69,810 | 2.49 MB |
+| a join of 2 `N22` children | `N20` | 732 | 1,458,454 | 1,130,928 | 95,691 | 82,396 | 2.21 MB |
+| a join of 7 `N20` children | `N22` | 1,722 | 4,086,762 | 2,674,048 | 218,887 | 162,890 | 5.80 MB |
+| a join of 5 `N22` children | `N22` | 1,830 | 3,641,403 | 2,827,248 | 237,651 | 205,990 | 5.52 MB |
+
+So `N20`'s fan-in is 3, or 2 of `N22` children, and `N22`'s 7, or 5 of `N22` children: a child
+more passes `RX_ARITH` in each. A child takes about 0.58 million `RX_ARITH` ops (an `N20` node)
+or 0.72 million (an `N22`), 38% of an `N20` child the terminal response's walk, 219,901 in 10
+calls; the leaf's 578 calls are 28% of `N20`'s 2,046 prover slots, and its advice 45% of the
+four windows, 4.19 MB.
+
 The **price** is the node's proof at its class, `recursion::cost::Price::of(class)`: the recursion
 design's §8.1 constants over the class's statement `𝔫(c)` (§1.1) at its heights.
 
@@ -214,9 +240,13 @@ every fold's. A node proves its class's statement at its heights whatever it ver
 rows committed and proved as any other row ([gkr.md](gkr.md) §4.3), so the price is one a class:
 items move what a node takes of the capacity, never its CPU-s, and a class is cheaper an item the
 fuller its nodes. The design put `N20`'s near 151 CPU-s (§8.2 there) with `RX_IO` and `RX_CHAL` at
-`2^16` and its own cells a row; at §1's `2^18` and [rx.md](rx.md) §8's cells a row it is nearer
-260 (E): 0.7 billion cells, 0.3 billion committed entries and about 100 million successor entries.
-The three prices are recorded at the first run (`crates/recursion/tests/cost.rs`).
+`2^16` and its own cells a row. At §1's heights and [rx.md](rx.md) §8's cells a row, `Price::of`
+puts `N20`'s at 398.8 CPU-s (E): 0.99 billion cells, 0.46 billion committed entries and 0.18
+billion successor entries; and `N22`'s at 973.5: 2.79 billion, 1.18 billion and 0.30 billion. At
+the heights before (§1) they were 300.3 and 855.6. At fan-in 3 a tree of `M` blocks in `N20` has
+`M` leaves and about `M/2` joins, about 600 CPU-s a block (E) beside the block's own proof; with
+`N22`'s joins of 7, about 560. The two prices are recorded at the first run
+(`crates/recursion/tests/cost.rs`).
 
 ### 1.5 A deployment
 
