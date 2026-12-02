@@ -164,14 +164,19 @@ in the tree summed ([proof.md](spec/proof.md) §11).
   it, as well: [recursion.md](spec/recursion.md) §6.6 holds its programs to `verifier-core`.
   `prover`, `emulator`, `trace` and `host` are untrusted: the prover validates nothing, and a
   wrong input costs an honest prover a proof that fails.
-- **Nothing is constant-time** ([primitives.md](spec/primitives.md)). No proof is zero-knowledge, so
-  proving keeps nothing secret.
+- **Integrity, not privacy.** A proof establishes execution integrity: that the program ran as its
+  statement says. It gives no witness privacy. No proof is zero-knowledge: GKR is not blinded,
+  Akita's commitments do not hide, and a proof carries evaluations of the trace's columns and, in
+  its openings, combinations of their digits, so it can leak the advice and the execution.
+  Recursion hides nothing either: a node's proof is not zero-knowledge, over a trace that holds the
+  proofs it verified. A secret has no place in a guest's input, advice or execution. Nothing is
+  constant-time ([primitives.md](spec/primitives.md)).
 
 ## 5. Limits
 
 | | |
 | --- | --- |
-| not zero-knowledge | no blinding in GKR |
+| not zero-knowledge | integrity only, no witness privacy: no blinding in GKR, and Akita's commitments do not hide (§4) |
 | advice is unbound | a guest checks it against something a proof binds ([public-values.md](spec/public-values.md) §6) |
 | public values | at most 16,380 bytes each of input and journal ([public-values.md](spec/public-values.md) §9) |
 | `sc` always succeeds | the one deviation from RV64IMAC's semantics; there is no reservation state ([memory-ops.md](spec/memory-ops.md) §6) |
