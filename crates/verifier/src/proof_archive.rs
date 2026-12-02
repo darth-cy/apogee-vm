@@ -7,7 +7,7 @@
 //! and producing one can take a quarter of an hour that nobody should pay
 //! twice.
 //!
-//! # Three of the four are the `verifier` CLI's files
+//! # A block is four files
 //!
 //! Four files under one directory, each the bare `to_bytes()` payload with no
 //! header and no framing of this module's own:
@@ -19,15 +19,10 @@
 //!   <stem>.block      BlockProof::to_bytes
 //! ```
 //!
-//! `verifier block <vk> <identity-hex> <public> <block>` reads `.vk`, `.public`
-//! and `.block` as they are, and `crates/verifier/tests/cli.rs` writes them
-//! through this module rather than through a local closure, which is what keeps
-//! the two from drifting. **Its identity is not `.identity`.** The CLI takes
-//! the 128 hex digits themselves, and a verifier supplies its own:
-//!
-//! ```text
-//!   verifier block <stem>.vk <identity from your own channel> <stem>.public <stem>.block
-//! ```
+//! [`write_proof`] writes them and [`read_proof`] reads them back. **The
+//! `verifier` CLI reads none of them.** It accepts a final proof alone
+//! (`docs/tools.md` §6): a block's proof is what a recursion node verifies,
+//! not what a verifier accepts.
 //!
 //! **`.identity` is the prover's claim, and nothing reads it as more.** A key
 //! recomputes its own identity when it loads, so the key is not its own
@@ -35,23 +30,19 @@
 //! comparison against a value from a channel the prover does not control
 //! (`host::verify`'s doc comment). Writing it beside the proof records what
 //! this run claimed; it does not make the claim trustworthy, and [`read_proof`]
-//! hands the bytes back without checking them against anything. So
-//! `"$(cat <stem>.identity)"` in the CLI's identity slot checks a proof against
-//! its prover's own claim — fine for re-reading a proof you produced, and
-//! evidence of nothing to anyone else.
+//! hands the bytes back without checking them against anything.
 //!
 //! **`<stem>.public` is redundant and is written anyway.** `BlockProof::
 //! to_bytes` already carries the statement (`crates/verifier-core/src/
-//! block.rs`), so [`read_proof`] could reconstruct it — but the CLI takes it as
-//! a file of its own, and a reader should not have to write a script to
-//! produce one.
+//! block.rs`), so [`read_proof`] could reconstruct it — but a reader should
+//! not have to write a script to produce one.
 //!
 //! The `.vk` is the large file: it carries every config family's
 //! `CircuitArtifact`. It is written unconditionally. A key cache nobody
 //! validates is worse than a few MB, and a proof whose key is missing is not a
 //! proof anyone can check.
 //!
-//! # A final proof is four files too
+//! # A final proof is four files too, and they are the CLI's
 //!
 //! The top of a tree of recursion nodes (`docs/spec/proof.md` §10.4), which
 //! [`write_final`] writes and [`read_final`] reads back:
@@ -64,16 +55,31 @@
 //!   <stem>.claims     the journal's block claims, a list of (identity, io)
 //! ```
 //!
+//! `verifier final <admitted> <dir> <stem>` reads the four through
+//! [`read_final`], and `crates/verifier/tests/cli.rs` writes them through
+//! [`write_final`] rather than through a local closure, which is what keeps
+//! the two from drifting.
+//!
 //! It has no `.identity`: whoever accepts a final proof holds the admitted
 //! list, from a channel the prover does not control, and
-//! [`crate::verify_final`] holds the top key's identity to it.
+//! [`crate::verify_final`] holds the top key's identity to it. The CLI takes
+//! that list as a file of its own, `<admitted>`, which [`write_admitted`]
+//! writes and [`read_admitted`] reads: an identity a line, as 128 lowercase
+//! hex digits. **The list is the verifier's, never the prover's.** One a
+//! prover writes beside its final proof records its claim, as `.identity`
+//! does, and is evidence of nothing to anyone else:
+//!
+//! ```text
+//!   verifier final <the deployment's admitted list, from your own channel> <dir> <stem>
+//! ```
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use constants::recursion::FAM_MAX;
 use verifier_core::wire::{Reader, Writer};
 use verifier_core::{
-    read_claims, write_claims, BlockClaim, BlockProof, PublicInputs, VerifyingKey,
+    read_claims, write_claims, BlockClaim, BlockProof, ProgramIdentity, PublicInputs, VerifyingKey,
 };
 
 /// Where a proved block's four files landed.
@@ -100,16 +106,18 @@ impl ProofPaths {
     }
 }
 
-/// The 128 lowercase hex digits of a program identity, as the CLI takes them.
+/// The 128 lowercase hex digits of a key's identity: a block archive's
+/// `.identity`, and a line of the CLI's `<admitted>` ([`write_admitted`]).
 ///
-/// Byte order is exactly `to_bytes()`'s, which is what
-/// `crates/verifier/src/main.rs` parses back — there is no second convention.
+/// Byte order is exactly `to_bytes()`'s, which is what [`read_admitted`]
+/// parses back — there is no second convention.
 pub fn identity_hex(vk: &VerifyingKey) -> String {
-    vk.identity
-        .to_bytes()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    hex(&vk.identity.to_bytes())
+}
+
+/// Bytes as lowercase hex digits, two a byte, in order.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Write the four files under `dir`, creating it if it is not there.
@@ -242,6 +250,84 @@ pub fn read_final(
     Ok((vk, public, block, claims))
 }
 
+/// Write `admitted` to `path` as the CLI's `<admitted>` (`docs/tools.md` §6):
+/// an identity a line, its 64 canonical bytes in `to_bytes` order as 128
+/// lowercase hex digits, then a newline, and nothing else. A list of no
+/// identity or of more than `FAM_MAX`, which no node's public input holds,
+/// is refused and nothing is written.
+///
+/// The list is the verifier's: the deployment's node classes' identities, in
+/// its order (`docs/spec/orchestration.md` §1.5), from a channel the prover
+/// does not control. A file of it beside a final proof, written by that
+/// proof's prover, is the prover's claim and checks the proof against nothing.
+pub fn write_admitted(path: &Path, admitted: &[ProgramIdentity]) -> Result<(), String> {
+    if !(1..=FAM_MAX).contains(&admitted.len()) {
+        return Err(format!(
+            "{} identities: an admitted list holds 1 to {FAM_MAX}",
+            admitted.len()
+        ));
+    }
+    let text: String = admitted
+        .iter()
+        .map(|id| format!("{}\n", hex(&id.to_bytes())))
+        .collect();
+    fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Read the CLI's `<admitted>` at `path`: the inverse of [`write_admitted`],
+/// refusing every file it would not write — no identity or more than
+/// `FAM_MAX`, a last line with no newline, a blank line, a line not exactly
+/// 128 lowercase hex digits, a lane at or above `p` — by the path and, for a
+/// line, its number.
+pub fn read_admitted(path: &Path) -> Result<Vec<ProgramIdentity>, String> {
+    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    parse_admitted(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// 1 to `FAM_MAX` lines, each one identity and a newline.
+fn parse_admitted(bytes: &[u8]) -> Result<Vec<ProgramIdentity>, String> {
+    let Some(body) = bytes.strip_suffix(b"\n") else {
+        return Err(if bytes.is_empty() {
+            format!("no identity: an admitted list holds 1 to {FAM_MAX}")
+        } else {
+            "its last line has no newline".to_string()
+        });
+    };
+    let lines: Vec<&[u8]> = body.split(|&b| b == b'\n').collect();
+    if lines.len() > FAM_MAX {
+        return Err(format!(
+            "{} lines: an admitted list holds 1 to {FAM_MAX} identities",
+            lines.len()
+        ));
+    }
+    lines
+        .iter()
+        .enumerate()
+        .map(|(i, line)| identity_of_line(line).map_err(|e| format!("line {}: {e}", i + 1)))
+        .collect()
+}
+
+/// One identity: exactly 128 lowercase hex digits, its 64 canonical bytes
+/// in `to_bytes` order, each lane below `p`.
+fn identity_of_line(line: &[u8]) -> Result<ProgramIdentity, String> {
+    if line.len() != 128 {
+        return Err(format!(
+            "{} characters, not 128 lowercase hex digits",
+            line.len()
+        ));
+    }
+    let digit = |c: u8| match c {
+        b'0'..=b'9' => Ok(c - b'0'),
+        b'a'..=b'f' => Ok(c - b'a' + 10),
+        _ => Err(format!("{:?} is not a lowercase hex digit", c as char)),
+    };
+    let mut bytes = [0u8; 64];
+    for (byte, pair) in bytes.iter_mut().zip(line.chunks_exact(2)) {
+        *byte = (digit(pair[0])? << 4) | digit(pair[1])?;
+    }
+    ProgramIdentity::from_bytes(&bytes).ok_or_else(|| "a lane is at or above p".to_string())
+}
+
 /// 128 hex digits, with whatever whitespace an editor left around them.
 fn parse_identity(bytes: &[u8]) -> Result<[u8; 64], String> {
     let text = core::str::from_utf8(bytes).map_err(|_| "not UTF-8".to_string())?;
@@ -274,7 +360,7 @@ mod tests {
 
     /// The hex the CLI parses back, and nothing else.
     ///
-    /// `crates/verifier/src/main.rs` takes identity as 128 lowercase hex digits
+    /// The CLI's `<admitted>` spells each identity as 128 lowercase hex digits
     /// in `to_bytes()` order, and the file spells the run's claim the same way,
     /// so a reader compares it with its own trusted value as one string.
     #[test]
@@ -305,11 +391,10 @@ mod tests {
     ///
     /// It verifies nothing and is not meant to: the property is that the four
     /// files carry the four values and each comes back through its own
-    /// decoder. The real end-to-end path — a proved block written here and
-    /// verified by the `verifier` binary from those files — is
-    /// `tests/cli.rs::the_cli_verifies_a_block_file`, which is `#[ignore]`d
-    /// because it proves a `2^20` statement. This is the fast test that covers
-    /// the format in every workspace run.
+    /// decoder. The real end-to-end path — a proved block written here, read
+    /// back and verified — is `tests/rx.rs`'s, which is `#[ignore]`d because
+    /// it proves a `2^20` statement. This is the fast test that covers the
+    /// format in every workspace run.
     #[test]
     fn a_written_proof_reads_back_as_itself() {
         let vk = crate::tests::key();
@@ -487,5 +572,71 @@ mod tests {
         assert!(e.contains("top.claims"), "{e}");
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// **The admitted list's file is exactly its form** (`docs/tools.md` §6):
+    /// written and read back for 1, 3 and `FAM_MAX` identities, `129·n`
+    /// bytes, each line `identity_hex`'s spelling; a list of none or of
+    /// `FAM_MAX + 1` is not written; and every other file is refused: empty,
+    /// no newline at its end, a blank line, a line a digit short or long,
+    /// uppercase, a carriage return, a space, a lane at or above `p`, and
+    /// `FAM_MAX + 1` lines. A file that is not there is named.
+    #[test]
+    fn the_admitted_list_s_file_round_trips_and_refuses_anything_else() {
+        // Lanes whose hex holds letters, so that a case change is a change.
+        let id = |seed: u64| {
+            ProgramIdentity(core::array::from_fn(|i| {
+                field::Fp::from_u64(0x00ab_cdef_0000_0000 + 1000 * seed + i as u64)
+            }))
+        };
+        let dir = std::env::temp_dir().join(format!("apogee-admitted-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("deployment.admitted");
+        for n in [1, 3, FAM_MAX] {
+            let list: Vec<ProgramIdentity> = (0..n as u64).map(id).collect();
+            write_admitted(&path, &list).expect("the list writes");
+            let text = fs::read_to_string(&path).unwrap();
+            assert_eq!(text.len(), 129 * n, "a line an identity");
+            assert!(text.starts_with(&format!("{}\n", hex(&list[0].to_bytes()))));
+            assert_eq!(read_admitted(&path), Ok(list), "{n} identities");
+        }
+        let too_many: Vec<ProgramIdentity> = (0..=FAM_MAX as u64).map(id).collect();
+        for list in [&[][..], &too_many[..]] {
+            assert!(
+                write_admitted(&dir.join("unwritten"), list).is_err(),
+                "{} identities",
+                list.len()
+            );
+        }
+        assert!(!dir.join("unwritten").exists(), "nothing is written");
+
+        let line = format!("{}\n", hex(&id(1).to_bytes()));
+        assert_eq!(line.len(), 129);
+        let refused = [
+            ("empty", String::new()),
+            ("no newline at its end", line.trim_end().to_string()),
+            ("a blank line", format!("{line}\n{line}")),
+            ("a line a digit short", format!("{}\n", &line[..127])),
+            ("a line a digit long", format!("{}0\n", line.trim_end())),
+            ("uppercase", line.to_uppercase()),
+            ("a carriage return", line.replace('\n', "\r\n")),
+            ("a space", format!(" {line}")),
+            (
+                "a lane at or above p",
+                format!("{}{}\n", "f".repeat(16), "0".repeat(112)),
+            ),
+            ("FAM_MAX + 1 lines", line.repeat(FAM_MAX + 1)),
+        ];
+        for (name, text) in refused {
+            assert!(parse_admitted(text.as_bytes()).is_err(), "{name}");
+            fs::write(&path, &text).unwrap();
+            let e = read_admitted(&path).expect_err(name);
+            assert!(e.contains("deployment.admitted"), "{name}: {e}");
+        }
+        assert_eq!(parse_admitted(line.as_bytes()), Ok(vec![id(1)]));
+        let e = read_admitted(&dir.join("absent")).expect_err("no file");
+        assert!(e.contains("absent"), "{e}");
+
+        fs::remove_dir_all(&dir).ok();
     }
 }

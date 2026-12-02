@@ -4,22 +4,24 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-# The thin `std` wrapper over `verifier-core`: `verify_shard` and
-# `verify_block`, the proof archive and the `verifier` CLI.
-# `docs/spec/proof.md` §6.
+# The thin `std` wrapper over `verifier-core`: `verify_shard`, `verify_block`
+# and `verify_final`, the proof archive and the `verifier` CLI, which accepts
+# a final proof alone. `docs/spec/proof.md` §6, §10.4; `docs/tools.md` §6.
 [dependencies]
+# `recursion::FAM_MAX`, the most identities an admitted list holds.
+constants.workspace = true
 verifier-core.workspace = true
 
 [dev-dependencies]
-# `tests/cli.rs` proves the add/sub statement to have files to verify, through
-# `crates/prover/tests/common`.
-constants.workspace = true
-# The loader's unit test builds a key over the registry's circuits.
+# The loader's unit test builds a key over the registry's circuits, and so
+# does `tests/cli.rs` for its synthetic final proof.
 constraints.workspace = true
 field.workspace = true
 # `tests/batches.rs` recodes an opening's response to the node profile, under
 # its batch's schedule.
 pcs-verify.workspace = true
+# The suites prove the statements they verify through
+# `crates/prover/tests/common`.
 prover.workspace = true
 emulator.workspace = true
 loader.workspace = true

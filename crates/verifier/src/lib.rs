@@ -5,12 +5,13 @@
 //! (`docs/spec/proof.md` §10.4).
 //!
 //! This crate is the core's thin `std` wrapper and holds nothing else of the
-//! protocol. The `verifier` binary is the CLI.
+//! protocol. The `verifier` binary is the CLI, which accepts a final proof and
+//! nothing else (`docs/tools.md` §6).
 //!
-//! [`proof_archive`] is the one other thing here, and it is the CLI's: the
-//! four files a proved block leaves on disk, which are exactly what
-//! `verifier block <vk> <identity> <public> <block>` reads back, and the four
-//! a final proof does. It sits in this crate rather than in the host SDK
+//! [`proof_archive`] is the one other thing here: the four files a proved
+//! block leaves on disk, and the four a final proof does, which are exactly
+//! what `verifier final <admitted> <dir> <stem>` reads back, beside the
+//! admitted list's file. It sits in this crate rather than in the host SDK
 //! because the **reader** is here — one definition of the format, beside the
 //! thing that consumes it — and `host::proof_archive` is a re-export of it.
 
