@@ -99,7 +99,7 @@ fn report(what: &str, fin: &FinalProof) {
 /// which opens `ctx1` before the first and closes the block after the last;
 /// its final proof lists the block's claim.
 #[test]
-#[ignore = "proves the add/sub statement (3.9 GB), sets up N20's image and proves five N20 nodes, an N20 node is about 0.7 billion cells (orchestration.md §1.4): the dev server, --test-threads=1"]
+#[ignore = "proves the add/sub statement (3.9 GB), sets up N20's image and proves five N20 nodes, an N20 node is about 1.5 billion cells (orchestration.md §1.4): the dev server, --test-threads=1"]
 fn a_block_in_four_batches_closes() {
     let setup = common::setup();
     let io = common::empty_io();
