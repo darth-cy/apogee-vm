@@ -52,6 +52,9 @@ pub struct Node {
     /// leaf's 1, a join's one above its children's, and one more each time
     /// it is passed up unjoined.
     pub level: u32,
+    /// Its weight (`docs/spec/orchestration.md` §3.1, "Depth"): the leaves
+    /// under it, a leaf's 1 and a join's its children's sum.
+    pub leaves: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -314,6 +317,7 @@ impl JobGraph {
             content,
             taken: false,
             level: 1,
+            leaves: 1,
         };
         let id = self.add(Job::Leaf { class, leaf }, State::Ready, Some(node));
         for (b, edge) in from {
@@ -333,12 +337,14 @@ impl JobGraph {
         let span = (first.span.0, last.span.1);
         let mut layer = 0;
         let mut level = 0;
+        let mut leaves: u64 = 0;
         for c in children {
             let n = self.jobs[c.0].node.as_mut().expect("a node");
             assert!(!n.taken, "a proof is taken once");
             n.taken = true;
             layer = layer.max(n.layer);
             level = level.max(n.level);
+            leaves = leaves.saturating_add(n.leaves);
         }
         let node = Node {
             class,
@@ -347,6 +353,7 @@ impl JobGraph {
             content: formed.content,
             taken: false,
             level: level + 1,
+            leaves,
         };
         let job = Job::Join {
             class,

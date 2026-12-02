@@ -99,6 +99,10 @@ pub enum ScheduleError {
     /// Passing a proof up changes its level and nothing a join of it holds,
     /// so every level above would repeat them: no class joins them.
     NoProgress { level: u32 },
+    /// A join the order allows over the proofs left is at `layer`, above
+    /// [`NODE_LAYER_MAX`]: its child at 255 is not the top, and no join can
+    /// take it (`docs/spec/orchestration.md` §3.1, "Depth").
+    Layer { layer: u32 },
 }
 
 impl fmt::Display for ScheduleError {
@@ -109,11 +113,42 @@ impl fmt::Display for ScheduleError {
                 "the fixed tree cannot progress: its proofs at level {level} are passed up \
                  unjoined as they were at the level below"
             ),
+            ScheduleError::Layer { layer } => write!(
+                f,
+                "a join at layer {layer}, above the {NODE_LAYER_MAX} a node takes"
+            ),
         }
     }
 }
 
 impl std::error::Error for ScheduleError {}
+
+/// The highest layer a node proof is made at (`docs/spec/recursion.md`
+/// §1.1, `docs/spec/proof.md` §2): 255, one below `MAX_LAYER`, the wrap's.
+pub const NODE_LAYER_MAX: u32 = constants::MAX_LAYER - 1;
+
+/// Whether a join at `layer` over `leaves` leaves is balanced
+/// (`docs/spec/orchestration.md` §3.1, "Depth"): `leaves ≥ 2^(layer − 1)`,
+/// so `layer ≤ 1 + ⌊log₂ leaves⌋`. A join above layer 64 never is, nor one
+/// above 255.
+fn balanced(layer: u32, leaves: u64) -> bool {
+    leaves.checked_ilog2().is_some_and(|log| layer <= log + 1)
+}
+
+/// A join to form, as [`Scheduler::fitted`] found it: its children, its
+/// class, and what it makes.
+type Fitted = (Vec<JobId>, Class, Formed);
+
+/// What a join must be of the depth it adds (`docs/spec/orchestration.md`
+/// §3.1, "Depth").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Depth {
+    /// Balanced: the eager joins until the end, and every idle worker's.
+    Balanced,
+    /// Any layer up to [`NODE_LAYER_MAX`]: the eager joins at the end, and
+    /// `with_shape`'s.
+    Any,
+}
 
 /// Why a prefix of a run stops where it does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -245,14 +280,15 @@ impl Scheduler {
     /// it), and new blocks, each started where its estimate fits the memory
     /// not yet promised; and last, while memory remains, the joins a run of
     /// two or more proofs would wait for (an idle node worker's). Refused,
-    /// with nothing admitted, where the tree cannot form ([`ScheduleError`]).
+    /// with nothing admitted, where the tree cannot form ([`ScheduleError`]):
+    /// every join this pass may form is found before anything is admitted.
     pub fn start(&mut self, fit: &mut dyn Fit) -> Result<Vec<Started>, ScheduleError> {
-        let waiting = match self.shape {
+        let idle = match self.shape {
             Some(fan_in) => {
                 self.levels(fan_in, fit)?;
                 Vec::new()
             }
-            None => self.joins(fit),
+            None => self.joins(fit)?,
         };
         if self.last.is_none() {
             if let Some(top) = self.graph.top() {
@@ -303,14 +339,12 @@ impl Scheduler {
             }
         }
 
-        // An idle node worker's joins.
-        for run in waiting {
-            if let Some((k, class, formed)) = self.fitted(&run, fit) {
-                let memory = self.class_memory(class);
-                if self.fits(memory) {
-                    let id = self.graph.join(class, &run[..k], formed);
-                    self.admit(id, memory, &mut started);
-                }
+        // An idle node worker's joins, found as the pass began.
+        for (children, class, formed) in idle {
+            let memory = self.class_memory(class);
+            if self.fits(memory) {
+                let id = self.graph.join(class, &children, formed);
+                self.admit(id, memory, &mut started);
             }
         }
         Ok(started)
@@ -410,17 +444,40 @@ impl Scheduler {
     /// The longest join over `run`'s start, of two proofs or more, that a
     /// class holds: the smallest affordable class whose fan-in reaches it,
     /// the one its closings need if it closes a block, and whose capacity
-    /// holds it ([`Fit`]).
-    fn fitted(&self, run: &[JobId], fit: &mut dyn Fit) -> Option<(usize, Class, Formed)> {
+    /// holds it ([`Fit`]); where `depth` is [`Depth::Balanced`], one
+    /// balanced too (`docs/spec/orchestration.md` §3.1, "Depth"), and no
+    /// capacity is asked of one that is not.
+    ///
+    /// Refused, [`ScheduleError::Layer`], under [`Depth::Any`], where the
+    /// longest join the order allows is above [`NODE_LAYER_MAX`], the first
+    /// asked and the highest: a child of it at 255 is not the top and no
+    /// join can take it. A balanced join is never above 64.
+    fn fitted(
+        &self,
+        run: &[JobId],
+        fit: &mut dyn Fit,
+        depth: Depth,
+    ) -> Result<Option<(usize, Class, Formed)>, ScheduleError> {
         for m in (2..=run.len()).rev() {
             let Ok(formed) = self.graph.formed(&run[..m]) else {
                 continue;
             };
-            let layer = 1 + run[..m]
+            let children = run[..m]
                 .iter()
-                .map(|&c| self.graph.node(c).expect("a node").layer)
-                .max()
-                .expect("children");
+                .map(|&c| self.graph.node(c).expect("a node"));
+            let layer = 1 + children.clone().map(|n| n.layer).max().expect("children");
+            match depth {
+                Depth::Balanced => {
+                    let leaves = children.fold(0u64, |w, n| w.saturating_add(n.leaves));
+                    if !balanced(layer, leaves) {
+                        continue;
+                    }
+                }
+                Depth::Any if layer > NODE_LAYER_MAX => {
+                    return Err(ScheduleError::Layer { layer });
+                }
+                Depth::Any => {}
+            }
             let classes: Vec<Class> = match formed.class {
                 Some(c) => vec![c],
                 None => self.policy.classes.iter().map(|c| c.class).collect(),
@@ -430,21 +487,44 @@ impl Scheduler {
                     && fit.join(c, layer, &run[..m], &formed.closes)
             });
             if let Some(class) = found {
-                return Some((m, class, formed));
+                return Ok(Some((m, class, formed)));
             }
         }
-        None
+        Ok(None)
+    }
+
+    /// Whether the end has come (`docs/spec/orchestration.md` §3.1,
+    /// "Depth"): every block submitted and ended, and `pool`, the done
+    /// node proofs no join has taken, one run over every unit, so that no
+    /// node job is ready or running and no proof will exist but their joins.
+    fn at_end(&self, pool: &[JobId]) -> bool {
+        let (Some(&first), Some(&last)) = (pool.first(), pool.last()) else {
+            return false;
+        };
+        self.graph.closed()
+            && (0..self.graph.blocks())
+                .all(|b| self.graph.state(self.graph.block_job(b)) == State::Done)
+            && self.graph.span(first).0 == Unit { block: 0, batch: 0 }
+            && self.graph.is_last(self.graph.span(last).1)
+            && self.graph.runs(pool).len() == 1
     }
 
     /// The eager formation (`docs/spec/orchestration.md` §3.1): over each run
     /// of consecutive ready proofs, from its start, a join over the longest
-    /// prefix, formed where it is full or cannot grow; a proof that starts
-    /// no join of two waits. Answers the prefixes that wait, for an idle
-    /// worker.
-    fn joins(&mut self, fit: &mut dyn Fit) -> Vec<Vec<JobId>> {
+    /// prefix, formed where it is full or cannot grow, balanced until the
+    /// end; a proof that starts no join of two waits. Answers the joins an
+    /// idle worker would form over the prefixes that wait, each read from
+    /// its first proof the same way, balanced: found now, formed once
+    /// admission has left memory for them.
+    fn joins(&mut self, fit: &mut dyn Fit) -> Result<Vec<Fitted>, ScheduleError> {
         let cap = self.policy.fan_in();
-        let mut waiting = Vec::new();
+        let mut idle = Vec::new();
         let pool = self.graph.pool();
+        let depth = if self.at_end(&pool) {
+            Depth::Any
+        } else {
+            Depth::Balanced
+        };
         for run in self.graph.runs(&pool) {
             let mut i = 0;
             while i < run.len() {
@@ -460,11 +540,20 @@ impl Scheduler {
                     Stop::Pending => false,
                 };
                 if !now {
-                    waiting.push(prefix.to_vec());
+                    let mut j = 0;
+                    while j + 1 < m {
+                        match self.fitted(&prefix[j..], fit, Depth::Balanced)? {
+                            Some((k, class, formed)) => {
+                                idle.push((prefix[j..j + k].to_vec(), class, formed));
+                                j += k;
+                            }
+                            None => j += 1,
+                        }
+                    }
                     i += m;
                     continue;
                 }
-                match self.fitted(prefix, fit) {
+                match self.fitted(prefix, fit, depth)? {
                     Some((k, class, formed)) => {
                         self.graph.join(class, &prefix[..k], formed);
                         i += k;
@@ -473,7 +562,7 @@ impl Scheduler {
                 }
             }
         }
-        waiting
+        Ok(idle)
     }
 
     /// `with_shape`'s formation (`docs/spec/orchestration.md` §6): at each
@@ -536,7 +625,11 @@ impl Scheduler {
                 if !group || (m == 1 && end && self.graph.top() == Some(run[0])) {
                     continue;
                 }
-                let k = match (m >= 2).then(|| self.fitted(&run[..m], fit)).flatten() {
+                let fitted = match m {
+                    0 | 1 => None,
+                    _ => self.fitted(&run[..m], fit, Depth::Any)?,
+                };
+                let k = match fitted {
                     Some((k, class, formed)) => {
                         self.graph.join(class, &run[..k], formed);
                         fresh = None;
