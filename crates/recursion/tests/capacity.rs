@@ -46,9 +46,9 @@ struct Config {
 
 /// The configurations the repository's deployments run: the reference
 /// deployment's (`tree::Deployment::reference`), `N20` and `N22` with the
-/// reference profile at `N20`, `Menu::reference`'s menus; and each class
-/// deployed alone (`tree::Deployment::new(&[c], &[])`), its menu its own node
-/// shape, `N18`'s reference menu.
+/// reference profile at `N20`, `Menu::reference`'s menus, which every class
+/// joins every class at; and each class deployed alone
+/// (`tree::Deployment::new(&[c], &[])`), its menu its own node shape.
 fn supported() -> Vec<Config> {
     let config = |deployment, class, menu| Config {
         deployment,
@@ -58,32 +58,9 @@ fn supported() -> Vec<Config> {
     vec![
         config("reference", Class::N20, Menu::reference(Class::N20)),
         config("reference", Class::N22, Menu::reference(Class::N22)),
-        config("alone", Class::N18, Menu::new(&[Class::N18], &[])),
         config("alone", Class::N20, Menu::new(&[Class::N20], &[])),
         config("alone", Class::N22, Menu::new(&[Class::N22], &[])),
     ]
-}
-
-/// A deployment of all three classes, the reference profile at `N20`: every
-/// class joins every class, so `N18`'s table holds `N20`'s and `N22`'s node
-/// shapes. Measured beside the supported ones, not held to the heights.
-fn three_classes() -> Vec<Config> {
-    let reference = [Profile::reference()];
-    Class::ALL
-        .iter()
-        .map(|&class| Config {
-            deployment: "all three",
-            class,
-            menu: Menu::new(
-                &Class::ALL,
-                if class == Class::N20 {
-                    &reference[..]
-                } else {
-                    &[]
-                },
-            ),
-        })
-        .collect()
 }
 
 /// A configuration's table.
@@ -837,11 +814,10 @@ fn what_each_supported_table_takes() {
 
 /// **What other menus take**, printed: a class's table at the menus a
 /// deployment could give it instead — the reference profile without `𝔫(N22)`,
-/// alone, or at `N22`; `N20` without the profile — and a deployment of all
-/// three classes, every class joining every class. Light, as the tables
-/// alone are, but eight more of them: run it by name.
+/// alone, or at `N22`; `N20` without the profile. Light, as the tables alone
+/// are, but five more of them: run it by name.
 #[test]
-#[ignore = "light, but eight more tables: run by name"]
+#[ignore = "light, but five more tables: run by name"]
 fn what_other_menus_take() {
     println!("\n=== other menus: each class's table");
     let reference = [Profile::reference()];
@@ -890,22 +866,5 @@ fn what_other_menus_take() {
                 format!("over: {over:?}")
             }
         );
-    }
-
-    println!("\n=== a deployment of all three classes");
-    for m in &build(three_classes()) {
-        let rows = m.table.rows();
-        let h = m.class.heights();
-        println!(
-            "  {}: {} programs, {}",
-            m.name(),
-            m.table.entries.len(),
-            line(&rows)
-        );
-        for (what, ops, height) in program_tables(&rows, &h) {
-            if ops >= height {
-                println!("    {what} {ops} ops, at or above {height}");
-            }
-        }
     }
 }

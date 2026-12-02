@@ -29,13 +29,20 @@ fn reference(class: Class) -> Table {
         .unwrap_or_else(|e| panic!("{}'s table: {e}", class.name()))
 }
 
+/// `N20`'s table deployed alone, its menu its own node shape: no profile,
+/// so it closes no block from segments.
+fn alone() -> Table {
+    table::table(Class::N20, &Menu::new(&[Class::N20], &[]))
+        .unwrap_or_else(|e| panic!("N20's table: {e}"))
+}
+
 // -- the classes -------------------------------------------------------------------
 
 /// orchestration.md §1.1: each class's node shape has `G` positions, `k`
 /// advice windows among them; §1's heights, `K` and `k`.
 #[test]
 fn each_class_has_its_node_shape() {
-    for (class, g) in [(Class::N18, 10), (Class::N20, 12), (Class::N22, 24)] {
+    for (class, g) in [(Class::N20, 12), (Class::N22, 24)] {
         let shape = class
             .shape()
             .expect("the registry holds every R-profile circuit");
@@ -210,9 +217,9 @@ fn only_a_class_with_a_profile_closes() {
 /// §1.2, `docs/spec/recursion.md` §6.4): of a config whose `POSEIDON2`,
 /// stack and advice have no shard, `Profile::of` keeps the three at 0, and
 /// the table's `HEADER` counts all seven families into both contexts, with
-/// an `IDENTITY` and a `FAMILY` a family; the three at 0 have no `POSITION`,
-/// no `SHARD` and, for `ZERO_WINDOWS`, no window ids' `WINDOW`, and the
-/// profile's shape is its four counted shards.
+/// an `IDENTITY` and a `FAMILY` a family; the three at 0 have no `SHARD`,
+/// the two window families no `POSITION` and, for `ZERO_WINDOWS`, no window
+/// ids' `WINDOW`, and the profile's shape is its four counted shards.
 #[test]
 fn a_profile_opens_every_family_of_its_config() {
     use recursion::programs::frame::BASE;
@@ -242,8 +249,8 @@ fn a_profile_opens_every_family_of_its_config() {
     }
     assert_eq!(profile.shape().map(|s| s.len()), Some(4), "four shards");
 
-    let t = table::table(Class::N18, &Menu::new(&[Class::N18], &[profile]))
-        .unwrap_or_else(|e| panic!("N18's table: {e}"));
+    let t = table::table(Class::N20, &Menu::new(&[Class::N20], &[profile]))
+        .unwrap_or_else(|e| panic!("N20's table: {e}"));
     let m = config.families.len();
     for k in 0..2 {
         let name = names::header(k, BASE, m);
@@ -254,12 +261,17 @@ fn a_profile_opens_every_family_of_its_config() {
         assert!(named(&format!("IDENTITY({f}, {h}, ")), "IDENTITY({f}, {h})");
         assert!(t.get(&names::family(f)).is_some(), "FAMILY({f})");
         let counted = !at_zero.contains(&f);
-        assert_eq!(
-            t.get(&names::position(f, h)).is_some(),
-            counted,
-            "POSITION({f}, {h})"
-        );
-        // N18's own families at 0 or at other heights add none of these.
+        // A window family's POSITION is its own; every other family's is
+        // the one `POSITION` the counted ones share (`docs/spec/recursion.md`
+        // §6.4 item 4).
+        if recursion::programs::open::is_window(f) {
+            assert_eq!(
+                t.get(&names::position(f, h)).is_some(),
+                counted,
+                "POSITION({f}, {h})"
+            );
+        }
+        // N20's own families at 0 or at other heights add none of these.
         assert_eq!(
             t.get(&names::shard(f, h.trailing_zeros())).is_some(),
             counted,
@@ -527,9 +539,9 @@ fn slots_0_and_k_minus_1_hold_start_and_finish() {
 }
 
 /// **One identity a class** (`docs/spec/program.md` §8): two emissions of a
-/// class's table derive the same identity, and the three classes three.
+/// class's table derive the same identity, and the two classes two.
 #[test]
-#[ignore = "heavy: commits every setup column of three node images, twice"]
+#[ignore = "heavy: commits every setup column of two node images, twice"]
 fn each_class_derives_one_identity() {
     let identity = |class: Class| {
         let img = load_elf(&image::image(&reference(class))).expect("the image loads");
@@ -541,7 +553,7 @@ fn each_class_derives_one_identity() {
     for (&class, id) in Class::ALL.iter().zip(&ids) {
         assert_eq!(identity(class), *id, "{}: one identity", class.name());
     }
-    assert!(ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2]);
+    assert_ne!(ids[0], ids[1]);
 }
 
 // -- the plan ----------------------------------------------------------------------
@@ -603,7 +615,7 @@ fn word(advice: &[u8], at: u32) -> u32 {
 /// `FINISH`'s data at the image's pointer.
 #[test]
 fn a_plan_flips_after_every_phase_call_and_runs_nothing_past_the_last() {
-    let t = reference(Class::N18);
+    let t = alone();
     let phases: Vec<(String, usize)> = vec![
         (names::BATCH_BEGIN.into(), 33 + 30),
         (names::shard_end(6), 33 + 95 + 16),
@@ -611,7 +623,7 @@ fn a_plan_flips_after_every_phase_call_and_runs_nothing_past_the_last() {
         (names::close(0), 33 + 82 + 36),
     ];
     let p = lay(&t, synthetic(&phases)).expect("a plan");
-    let slots = Class::N18.slots() as usize - 2;
+    let slots = Class::N20.slots() as usize - 2;
     assert_eq!(p.frames.len(), slots);
     for (j, (name, lanes)) in phases.iter().enumerate() {
         let (call, flip) = (&p.frames[2 * j], &p.frames[2 * j + 1]);
@@ -648,22 +660,22 @@ fn a_plan_flips_after_every_phase_call_and_runs_nothing_past_the_last() {
             assert_eq!(word(&p.advice, at), x, "slot {}'s word {w}", j + 1);
         }
     }
-    assert_eq!(word(&p.advice, finish_data(Class::N18)), 7);
+    assert_eq!(word(&p.advice, finish_data(Class::N20)), 7);
     assert!(
-        p.rows.io >= u64::from(Class::N18.slots()),
+        p.rows.io >= u64::from(Class::N20.slots()),
         "a frame row a slot"
     );
 }
 
 /// The plan refuses what the class does not hold: a call whose program the
-/// table lacks (`N18` closes no block from segments: no `CLOSE(1)`), and
-/// more calls than its prover slots.
+/// table lacks (`N20` alone closes no block from segments: no `CLOSE(1)`),
+/// and more calls than its prover slots.
 #[test]
 fn a_plan_refuses_beyond_the_table_and_the_slots() {
-    let t = reference(Class::N18);
+    let t = alone();
     let off = lay(&t, synthetic(&[(names::close(1), 33)])).map(|_| ());
     assert_eq!(off, Err(PlanError::NoProgram(names::close(1))));
-    let slots = Class::N18.slots() as usize - 2;
+    let slots = Class::N20.slots() as usize - 2;
     let many = vec![(names::BATCH_BEGIN.to_string(), 33); slots / 2 + 1];
     match lay(&t, synthetic(&many)) {
         Err(PlanError::Capacity { what, needs, has }) => {
@@ -678,24 +690,22 @@ fn a_plan_refuses_beyond_the_table_and_the_slots() {
 
 /// **Each table's rows against §6.4** (`docs/spec/recursion.md` §6.4,
 /// `docs/spec/orchestration.md` §1.3), recorded at the first run: each RX
-/// family's rows, the estimate beside it, then the rows by program kind,
-/// largest first; a node shape's `GROUP`s' `RX_CHAL` against `258·G + 12·B`.
-/// Each family must stay below its height for the image to derive.
+/// family's rows, the measured rows beside it, then the rows by program
+/// kind, largest first; a node shape's `GROUP`s' `RX_CHAL` against
+/// `258·G + 12·B`. Each family must stay below its height for the image to
+/// derive.
 #[test]
 #[ignore = "record at the first dev-server run"]
 fn each_tables_rows_against_the_spec() {
-    // (RX_IO, RX_ARITH, RX_CHAL) estimated, §6.4 and orchestration.md §1.3.
-    let estimates = [
-        (Class::N20, [210_000u64, 955_000, 131_500]),
-        (Class::N22, [80_000, 353_000, 51_300]),
+    // (RX_IO, RX_ARITH, RX_CHAL) as `tests/capacity.rs` measures them,
+    // orchestration.md §1.3.
+    let measured = [
+        (Class::N20, [108_963u64, 1_668_079, 156_760]),
+        (Class::N22, [52_627, 846_369, 64_468]),
     ];
     // orchestration.md §1.1: a node shape's GROUP calls' RX_CHAL ops.
-    let node_chal = [
-        (Class::N18, 12_648u64),
-        (Class::N20, 16_284),
-        (Class::N22, 31_044),
-    ];
-    for (class, [io, arith, chal]) in estimates {
+    let node_chal = [(Class::N20, 18_780u64), (Class::N22, 33_636)];
+    for (class, [io, arith, chal]) in measured {
         let t = reference(class);
         let rows = t.rows();
         let h = class.heights();
@@ -708,7 +718,7 @@ fn each_tables_rows_against_the_spec() {
                 _ => "-".into(),
             };
             println!(
-                "  {what:9} {n:>10} rows, height {height:>8} ({:5.1}%), estimate {est}",
+                "  {what:9} {n:>10} rows, height {height:>8} ({:5.1}%), measured {est}",
                 100.0 * n as f64 / height as f64
             );
         }

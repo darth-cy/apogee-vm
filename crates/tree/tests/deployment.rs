@@ -1,8 +1,8 @@
 //! A deployment (`docs/spec/orchestration.md` §1.2, §1.5): each class's menu
 //! its classes' node shapes, then its own profiles'; what it refuses before
 //! it builds anything; and, heavy, each class's image deriving its config,
-//! three classes three identities, the reference deployment's admitted list
-//! and the input every node takes, and its cost at a class it runs.
+//! two classes two identities, the reference deployment's admitted list and
+//! the input every node takes, and its cost at a class it runs.
 
 use loader::load_elf;
 use recursion::class::{Class, Menu};
@@ -14,9 +14,9 @@ use verifier_core::{fam_digest, NodeInput, Profile};
 
 /// **A class's menu is every class's node shape, then its own profiles'**
 /// (`docs/spec/orchestration.md` §1.2): the reference deployment's are
-/// `Menu::reference`'s, whatever order the classes are named in; with all
-/// three classes, every class joins every class and `N20` alone verifies
-/// the reference profile.
+/// `Menu::reference`'s, whatever order the classes are named in; with every
+/// class, every class joins every class and `N20` alone verifies the
+/// reference profile.
 #[test]
 fn each_class_menu_is_the_node_shapes_then_its_own_profiles() {
     let reference = [(Profile::reference(), Class::N20)];
@@ -75,19 +75,15 @@ fn a_deployment_refuses_no_class_and_a_leaf_class_it_does_not_run() {
         })
     );
     assert_eq!(
-        Deployment::new(
-            &[Class::N20, Class::N22],
-            &[leaf(Class::N20), leaf(Class::N18)]
-        )
-        .err(),
+        Deployment::new(&[Class::N20], &[leaf(Class::N20), leaf(Class::N22)]).err(),
         Some(DeploymentError::LeafNotDeployed {
             profile: 1,
-            class: Class::N18
+            class: Class::N22
         })
     );
 }
 
-/// **Each class's image derives its config, and three classes have three
+/// **Each class's image derives its config, and two classes have two
 /// identities** (`docs/spec/orchestration.md` §1.5, `docs/spec/program.md`
 /// §8): each class deployed alone, its menu its own node shape; its image,
 /// emitted again from its table, loads and derives the class's R-profile, the
@@ -95,8 +91,8 @@ fn a_deployment_refuses_no_class_and_a_leaf_class_it_does_not_run() {
 /// that identity, and its input at layer 1 that list, round-tripping its
 /// 1,032 bytes, its `fam` the list's digest.
 #[test]
-#[ignore = "heavy: commits every setup column of three node images, twice"]
-fn each_class_derives_its_config_and_three_classes_three_identities() {
+#[ignore = "heavy: commits every setup column of two node images, twice"]
+fn each_class_derives_its_config_and_two_classes_two_identities() {
     let mut ids = Vec::new();
     for class in Class::ALL {
         let name = class.name();
@@ -126,10 +122,7 @@ fn each_class_derives_its_config_and_three_classes_three_identities() {
         assert_eq!(input.fam(), fam_digest(&[id]));
         ids.push(id);
     }
-    assert!(
-        ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2],
-        "three classes, three identities"
-    );
+    assert_ne!(ids[0], ids[1], "two classes, two identities");
 }
 
 /// **The reference deployment admits `N20` and `N22`**
@@ -137,7 +130,8 @@ fn each_class_derives_its_config_and_three_classes_three_identities() {
 /// `Menu::reference`'s menus, each deriving its R-profile; its admitted list
 /// their two identities, `N22`'s not that of `N22` deployed alone, whose menu
 /// differs; the input at any layer that list and its digest; no cost at a
-/// class it does not run, and a node of no item refused at `FINISH`.
+/// class a deployment does not run, `N20` beside `N22` alone, and a node of
+/// no item refused at `FINISH`.
 #[test]
 #[ignore = "heavy: commits every setup column of three node images"]
 fn the_reference_deployment_admits_n20_and_n22() {
@@ -165,8 +159,8 @@ fn the_reference_deployment_admits_n20_and_n22() {
         assert_eq!(NodeInput::from_bytes(&input.to_bytes()), Ok(input.clone()));
     }
 
-    assert!(d.get(Class::N18).is_none());
-    assert!(d.cost(Class::N18, 1, &[]).is_none());
+    assert!(alone.get(Class::N20).is_none());
+    assert!(alone.cost(Class::N20, 1, &[]).is_none());
     match d.cost(Class::N20, 1, &[]) {
         Some(Err(PlanError::Refused(Refusal::Call(f)))) => assert_eq!(f.class, NOTHING),
         other => panic!("a node of nothing: {other:?}"),

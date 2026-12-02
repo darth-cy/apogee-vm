@@ -16,7 +16,7 @@
 //! [`the_reference_block_proved_for_recursion_is_archived`] writes it where
 //! `APOGEE_REFERENCE_LEAF` names, `<directory>/<stem>`
 //! (`verifier::proof_archive`), for this file's leaf and `tests/cost.rs`'s
-//! `the_reference_leaf_fits_n20_and_not_a_universal_n18` to read:
+//! `the_reference_leaf_fits_n20` to read:
 //!
 //! ```text
 //! APOGEE_REFERENCE_RUN=<the run's raw/>  APOGEE_REFERENCE_LEAF=<dir>/<stem> \
@@ -123,8 +123,9 @@ fn reference(class: Class) -> Table {
 /// holds a call of the most lanes that fit and refuses one lane more.
 #[test]
 fn a_nodes_executor_gets_its_payload_in_exactly_its_windows() {
-    let class = Class::N18;
-    let t = reference(class);
+    let class = Class::N20;
+    let t = table::table(class, &Menu::new(&[class], &[]))
+        .unwrap_or_else(|e| panic!("N20's table: {e}"));
     let phases: Vec<(String, usize)> = vec![
         (names::BATCH_BEGIN.into(), 33 + 30),
         (names::shard_end(6), 33 + 95 + 16),

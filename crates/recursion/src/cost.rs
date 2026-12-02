@@ -80,7 +80,8 @@ impl Price {
     /// `class`'s: the registry's circuits at its heights, its node shape's
     /// schedule. Computed once a class.
     pub fn of(class: Class) -> Price {
-        static PRICES: [OnceLock<Price>; 3] = [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+        static PRICES: [OnceLock<Price>; Class::ALL.len()] =
+            [const { OnceLock::new() }; Class::ALL.len()];
         let at = Class::ALL
             .iter()
             .position(|&c| c == class)

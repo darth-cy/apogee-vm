@@ -27,7 +27,6 @@ pub const WINDOW_HEIGHT: u32 = 1 << 18;
 /// is built here: its four RX families' heights, `K` and `k`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Class {
-    N18,
     N20,
     N22,
 }
@@ -76,13 +75,12 @@ impl Rows {
 }
 
 impl Class {
-    /// The three classes, smallest first.
-    pub const ALL: [Class; 3] = [Class::N18, Class::N20, Class::N22];
+    /// The two classes, the smaller first.
+    pub const ALL: [Class; 2] = [Class::N20, Class::N22];
 
     /// Its name, as orchestration.md writes it.
     pub fn name(self) -> &'static str {
         match self {
-            Class::N18 => "N18",
             Class::N20 => "N20",
             Class::N22 => "N22",
         }
@@ -95,7 +93,6 @@ impl Class {
     /// (`tests/capacity.rs`).
     pub fn heights(self) -> Rows {
         let [io, arith, chal, rounds]: [u32; 4] = match self {
-            Class::N18 => [1 << 16, 1 << 18, 1 << 18, 1 << 18],
             Class::N20 => [1 << 18, 1 << 21, 1 << 18, 1 << 21],
             Class::N22 => [1 << 20, 1 << 22, 1 << 20, 1 << 22],
         };
@@ -110,7 +107,6 @@ impl Class {
     /// `K`, its slots: frames of the driver's calls.
     pub fn slots(self) -> u32 {
         match self {
-            Class::N18 => 1 << 10,
             Class::N20 => 1 << 11,
             Class::N22 => 1 << 12,
         }
@@ -120,7 +116,6 @@ impl Class {
     /// these (`docs/spec/orchestration.md` §1.1).
     pub fn windows(self) -> u32 {
         match self {
-            Class::N18 => 2,
             Class::N20 => 4,
             Class::N22 => 16,
         }
@@ -242,11 +237,9 @@ impl Menu {
     /// The reference deployment's (`docs/spec/orchestration.md` §1.2), which
     /// runs `N20` and `N22` and names one profile, the reference block's,
     /// whose leaf class is `N20`: `N20`'s menu is `𝔫(N20)`, `𝔫(N22)` and the
-    /// reference shape, `N22`'s the two node shapes. `N18`, which it does not
-    /// run, gets its own node shape alone.
+    /// reference shape, `N22`'s the two node shapes.
     pub fn reference(class: Class) -> Menu {
         match class {
-            Class::N18 => Menu::new(&[Class::N18], &[]),
             Class::N20 => Menu::new(&[Class::N20, Class::N22], &[Profile::reference()]),
             Class::N22 => Menu::new(&[Class::N20, Class::N22], &[]),
         }

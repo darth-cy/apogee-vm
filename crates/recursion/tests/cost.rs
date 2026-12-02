@@ -2,9 +2,9 @@
 //! what its plan lays out, and grows with its calls while its price stays
 //! its class's, past the class's limits as the plan refuses them; each
 //! class's price over its statement, and, recorded at the first run, the
-//! three prices beside the design's §8.2. Ignored, with the proving suites:
+//! two prices beside the design's §8.2. Ignored, with the proving suites:
 //! the cost grows with the items of a proved block, and the reference leaf
-//! fits `N20` and not a universal `N18`.
+//! fits `N20`.
 
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;
@@ -33,6 +33,13 @@ use verifier_core::{
 fn reference(class: Class) -> Table {
     table::table(class, &Menu::reference(class))
         .unwrap_or_else(|e| panic!("{}'s table: {e}", class.name()))
+}
+
+/// `N20`'s table deployed alone, its menu its own node shape: no profile,
+/// so it closes no block from segments.
+fn alone() -> Table {
+    table::table(Class::N20, &Menu::new(&[Class::N20], &[]))
+        .unwrap_or_else(|e| panic!("N20's table: {e}"))
 }
 
 /// A leaf's input: layer 1, admitting one identity no base block has.
@@ -124,28 +131,28 @@ fn synthetic(phases: &[(String, usize)]) -> Run {
 /// class's price; within the class, nothing passed.
 #[test]
 fn a_runs_cost_is_what_its_plan_lays_out() {
-    let t = reference(Class::N18);
+    let t = alone();
     for n in [0, 1, 4, 9] {
         let run = synthetic(&phases(n));
         let p = lay(&t, run.clone()).unwrap_or_else(|e| panic!("{n} phases: {e:?}"));
         let c = cost_of(&t, &run).unwrap_or_else(|e| panic!("{n} phases: {e:?}"));
-        assert_eq!(c.class, Class::N18);
+        assert_eq!(c.class, Class::N20);
         assert_eq!(c.rows, p.rows, "{n} phases: the plan's rows");
         assert_eq!(c.advice, p.advice.len() as u64, "{n} phases: its advice");
         assert_eq!(c.calls, 2 * n as u64, "{n} phases: a call and a FLIP each");
         let run_slots = p.frames.iter().filter(|f| f.program.is_some()).count();
         assert_eq!(c.calls, run_slots as u64, "{n} phases: the slots that run");
         assert!(
-            c.rows.io >= u64::from(Class::N18.slots()),
+            c.rows.io >= u64::from(Class::N20.slots()),
             "a frame row a slot"
         );
         assert_eq!(c.perms(), c.rows.rounds / 16);
         assert_eq!(c.table, t.rows());
-        assert_eq!(c.price, Price::of(Class::N18));
-        assert_eq!(c.over(), None, "{n} phases fit N18");
+        assert_eq!(c.price, Price::of(Class::N20));
+        assert_eq!(c.over(), None, "{n} phases fit N20");
         assert!(c.fits());
     }
-    // A call whose program the table lacks: N18 closes no block from
+    // A call whose program the table lacks: N20 alone closes no block from
     // segments.
     let off = cost_of(&t, &synthetic(&[(names::close(1), 33)]));
     assert_eq!(off.err(), Some(PlanError::NoProgram(names::close(1))));
@@ -155,14 +162,14 @@ fn a_runs_cost_is_what_its_plan_lays_out() {
 /// prover slots it is still counted, and `Cost::over` is the plan's refusal.
 #[test]
 fn the_cost_grows_with_the_calls() {
-    let t = reference(Class::N18);
+    let t = alone();
     let costs: Vec<Cost> = (0..=8)
         .map(|n| cost_of(&t, &synthetic(&phases(n))).expect("a cost"))
         .collect();
     for (n, pair) in costs.windows(2).enumerate() {
         grows(&pair[0], &pair[1], &format!("{n} to {} phases", n + 1));
     }
-    let slots = Class::N18.slots() as usize - 2;
+    let slots = Class::N20.slots() as usize - 2;
     let many = synthetic(&phases(slots / 2 + 1));
     let c = cost_of(&t, &many).expect("counted past the slots");
     grows(&costs[8], &c, "past the slots");
@@ -221,17 +228,13 @@ fn each_class_prices_its_statement() {
 
 /// Each class's price, `(class, cells, committed, successor)`, to record at
 /// the first run.
-const RECORDED: [(Class, u64, u64, u64); 3] = [
-    (Class::N18, 0, 0, 0),
-    (Class::N20, 0, 0, 0),
-    (Class::N22, 0, 0, 0),
-];
+const RECORDED: [(Class, u64, u64, u64); 2] = [(Class::N20, 0, 0, 0), (Class::N22, 0, 0, 0)];
 
-/// **The three prices, recorded**, beside the design's §8.2 for `N20` (0.35
+/// **The two prices, recorded**, beside the design's §8.2 for `N20` (0.35
 /// billion cells, 82 million successor entries, 151 CPU-s) and
-/// orchestration.md §1.4's estimate at the classes' heights (0.7 billion
-/// cells, 0.3 billion committed entries, about 100 million successor
-/// entries, about 260 CPU-s).
+/// orchestration.md §1.4's at the classes' heights (`N20` 0.99 billion
+/// cells, 0.46 billion committed entries, 0.18 billion successor entries,
+/// about 400 CPU-s).
 #[test]
 #[ignore = "record at the first dev-server run"]
 fn each_class_price_is_recorded() {
@@ -356,15 +359,13 @@ fn report(what: &str, c: &Cost) {
     );
 }
 
-/// **The reference leaf fits `N20` and not a universal `N18`**
-/// (`docs/spec/orchestration.md` §1.2, §1.4): the reference block, one batch
-/// under its shape, verified whole by one leaf, is within every limit of
-/// `N20` at the reference deployment's menu, its cost the plan's; at `N18`
-/// with the reference profile on its menu, either no table is emitted or
-/// some limit is passed.
+/// **The reference leaf fits `N20`** (`docs/spec/orchestration.md` §1.2,
+/// §1.4): the reference block, one batch under its shape, verified whole by
+/// one leaf, is within every limit of `N20` at the reference deployment's
+/// menu, its cost the plan's.
 #[test]
 #[ignore = "record at the first dev-server run"]
-fn the_reference_leaf_fits_n20_and_not_a_universal_n18() {
+fn the_reference_leaf_fits_n20() {
     let (vk, block) = reference_leaf();
     let shape = Profile::reference().shape().expect("the reference shape");
     assert_eq!(block.openings.len(), 1, "one batch");
@@ -385,14 +386,4 @@ fn the_reference_leaf_fits_n20_and_not_a_universal_n18() {
     assert_eq!(c.over(), None, "the reference leaf fits N20");
     let p = plan(&n20, &input, &items).unwrap_or_else(|e| panic!("N20's plan: {e:?}"));
     assert_eq!(c.rows, p.rows, "the plan's rows");
-
-    let universal = Menu::new(&[Class::N18], &[Profile::reference()]);
-    match table::table(Class::N18, &universal) {
-        Err(e) => println!("a universal N18 has no table: {e}"),
-        Ok(n18) => {
-            let c = cost(&n18, &input, &items).unwrap_or_else(|e| panic!("N18: {e:?}"));
-            report("a universal N18", &c);
-            assert!(!c.fits(), "the reference leaf does not fit a universal N18");
-        }
-    }
 }
