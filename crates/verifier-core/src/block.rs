@@ -251,11 +251,12 @@ impl BlockProof {
     /// config family, one root pair and one proof per statement shard, the
     /// proofs naming the statement's shards in its order, the opening
     /// batches a partition of the shards, and each batch's shape, where it
-    /// has one, of at most [`MAX_BATCH_SHARDS`] positions and a mask of one
-    /// bit a shard of its batch, `docs/spec/proof.md` §1.3, §5.1 and §5.3.
-    /// Checked at decode and again by `verify_block`, which takes blocks
-    /// built in memory too; [`BlockProof::check_shapes`] holds the shapes'
-    /// marked kinds to the shards', which takes the key.
+    /// has one, of at most [`MAX_BATCH_SHARDS`] positions, every kind
+    /// bounded ([`Kind::bounded`]) and a mask of one bit a shard of its
+    /// batch, `docs/spec/proof.md` §1.3, §5.1 and §5.3. Checked at decode and
+    /// again by `verify_block`, which takes blocks built in memory too, and
+    /// before anything is sized from a shape; [`BlockProof::check_shapes`]
+    /// holds the shapes' marked kinds to the shards', which takes the key.
     ///
     /// The partition: the batches run consecutively from shard 0 to the last
     /// shard, each nonempty and of at most [`MAX_BATCH_SHARDS`] shards. So no

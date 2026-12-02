@@ -385,10 +385,11 @@ pub fn verify_shard_local(
 ///
 /// Under a shape (§5.3) the opening runs over the shape's positions in
 /// order, each marked one the batch's next shard and every other a padding
-/// shard of its kind ([`Padding`]); the shape must embed the batch, its
-/// marked kinds its shards' by the key's circuits, or it is refused as
-/// `Statement`, as B3 refuses it, and a shape whose kinds the planner does not
-/// plan is refused as `Opening`, as the opening of such a batch is.
+/// shard of its kind ([`Padding`]); the shape must embed the batch, every
+/// kind bounded and its marked kinds its shards' by the key's circuits, or
+/// it is refused as `Statement`, as B3 refuses it, before anything is sized
+/// from it; and a shape whose kinds the planner does not plan is refused as
+/// `Opening`, as the opening of such a batch is.
 ///
 /// `shards` and `claims` are the batch's, in statement order: `claims[i]` is
 /// [`verify_shard_local`]'s answer for `shards[i]`, at position
@@ -505,7 +506,8 @@ fn open_batch(
         return pcs_verify::verify(&mut t, &opened, opening).map_err(VerifyError::Opening);
     };
     // B3's check of the shape, again, for a caller that hands this a batch no
-    // block check has seen: it embeds the batch.
+    // block check has seen: its kinds bounded, before the planner and the
+    // padding shards are sized from them, and it embeds the batch.
     shape.embeds(&kinds).map_err(statement)?;
     // Every position in the shape's order, each marked one the next shard and
     // every other its kind's padding shard, formed only once the planner

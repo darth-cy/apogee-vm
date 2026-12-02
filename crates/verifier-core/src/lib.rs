@@ -39,7 +39,9 @@ pub use reduce::{
     check_setup_claim, derive_global_phase, reduce_shard, verify_global_memory,
     verify_opening_batch, verify_shard_local, ColumnClaims, GlobalChallenges,
 };
-pub use shape::{read_batch_shape, write_batch_shape, BatchShape, Kind, Padding, Profile};
+pub use shape::{
+    read_batch_shape, write_batch_shape, BatchShape, Kind, Padding, Profile, MAX_KIND_COLUMNS,
+};
 pub use statement::{
     absorb_commitment, absorb_statement_descriptor, advice_first_window, batch_transcript,
     boundary_scalars, check_memory_windows, global_commit, identity_digest, memory_slots,

@@ -9,9 +9,14 @@
 //! other a **padding shard** of the kind there, its commitments the kind's
 //! zero commitments, its point `0^v` and its values 0. Padding shards are
 //! ordinary shards to `pcs` and `pcs-verify`; the caller builds the list.
+//!
+//! An unmarked position's kind is the prover's to write, and the planner and
+//! the padding shards are sized from it: every kind of a shape is held to
+//! its bounds ([`Kind::bounded`]) before anything is formed from it.
 
 use alloc::vec;
 use alloc::vec::Vec;
+use core::ops::RangeInclusive;
 
 use constants::family;
 use constraints::CircuitArtifact;
@@ -21,6 +26,19 @@ use pcs_verify::{Commitment, Schedule, Shape, GROUPING};
 use crate::block::MAX_BATCH_SHARDS;
 use crate::types::{committed_groups, VerifyingKey};
 use crate::wire::{Read, Reader, Writer};
+
+/// The most committed columns a kind has, `|M| + |W| + |S|`
+/// (`docs/spec/proof.md` §5.3): Akita's widest commitment at `2^22` rows,
+/// `constraints::delegation::MAX_COMMITTED`, which every family's circuit
+/// keeps at every height of the menu. [`Kind::bounded`] refuses a wider
+/// kind before anything is sized from it.
+pub const MAX_KIND_COLUMNS: usize = constraints::delegation::MAX_COMMITTED;
+
+/// A kind's trace variables, `v` (`docs/spec/proof.md` §5.3): from the
+/// height menu's least height's to its greatest's, 12 to 22, the menu
+/// ascending. Every config's heights are on the menu.
+const KIND_VARS: RangeInclusive<u32> = family::HEIGHT_MENU[0].trailing_zeros()
+    ..=family::HEIGHT_MENU[family::HEIGHT_MENU.len() - 1].trailing_zeros();
 
 /// A shard's **kind**, `κ = (v, |M|, |W|, |S|)` (`docs/spec/proof.md` §5.3):
 /// its columns' variable count and its circuit's `M`, `W` and `S` column
@@ -70,6 +88,24 @@ impl Kind {
         self.columns
             .iter()
             .fold(0usize, |a, c| a.saturating_add(*c))
+    }
+
+    /// Whether it is **bounded** (`docs/spec/proof.md` §5.3): `v` from 12
+    /// to 22, the height menu's least and greatest heights' variables, and
+    /// at most [`MAX_KIND_COLUMNS`] committed columns. Every family's kind
+    /// at a height of the menu is. A shape's kinds are held to it before
+    /// anything is sized from them ([`BatchShape::holds`],
+    /// [`Padding::new`]): an unmarked position's is the prover's to write,
+    /// and the schedule, the root's layout and the padding shards grow with
+    /// its rows and columns.
+    pub fn bounded(&self) -> Result<(), &'static str> {
+        if !KIND_VARS.contains(&self.num_vars) {
+            return Err("a batch shape's kind has fewer rows than 2^12 or more than 2^22");
+        }
+        if self.width() > MAX_KIND_COLUMNS {
+            return Err("a batch shape's kind has more than MAX_KIND_COLUMNS columns");
+        }
+        Ok(())
     }
 
     /// Its four lanes in O2a's message, `[v, |M|, |W|, |S|]`.
@@ -156,13 +192,18 @@ impl BatchShape {
 
     /// The checks a shape owes its batch of `shards` shards without the key
     /// (`docs/spec/proof.md` §5.3, B3): at most [`MAX_BATCH_SHARDS`]
-    /// positions, one mask bit a position, and exactly `shards` of them set.
+    /// positions, one mask bit a position, every position's kind bounded
+    /// ([`Kind::bounded`]), and exactly `shards` bits set. Nothing is sized
+    /// from a shape before these hold: they read its lists and nothing else.
     pub fn holds(&self, shards: u32) -> Result<(), &'static str> {
         if self.len() > MAX_BATCH_SHARDS as usize {
             return Err("a batch shape has more than MAX_BATCH_SHARDS positions");
         }
         if self.mask.len() != self.len() {
             return Err("a batch shape has not one mask bit a position");
+        }
+        for kind in &self.kinds {
+            kind.bounded()?;
         }
         if self.marked() as u64 != u64::from(shards) {
             return Err("a batch shape's mask has not one bit set a shard of its batch");
@@ -201,12 +242,23 @@ pub struct Padding {
 }
 
 impl Padding {
-    /// The padding of `shape`, or `None` where the planner does not plan a
-    /// batch of its kinds (`docs/spec/pcs.md` §5): a kind with no root level,
-    /// or a batch past every table, which no opening could take. The planner
-    /// bounds what this forms by what a batch it plans holds, so a shape
-    /// read from a proof costs no more than a batch of its size.
+    /// The padding of `shape`, or `None` where it has none: a shape of more
+    /// than [`MAX_BATCH_SHARDS`] positions or with a kind not bounded
+    /// ([`Kind::bounded`]), refused before anything is sized from it; or one
+    /// the planner does not plan (`docs/spec/pcs.md` §5), a kind with no root
+    /// level or a batch past every table, which no opening could take.
+    ///
+    /// The planner sizes its root's layout from the kinds before it refuses
+    /// a batch, so the bounds come first (`docs/spec/proof.md` §5.3): a
+    /// bounded shape of `G` positions sizes no more than `G` kinds of
+    /// [`MAX_KIND_COLUMNS`] columns at `2^22` do. Each zero commitment is
+    /// then sized in checked arithmetic before it is allocated.
     pub fn new(shape: &BatchShape) -> Option<Padding> {
+        if shape.len() > MAX_BATCH_SHARDS as usize
+            || shape.kinds.iter().any(|k| k.bounded().is_err())
+        {
+            return None;
+        }
         let shapes: Vec<Shape> = shape.kinds.iter().map(Kind::shape).collect();
         Schedule::new(&shapes, GROUPING)?;
         let mut kinds: Vec<(Kind, Vec<(Commitment, usize)>)> = Vec::new();
@@ -216,15 +268,14 @@ impl Padding {
                 continue;
             }
             let at = kind.shape();
-            let commitments = at
-                .columns
-                .iter()
-                .map(|&columns| {
-                    let (payloads, lanes) = at.commitment_shape(columns);
-                    let zero = Commitment(vec![vec![Fp::ZERO; lanes]; payloads]);
-                    (zero, columns)
-                })
-                .collect();
+            let mut commitments = Vec::with_capacity(at.columns.len());
+            for &columns in &at.columns {
+                let (payloads, lanes) = at.commitment_shape(columns);
+                // Its `payloads·lanes` zero lanes, sized before allocated.
+                payloads.checked_mul(lanes)?;
+                let zero = Commitment(vec![vec![Fp::ZERO; lanes]; payloads]);
+                commitments.push((zero, columns));
+            }
             zeros = core::cmp::max(zeros, core::cmp::max(kind.num_vars as usize, kind.width()));
             kinds.push((*kind, commitments));
         }
@@ -264,12 +315,17 @@ pub fn write_batch_shape(w: &mut Writer, shape: &BatchShape) {
     }
 }
 
-/// [`write_batch_shape`]'s inverse: a mask bit other than 0 or 1 is refused,
-/// and so is a count the bytes left cannot hold. How many positions a batch
-/// admits is `BlockProof::shape`'s, after decoding.
+/// [`write_batch_shape`]'s inverse: a count the bytes left cannot hold is
+/// refused, and so is one above [`MAX_BATCH_SHARDS`], before anything is
+/// reserved; and a mask bit other than 0 or 1. Every kind's bounds and the
+/// mask's count are `BlockProof::shape`'s, after decoding
+/// ([`BatchShape::holds`]), before anything is sized from them.
 pub fn read_batch_shape(r: &mut Reader) -> Read<BatchShape> {
     // A position is four `u32`s and its mask byte.
     let n = r.count(4 * 4 + 1)?;
+    if n > MAX_BATCH_SHARDS as usize {
+        return Err("a batch shape has more than MAX_BATCH_SHARDS positions");
+    }
     let mut kinds = Vec::with_capacity(n);
     let mut mask = Vec::with_capacity(n);
     for _ in 0..n {
