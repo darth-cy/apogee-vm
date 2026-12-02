@@ -2,14 +2,17 @@
 //! §3.1, §4, §6): stub blocks, each opening its batches and ending at set
 //! times after it starts, and stub node jobs of set lengths, driven through
 //! `tree::Scheduler` exactly as `tree::prove` drives it, every event of one
-//! instant applied before the scheduler is asked what to start. Nothing is
-//! proved.
+//! instant applied before the scheduler is asked what to start, until
+//! `Final` has run or the scheduler refuses the tree. Nothing is proved.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 
 use recursion::class::Class;
-use tree::{ClassPolicy, Closing, Edge, Fit, Job, JobId, Leaf, Policy, Scheduler, Unbounded, Unit};
+use tree::{
+    ClassPolicy, Closing, Edge, Fit, Job, JobId, Leaf, Policy, ScheduleError, Scheduler, Unbounded,
+    Unit,
+};
 
 /// A stub block: its job's memory, its batch count and leaf class, and,
 /// from its start, when each batch opens and when it ends.
@@ -109,7 +112,17 @@ fn simulate(s: Scheduler, blocks: &[Stub], lengths: Lengths) -> Trace {
 }
 
 /// [`simulate`], the capacity `fit`'s.
-fn simulate_with(mut s: Scheduler, blocks: &[Stub], lengths: Lengths, fit: &mut dyn Fit) -> Trace {
+fn simulate_with(s: Scheduler, blocks: &[Stub], lengths: Lengths, fit: &mut dyn Fit) -> Trace {
+    run(s, blocks, lengths, fit).unwrap_or_else(|(at, e)| panic!("refused at {at}: {e}"))
+}
+
+/// [`simulate_with`], or the scheduler's refusal and the time it came.
+fn run(
+    mut s: Scheduler,
+    blocks: &[Stub],
+    lengths: Lengths,
+    fit: &mut dyn Fit,
+) -> Result<Trace, (u64, ScheduleError)> {
     #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
     enum Ev {
         Open(usize, usize),
@@ -135,8 +148,7 @@ fn simulate_with(mut s: Scheduler, blocks: &[Stub], lengths: Lengths, fit: &mut 
     };
     let mut now = 0;
     loop {
-        let started = s.start(fit).unwrap_or_else(|e| panic!("at {now}: {e}"));
-        for st in started {
+        for st in s.start(fit).map_err(|e| (now, e))? {
             trace.starts.push((now, st.id, st.job.clone()));
             let after = match st.job {
                 Job::Block(b) => {
@@ -173,7 +185,7 @@ fn simulate_with(mut s: Scheduler, blocks: &[Stub], lengths: Lengths, fit: &mut 
         }
     }
     trace.s = s;
-    trace
+    Ok(trace)
 }
 
 /// One class, `N20`, at `memory` a node job and fan-in `fan_in`, on a
@@ -625,4 +637,37 @@ fn with_shape_trees() {
     let top = g.node(t.top()).unwrap();
     assert_eq!(top.layer, 4);
     holds_the_tree(&t, 3);
+}
+
+/// A capacity of a join below layer `.0`, and of every leaf.
+struct Below(u32);
+
+impl Fit for Below {
+    fn leaf(&mut self, _: Class, _: &Leaf) -> bool {
+        true
+    }
+
+    fn join(&mut self, _: Class, layer: u32, _: &[JobId], _: &[Closing]) -> bool {
+        layer < self.0
+    }
+}
+
+/// **A fixed tree that cannot progress is refused** (`docs/spec/orchestration.md`
+/// §6): under `with_shape(2)`, four blocks' leaves joined in pairs, and a
+/// capacity that holds no join of the pairs. Passing them up changes
+/// nothing a join of them holds, so the scheduler refuses, `NoProgress`,
+/// once the pairs have ended, where it passed them up level after level
+/// without returning. Two blocks and no join at all, the same at level 2.
+#[test]
+fn a_fixed_tree_that_cannot_progress_is_refused() {
+    let blocks: Vec<Stub> = (0..4).map(|_| one(10, 10)).collect();
+    let shape = || Scheduler::with_shape(policy(1000, 10, 7), 2);
+    let refused = run(shape(), &blocks, LENGTHS, &mut Below(3)).err();
+    assert_eq!(
+        refused,
+        Some((30, ScheduleError::NoProgress { level: 3 })),
+        "when the pairs have ended"
+    );
+    let refused = run(shape(), &blocks[..2], LENGTHS, &mut Below(2)).err();
+    assert_eq!(refused, Some((20, ScheduleError::NoProgress { level: 2 })));
 }
