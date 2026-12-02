@@ -706,3 +706,101 @@ NodeLists      claims list<(Fp[8], Fp[8])>, segments list<Segment>         besid
 `[1, 16]`, a nonzero identity past it, and a `layer` outside `[1, 255]`. Their order puts every
 digest's lanes on lane boundaries behind a public window's length word, where a node reads and
 writes them as lanes ([recursion.md](recursion.md) §1.1, §1.2).
+
+## 11. The soundness error
+
+A check that draws a challenge passes a false statement only when the draw lands in a bad set; its
+**term** is that set's density for one draw, over `|E| = p² ≈ 2^128`. A proof's error is the sum of
+its draws' terms, a union bound, and a tree's the sum of its proofs' and its nodes' merges. Under
+Fiat–Shamir a prover picks the draw it attacks: one of density `ε` costs it about `1/ε` permutation
+calls ([transcript.md](transcript.md) §5.1), and a theorem of Akita's form bounds a prover of `Q`
+calls by `Q + 1` times a proof's sum ([pcs.md](pcs.md) §7.3). Binding is Module-SIS's, not a term
+(§11.3).
+
+### 11.1 The terms
+
+| term | per | bound | page |
+| --- | --- | --- | --- |
+| GKR: `λ`, the rounds, `τ` | shard | below `2^14/\|E\| = 2^−114`, over a circuit's transitions at its default height | [gkr.md](gkr.md) §5.4 |
+| LogUp `g` | shard | fractions over `\|E\|`: below `2^−98` | [lookup.md](lookup.md) §8, §12 |
+| LogUp `β` | shard | looked-up tuples × table rows × (width − 1) over `\|E\|`, from the wide channels alone, `DECODER`, `GENERIC`, `RX_VALUE` and `RX_BINOMIAL`: a range channel is one column, so a window or precompile shard has none. Below `2^−79` at every menu height, `RX_CHAL` capped at `2^20` to keep it there | [lookup.md](lookup.md) §3, §12; [rx.md](rx.md) §4.3 |
+| memory multiset | statement | `N` over `\|E\|` for `N` tuples, at most 85 a row: `2^−98.0` for the reference block, `2^−63` at the format's `2^65` | [memory.md](memory.md) §4.2, §9 |
+| Akita, the paper's | batch | `ε_int`, the paper's (218): at each fold its challenges' blocks over `\|C_0\|` (212), its ring reduction `2d` over `\|E\|` (210), its range-tree, relation and tensor sumchecks (213); at the root the claims' batching, `Λ − 1` over `\|E\|` for `Λ` claims (217) | [pcs.md](pcs.md) §2, §4, §7.2 |
+| opening slices (R3) | | none: a slice binds as one Module-SIS instance at its width | [pcs.md](pcs.md) §4, §6 |
+| whole-shell sampler (R8) | | none of its own: an accepted coordinate is uniform on `C_0`, so the challenges' terms keep `\|C_0\|`; a refusal, `2^−62.9` or `2^−65.3` a coordinate, costs completeness | [pcs.md](pcs.md) §2; [rx.md](rx.md) §2.4 |
+| setup sumcheck (R4) | scan | `2·22` over `\|E\|`; a proof of `F` folds scans `F + 1` times | [pcs.md](pcs.md) §4.1, §7.3 |
+| merged claims | merge | `J + 43` over `\|E\|` for `J` claims: `n_sc + 43` in a proof, 45 a node's `MERGE` | [pcs.md](pcs.md) §7.3; [recursion.md](recursion.md) §4.5 |
+| evaluated terminal (R5) | batch | `2d + ⌈log₂ n_A⌉` over `\|E\|`: 132 | [pcs.md](pcs.md) §7.2 |
+| a 512-bit digest | chain | a collision costs about `2^256` calls | [transcript.md](transcript.md) §5.1 |
+
+**`β` by family.** The formula over a shard's wide lookups a row, a table's rows at its committed
+height as [rx.md](rx.md) §4.3 counts `RX_CHAL`'s: at `2^n`, an execution family's one `DECODER`
+lookup and its `GENERIC` ones give `(6 + 3·GENERIC)·4^n` over `|E|` (5 in place of 6 for `MUL_DIV`
+and `ATOMICS`, whose decoder tuple has no `imm`), `RX_IO` `6·4^n`, `RX_ARITH` `15·4^n`, `RX_CHAL`
+`47·4^n` and `RX_ROUNDS` none ([circuits.md](circuits.md) §1, [rx.md](rx.md) §5). So counted,
+`ATOMICS` at `2^22`, `41·4^22`, is `2^−78.6`, past the page's `2^−79`; counting the generic table's
+131,169 distinct rows it is `2^−81.4`, and `RX_CHAL` at `2^22` is `2^−79.3`.
+
+**Akita.** (218) over the schedule's levels ([pcs.md](pcs.md) §5) is about `2^−114.2` for the
+reference block's one batch, its largest parts the root's ring reduction, 4,096 over `|E|`
+(`2^−116`), its 3,696 claims' batching (`2^−116.2`) and its 5,587 root blocks over `|C_0| = 2^129.6`
+(`2^−117.2`); about `2^−114.9` for an `N20` node's batch; and about `2^−110.2` for the largest
+batch, 256 `POSEIDON2` shards at `2^22`, where its 301,056 root blocks and 75,264 claims lead at
+`2^−111.4` and `2^−111.8`. Akita-R's own terms, 445 over `|E|` a batch with the terminal's, are
+`2^−119.2`.
+
+### 11.2 A block, a node, a tree
+
+A block's error is its shards' GKR and LogUp terms, its statement's memory term and its batches'
+Akita terms. A node's is its own block's, its class's one statement and batch
+([orchestration.md](orchestration.md) §1.1), and 45 over `|E|` a `MERGE`. The reference block is
+[orchestration.md](orchestration.md) §1.2's: 43 shards in one batch.
+
+| proof | `β` | the rest | total |
+| --- | --- | --- | --- |
+| the reference block | `2^−80.1` | `2^−97.6`: memory `2^−98.0`, `g` `2^−99.6`, GKR `2^−108.6`, Akita `2^−114.2` | `2^−80.1` |
+| a node of `N20`, leaf or join, 12 shards | `2^−83.8` | `2^−98.9`: memory `2^−99.7`, GKR `2^−110.4`, Akita `2^−114.9` | `2^−83.8` |
+| a node of `N18`; of `N22` | `2^−86.0`; `2^−81.9` | below `2^−97.7` | `2^−86.0`; `2^−81.9` |
+
+A leaf's claims rest on its block and itself: `2^−80.0` for the reference block in `N20`. A join's
+rest on its own proof, its merges, one a claim it takes but the first (13 for seven children, under
+`2^−118.7`), and its children's. The final proof's own error is its top node's, `2^−83.8` for
+`N20`, the rest of `verify_final` drawing nothing; what it claims rests on the whole tree:
+
+| tree, fan-in 7 | proofs | total | the rest |
+| --- | --- | --- | --- |
+| 64 reference blocks, the intended workload | 64 blocks, 64 leaves, 12 joins | `2^−74.0` | `2^−91.0` |
+| 1,526 leaves, each a reference block | 1,526 blocks, 1,526 leaves, 255 joins | `2^−69.4` | `2^−86.4` |
+
+The joins are the fixed shape's ([orchestration.md](orchestration.md) §6), 4 and 5 layers; any
+shape has fewer joins than leaves, which moves neither total by 0.1 bit, and the sum is the same
+at every depth up to the format's 255 layers. At lookup.md §12's ceiling in place of each family's
+`β`, a block of `S` shards is below `S·2^−79`: the two trees are below `2^−67.2` and `2^−62.6`,
+1,526 leaves of 256 shards at `2^22`, the batch ceiling, below `2^−60.3`, and 256 `ATOMICS` shards
+at `2^22` alone are `2^−70.6`.
+
+**What dominates.** LogUp's `β` term is every total, the rest 15 bits or more below it, the memory
+argument first. Within `β` the tallest wide shards decide: the reference block's
+`ADD_SUB_LUI_AUIPC` at `2^22`, `2^−80.8`, is 60% of its `2^−80.1`. So a false claim of the intended
+workload passes honest challenges with probability at most `2^−74.0`, and of the large one
+`2^−69.4`; a Fiat–Shamir prover hunting the likeliest draw, a `β` near `2^−79`, needs about `2^79`
+permutation calls whatever the tree's size.
+
+### 11.3 What the figures cover
+
+The 128 bits of [pcs.md](pcs.md) §6 are Module-SIS's: the quantum Core-SVP cost of a short kernel
+vector of a view, to which binding and Akita's extraction reduce, the advantages Thm. 10.31 adds
+beside `(Q + 1)·ε_int` and the setup's distance from uniform. Those of
+[transcript.md](transcript.md) §5.1 are the sponge's, its capacity and digests. Neither is a
+soundness error, and neither covers:
+
+- the terms of §11.1, a draw's at most about `2^−79`, summed in §11.2;
+- the Fiat–Shamir loss, a prover's calls times a density;
+- a quantum prover: transcript.md §5.1 counts a draw at half its bits, at most 64 for a draw from
+  `E` and about 39.5 for the largest `β`, and no proof covers one (§5.3 there); Akita's theorem is
+  in the classical random-oracle model;
+- recursive composition, an assumption ([architecture.md](../architecture.md) §4);
+- the paper's Fiat–Shamir budget: its admissible schedules (Def. 9.2) record `(λ_FS, Q_max)` and
+  meet `(Q_max + 1)·ε_int ≤ 2^−λ_FS` (219). [pcs.md](pcs.md) §5's record none, and the planner
+  checks neither (219) nor the extractor's tree bound (172); §11.1's `ε_int` is the count such a
+  check would take.

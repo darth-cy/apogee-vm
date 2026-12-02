@@ -479,7 +479,8 @@ it, the Fiat–Shamir proof is knowledge-sound with error `(Q + 1)·ε_int` plus
 from uniform and the Module-SIS advantages of the schedule's views (Thm. 10.31), `ε_int` the
 paper's (218) with the terminal's term of §7.2 and, over `|E|`, `44` a scan and `n_sc + 43` for the
 merge (packet (C3.3)): `313/|E| ≈ 2^−119.7` at `n_sc = 6`, below the root fold's ring reduction,
-`4096/|E| = 2^−116`.
+`4096/|E| = 2^−116`. [proof.md](proof.md) §11 evaluates `ε_int` for the reference block's batch,
+about `2^−114.2`, and the largest, about `2^−110.2`, beside the rest of a proof's error.
 
 ## 8. The prover's arithmetic
 
