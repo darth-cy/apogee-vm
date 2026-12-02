@@ -5,7 +5,7 @@
 //! ```text
 //! TERMINAL          the terminal's messages, the response's lanes absorbed where they lie;
 //!                   every check after the response computed to a value, the walk begun
-//! RESPONSE(w, n)*   n lanes, 64, 128 or 256, from a chunk's start: k·n/64 whole chunks
+//! RESPONSE(w, n)*   n lanes, 64, 256 or 2048, from a chunk's start: k·n/64 whole chunks
 //! RESPONSE_END(w, r) the last ⌈64r/k⌉ lanes, r chunks and the tail; then the checks, in order
 //! ```
 //!
@@ -66,7 +66,7 @@ pub const BITS: usize = 12;
 pub const FORMS: usize = 3;
 
 /// A bulk piece's lanes, largest first: 64 lanes hold `k` chunks.
-pub const PIECES: [usize; 3] = [256, 128, 64];
+pub const PIECES: [usize; 3] = [2048, 256, 64];
 
 /// The narrowest field `SPLIT` takes from a lane: `SPLIT` splits at 16 to
 /// 32 bits (`docs/spec/rx.md` §2.2). A narrower field is a hint.
@@ -269,11 +269,11 @@ pub fn walk_lanes(bits: u32, n: usize) -> usize {
 
 // -- the walk ---------------------------------------------------------------------
 
-/// `RESPONSE(w, n)`: `n` of the response's lanes, 64, 128 or 256, from a
+/// `RESPONSE(w, n)`: `n` of the response's lanes, 64, 256 or 2048, from a
 /// chunk's start, `k·n/64` whole chunks, `k = ⌊63/w⌋`. Its data: the lanes,
 /// then, for a field below [`SPLIT_BITS`], their `k` fields each.
 pub fn piece<B: Builder>(b: &mut B, bits: u32, n: usize, w: &mut Walk<B::V>, cur: &mut Cursor) {
-    assert!(PIECES.contains(&n), "a bulk piece is 64, 128 or 256 lanes");
+    assert!(PIECES.contains(&n), "a bulk piece is 64, 256 or 2048 lanes");
     let k = per_lane(bits);
     let mut sp = resume(b, &w.sponge, AT);
     let lanes = b.absorb_load(&mut sp, cur.take(n), n);

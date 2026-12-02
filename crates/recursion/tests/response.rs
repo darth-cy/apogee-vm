@@ -253,10 +253,10 @@ fn call<T>(
         .map_err(|f| f.class)
 }
 
-/// `m` of 1, 3, 8 and 64 chunks; at three fields a lane: no bulk, a tail of
-/// two fields; one bulk piece and no end lane; one bulk piece and a tail of
-/// one; six bulk pieces.
-const MS: [usize; 4] = [1, 3, 8, 64];
+/// `m` of 1, 3, 8, 64 and 128 chunks; at three fields a lane: no bulk, a
+/// tail of two fields; one bulk piece and no end lane; one bulk piece and a
+/// tail of one; six bulk pieces; a piece of each size.
+const MS: [usize; 5] = [1, 3, 8, 64, 128];
 
 #[test]
 fn the_walks_pieces_cover_every_lane_and_chunk() {
