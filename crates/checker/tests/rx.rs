@@ -597,12 +597,15 @@ impl Edit<'_> {
 
     // `RX_ARITH` (`docs/spec/rx.md` §5.3).
 
-    /// Row `r` defining `o` from the operands `a`, `b` and `c`, with the
-    /// product every row computes, `p = a·b`.
+    /// Row `r` defining `o` from the operands `a`, `b` and `c`, with what
+    /// every row computes from them: the product `p = a·b`, and the bound's
+    /// `ko = k0·o0`, which moves with `o` where `k0` is a port op's offset.
     fn values(&mut self, r: usize, [o, a, b, c]: [Fp2; 4]) {
         for (name, v) in [("o", o), ("a", a), ("b", b), ("c", c), ("p", a * b)] {
             self.set_fp2(name, r, v);
         }
+        let k0 = self.get("k0", r);
+        self.set("ko", r, k0 * o.c0);
     }
 
     // `RX_CHAL` (`docs/spec/rx.md` §5.4).
