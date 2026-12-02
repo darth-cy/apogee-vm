@@ -14,8 +14,8 @@ use pcs_verify::proof::{Fold, Merge, Scan};
 use pcs_verify::SETUP_LEN;
 use verifier_core::wire::{Reader, Writer};
 use verifier_core::{
-    identity_digest, read_opening, write_opening, BlockProof, Commitment, Opening, PublicInputs,
-    Response, Setup, ShardProof, VerifyingKey, VmConfig,
+    identity_digest, read_opening, write_opening, BatchShape, BlockProof, Commitment, Kind,
+    Opening, PublicInputs, Response, Setup, ShardProof, VerifyingKey, VmConfig,
 };
 
 /// A commitment's bytes: its count, then each payload's count and lanes.
@@ -239,12 +239,37 @@ fn the_layouts_are_the_specs() {
 }
 
 /// A block's openings, `docs/spec/proof.md` §9, after its shards: the batch
-/// count, then per batch `a`, `b` and its opening as a byte string,
+/// count, then per batch `a`, `b`, its shape's presence byte, the shape if it
+/// has one — its count, then per position `v`, `|M|`, `|W|`, `|S|` and the
+/// mask byte, `4 + 17·G` bytes — and its opening as a byte string,
 /// `write_opening`'s bytes. The empty opening is a terminal and no fold.
 #[test]
 fn a_block_s_openings_are_the_specs_layout() {
     let mut block = common::block(&[[0, 1], [1, 4]]);
     block.openings[1].opening = one_fold_opening();
+    // Its three shards and a padding position, every number distinct; this
+    // test reads the bytes and never decodes them.
+    block.openings[1].shape = Some(BatchShape {
+        kinds: vec![
+            Kind {
+                num_vars: 13,
+                columns: [5, 6, 7],
+            },
+            Kind {
+                num_vars: 14,
+                columns: [8, 9, 10],
+            },
+            Kind {
+                num_vars: 15,
+                columns: [11, 0, 12],
+            },
+            Kind {
+                num_vars: 16,
+                columns: [17, 18, 19],
+            },
+        ],
+        mask: vec![true, true, false, true],
+    });
     let b = block.to_bytes();
     let u32_at = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
 
@@ -266,15 +291,29 @@ fn a_block_s_openings_are_the_specs_layout() {
     }
     assert_eq!(at, without_openings(&block).len());
 
-    // Two batches, each `a`, `b`, then its opening's length and bytes.
+    // Two batches, each `a`, `b`, its shape's presence byte and the shape if
+    // present, then its opening's length and bytes.
     assert_eq!(u32_at(at), 2, "two batches");
     at += 4;
-    for (batch, [a, end]) in block.openings.iter().zip([[0, 1], [1, 4]]) {
+    for (batch, ([a, end], present)) in block.openings.iter().zip([([0, 1], 0), ([1, 4], 1)]) {
         assert_eq!((u32_at(at), u32_at(at + 4)), (a, end));
+        assert_eq!(b[at + 8], present, "the shape's presence byte");
+        at += 9;
+        if let Some(shape) = &batch.shape {
+            assert_eq!(u32_at(at) as usize, shape.len(), "the shape's count");
+            at += 4;
+            for (kind, &marked) in shape.kinds.iter().zip(&shape.mask) {
+                let [m, w, s] = kind.columns.map(|c| c as u32);
+                let fields = [0, 4, 8, 12].map(|k| u32_at(at + k));
+                assert_eq!(fields, [kind.num_vars, m, w, s]);
+                assert_eq!(b[at + 16], u8::from(marked), "the mask byte");
+                at += 17;
+            }
+        }
         let opening = opening_bytes(&batch.opening);
-        assert_eq!(u32_at(at + 8) as usize, opening.len());
-        assert_eq!(&b[at + 12..at + 12 + opening.len()], &opening);
-        at += 12 + opening.len();
+        assert_eq!(u32_at(at) as usize, opening.len());
+        assert_eq!(&b[at + 4..at + 4 + opening.len()], &opening);
+        at += 4 + opening.len();
     }
     assert_eq!(b.len(), at);
     // The empty opening: no fold, then the terminal — its tensor's partials
@@ -287,27 +326,26 @@ fn a_block_s_openings_are_the_specs_layout() {
 }
 
 /// The block reader refuses, `docs/spec/proof.md` §9: a batch count past the
-/// bytes left, a batch cut short, an opening with a byte after it, and the
-/// encodings of the format before opening batches — a block with no
-/// `openings`, and shard proofs with their opening inside — each by name.
+/// bytes left, a batch cut short, a shape's presence byte other than 0 or 1,
+/// an opening with a byte after it, and the encodings of the format before
+/// opening batches — a block with no `openings`, and shard proofs with their
+/// opening inside — each by name.
 #[test]
 fn the_block_reader_refuses_what_is_not_a_batch() {
     let block = common::block(&[[0, 1], [1, 4]]);
     let bytes = block.to_bytes();
     let head = without_openings(&block).len();
 
-    // The count, at `u32::MAX` and at one batch more than there are.
-    for count in [u32::MAX, 3] {
+    // The count: at `u32::MAX`, longer than the bytes left; at one batch
+    // more than there are, the third batch's bytes missing.
+    for (count, refusal) in [
+        (u32::MAX, "a count is longer than the bytes left"),
+        (3, "truncated"),
+    ] {
         let mut b = bytes.clone();
         b[head..head + 4].copy_from_slice(&count.to_le_bytes());
-        assert!(BlockProof::from_bytes(&b).is_err(), "count {count}");
+        assert_eq!(BlockProof::from_bytes(&b), Err(refusal), "count {count}");
     }
-    let mut b = bytes.clone();
-    b[head..head + 4].copy_from_slice(&u32::MAX.to_le_bytes());
-    assert_eq!(
-        BlockProof::from_bytes(&b),
-        Err("a count is longer than the bytes left")
-    );
 
     // A batch cut short: at every length from its `a` to its opening's last
     // byte.
@@ -318,6 +356,19 @@ fn the_block_reader_refuses_what_is_not_a_batch() {
         );
     }
 
+    // Either batch's shape presence byte, after its `a` and `b`, at 2.
+    let second = head + 4 + 13 + opening_bytes(&block.openings[0].opening).len();
+    for at in [head + 4 + 8, second + 8] {
+        let mut b = bytes.clone();
+        assert_eq!(b[at], 0, "byte {at} is a presence byte");
+        b[at] = 2;
+        assert_eq!(
+            BlockProof::from_bytes(&b),
+            Err("a presence byte is not 0 or 1"),
+            "byte {at}"
+        );
+    }
+
     // An opening with a byte after it, inside its own length.
     let mut w = Writer::new();
     w.raw(&without_openings(&block));
@@ -325,6 +376,7 @@ fn the_block_reader_refuses_what_is_not_a_batch() {
     for batch in &block.openings {
         w.u32(batch.start);
         w.u32(batch.end);
+        w.flag(false);
         let mut opening = opening_bytes(&batch.opening);
         opening.push(0);
         w.bytes(&opening);
@@ -365,8 +417,14 @@ fn the_block_reader_refuses_what_is_not_a_batch() {
     );
 
     // A flipped byte inside an opening is refused or decodes to another
-    // opening — which only its verification judges — and never panics.
-    let opening_at = head + 4 + 12 + opening_bytes(&block.openings[0].opening).len() + 12;
+    // opening — which only its verification judges — and never panics. The
+    // second batch's opening starts after its `a`, `b`, presence byte and
+    // length.
+    let opening_at = second + 13;
+    assert_eq!(
+        &bytes[opening_at..],
+        &opening_bytes(&block.openings[1].opening)[..]
+    );
     for at in opening_at..bytes.len() {
         let mut b = bytes.clone();
         b[at] ^= 0x41;
