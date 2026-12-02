@@ -8,7 +8,7 @@
 
 mod common;
 
-use common::{shell, statement, vk, ADD, INIT, ZERO};
+use common::{shell, statement, tall_block, tall_vk, vk, ADD, INIT, ZERO};
 use constants::transcript_tags as tags;
 use field::{Fp, Fp2};
 use gkr_verify::SumcheckProof;
@@ -16,10 +16,11 @@ use transcript::TranscriptEvent::{Absorb, Challenge};
 use transcript::{io_digest, Digest, Transcript};
 use verifier_core::{
     absorb_commitment, absorb_statement_descriptor, batch_transcript, boundary_scalars,
-    committed_groups, derive_global_phase, global_commit, identity_digest, memory_slots,
-    reduce_shard, shard_challenges, shard_transcript, statement_shards, verify_global_memory,
-    verify_opening_batch, BatchShape, ColumnClaims, Commitment, Kind, Opening, OpeningBatch,
-    VerifyError, MAX_BATCH_SHARDS, MAX_KIND_COLUMNS, TRIVIAL_TS_WINDOW,
+    check_statement_rows, committed_groups, derive_global_phase, global_commit, identity_digest,
+    memory_slots, reduce_shard, shard_challenges, shard_transcript, statement_rows,
+    statement_shards, verify_global_memory, verify_opening_batch, BatchShape, BlockProof,
+    ColumnClaims, Commitment, Kind, Opening, OpeningBatch, VerifyError, VmConfig, MAX_BATCH_SHARDS,
+    MAX_KIND_COLUMNS, MAX_STATEMENT_ROWS, TRIVIAL_TS_WINDOW,
 };
 
 fn refusal(
@@ -509,6 +510,68 @@ fn a_statement_the_key_does_not_describe_is_refused_as_statement() {
             other => panic!("expected Statement(`{want}`), got {other:?}"),
         }
     }
+}
+
+/// **At most `2^32` rows** (`docs/spec/proof.md` §1.1): a statement's rows
+/// are `Σ count·h`, and the cap accepts exactly `2^32`, 1,024 shards at
+/// `2^22`, and refuses one row more, landed by a family at a height of 1,
+/// which no config has. A sum past `u64` saturates and is refused, never
+/// wrapped below the cap.
+#[test]
+fn the_row_cap_accepts_2_32_rows_and_refuses_one_more() {
+    let config = |families: Vec<(u32, u32)>| VmConfig {
+        families,
+        bytecode_size_words: 1 << 20,
+    };
+    assert_eq!(MAX_STATEMENT_ROWS, 1 << 32);
+    let at = config(vec![(ADD, 1 << 22)]);
+    assert_eq!(statement_rows(&at, &[1024]), 1 << 32);
+    assert_eq!(check_statement_rows(&at, &[1024]), Ok(1 << 32));
+    let past = config(vec![(ADD, 1 << 22), (INIT, 1)]);
+    assert_eq!(statement_rows(&past, &[1024, 1]), (1 << 32) + 1);
+    assert_eq!(
+        check_statement_rows(&past, &[1024, 1]),
+        Err("the statement has more than 2^32 rows")
+    );
+    let huge = config(vec![(ADD, u32::MAX), (INIT, u32::MAX)]);
+    assert_eq!(statement_rows(&huge, &[u32::MAX, u32::MAX]), u64::MAX);
+    assert!(check_statement_rows(&huge, &[u32::MAX, u32::MAX]).is_err());
+}
+
+/// **Step 3 refuses a statement of more than `2^32` rows as `Statement`**,
+/// and `BlockProof::shape` its block, at decode too; each accepts the most
+/// rows below the cap a statement the window rules admit can have. Those are
+/// `tall_block(62)`'s `2^32 − 2^16 + 2^13` and `tall_block(63)`'s
+/// `2^32 + 2^13`: its public shards hold every statement to `2^13` rows past
+/// a multiple of `2^16`.
+#[test]
+fn a_statement_past_the_row_cap_is_refused_at_step_3_and_at_decode() {
+    let refused = "the statement has more than 2^32 rows";
+    let key = tall_vk();
+    let under = tall_block(62);
+    assert_eq!(
+        statement_rows(&under.config, &under.statement.shard_counts),
+        (1 << 32) - (1 << 16) + (1 << 13)
+    );
+    derive_global_phase(&key, &under.statement, 0).expect("below the cap, step 3 holds");
+    under
+        .shape()
+        .expect("below the cap, the block's shape holds");
+    let over = tall_block(63);
+    assert_eq!(
+        statement_rows(&over.config, &over.statement.shard_counts),
+        (1 << 32) + (1 << 13)
+    );
+    assert_eq!(
+        derive_global_phase(&key, &over.statement, 0),
+        Err(VerifyError::Statement(refused))
+    );
+    assert_eq!(over.shape(), Err(refused));
+    assert_eq!(
+        BlockProof::from_bytes(&over.to_bytes()).err(),
+        Some(refused)
+    );
+    assert!(BlockProof::from_bytes(&under.to_bytes()).is_ok());
 }
 
 /// Step 6: a proof shaped wrong for its circuit, under the right digest, is

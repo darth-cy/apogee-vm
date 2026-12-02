@@ -22,7 +22,7 @@ use constants::family;
 use field::Fp2;
 
 use crate::shape::{read_batch_shape, write_batch_shape, BatchShape, Kind};
-use crate::statement::{statement_shards, VmConfig};
+use crate::statement::{check_statement_rows, statement_shards, VmConfig};
 use crate::types::{read_opening, write_opening, Opening, PublicInputs, ShardProof, VerifyingKey};
 use crate::wire::{Read, Reader, Writer};
 
@@ -248,12 +248,13 @@ impl BlockProof {
     }
 
     /// The structural rule every decoded block keeps: one shard count per
-    /// config family, one root pair and one proof per statement shard, the
-    /// proofs naming the statement's shards in its order, the opening
-    /// batches a partition of the shards, and each batch's shape, where it
-    /// has one, of at most [`MAX_BATCH_SHARDS`] positions, every kind
-    /// bounded ([`Kind::bounded`]) and a mask of one bit a shard of its
-    /// batch, `docs/spec/proof.md` §1.3, §5.1 and §5.3. Checked at decode and
+    /// config family, one root pair and one proof per statement shard, at
+    /// most `2^32` rows ([`check_statement_rows`]), the proofs naming the
+    /// statement's shards in its order, the opening batches a partition of
+    /// the shards, and each batch's shape, where it has one, of at most
+    /// [`MAX_BATCH_SHARDS`] positions, every kind bounded ([`Kind::bounded`])
+    /// and a mask of one bit a shard of its batch, `docs/spec/proof.md` §1.1,
+    /// §1.3, §5.1 and §5.3. Checked at decode and
     /// again by `verify_block`, which takes blocks built in memory too, and
     /// before anything is sized from a shape; [`BlockProof::check_shapes`]
     /// holds the shapes' marked kinds to the shards', which takes the key.
@@ -272,6 +273,7 @@ impl BlockProof {
         if total != self.shards.len() as u64 || total != self.statement.memory_roots.len() as u64 {
             return Err("the block has not one proof and root pair per shard");
         }
+        check_statement_rows(&self.config, counts)?;
         let shards = statement_shards(&self.config, counts);
         if shards
             .iter()

@@ -44,10 +44,10 @@ pub use shape::{
 };
 pub use statement::{
     absorb_commitment, absorb_statement_descriptor, advice_first_window, batch_transcript,
-    boundary_scalars, check_memory_windows, global_commit, identity_digest, memory_slots,
-    public_io_words, shard_challenges, shard_transcript, shard_window, statement_shards,
-    window_height, GlobalTranscript, ProgramIdentity, VmConfig, MEMORY_CHALLENGES,
-    TRIVIAL_TS_WINDOW,
+    boundary_scalars, check_memory_windows, check_statement_rows, global_commit, identity_digest,
+    memory_slots, public_io_words, shard_challenges, shard_transcript, shard_window,
+    statement_rows, statement_shards, window_height, GlobalTranscript, ProgramIdentity, VmConfig,
+    MAX_STATEMENT_ROWS, MEMORY_CHALLENGES, TRIVIAL_TS_WINDOW,
 };
 pub use types::{
     circuit_bytes, circuit_digest, committed_groups, opening_shape, read_commitment, read_gkr,

@@ -31,8 +31,8 @@ use transcript::Digest;
 use crate::block::{OpeningBatch, MAX_BATCH_SHARDS};
 use crate::shape::{BatchShape, Kind, Padding};
 use crate::statement::{
-    batch_transcript, check_memory_windows, global_commit, public_io_words, shard_challenges,
-    shard_transcript, statement_shards,
+    batch_transcript, check_memory_windows, check_statement_rows, global_commit, public_io_words,
+    shard_challenges, shard_transcript, statement_shards,
 };
 use crate::types::{
     committed_groups, opening_shape, Opening, PublicInputs, ShardProof, VerifyError, VerifyingKey,
@@ -125,7 +125,9 @@ pub fn derive_global_phase(
 
     // 3. One root pair and one memory commitment per statement shard, the
     //    commitment of its family's `M` shape. The total is bounded before
-    //    anything is built from the counts.
+    //    anything is built from the counts. At most `2^32` rows, so that the
+    //    memory argument's `N/|Fp2|` stays below `2^−89.5` for every statement
+    //    accepted (`docs/spec/proof.md` §1.1).
     let total: u64 = public.shard_counts.iter().map(|c| *c as u64).sum();
     if total != public.memory_roots.len() as u64 {
         return Err(statement("the statement has not one root pair per shard"));
@@ -135,6 +137,7 @@ pub fn derive_global_phase(
             "the statement has not one memory commitment per shard",
         ));
     }
+    check_statement_rows(config, &public.shard_counts).map_err(statement)?;
     // A family's shape and its root level, found once a family: the root is a
     // search over block lengths, and a statement has many shards of a family.
     let shapes: Vec<_> = vk

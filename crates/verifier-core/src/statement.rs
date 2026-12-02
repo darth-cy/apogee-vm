@@ -384,6 +384,53 @@ pub fn absorb_commitment(t: &mut Transcript, tag: Tag, c: &Commitment) {
 /// `[0, 2^38)`. `docs/spec/proof.md` §8.
 pub const TRIVIAL_TS_WINDOW: [u64; 2] = [0, 1 << TS_BITS];
 
+/// The most rows a statement may have, `docs/spec/proof.md` §1.1: `2^32`.
+///
+/// **The memory argument is why.** Its error is `N/|Fp2|` for `N` tuples, at
+/// most 85 a row and 66 more (`docs/spec/memory.md` §4.2, §9), so the rows
+/// bound it: below `2^−89.5` here, where the format alone, `u32` counts
+/// over 27 families at `2^22`, admitted `2^65` tuples and `2^−63`. The cap
+/// is 338 times the reference block's rows and 4 times a batch of 256 shards
+/// at `2^22`. It bounds a statement's summed LogUp `g` terms too, below
+/// `2^−88` (`docs/spec/proof.md` §11.1).
+pub const MAX_STATEMENT_ROWS: u64 = 1 << 32;
+
+/// A statement's **rows**, `docs/spec/proof.md` §1.1: `Σ count·h` over
+/// `config`'s families, every shard at its family's height `h`, padding rows
+/// included — the rows `docs/spec/memory.md` §4.2 counts tuples over.
+///
+/// `shard_counts` holds one count per family of `config`; anything else is a
+/// caller error and panics. The sum saturates, so a config built in memory
+/// with heights no derivation gives still compares above the cap.
+pub fn statement_rows(config: &VmConfig, shard_counts: &[u32]) -> u64 {
+    assert_eq!(
+        shard_counts.len(),
+        config.families.len(),
+        "statement_rows: one shard count per family in the VmConfig"
+    );
+    config
+        .families
+        .iter()
+        .zip(shard_counts)
+        .fold(0u64, |rows, ((_, h), c)| {
+            rows.saturating_add(u64::from(*c) * u64::from(*h))
+        })
+}
+
+/// The statement's rows, or its refusal: more than [`MAX_STATEMENT_ROWS`]
+/// (`docs/spec/proof.md` §1.1). The one check of the cap, which
+/// `derive_global_phase` runs at step 3, `BlockProof::shape` at decode and
+/// the prover as soon as a statement's counts exist; a recursion node's
+/// `HEADER` holds the same bound in its own ops. `shard_counts` as
+/// [`statement_rows`] takes it.
+pub fn check_statement_rows(config: &VmConfig, shard_counts: &[u32]) -> Result<u64, &'static str> {
+    let rows = statement_rows(config, shard_counts);
+    if rows > MAX_STATEMENT_ROWS {
+        return Err("the statement has more than 2^32 rows");
+    }
+    Ok(rows)
+}
+
 /// A statement's shards in statement order, `docs/spec/proof.md` §1.2:
 /// `INIT_TEARDOWN`'s, then `ZERO_WINDOWS`', then every other family's,
 /// ascending, each family's shards ascending. `(family, shard index)`.

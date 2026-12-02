@@ -292,3 +292,73 @@ pub fn wide_block(adds: u32, ranges: &[[u32; 2]]) -> BlockProof {
         openings: batches(ranges),
     }
 }
+
+/// [`vk`]'s families with add/sub at `2^22`: a key whose statements reach the
+/// row cap (`docs/spec/proof.md` §1.1) at about a thousand shards.
+pub fn tall_vk() -> VerifyingKey {
+    let mut config = config();
+    assert_eq!(config.families[0].0, ADD);
+    config.families[0].1 = 1 << 22;
+    key_over(config)
+}
+
+/// A block under [`tall_vk`]: 1,023 add/sub shards at `2^22`, the init
+/// window's, the two public windows' and `advice` advice windows at `2^16`,
+/// their shells cut into batches of at most `MAX_BATCH_SHARDS`.
+///
+/// The window rules hold every statement to `2^13` rows past a multiple of
+/// `2^16`: its two public shards are at `2^12` and every other shard at
+/// `2^16` or more. So 62 advice windows give `2^32 − 2^16 + 2^13` rows, the
+/// most below the cap such a statement can have, and 63 give `2^32 + 2^13`,
+/// the least above it.
+pub fn tall_block(advice: u32) -> BlockProof {
+    let vk = tall_vk();
+    let adds = 1023u32;
+    let mut public = statement();
+    // Config order: add/sub, init, zero windows, the public pair, advice.
+    public.shard_counts = vec![adds, 1, 0, 1, 1, advice];
+    let add = memory_zeros(ADD, 22);
+    let adv = memory_zeros(ADV, 16);
+    public.memory_commitments = [memory_zeros(INIT, 16)]
+        .into_iter()
+        .chain((0..adds).map(|_| add.clone()))
+        .chain([memory_zeros(PIN, PUB_VARS), memory_zeros(POUT, PUB_VARS)])
+        .chain((0..advice).map(|_| adv.clone()))
+        .collect();
+    let n = public.memory_commitments.len() as u32;
+    public.memory_roots = (0..n as u64)
+        .map(|i| {
+            [
+                Fp2::from(Fp::from_u64(2 * i + 1)),
+                Fp2::from(Fp::from_u64(2 * i + 2)),
+            ]
+        })
+        .collect();
+    let digest = global_commit(&vk, &public, 0).digest;
+    let shards = verifier_core::statement_shards(&vk.config, &public.shard_counts)
+        .into_iter()
+        .map(|(family, shard_index)| {
+            let circuit = vk.circuit(family).expect("a config family's circuit");
+            ShardProof {
+                family,
+                shard_index,
+                ts_window: TRIVIAL_TS_WINDOW,
+                global_digest: digest,
+                witness_commitment: zeros(circuit, 1),
+                outputs: vec![Fp2::ZERO; circuit.artifact.outputs.len()],
+                gkr: GkrProof { layers: vec![] },
+            }
+        })
+        .collect();
+    let most = verifier_core::MAX_BATCH_SHARDS;
+    let ranges: Vec<[u32; 2]> = (0..n)
+        .step_by(most as usize)
+        .map(|a| [a, (a + most).min(n)])
+        .collect();
+    BlockProof {
+        config: vk.config.clone(),
+        statement: public,
+        shards,
+        openings: batches(&ranges),
+    }
+}
