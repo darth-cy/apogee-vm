@@ -19,12 +19,7 @@ version = "0.1.0"
 dependencies = [
  "constants",
  "field",
- "guest-sdk-cxa",
 ]
-
-[[package]]
-name = "guest-sdk-cxa"
-version = "0.1.0"
 
 [[package]]
 name = "proc-macro2"

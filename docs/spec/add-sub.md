@@ -119,7 +119,7 @@ has no proof; `delegates_live` keeps a padding row from writing one. The fold co
 A row with `m_pc = 0` is bound to no table row and its kind bits are free; the arithmetic gates are
 gated by those bits alone. That is harmless: the mask rules zero the row's other masks and every
 lookup is off, so it adds no memory tuple. `crates/checker/tests/families.rs` holds the fill to the
-circuit over `addsub`'s and `cpp-primes`' traces, every kind among them: every written word one off
+circuit over `addsub`'s traces, every kind among them: every written word one off
 is refused by the row alone, and every gate and lookup refuses some single-cell edit.
 
 ## 5. Limits

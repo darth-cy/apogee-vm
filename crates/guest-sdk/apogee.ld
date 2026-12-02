@@ -1,18 +1,9 @@
 /* The guest memory map, which `docs/spec/ecall-abi.md` §5 documents, symbols
    included.
 
-   The symbol names __init_array_start, __init_array_end, __fini_array_start,
-   __fini_array_end, __bss_start, __bss_end, __heap_start, __stack_top and
-   __apogee_main are referenced by name: crt0 in src/lib.rs zeroes the bss
-   range and calls the init array's functions, then __apogee_main, which runs
-   the fini array's in reverse when it is not main itself; the bump allocator
-   lives between __heap_start and __stack_top.
-
-   The input sections are the ones Rust and Clang emit for RV64, the small-data
-   `.srodata`, `.sdata` and `.sbss` included: Clang puts a global of eight bytes
-   or less there unless its small-data limit is 0, which differs by release. An
-   unlisted writable section is an orphan the linker places after `.bss`, past
-   the reservation that runs to the top of RAM, where it does not fit.
+   The symbol names __bss_start, __bss_end, __heap_start and __stack_top are
+   referenced by name: crt0 in src/lib.rs zeroes the first range and the bump
+   allocator lives between the last two.
 
    Every writable byte the guest can touch is declared as one loadable segment
    that runs to the top of RAM. The zkVM executor does not need that -- it makes
@@ -32,22 +23,13 @@ SECTIONS {
      unaligned .bss would put zero-fill on a read-only page, which is refused
      outright. The zkVM executor is indifferent -- it has no pages -- so this
      costs three pages of address space to keep one ELF running under both. */
-  .text   : ALIGN(4096) {
-    *(.text._start)
-    /* __cxa_atexit alone, between two symbols the teardown's selection below
-       compares. */
-    __apogee_cxa_atexit_start = .;
-    *(.text.apogee.cxa_atexit)
-    __apogee_cxa_atexit_end = .;
-    *(.text*)
-  } > RAM
+  .text   : ALIGN(4096) { *(.text._start) *(.text*) } > RAM
   .rodata : ALIGN(4096) {
     *(.rodata*)
-    *(.srodata*)
-    /* Unwind tables, which both compilers emit without exceptions. Unlisted,
-       they are an orphan, and once --gc-sections leaves .rodata empty the
-       linker puts that orphan straight after .text, a read-only segment on
-       .text's page. */
+    /* Unwind tables, which the toolchain's core, alloc and compiler_builtins
+       carry though a guest never unwinds. Unlisted, they are an orphan, and
+       once --gc-sections leaves .rodata empty the linker puts that orphan
+       straight after .text, a read-only segment on .text's page. */
     *(.eh_frame_hdr)
     *(.eh_frame)
     *(.gcc_except_table*)
@@ -61,27 +43,9 @@ SECTIONS {
   .apogee.delegations MAX(ALIGN(4), ALIGN(ADDR(.text) + SIZEOF(.text), 4096)) : {
     *(.apogee.delegations.*)
   } > RAM
-  .data   : ALIGN(4096) {
-    *(.data*)
-    *(.sdata*)
-    /* C++ dynamic initializers and constructor functions: one function
-       pointer each, prioritised ones first, in priority order. crt0 calls them
-       in this order before main. Inside .data, so they add no segment. */
-    . = ALIGN(8);
-    __init_array_start = .;
-    KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*)))
-    KEEP(*(.init_array))
-    __init_array_end = .;
-    /* C's destructor functions, laid out the same way and called in reverse
-       after main. */
-    __fini_array_start = .;
-    KEEP(*(SORT_BY_INIT_PRIORITY(.fini_array.*)))
-    KEEP(*(.fini_array))
-    __fini_array_end = .;
-  } > RAM
+  .data   : ALIGN(4096) { *(.data*) } > RAM
   .bss    : ALIGN(4096) {
     __bss_start = .;
-    *(.sbss*)
     *(.bss*)
     *(COMMON)
     __bss_end = .;
@@ -101,16 +65,3 @@ SECTIONS {
     KEEP(*(.apogee.rx))
   }
 }
-
-/* What crt0 calls: the guest's main, or, for a guest with destructors, main
-   followed by them: those C++ registers through __cxa_atexit, which it calls
-   for each static object that has one, then C's destructor functions. The
-   library's __cxa_atexit is an archive member of its own (crates/guest-sdk/cxa),
-   which a linker takes only for a reference, and keeps under --gc-sections only
-   for a reference from live code; so it is in the image exactly when this guest
-   can register a destructor, and a guest with no destructor has crt0 call main
-   itself and runs no teardown at all. A PROVIDE, so that a guest which is its
-   own _start, with no crt0 and no main, links. */
-PROVIDE(__apogee_main = (__apogee_cxa_atexit_end != __apogee_cxa_atexit_start
-                         || __fini_array_end != __fini_array_start)
-  ? __apogee_main_then_destructors : main);

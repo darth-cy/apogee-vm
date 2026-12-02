@@ -262,13 +262,11 @@ where advice is made, refusing any other length or header. **Nothing answers a v
 signature not in its form, and a signature that does not verify, end the execution, a panic or the
 decode call's refusal.
 
-`apogee_poseidon2_permute`, `apogee_mul_div_u256`, `apogee_falcon512_s1_norm`,
-`apogee_falcon512_sample`, `apogee_falcon512_decode`, `apogee_mpt_eval`, `apogee_mpt_leaf` and
-`apogee_mpt_root` are the C ABI's ([ecall-abi.md](ecall-abi.md) §7). Every frame is the caller's
-own memory below the advice region (§1), a guest copying advice in before it permutes it; a trie
-program's ops and blocks, the lattice check's arrays and a decode call's source are not a frame,
-and their calls read them in place where they lie, the advice included (§6–§8). A digest decoded
-from advice or input, that the guest compares or publishes, is `Digest::new`'s to check.
+Every frame is the caller's own memory below the advice region (§1), a guest copying advice in
+before it permutes it; a trie program's ops and blocks, the lattice check's arrays and a decode
+call's source are not a frame, and their calls read them in place where they lie, the advice
+included (§6–§8). A digest decoded from advice or input, that the guest compares or publishes, is
+`Digest::new`'s to check.
 
 ## 6. The crit-bit trie, `MPT_ROOT`
 

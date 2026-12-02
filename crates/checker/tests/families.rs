@@ -62,16 +62,12 @@ fn fi(v: i64) -> Fp {
 // Guests and shards
 // ---------------------------------------------------------------------------
 
-/// What each guest reads: `atomics`' iteration count, `opcodes`' mode 0 and
-/// the bytes its loads read, and four numbers for `cpp-primes` to test.
+/// What each guest reads: `atomics`' iteration count, and `opcodes`' mode 0
+/// and the bytes its loads read.
 fn input(name: &str) -> Vec<u8> {
     match name {
         "atomics" => 37u32.to_le_bytes().to_vec(),
         "opcodes" => vec![0, 0, 0, 0, 0xa1, 0xb2, 0xc3, 0xd4, 0xe5, 0xf6],
-        "cpp-primes" => [97u64, 561, 1_000_000_007, u64::MAX - 58]
-            .iter()
-            .flat_map(|n| n.to_le_bytes())
-            .collect(),
         _ => Vec::new(),
     }
 }
@@ -406,15 +402,12 @@ fn every_kind(fam: u32) -> BTreeSet<String> {
 fn add_sub_lui_auipc() {
     // `opcodes` makes ecalls nobody answers, which no row of this family
     // proves: its one provable ecall is `exit`.
-    holds(family::ADD_SUB_LUI_AUIPC, &["addsub", "cpp-primes"]);
+    holds(family::ADD_SUB_LUI_AUIPC, &["addsub"]);
 }
 
 #[test]
 fn jump_branch_slt() {
-    holds(
-        family::JUMP_BRANCH_SLT,
-        &["control", "opcodes", "cpp-primes"],
-    );
+    holds(family::JUMP_BRANCH_SLT, &["control", "opcodes"]);
 }
 
 #[test]
@@ -424,7 +417,7 @@ fn bitwise() {
 
 #[test]
 fn mul_div() {
-    holds(family::MUL_DIV, &["alu", "opcodes", "cpp-primes"]);
+    holds(family::MUL_DIV, &["alu", "opcodes"]);
 }
 
 #[test]
@@ -527,14 +520,14 @@ fn a_flipped_comparison_is_refused_by_its_gap_alone() {
 
 /// A division whose quotient is one short, with the remainder grown by the
 /// divisor so `q·B + r` is still the dividend and every chunk identity holds:
-/// on each small unsigned division of `alu`, `opcodes` and `cpp-primes`, and
+/// on each small unsigned division of `alu` and `opcodes`, and
 /// whichever carry the forger puts in the bound's range, the bound
 /// `|B| − |r| − 1` is negative and the range obligations on its two words
 /// refuse it, and nothing else does.
 #[test]
 fn a_remainder_past_its_divisor_is_refused_by_the_bound_alone() {
     let mut forged_rows = 0;
-    for name in ["alu", "opcodes", "cpp-primes"] {
+    for name in ["alu", "opcodes"] {
         let (program, archive) = traced(name);
         let s = Shard::new(&program, &archive, family::MUL_DIV);
         for r in 0..s.live {

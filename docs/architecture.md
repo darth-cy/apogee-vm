@@ -1,7 +1,6 @@
 # Architecture
 
-Apogee proves executions of RV64IMAC programs, written in Rust or in C and C++
-([guest-program-manual.md](guest-program-manual.md)). This page is the system end to end: what a proof
+Apogee proves executions of RV64IMAC programs. This page is the system end to end: what a proof
 states, how one is made and checked, what it assumes and where it stops. Each paragraph names the
 page that specifies its subject; [glossary.md](glossary.md) indexes the vocabulary.
 

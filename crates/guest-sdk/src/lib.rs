@@ -1,8 +1,6 @@
 #![no_std]
 //! The guest-side runtime: crt0, the entry macro, a bump allocator, a panic
-//! handler, the exit call and the delegation call — and, last in the file, the
-//! C ABI over them, which a C or C++ guest links as `libapogee_guest.a`
-//! (`include/apogee_guest.h`, `docs/guest-program-manual.md` §11).
+//! handler, the exit call and the delegation call.
 //!
 //! Everything here runs *inside* the proof. It compiles only for
 //! `riscv64imac-unknown-none-elf` and links only into guest binaries.
@@ -41,17 +39,8 @@ use constants::{ecall, guest_memory};
 // ---------------------------------------------------------------------------
 
 // `_start` sits in its own `.text._start` section so the linker script places
-// it first, at ORIGIN(RAM). It does exactly five things: point `sp` at
-// `__stack_top`, zero `.bss`, call each initializer in
-// `__init_array_start..__init_array_end` in order, call `__apogee_main`, and
-// exit with what it returned in `a0`. `apogee.ld` makes `__apogee_main` the
-// guest's `main` — C's `int main(void)`, and 0 from the `entry!` wrapper —
-// unless the guest has destructors: C++'s, registered through `__cxa_atexit`
-// for its static objects, or C's destructor functions. Then it is `main`
-// followed by them, `__apogee_main_then_destructors`. The initializers are
-// C++'s dynamic initialization and C's constructor functions; a Rust guest has
-// none, and pays five instructions for the empty loop and none for destructors.
-// The pointers are walked in `s0` and `s1`, which every initializer preserves.
+// it first, at ORIGIN(RAM). It does exactly four things: point `sp` at
+// `__stack_top`, zero `.bss`, call `main`, and exit(0) if `main` returns.
 //
 // The `.bss` loop is byte-wise on purpose. `__bss_start` is aligned to the
 // output section's alignment and `__bss_end` is not aligned at all, so a
@@ -77,20 +66,12 @@ global_asm!(
     "  addi t0, t0, 1",
     "  j    1b",
     "2:",
-    "  la   s0, __init_array_start",
-    "  la   s1, __init_array_end",
-    "3:",
-    "  bgeu s0, s1, 4f",
-    "  ld   t0, 0(s0)",
-    "  jalr t0",
-    "  addi s0, s0, 8",
-    "  j    3b",
-    "4:",
-    "  call __apogee_main",
+    "  call main",
+    "  li   a0, 0",
     "  li   a7, {exit}",
     "  ecall",
-    "5:",
-    "  j    5b",
+    "3:",
+    "  j    3b",
     exit = const ecall::EXIT,
 );
 
@@ -110,7 +91,7 @@ global_asm!(
 /// The named function keeps its own name and may be called `main`: what this
 /// emits is a separate wrapper carrying the exported symbol, so the two never
 /// collide. The function takes no arguments and returns `()`; returning from it
-/// is an `exit(0)`, the wrapper returning 0 to crt0.
+/// is an `exit(0)`.
 ///
 /// This is a `macro_rules!` and not an `#[entry]` attribute, because an
 /// attribute macro requires a `proc-macro` crate — which cannot export anything
@@ -119,9 +100,8 @@ global_asm!(
 macro_rules! entry {
     ($f:ident) => {
         #[export_name = "main"]
-        pub extern "C" fn __apogee_guest_entry() -> i32 {
-            $f();
-            0
+        pub extern "C" fn __apogee_guest_entry() {
+            $f()
         }
     };
 }
@@ -689,329 +669,6 @@ pub mod falcon512;
 extern crate alloc;
 
 pub mod mpt;
-
-// ---------------------------------------------------------------------------
-// The C ABI
-// ---------------------------------------------------------------------------
-//
-// What `include/apogee_guest.h` declares, for a C or C++ guest that links this
-// crate built as a static library, `libapogee_guest.a`: crt0 above calls its
-// `main`, and these four are the whole surface it calls. After them come the
-// destructors: their registration, which `guest-sdk-cxa`'s `__cxa_atexit` calls,
-// and the teardown that runs them and C's destructor functions. Last in the
-// file, for the same reason the delegation shims are: a Rust guest that calls
-// none links none.
-
-// Linked for its `__cxa_atexit`, which nothing in this crate calls: an archive
-// member of its own, in an image only where a guest calls it (`cxa/Cargo.toml`,
-// `apogee.ld`).
-extern crate guest_sdk_cxa;
-
-/// `public_input()`: its address, its length through `len` where not null.
-///
-/// # Safety
-/// `len` is null or valid for a write.
-#[no_mangle]
-pub unsafe extern "C" fn apogee_public_input(len: *mut usize) -> *const u8 {
-    let bytes = public_input();
-    if !len.is_null() {
-        *len = bytes.len();
-    }
-    bytes.as_ptr()
-}
-
-/// `advice()`: its address, its length through `len` where not null.
-///
-/// # Safety
-/// `len` is null or valid for a write.
-#[no_mangle]
-pub unsafe extern "C" fn apogee_advice(len: *mut usize) -> *const u8 {
-    let bytes = advice();
-    if !len.is_null() {
-        *len = bytes.len();
-    }
-    bytes.as_ptr()
-}
-
-/// `commit()`: append `len` bytes at `bytes` to the journal.
-///
-/// # Safety
-/// `bytes` is valid for `len` reads, or `len` is 0.
-#[no_mangle]
-pub unsafe extern "C" fn apogee_commit(bytes: *const u8, len: usize) {
-    if len > 0 {
-        commit(core::slice::from_raw_parts(bytes, len));
-    }
-}
-
-/// `exit()`.
-#[no_mangle]
-pub extern "C" fn apogee_exit(code: i32) -> ! {
-    exit(code)
-}
-
-/// `poseidon2_permute()` over the 16 lanes at `state`.
-///
-/// # Safety
-/// `state` is 8-aligned and valid for reads and writes of 16 `uint64_t`.
-#[no_mangle]
-pub unsafe extern "C" fn apogee_poseidon2_permute(state: *mut u64) {
-    poseidon2_permute(&mut *state.cast::<[u64; 16]>())
-}
-
-/// `falcon512::s1_norm()` over the 512 coefficients at each of `h`, `s2` and
-/// `c`. Panics unless each is 4-aligned and the three are apart.
-///
-/// # Safety
-/// `h`, `s2` and `c` are each valid for reads of 512 `uint16_t`.
-#[no_mangle]
-pub unsafe extern "C" fn apogee_falcon512_s1_norm(
-    h: *const u16,
-    s2: *const u16,
-    c: *const u16,
-) -> u64 {
-    falcon512::s1_norm_at(h, s2, c)
-}
-
-/// `falcon512::sample()` over the 8 lanes at `lanes`, in place. Panics unless
-/// each is below `808·q^4`.
-///
-/// # Safety
-/// `lanes` is 8-aligned and valid for reads and writes of 8 `uint64_t`.
-#[no_mangle]
-pub unsafe extern "C" fn apogee_falcon512_sample(lanes: *mut u64) {
-    falcon512::sample(&mut *lanes.cast::<[u64; 8]>())
-}
-
-/// The `FALCON512_DECODE` call in `mode` over the stream at `src` into the
-/// 512 coefficients at `dst`: a key's `h`, its 896 bytes, or a signature's
-/// `s2` compressed, 40 bytes into its advised form, the bits after its end in
-/// their word zeros. Returns `‖s2‖²`, 0 for a key, and stores the stream's end
-/// through `end` where not null. The call refuses every other stream, ending
-/// the execution.
-///
-/// # Safety
-/// `src` and `dst` are 4-aligned; `src` is readable through the word holding
-/// the stream's last bit, and `dst` writable for 512 `uint16_t`, apart.
-#[no_mangle]
-pub unsafe extern "C" fn apogee_falcon512_decode(
-    mode: u32,
-    src: *const u8,
-    dst: *mut u16,
-    end: *mut u32,
-) -> u32 {
-    let (norm, at) = falcon512::decode_at(mode, src, dst);
-    if !end.is_null() {
-        *end = at;
-    }
-    norm
-}
-
-/// `mpt_eval()` over the `n` ops at `ops`, two words each: the program's value
-/// written to `root`. Returns 0, or 1 and writes nothing when `n` is 0 or
-/// above `2^20` or `ops` is not 4-aligned.
-///
-/// # Safety
-/// `ops` is valid for reads of `2n` `uint32_t` and `root` for writes of 8
-/// `uint64_t`; each block an op names is valid for reads of 16 `uint32_t`.
-#[no_mangle]
-pub unsafe extern "C" fn apogee_mpt_eval(ops: *const u32, n: u32, root: *mut u64) -> i32 {
-    let whole = (1..=constants::delegation::mpt::MAX_OPS).contains(&n);
-    match whole && (ops as usize).is_multiple_of(4) {
-        true => {
-            let program = core::slice::from_raw_parts(ops, 2 * n as usize);
-            *root.cast::<[u64; 8]>() = mpt_eval(program).0;
-            0
-        }
-        false => 1,
-    }
-}
-
-/// `mpt::leaf()` of the `key_len` bytes at `key` and the `value_len` at
-/// `value`, written to `leaf`. Returns 0, or 1 and writes nothing when the two
-/// are over 112 bytes.
-///
-/// # Safety
-/// `key` and `value` are each valid for reads of its length, or the length is
-/// 0, and `leaf` for writes of 8 `uint64_t`.
-#[no_mangle]
-pub unsafe extern "C" fn apogee_mpt_leaf(
-    key: *const u8,
-    key_len: usize,
-    value: *const u8,
-    value_len: usize,
-    leaf: *mut u64,
-) -> i32 {
-    match key_len.checked_add(value_len) {
-        Some(len) if len <= constants::delegation::mpt::MAX_LEAF => {
-            *leaf.cast::<[u64; 8]>() = mpt::leaf(bytes(key, key_len), bytes(value, value_len)).0;
-            0
-        }
-        _ => 1,
-    }
-}
-
-/// `mpt::Trie::open()` and then `root()`: the root of the table whose batch
-/// touches the `m` keys at `keys`, `key_len` bytes each, strictly ascending,
-/// their leaves the `m` digests at `leaves`, and whose proof is at `proof`,
-/// written to `root`. Returns 0, or 1 and writes nothing when `key_len` is
-/// outside `1..=64`, a leaf lane is not below `p`, or `proof` is not
-/// 4-aligned. Keys not strictly ascending, and a proof that does not open
-/// them, panic.
-///
-/// # Safety
-/// `keys` is valid for reads of `m·key_len` bytes and `leaves` of `8m`
-/// `uint64_t`, or `m` is 0; `proof` for reads of its `4 + 68s` bytes, `s` its
-/// first word; and `root` for writes of 8 `uint64_t`.
-#[no_mangle]
-pub unsafe extern "C" fn apogee_mpt_root(
-    key_len: usize,
-    m: usize,
-    keys: *const u8,
-    leaves: *const u64,
-    proof: *const u8,
-    root: *mut u64,
-) -> i32 {
-    let leaves: &[[u64; 8]] = match m {
-        0 => &[],
-        _ => core::slice::from_raw_parts(leaves.cast(), m),
-    };
-    let shaped = (1..=constants::delegation::mpt::MAX_KEY).contains(&key_len)
-        && proof.addr().is_multiple_of(4)
-        && leaves.iter().all(|lanes| Digest::new(*lanes).is_some());
-    if !shaped {
-        return 1;
-    }
-    let s = *proof.cast::<u32>() as usize;
-    let entries = bytes(keys, m * key_len)
-        .chunks_exact(key_len)
-        .zip(leaves)
-        .map(|(key, lanes)| (key, Digest(*lanes)));
-    let trie = mpt::Trie::open(key_len, entries, bytes(proof, 4 + 68 * s), &mut 0);
-    *root.cast::<[u64; 8]>() = trie.root().0;
-    0
-}
-
-/// The `len` bytes at `at`: none where `len` is 0, `at` then unread.
-///
-/// # Safety
-/// `at` is valid for reads of `len` bytes, or `len` is 0.
-unsafe fn bytes<'a>(at: *const u8, len: usize) -> &'a [u8] {
-    match len {
-        0 => &[],
-        _ => core::slice::from_raw_parts(at, len),
-    }
-}
-
-/// `U256::mul_div_rem()`: `q = floor(a·b/d)` and `r = a·b mod d`, four
-/// little-endian limbs each. Returns 0, or 1 and writes nothing when `d = 0`
-/// or the quotient is not below `2^256`.
-///
-/// # Safety
-/// `a`, `b`, `d` are valid for reads and `q`, `r` for writes of 4 `uint64_t`.
-#[no_mangle]
-pub unsafe extern "C" fn apogee_mul_div_u256(
-    a: *const u64,
-    b: *const u64,
-    d: *const u64,
-    q: *mut u64,
-    r: *mut u64,
-) -> i32 {
-    let get = |x: *const u64| U256(*x.cast::<[u64; 4]>());
-    match get(a).mul_div_rem(get(b), get(d)) {
-        Some((quo, rem)) => {
-            *q.cast::<[u64; 4]>() = quo.0;
-            *r.cast::<[u64; 4]>() = rem.0;
-            0
-        }
-        None => 1,
-    }
-}
-
-/// A destructor `__cxa_atexit` registered: the function, its argument and the
-/// destructor registered before it.
-struct Destructor {
-    f: unsafe extern "C" fn(*mut u8),
-    arg: *mut u8,
-    next: *mut Destructor,
-}
-
-/// The registered destructors, the latest first; null when there are none.
-///
-/// In `.data`, not `.bss`, so a guest with no static destructor pays nothing
-/// at startup: crt0 zeroes `.bss` a byte at a time, and in `.bss` LLVM merges
-/// this pointer with the allocator's `BUMP`, so every guest would carry and
-/// zero both.
-#[link_section = ".data"]
-static mut DESTRUCTORS: *mut Destructor = core::ptr::null_mut();
-
-/// Record `f(arg)` to run when `main` returns: `__cxa_atexit`'s body, which
-/// `guest-sdk-cxa`'s `__cxa_atexit` calls. The record comes from the bump
-/// allocator, so registering more than the heap holds exits 71, like any
-/// allocation.
-///
-/// # Safety
-/// `f` may be called once with `arg` after `main` returns.
-#[no_mangle]
-unsafe extern "C" fn __apogee_register_destructor(
-    f: unsafe extern "C" fn(*mut u8),
-    arg: *mut u8,
-) -> i32 {
-    let record = ALLOCATOR
-        .alloc(Layout::new::<Destructor>())
-        .cast::<Destructor>();
-    let head = core::ptr::addr_of_mut!(DESTRUCTORS);
-    record.write(Destructor {
-        f,
-        arg,
-        next: *head,
-    });
-    *head = record;
-    0
-}
-
-extern "C" {
-    /// The guest's entry: a C guest's own, or the one `entry!` exports.
-    fn main() -> i32;
-    /// The bounds of `.fini_array`, C's destructor functions. Defined by
-    /// `apogee.ld`.
-    static __fini_array_start: u8;
-    static __fini_array_end: u8;
-}
-
-/// What crt0 calls for a guest with destructors (`apogee.ld`): `main`; then
-/// the destructors `__cxa_atexit` registered, the latest first, each once;
-/// then the destructor functions, the last in `.fini_array` first; and `main`'s
-/// status. A destructor that registers another one runs it next, in the order
-/// C++ requires. `apogee_exit`, a panic and every other exit skip them all,
-/// like C's `_Exit`.
-#[no_mangle]
-extern "C" fn __apogee_main_then_destructors() -> i32 {
-    // SAFETY: `main` takes nothing and returns the exit status, in its C form
-    // and in `entry!`'s alike.
-    let status = unsafe { main() };
-    // SAFETY: the guest is single-threaded. Each record was written whole by
-    // `__apogee_register_destructor` and is never freed. It is unlinked before
-    // its function runs, so a destructor that registers another, or exits,
-    // leaves the list well formed.
-    unsafe {
-        let head = core::ptr::addr_of_mut!(DESTRUCTORS);
-        while let Some(d) = (*head).as_ref() {
-            *head = d.next;
-            (d.f)(d.arg);
-        }
-    }
-    let start = core::ptr::addr_of!(__fini_array_start) as usize;
-    let mut at = core::ptr::addr_of!(__fini_array_end) as usize;
-    while at > start {
-        at -= core::mem::size_of::<unsafe extern "C" fn()>();
-        // SAFETY: `apogee.ld` lays `.fini_array` out between the two symbols
-        // as 8-aligned function pointers, each one the compiler emitted for a
-        // destructor function.
-        unsafe { (*(at as *const unsafe extern "C" fn()))() };
-    }
-    status
-}
 
 // RX, the recursion coprocessor: its call, `RX_RUN`'s declaration record
 // beside it, and the programs' encoders. Last, so that no line above moves.

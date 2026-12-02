@@ -184,7 +184,7 @@ low-word one is. A signed kind's `q_sign` is therefore free, pinned only by the 
 `rd_hi_rule` writes the low result word's sign extension, `rd_sign` being its bit 31.
 
 Every gate is zero on the all-zero padding row. `crates/checker/tests/families.rs` holds the fill
-to the circuit over `alu`'s, `opcodes`' and `cpp-primes`' traces, all 25 kinds among them: every
+to the circuit over `alu`'s and `opcodes`' traces, all 25 kinds among them: every
 written word one off is refused by the row alone, every gate and lookup refuses some single-cell
 edit, and `a_remainder_past_its_divisor_is_refused_by_the_bound_alone` forges a quotient one short
 with the remainder grown by the divisor, every chunk identity holding, which the bound's range

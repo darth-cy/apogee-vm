@@ -53,8 +53,8 @@ members = ["fib", "echo", "rvc-dense", "amm", "orderbook", "atomics", "opcodes",
 
 - `#![no_std]`: the target is bare metal. `extern crate alloc;` adds `Vec`, `Box` and `String`
   over the SDK's allocator; any dependency that builds for the target without `std` will do.
-- `#![no_main]`, `entry!(main)`: crt0's `_start` sets `sp`, zeroes `.bss`, runs any static
-  initializers and calls `main`, a wrapper the macro exports around your function. Returning is `exit(0)`; `guest_sdk::exit(code)`
+- `#![no_main]`, `entry!(main)`: crt0's `_start` sets `sp`, zeroes `.bss` and calls `main`, a
+  wrapper the macro exports around your function. Returning is `exit(0)`; `guest_sdk::exit(code)`
   or a panic ends the run otherwise.
 
 The guests in the tree are worked examples:
@@ -68,7 +68,6 @@ The guests in the tree are worked examples:
 | `amazon` | a database of two tables a proof follows by digest (§3.3); requests signed with Falcon-512 (§3.1) |
 | `atomics`, `opcodes`, `rvc-dense` | the A extension from `core::sync::atomic`; every RV64IMAC instruction; RVC expansion |
 | `addsub`, `control`, `alu`, `mem`, `shards` | assembly with its own `_start` and no SDK, checking its own result and exiting 0; `shards` fills two `2^20` shards |
-| `cpp-primes` | a C++ guest, built by CMake against the C/C++ SDK (§11) |
 
 ### 2.1 Run the same logic on the host
 
@@ -256,9 +255,7 @@ listings.set_opened(i, mpt::record_leaf(&listing_records[i])); // or by its plac
 let after = poseidon2_compress(&users.root(), &listings.root()); // the finalization
 ```
 
-`guest_sdk::mpt` is [precompiles.md](spec/precompiles.md) §5's. In C, `apogee_mpt_leaf` is a leaf
-and `apogee_mpt_root` a table's validation, its sorted keys, their leaves and its proof to its
-root; a batch's edits are Rust's alone ([ecall-abi.md](spec/ecall-abi.md) §7).
+`guest_sdk::mpt` is [precompiles.md](spec/precompiles.md) §5's.
 
 `guests/amazon` is the two-table case: users keyed by address, listings by id, its snapshot the
 compression of the two roots. Its actions are purchases, each signed by its buyer with Falcon-512
@@ -451,68 +448,3 @@ The block's statement carries the public input, the journal and the exit status,
 (§9). A family with rows costs at least a whole shard of its height, so a short run wastes less at
 smaller heights: `2^20` is an instruction family's floor ([lookup.md](spec/lookup.md) §3), and each
 choice of heights is its own identity. A shard's cost is [architecture.md](architecture.md) §7.
-
-## 11. A guest in C or C++
-
-A guest need not be Rust. The C/C++ SDK, four files published with each release as
-`apogee-guest-sdk.tar.gz`, builds one with standard Clang, LLD and CMake and no Rust tooling:
-
-| file | what |
-| --- | --- |
-| `include/apogee_guest.h` | the C ABI: public input, advice, journal, exit ([ecall-abi.md](spec/ecall-abi.md) §7) |
-| `lib/libapogee_guest.a` | startup and that ABI: `crates/guest-sdk` built as a static library |
-| `lib/apogee.ld` | the memory map ([ecall-abi.md](spec/ecall-abi.md) §5) |
-| `cmake/apogee-rv64.cmake` | the toolchain file: rv64imac/lp64, freestanding, the other three wired in |
-
-A guest defines `int main(void)`, whose return value is the exit status:
-
-```cpp
-// main.cpp
-#include <apogee_guest.h>
-
-int main() {
-    size_t len = 0;
-    const uint8_t *input = apogee_public_input(&len);
-    uint64_t sum = 0;
-    for (size_t i = 0; i < len; ++i) {
-        sum += input[i];
-    }
-    apogee_commit(&sum, sizeof sum);
-    return 0;
-}
-```
-
-```cmake
-# CMakeLists.txt
-cmake_minimum_required(VERSION 3.20)
-project(hello CXX)
-add_executable(hello main.cpp)
-```
-
-```text
-cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=<sdk>/cmake/apogee-rv64.cmake
-cmake --build build
-```
-
-`build/hello` is a static RV64IMAC/LP64 ELF, and §5–§10 apply to it unchanged. The toolchain file
-finds `clang`, `clang++` and `ld.lld` on `PATH`, and Homebrew's keg-only LLVM on macOS, whose
-system clang has no RISC-V backend: `apt install clang lld cmake` or `brew install llvm lld cmake`.
-It compiles freestanding — no exceptions, RTTI, C++ standard library or allocator, the compiler's
-own C headers (`stdint.h`, `stddef.h`) — with `-mcmodel=medany`, code and data anywhere below
-`2^31`, and links with `--no-relax` (§4). Those flags are the compilers' own arguments and the end
-of every link line, so a project's or the command line's `CMAKE_<LANG>_FLAGS` and
-`CMAKE_EXE_LINKER_FLAGS` add to them rather than replacing them, and the SDK may sit under a path
-with spaces.
-
-Globals are ordinary. Initialized, zero-initialized and small-data globals are where `apogee.ld`
-puts them; C++ dynamic initializers and `__attribute__((constructor))` functions run before
-`main`, prioritised ones first; and static objects' destructors run when `main` returns, the
-latest constructed first, then `__attribute__((destructor))` functions. `apogee_exit` ends the run
-without them, as C's `_Exit` does. A guest with no destructor runs no instruction for them, nor
-does one whose only registration is in code `--gc-sections` discards.
-
-Building against this repository instead of a release: `cargo rustc --lib --release --crate-type
-staticlib --target riscv64imac-unknown-none-elf` in `crates/guest-sdk` builds the library, and
-`-DAPOGEE_GUEST_LIB=…`, `-DAPOGEE_LINKER_SCRIPT=…` and `-DAPOGEE_INCLUDE_DIR=…` point the toolchain
-file, and every configure check it runs, at the tree's pieces. `test_support::guest_elf` builds
-`guests/cpp-primes` that way.

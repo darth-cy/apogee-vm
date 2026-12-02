@@ -130,8 +130,8 @@ The link is `seq` and `rd`'s high word 0, both words, which `rd`'s range pair an
 hold, and the x0 rule masks them at `x0`. On a padding row the mask rules zero every query mask,
 `eq` is 0 and every lookup is off, so the row reaches no memory event whatever its free bits hold.
 
-`crates/checker/tests/families.rs` holds the fill to the circuit over `control`'s, `opcodes`' and
-`cpp-primes`' traces, every kind among them: every written word one off is refused by the row alone,
+`crates/checker/tests/families.rs` holds the fill to the circuit over `control`'s and `opcodes`'
+traces, every kind among them: every written word one off is refused by the row alone,
 every gate and lookup refuses some single-cell edit, and
 `a_flipped_comparison_is_refused_by_its_gap_alone` flips `cmp_lt` against its operands, re-solving
 every column that follows it, and is refused by the gap's range obligations and nothing else.

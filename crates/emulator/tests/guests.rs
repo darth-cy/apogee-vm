@@ -31,35 +31,6 @@ fn fib_commits_the_recorded_value() {
     );
 }
 
-/// `cpp-primes`, the C++ guest, built by CMake against the C/C++ SDK
-/// (`docs/guest-program-manual.md` §11), decides primality of 64-bit integers
-/// whose answers are number theory, not this repository: the first primes and
-/// non-primes, the Carmichael number 561, the Mersenne prime `2^61 − 1`, the
-/// largest 64-bit prime `2^64 − 59`, `2^64 − 1`, and 3215031751, the least
-/// strong pseudoprime to the bases 2, 3, 5 and 7.
-#[test]
-fn cpp_primes_decides_each_integer() {
-    let cases: [(u64, u8); 10] = [
-        (0, 0),
-        (1, 0),
-        (2, 1),
-        (97, 1),
-        (561, 0),
-        (1_000_000_007, 1),
-        ((1 << 61) - 1, 1),
-        (u64::MAX - 58, 1),
-        (u64::MAX, 0),
-        (3_215_031_751, 0),
-    ];
-    let input: Vec<u8> = cases.iter().flat_map(|(n, _)| n.to_le_bytes()).collect();
-    let execution = run(&image("cpp-primes"), &io(&input)).unwrap();
-    assert_eq!(execution.exit_code, 0);
-    let mut journal = 10u32.to_le_bytes().to_vec();
-    journal.extend(5u32.to_le_bytes());
-    journal.extend(cases.map(|(_, prime)| prime));
-    assert_eq!(to_hex(&execution.io.output), to_hex(&journal));
-}
-
 // ---------------------------------------------------------------------------
 // The public values and the advice region, executed
 // ---------------------------------------------------------------------------

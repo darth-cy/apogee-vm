@@ -103,18 +103,7 @@ entry and segments are refused there ([program.md](program.md) §1). The space b
 - `crates/loader` refuses a `PT_LOAD` outside RAM ([program.md](program.md) §1), and a decoded
   table's height bounds how far `.text` reaches ([program.md](program.md) §5).
 - crt0's `_start` sets `sp`, zeroes `[__bss_start, __bss_end)` byte by byte, so that a zero `.bss`
-  is the image's property and not the executor's, calls each function pointer in
-  `[__init_array_start, __init_array_end)` in order, calls `__apogee_main`, and exits with what it
-  returned: `entry!`'s `main` returns 0, a C `main` its own status (§7). The pointers are C++'s
-  dynamic initializers and C's constructor functions; `apogee.ld` gathers them in `.data`,
-  prioritised ones first, with C's destructor functions after them in `[__fini_array_start,
-  __fini_array_end)`, and places the small-data sections `.srodata`, `.sdata` and `.sbss` with
-  `.rodata`, `.data` and `.bss`. `__apogee_main` is the guest's `main`, unless the guest has
-  destructors: for one whose image holds `__cxa_atexit` or destructor functions, `apogee.ld` makes
-  it `main`, then the destructors registered with `__cxa_atexit`, the latest first, then the
-  destructor functions, the last first. `__cxa_atexit` is an archive member of its own, which the
-  linker takes only for a reference and keeps under `--gc-sections` only for one from live code.
-  Every other exit, `exit` and a panic among them, skips the destructors.
+  is the image's property and not the executor's, calls `main`, and exits 0 if it returns.
 - Nothing detects a stack that grows past its reserve after the heap has filled below it.
 
 ### 5.1 The segment layout
@@ -130,9 +119,9 @@ makes them true:
   `.bss`, the 2 GiB reservation being `NOBITS`. Undeclared, the first stack push would fault.
 - **No two segments share a page.** `.text`, `.rodata`, `.data` and `.bss` are each 4096-aligned: a
   page two mappings share takes the second's permissions, stripping execute from `.text`'s tail or
-  putting zero fill on a read-only page, which a host loader refuses. Every loadable section the
-  compilers emit is listed in one of the four, the unwind tables in `.rodata`: an unlisted one is
-  an orphan the linker places itself, on `.text`'s page once `--gc-sections` empties `.rodata`.
+  putting zero fill on a read-only page, which a host loader refuses. The unwind tables a guest
+  carries are listed in `.rodata`: unlisted, they would be an orphan the linker places itself, on
+  `.text`'s page once `--gc-sections` empties `.rodata`.
 
 `crates/loader/tests/layout.rs` holds every guest, built from source, to both by parsing its headers.
 
@@ -162,33 +151,3 @@ the rest is loads and stores.
 | `falcon512::s1_norm(h, s2, c)`, `falcon512::Poly` | `FALCON512` over three word-aligned `[u16; 512]`, which may be advice read in place: `‖s1‖²` ([precompiles.md](precompiles.md) §5) |
 | `falcon512::sample(lanes)` | `FALCON512_SAMPLE` over a `[u64; 8]`, each lane below `808·q^4`, as its four base-`q` digits ([precompiles.md](precompiles.md) §5) |
 | `falcon512::PublicKey::{decode, decode_into, key_digest, address, verify}` | a Falcon-512 key from its advised form, into a slot of the caller's or not, its key digest K and address, and a signature's verification under it and a context, any failure ending the execution: its decoding `FALCON512_DECODE`, its lattice check `FALCON512`, K and HashToPoint `POSEIDON2` and `FALCON512_SAMPLE` ([precompiles.md](precompiles.md) §5, §7.7) |
-
-## 7. The C ABI
-
-`libapogee_guest.a` is `crates/guest-sdk` built as a static library, and `apogee_guest.h` declares
-what it exports with C linkage: §6's surface for a C or C++ guest, which the library implements by
-calling it.
-
-| C function | §6's item |
-| --- | --- |
-| `const uint8_t *apogee_public_input(size_t *len)` | `public_input()`, its length stored where `len` is not null |
-| `const uint8_t *apogee_advice(size_t *len)` | `advice()` |
-| `void apogee_commit(const void *bytes, size_t len)` | `commit` |
-| `void apogee_exit(int32_t code)` | `exit`, never returning |
-| `void apogee_poseidon2_permute(uint64_t state[16])` | `poseidon2_permute` |
-| `int32_t apogee_mul_div_u256(a, b, d, q, r)` | `U256::mul_div_rem` over four-limb arrays: 0, or 1 and nothing written where it is `None` |
-| `uint64_t apogee_falcon512_s1_norm(h, s2, c)` | `falcon512::s1_norm` over three `uint16_t[512]`, each 4-aligned, the three apart: a panic, exit 101, otherwise |
-| `void apogee_falcon512_sample(uint64_t lanes[8])` | `falcon512::sample` over 8 lanes, 8-aligned and below the advice region: a panic, exit 101, where a lane is at or above `808·q^4` |
-| `uint32_t apogee_falcon512_decode(mode, src, dst, end)` | the `FALCON512_DECODE` call in `mode` from `src` into `uint16_t dst[512]`, both 4-aligned and apart: `‖s2‖²`, 0 for a key, and the stream's end stored where `end` is not null; a malformed stream is the call's refusal |
-| `int32_t apogee_mpt_eval(ops, n, root)` | `mpt_eval` over the `n` ops at `ops`: 0, or 1 and nothing written where `n` is outside `1..=2^20` or `ops` is not 4-aligned |
-| `int32_t apogee_mpt_leaf(key, key_len, value, value_len, leaf)` | `mpt::leaf`: 0, or 1 and nothing written past 112 bytes |
-| `int32_t apogee_mpt_root(key_len, m, keys, leaves, proof, root)` | `mpt::Trie::open` over `m` sorted keys of `key_len` bytes, their leaves and the proof at `proof`, then `root()`: 0, or 1 and nothing written where `key_len` is outside `1..=64`, a leaf lane is not below `p` or `proof` is not 4-aligned; keys not strictly ascending, and a proof that does not open them, a panic, exit 101. A batch's inserts and removes are Rust's alone |
-
-The library's `_start` is crt0's (§5): it runs the guest's static initializers and calls its own
-`int main(void)`, exiting with what it returns; the header declares `main` with C linkage, which a
-freestanding C++ compiler does not give it. Its `__cxa_atexit` and `__dso_handle`, an archive
-member of their own (`crates/guest-sdk/cxa`), are what C++ registers a static object's destructor
-with: each registration is one record from the allocator, and the destructors run when `main`
-returns, for a guest whose image holds them (§5). The library also exports `memcpy`, `memmove`,
-`memset`, `memcmp` and the compiler's 128-bit integer helpers, weakly. The toolchain, the bundle
-and a worked guest are [guest-program-manual.md](../guest-program-manual.md) §11.
