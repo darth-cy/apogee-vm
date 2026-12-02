@@ -150,7 +150,7 @@ A statement one shape embeds whole, within `per` and `budget`, is one batch, its
 shards not split off: under a menu the menu says where a batch ends. Two cuts carry one
 ([orchestration.md](orchestration.md) §1.1, §4): `BatchCut::for_leaf(shapes, machine)`, the
 machine's cut under `shapes`, the shapes of the profiles of the block's config, a block's bound for
-recursion; and
+recursion, made once pass 1 has fixed the statement, at its own in-flight window; and
 `BatchCut::for_node(shape)`, `WHOLE` under the menu `[shape]`, a node's own block, whose statement
 is its class's shape exactly, so one batch with every position marked. The prover, below
 `recursion`, takes the shapes and not the class. A cut with no menu — `for_machine`'s, `WHOLE`,
@@ -173,8 +173,10 @@ all the wire asks ([proof.md](proof.md) §9). One opening runs at a time, so the
 window, the held shards and one batch's tables; a batch that closes while another is opened waits,
 and batches waiting together open in batch order. The opening is the last use of a batch's columns,
 which are dropped with it. `prover::prove_block_streaming_events(setup, io, max_in_flight, cut,
-on_batch, layer)` is `prove_block_streaming_batched` that also hands each batch, as it is opened,
-to `on_batch`: a `BatchReady`, its shard proofs, its opening, `glob`, pass 1's statement and the
+on_batch, layer)` is `prove_block_streaming_batched` under the cut `cut` returns, called once pass
+1 has fixed the statement, with its shard counts, as the machine's cut is made then; it also hands
+each batch, as it is opened, to `on_batch`: a `BatchReady`, its shard proofs, its opening, `glob`,
+pass 1's statement and the
 key ([orchestration.md](orchestration.md) §2), on the thread that opened it and before the next
 opening begins, so the calls come one at a time, in the order the batches open. The hook reads
 what the block holds anyway, and changes no byte of it.

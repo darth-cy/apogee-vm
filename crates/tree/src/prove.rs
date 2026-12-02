@@ -190,6 +190,9 @@ impl std::error::Error for TreeError {}
 #[allow(clippy::large_enum_variant)]
 enum Event {
     Batch(usize, Box<BatchReady>),
+    /// A block's estimate once pass 1 has fixed its statement, made with its
+    /// cut ([`leaf_cut`]): what its promise is lowered to.
+    Planned(JobId, u64),
     Block(JobId, usize, Result<BlockProof, ProverError>),
     Node(JobId, Result<NodeProof, ProveError>),
     Final(JobId, Result<Vec<BlockClaim>, VerifyError>),
@@ -528,19 +531,49 @@ pub fn policy(nodes: &NodeSetup, options: &Options) -> Policy {
     }
 }
 
-/// A block's cut and memory estimate (`docs/spec/orchestration.md` §4):
-/// `BatchCut::for_leaf` of its routes' shapes over the machine's cut, its
-/// window bounded by `max_in_flight` shards of each of its program's
-/// families before pass 1 fixes it; and that window with [`BYTES_PER_ENTRY`]
-/// an entry of the largest root class among its shapes the budget admits.
-fn block_cut(setup: &ProverSetup, shapes: Vec<Vec<Kind>>, options: &Options) -> (BatchCut, u64) {
+/// A bound on a block's in-flight window before pass 1 has fixed its
+/// statement (`docs/spec/orchestration.md` §4): `max_in_flight` shards of
+/// each of its program's families, `ProverSetup::window_bytes` at those
+/// counts. Admission's alone: the cut is made at the statement's own window.
+fn window_bound(setup: &ProverSetup, max_in_flight: usize) -> u64 {
     let families = setup.vk.config.families.len();
-    let bound = vec![u32::try_from(options.max_in_flight).unwrap_or(u32::MAX); families];
-    let window = setup.window_bytes(&bound, options.max_in_flight);
-    let machine = options
-        .cut
-        .clone()
-        .unwrap_or_else(|| BatchCut::for_machine(options.memory, options.cores, window));
+    let bound = vec![u32::try_from(max_in_flight).unwrap_or(u32::MAX); families];
+    setup.window_bytes(&bound, max_in_flight)
+}
+
+/// A block's cut and memory estimate at an in-flight window of `window`
+/// bytes (`docs/spec/orchestration.md` §4): `BatchCut::for_leaf` of
+/// `shapes`, its routes', over the machine's cut at that window, or over
+/// `options.cut` where a test gives one; and the window with
+/// [`BYTES_PER_ENTRY`] an entry of the largest root class among the shapes
+/// the cut's budget admits. Where admission has promised the job `promised`
+/// bytes, the machine's budget is held within what the promise leaves past
+/// the window, so the job never needs more than it was promised.
+///
+/// Admission estimates a block at [`window_bound`], before pass 1; once
+/// pass 1 has fixed the statement, its cut is made at its own window,
+/// `ProverSetup::window_bytes` of its shard counts, and its estimate there
+/// lowers its promise ([`Scheduler::planned`]). A bound that leaves the
+/// machine no budget for any shape refuses no block that fits.
+fn leaf_cut(
+    shapes: &[Vec<Kind>],
+    options: &Options,
+    window: u64,
+    promised: Option<u64>,
+) -> (BatchCut, u64) {
+    let machine = match &options.cut {
+        Some(cut) => cut.clone(),
+        None => {
+            let mut machine = BatchCut::for_machine(options.memory, options.cores, window);
+            if let Some(promised) = promised {
+                let room = promised.saturating_sub(window) / BYTES_PER_ENTRY;
+                machine.budget = machine
+                    .budget
+                    .min(usize::try_from(room).unwrap_or(usize::MAX));
+            }
+            machine
+        }
+    };
     let largest = shapes
         .iter()
         .map(|s| class_of(s))
@@ -548,7 +581,7 @@ fn block_cut(setup: &ProverSetup, shapes: Vec<Vec<Kind>>, options: &Options) -> 
         .max()
         .unwrap_or(0);
     let memory = window.saturating_add(BYTES_PER_ENTRY.saturating_mul(largest as u64));
-    (BatchCut::for_leaf(shapes, machine), memory)
+    (BatchCut::for_leaf(shapes.to_vec(), machine), memory)
 }
 
 /// Every block of `blocks`, `(setup, io)` in submission order, proved for
@@ -567,7 +600,6 @@ pub fn prove(
         return Err(TreeError::NoBlock);
     }
     let policy = policy(nodes, options);
-    let mut cuts = Vec::with_capacity(blocks.len());
     // Each block's routes: its cut's menu, each shape with its batches'
     // leaf class, chosen here and carried to each batch's leaf.
     let mut routes: Vec<Vec<Route>> = Vec::with_capacity(blocks.len());
@@ -580,9 +612,9 @@ pub fn prove(
         if routed.is_empty() {
             return Err(TreeError::NoLeaf { block: b });
         }
-        let shapes = routed.iter().map(|r| r.shape.clone()).collect();
-        let (cut, memory) = block_cut(setup, shapes, options);
-        cuts.push(cut);
+        let shapes: Vec<Vec<Kind>> = routed.iter().map(|r| r.shape.clone()).collect();
+        let bound = window_bound(setup, options.max_in_flight);
+        let (_, memory) = leaf_cut(&shapes, options, bound, None);
         routes.push(routed);
         scheduler.submit(memory);
     }
@@ -608,7 +640,6 @@ pub fn prove(
     let mut report: Vec<JobReport> = Vec::new();
     let mut failed: Option<(Unit, TreeError)> = None;
     let mut verdict: Option<Vec<BlockClaim>> = None;
-    let mif = options.max_in_flight;
 
     std::thread::scope(|scope| {
         let mut events = Vec::new();
@@ -635,6 +666,10 @@ pub fn prove(
                                 TreeError::Shape { block: b, batch: k },
                             ),
                         }
+                        continue;
+                    }
+                    Event::Planned(id, memory) => {
+                        scheduler.planned(id, memory);
                         continue;
                     }
                     Event::Block(id, b, Ok(block)) => {
@@ -693,7 +728,7 @@ pub fn prove(
                                 start_ns: ns(Instant::now()),
                                 end_ns: 0,
                             });
-                            spawn(scope, &inbox, &mut store, &cuts, s, mif);
+                            spawn(scope, &inbox, &mut store, &routes, options, s);
                         }
                         if scheduler.running() == 0 {
                             record(&mut failed, LAST, TreeError::Stuck);
@@ -764,17 +799,28 @@ fn spawn<'scope, 's: 'scope>(
     scope: &'scope std::thread::Scope<'scope, '_>,
     inbox: &'scope Inbox,
     store: &mut Store<'s>,
-    cuts: &[BatchCut],
+    routes: &[Vec<Route>],
+    options: &Options,
     s: Started,
-    mif: usize,
 ) {
-    let (id, nodes) = (s.id, store.nodes);
+    let (id, nodes, mif) = (s.id, store.nodes, options.max_in_flight);
     match s.job {
         Job::Block(b) => {
             let (setup, io) = store.blocks[b];
-            let cut = cuts[b].clone();
+            let shapes: Vec<Vec<Kind>> = routes[b].iter().map(|r| r.shape.clone()).collect();
+            let (options, promised) = (options.clone(), s.memory);
             scope.spawn(move || {
                 guarded(inbox, id, || {
+                    // The block's cut, once pass 1 has fixed its statement:
+                    // at the statement's own in-flight window, within what
+                    // admission promised the job, whose promise its
+                    // estimate there lowers.
+                    let cut = |counts: &[u32]| {
+                        let window = setup.window_bytes(counts, mif);
+                        let (cut, memory) = leaf_cut(&shapes, &options, window, Some(promised));
+                        inbox.push(Event::Planned(id, memory));
+                        cut
+                    };
                     let on_batch = |ready: BatchReady| inbox.push(Event::Batch(b, Box::new(ready)));
                     let result =
                         prover::prove_block_streaming_events(setup, io, mif, cut, on_batch, 0);
@@ -822,5 +868,91 @@ fn spawn<'scope, 's: 'scope>(
                 })
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use constants::family;
+    use prover::{opening_batches, PlannedBatch};
+    use verifier_core::{Profile, VmConfig};
+
+    const GIB: u64 = 1 << 30;
+
+    /// **The reference block is one batch on a machine of 96 GiB**
+    /// (`docs/spec/orchestration.md` §4): the reference profile's config at
+    /// `DEFAULT_MAX_IN_FLIGHT`, its shape the block's one route. Admission's
+    /// bound, eight shards of each family, about 124.5 GiB, is past the
+    /// machine: it leaves no budget for any shape, and a cut made at it
+    /// refused the block after pass 1. The statement's own window, about
+    /// 49.4 GiB, leaves the machine's cut room for the shape's `2^30`
+    /// entries within what admission promised the job, the machine, as it
+    /// runs alone: one batch of all 43 shards, at an estimate of the window
+    /// and 32 bytes an entry, below the promise. A promise short of that
+    /// estimate holds the budget below the shape.
+    #[test]
+    fn the_reference_block_is_one_batch_on_96_gib() {
+        let profile = Profile::reference();
+        let mut families: Vec<(u32, u32)> =
+            profile.families.iter().map(|&(f, h, _)| (f, h)).collect();
+        families.sort_unstable();
+        let config = VmConfig {
+            families,
+            bytecode_size_words: 0,
+        };
+        let registered = prover::register(&config).expect("every family registers");
+        let count = |f: u32| {
+            profile
+                .families
+                .iter()
+                .find(|p| p.0 == f)
+                .map_or(0, |p| p.2)
+        };
+        let counts: Vec<u32> = config.families.iter().map(|&(f, _)| count(f)).collect();
+        let lead = (count(family::INIT_TEARDOWN) + count(family::ZERO_WINDOWS)) as usize;
+        let mif = prover::DEFAULT_MAX_IN_FLIGHT;
+        let options = Options {
+            max_in_flight: mif,
+            memory: 96 * GIB,
+            cores: 18,
+            cut: None,
+            shape: None,
+        };
+        let shape = profile.shape().expect("the reference shape");
+        let class = class_of(&shape) as u64;
+        assert_eq!((shape.len(), class), (43, 1 << 30));
+        let shapes = [shape.clone()];
+
+        let bounds = vec![u32::try_from(mif).unwrap(); config.families.len()];
+        let bound = prover::window_bytes_of(&registered, &config, &bounds, mif);
+        let window = prover::window_bytes_of(&registered, &config, &counts, mif);
+        println!(
+            "bound {:.2} GiB, window {:.2} GiB",
+            bound as f64 / GIB as f64,
+            window as f64 / GIB as f64
+        );
+        assert!(bound > options.memory, "the bound is past the machine");
+
+        let (before, estimate) = leaf_cut(&shapes, &options, bound, None);
+        assert_eq!(estimate, bound, "no shape within the bound's budget");
+        assert!(matches!(
+            opening_batches(&shape, lead, &before),
+            Err(ProverError::Menu { .. })
+        ));
+
+        let promised = estimate.min(options.memory);
+        let (after, memory) = leaf_cut(&shapes, &options, window, Some(promised));
+        let planned = opening_batches(&shape, lead, &after).expect("the shape fits");
+        assert_eq!(PlannedBatch::ranges(&planned), [[0, 43]]);
+        assert_eq!(memory, window + BYTES_PER_ENTRY * class);
+        assert!(memory < promised, "the promise is lowered");
+
+        let (short, _) = leaf_cut(&shapes, &options, window, Some(memory - 1));
+        assert!((short.budget as u64) < class, "held within the promise");
+        assert!(matches!(
+            opening_batches(&shape, lead, &short),
+            Err(ProverError::Menu { .. })
+        ));
     }
 }

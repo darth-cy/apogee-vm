@@ -312,7 +312,8 @@ pub fn prove_block_streaming_batched(
     layer: u32,
 ) -> Result<(BlockProof, StreamingReport), ProverError> {
     crate::check_layer(layer)?;
-    stream(setup, io, max_in_flight, Some(cut), None, layer)
+    let fixed = |_: &[u32]| cut;
+    stream(setup, io, max_in_flight, Some(Box::new(fixed)), None, layer)
 }
 
 /// [`prove_block_streaming_batched`], handing each opening batch to
@@ -329,34 +330,56 @@ pub fn prove_block_streaming_batched(
 /// since the next opening, and its caller's next shard, wait for it. A panic
 /// in it reaches the caller as itself, as a shard's does.
 ///
-/// The block is [`prove_block_streaming_batched`]'s under `cut`, byte for
-/// byte: the hook copies proofs and openings out of the block and puts
-/// nothing in. At `layer`, the caller's (`docs/spec/proof.md` §2), last as
-/// at every entry point: 0 for an app's block.
-pub fn prove_block_streaming_events<F>(
+/// **The cut is the caller's, made once pass 1 has fixed the statement.**
+/// `cut` is called once, with the statement's shard counts, after pass 1 and
+/// before pass 2, and the shards are opened in the batches what it returns
+/// makes. A caller that sizes the cut to its machine reads the statement's
+/// own in-flight window then ([`ProverSetup::window_bytes`]), as the
+/// machine's cut does ([`ProverSetup::machine_cut`]), rather than a bound
+/// taken before the counts exist; one with a fixed cut passes `|_| cut`.
+///
+/// The block is [`prove_block_streaming_batched`]'s under the cut `cut`
+/// returns, byte for byte: the hook copies proofs and openings out of the
+/// block and puts nothing in. At `layer`, the caller's
+/// (`docs/spec/proof.md` §2), last as at every entry point: 0 for an app's
+/// block.
+pub fn prove_block_streaming_events<C, F>(
     setup: &ProverSetup,
     io: &GuestIo,
     max_in_flight: usize,
-    cut: BatchCut,
+    cut: C,
     on_batch: F,
     layer: u32,
 ) -> Result<(BlockProof, StreamingReport), ProverError>
 where
+    C: FnOnce(&[u32]) -> BatchCut,
     F: FnMut(BatchReady) + Send,
 {
     crate::check_layer(layer)?;
     let on_batch = Mutex::new(on_batch);
-    stream(setup, io, max_in_flight, Some(cut), Some(&on_batch), layer)
+    stream(
+        setup,
+        io,
+        max_in_flight,
+        Some(Box::new(cut)),
+        Some(&on_batch),
+        layer,
+    )
 }
 
-/// Both passes, under `given` or, for `None`, the machine's cut, derived once
-/// pass 1 has fixed the statement, handing each batch to `on_batch` as it is
-/// opened if there is one, at `layer`, which the caller has checked.
+/// The caller's cut, made from the statement's shard counts once pass 1 has
+/// fixed them.
+type CutOf<'c> = Box<dyn FnOnce(&[u32]) -> BatchCut + 'c>;
+
+/// Both passes, under the cut `given` makes of the statement's shard counts
+/// or, for `None`, the machine's, either made once pass 1 has fixed the
+/// statement, handing each batch to `on_batch` as it is opened if there is
+/// one, at `layer`, which the caller has checked.
 fn stream<'h>(
     setup: &ProverSetup,
     io: &GuestIo,
     max_in_flight: usize,
-    given: Option<BatchCut>,
+    given: Option<CutOf<'_>>,
     on_batch: Option<&'h Hook<'h>>,
     layer: u32,
 ) -> Result<(BlockProof, StreamingReport), ProverError> {
@@ -378,9 +401,14 @@ fn stream<'h>(
         .is_none()
         .then(|| setup.derive_cut(counts, max_in_flight))
         .transpose()?;
-    let cut = given
-        .or(derived.as_ref().map(|d| d.cut.clone()))
-        .expect("a cut is given or derived");
+    let cut = match given {
+        Some(cut_of) => cut_of(counts),
+        None => derived
+            .as_ref()
+            .expect("derived where none is given")
+            .cut
+            .clone(),
+    };
     report.cut = cut.clone();
     // Under a menu no shape fits, refused here: after pass 1, before pass 2.
     let batches = setup.statement_batches(counts, &cut)?;

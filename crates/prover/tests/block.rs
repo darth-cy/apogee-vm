@@ -546,7 +546,7 @@ fn a_layer_above_256_is_refused_before_any_work() {
                 &setup,
                 &io,
                 common::IN_FLIGHT,
-                BatchCut::WHOLE,
+                |_: &[u32]| BatchCut::WHOLE,
                 |_| handed += 1,
                 layer
             )

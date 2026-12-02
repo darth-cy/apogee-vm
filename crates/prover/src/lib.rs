@@ -5,7 +5,7 @@
 //! ```text
 //! ProverSetup::new        register every family of the program's VmConfig, build its key
 //! prove_block_streaming   one execution as a block, in two passes: how every block is proved
-//! prove_block_streaming_events  the same under a given cut, each batch handed over as it opens
+//! prove_block_streaming_events  the same under the caller's cut, made after pass 1, each batch handed over as it opens
 //! statement_inputs        an archive's shard counts, windows and boundary
 //! global_commit_phase     run the global transcript over the statement, at a layer
 //! prove_shard             one shard: lookup challenges, GKR, the shard digest
@@ -1448,28 +1448,57 @@ fn heaviest(mut shards: Vec<u64>, max_in_flight: usize) -> u64 {
     shards.into_iter().take(max_in_flight).sum()
 }
 
-impl ProverSetup {
-    /// The most a worker holds while it proves one shard of `family`, in
+impl FamilyRegistration {
+    /// The most a worker holds while it proves one shard of the family, in
     /// bytes (`docs/spec/streaming.md` §1): the committed columns at 8 bytes
     /// an entry, every inner layer as `Fp2`, the copy of the widest one
     /// `gkr::prove` reduces, and an `eq` table over the rows.
-    pub fn shard_bytes(&self, family: FamilyId) -> u64 {
-        let a = &self.registration(family).circuit.artifact;
+    pub fn shard_bytes(&self) -> u64 {
+        let a = &self.circuit.artifact;
         let cells = |k: usize| u64::from(a.layer_width(k)) << a.layer_vars(k);
         let inner: u64 = (1..=a.depth()).map(cells).sum();
         let widest = (1..=a.depth()).map(cells).max().unwrap_or(0);
         8 * cells(0) + 16 * (inner + widest + (1u64 << a.trace_vars))
     }
+}
+
+/// The in-flight window of a statement of `config` and shard counts
+/// `counts` at `max_in_flight`, its families registered as `families`
+/// ([`register`]): its `max_in_flight` costliest shards'
+/// [`FamilyRegistration::shard_bytes`], the most the workers can hold at
+/// once. [`ProverSetup::window_bytes`] over a setup's own; it needs no key.
+pub fn window_bytes_of(
+    families: &[FamilyRegistration],
+    config: &VmConfig,
+    counts: &[u32],
+    max_in_flight: usize,
+) -> u64 {
+    let shards = statement_shards(config, counts)
+        .iter()
+        .map(|&(family, _)| {
+            families
+                .iter()
+                .find(|f| f.family == family)
+                .unwrap_or_else(|| panic!("family {family} is not registered for this config"))
+                .shard_bytes()
+        })
+        .collect();
+    heaviest(shards, max_in_flight)
+}
+
+impl ProverSetup {
+    /// What a worker holds while it proves one shard of `family`
+    /// ([`FamilyRegistration::shard_bytes`]).
+    pub fn shard_bytes(&self, family: FamilyId) -> u64 {
+        self.registration(family).shard_bytes()
+    }
 
     /// The in-flight window of a statement of shard counts `counts` at
-    /// `max_in_flight`: its `max_in_flight` costliest shards'
-    /// [`ProverSetup::shard_bytes`], the most the workers can hold at once.
+    /// `max_in_flight` ([`window_bytes_of`]): its `max_in_flight` costliest
+    /// shards' [`ProverSetup::shard_bytes`], the most the workers can hold
+    /// at once.
     pub fn window_bytes(&self, counts: &[u32], max_in_flight: usize) -> u64 {
-        let shards = statement_shards(&self.vk.config, counts)
-            .iter()
-            .map(|&(family, _)| self.shard_bytes(family))
-            .collect();
-        heaviest(shards, max_in_flight)
+        window_bytes_of(&self.families, &self.vk.config, counts, max_in_flight)
     }
 
     /// The cut a proof of the statement of shard counts `counts` takes on

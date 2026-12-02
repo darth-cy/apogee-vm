@@ -298,7 +298,8 @@ fn a2_a_statement_with_precompile_calls_streams_and_verifies() {
 
 /// The block `prove_block_streaming_events` proves under `cut` at
 /// `max_in_flight` and `layer`, and the batches it handed over, in the order
-/// it handed them.
+/// it handed them. The cut is asked for once, of pass 1's shard counts, the
+/// statement's.
 fn with_events(
     setup: &ProverSetup,
     io: &GuestIo,
@@ -307,15 +308,24 @@ fn with_events(
     layer: u32,
 ) -> (BlockProof, Vec<BatchReady>) {
     let mut events = Vec::new();
+    let mut asked: Vec<Vec<u32>> = Vec::new();
     let (block, report) = prove_block_streaming_events(
         setup,
         io,
         max_in_flight,
-        cut.clone(),
+        |counts: &[u32]| {
+            asked.push(counts.to_vec());
+            cut.clone()
+        },
         |ready| events.push(ready),
         layer,
     )
     .expect("the block proves");
+    assert_eq!(
+        asked,
+        [block.statement().shard_counts.clone()],
+        "the cut is made once, of the statement's shard counts"
+    );
     assert_eq!(report.cut, cut, "the cut given");
     assert_eq!(report.batches, events.len(), "one event a batch");
     (block, events)

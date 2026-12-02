@@ -260,6 +260,19 @@ impl Scheduler {
         self.graph.opened(block, batch, batches, class);
     }
 
+    /// Running job `id` has estimated its memory again, `memory`, knowing
+    /// more than at admission: a block once pass 1 has fixed its statement
+    /// (`docs/spec/orchestration.md` §4). Its promise is lowered to it, and
+    /// what that frees admits other jobs. Never raised: a job sizes itself
+    /// within what it was promised, so a larger estimate changes nothing.
+    pub fn planned(&mut self, id: JobId, memory: u64) {
+        let promised = self.graph.memory(id);
+        if self.graph.state(id) == State::Running && memory < promised {
+            self.promised -= promised - memory;
+            self.graph.set(id, State::Running, memory);
+        }
+    }
+
     /// Job `id` has ended: a block's proof, a node proof or the final proof
     /// exists, and its memory is free.
     pub fn done(&mut self, id: JobId) {

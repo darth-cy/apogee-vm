@@ -281,7 +281,7 @@ table, and a table at or above a height does not derive (§1.3).
 
 | job | input | output | runs |
 | --- | --- | --- | --- |
-| `Block(b)` | block `b`'s setup and I/O; its cut (§4) | after pass 1, the statement's memory part and `glob`; as each batch opens, its `BatchReady`; at the end, the `BlockProof` | the streaming prover, at layer 0 |
+| `Block(b)` | block `b`'s setup and I/O; its routes' shapes, its cut made from them once pass 1 has fixed the statement (§4) | after pass 1, its estimate at the statement's window and the statement's memory part and `glob`; as each batch opens, its `BatchReady`; at the end, the `BlockProof` | the streaming prover, at layer 0 |
 | `Leaf(items)` | batches (`BatchReady`) or whole blocks | a `NodeProof` | §2.1 |
 | `Join(children, closing)` | node proofs; for each block it closes, the block's statement and key | a `NodeProof` | §2.1 |
 | `Final` | the top `NodeProof` | the final proof ([proof.md](proof.md) §10.4) | `verify_final` once, then the archive |
@@ -290,9 +290,10 @@ table, and a table at or above a height does not derive (§1.3).
 `Opening`, `glob`, the statement's memory commitments and window list, the strings where it holds a
 public window, and the key. The prover makes it at the batch's eager opening ([streaming.md](streaming.md)
 §2): `prover::prove_block_streaming_events(setup, io, max_in_flight, cut, on_batch, layer)`, the
-layer last as at every entry point, calls `on_batch` with each batch as it is opened, in the order
-they open, and returns the block as `prove_block_streaming_batched` does. A `prover::BatchReady`
-holds:
+layer last as at every entry point, calls `cut` once pass 1 has fixed the statement, with its shard
+counts, and opens the batches the cut it returns makes; it calls `on_batch` with each batch as it is
+opened, in the order they open, and returns the block as `prove_block_streaming_batched` does under
+that cut. A `prover::BatchReady` holds:
 
 ```text
 batch, batches   its place in batch order, and the block's batch count
@@ -425,9 +426,10 @@ proof covers a run of consecutive units.
 
 - **Resources.** The machine's memory and cores, `prover::machine_memory` and
   `prover::machine_cores` ([streaming.md](streaming.md) §2). Each job has a memory estimate:
-  `Block(b)`'s from its cut's model, its in-flight window bounded as below and 32 bytes an entry
-  of the largest root class among its shapes within the budget, its held columns and one
-  opening's tables ([streaming.md](streaming.md) §1, §2); a node job's from its class: its
+  `Block(b)`'s from its cut's model, its in-flight window and 32 bytes an entry of the largest
+  root class among its shapes within the budget, its held columns and one opening's tables
+  ([streaming.md](streaming.md) §1, §2), at admission over a bound on the window and once pass 1
+  has fixed the statement over its own (below); a node job's from its class: its
   statement's `window_bytes` at `max_in_flight` and 32 bytes an entry of `𝔫(c)`'s root class, 16 to
   48 GB by class (design §7.1); `Final`'s, none. A class is **affordable** where its node job's
   estimate is within the machine's memory: joins run in affordable classes, and so do leaves, a
@@ -436,7 +438,9 @@ proof covers a run of consecutive units.
   jobs. Ready jobs are taken downstream first — `Final`, then joins, then leaves, then a new block —
   and within a kind in submission order; a new block's pass 1 starts only when nothing downstream is
   ready or nothing downstream fits. A job whose estimate exceeds the machine's memory starts only
-  when nothing runs, and runs alone.
+  when nothing runs, and runs alone, all of the memory promised it, until it estimates again
+  below that. A running job's new estimate lowers its promise, never raises it, and what it frees
+  admits other jobs (`Scheduler::planned`): a block's, once pass 1 has fixed its statement.
 - **Cores.** Every job's own parallelism is rayon's global pool ([streaming.md](streaming.md) §5),
   which running jobs share; `max_in_flight` is the machine's, as `prove_block_streaming` takes it.
 - **The cut for recursion.** Before any job, each block bound for recursion is **routed**: the
@@ -456,9 +460,15 @@ proof covers a run of consecutive units.
   cannot hold a class's opening cannot prove the class: the scheduler places the `Block(b)` where a
   shape's class fits. A block whose shards no route's shape embeds is refused by the prover after
   pass 1, `ProverError::Menu` (§1.2). The machine's cut reads the statement's in-flight window,
-  which pass 1 fixes; before pass 1 the scheduler bounds it by `max_in_flight` shards of each of the
-  program's families (`ProverSetup::window_bytes`), and passes the cut to
-  `prove_block_streaming_events`.
+  which pass 1 fixes, so the block's cut is made then: `prove_block_streaming_events` asks for it
+  with the statement's shard counts, and the tree gives `BatchCut::for_leaf(shapes, machine)` over
+  the machine's cut at the statement's `window_bytes`, its budget held within what admission
+  promised the job past that window, so the job never needs more than it was promised. Its
+  estimate there lowers its promise. Before pass 1 the scheduler bounds the window by
+  `max_in_flight` shards of each of the program's families, for admission alone; the counts pass 1
+  fixes replace the bound before any batch is cut. On a machine of 96 GiB the reference
+  block's bound is about 124.5 GiB, past the machine, which leaves no budget for any shape; its
+  statement's window is about 49.4 GiB, and the cut made at it holds all 43 shards in one batch.
 - **What the loop keeps.** A job's inputs are kept only until the last job that reads them has
   started, as its memory is promised only while it runs. An opening batch of a block of several
   batches is kept from its event until its leaf starts; after that only its shards' roots remain,

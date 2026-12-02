@@ -461,6 +461,38 @@ fn priorities_and_memory_admission() {
     holds_the_tree(&t, 2);
 }
 
+/// **A block's plan lowers its promise** (`docs/spec/orchestration.md` §4):
+/// on a machine of 100, a block of 150 starts alone, all of it promised,
+/// and a block of 30 waits. Once the first has planned 60, as a block does
+/// once pass 1 has fixed its statement, its promise is 60 and the second
+/// starts beside it; the first's end frees the 60. A plan above the promise
+/// changes nothing, nor one for a job that does not run.
+#[test]
+fn a_blocks_plan_lowers_its_promise() {
+    let mut s = Scheduler::new(policy(100, 40, 2));
+    let (first, second) = (s.submit(150), s.submit(30));
+    s.close();
+    let ids =
+        |started: Vec<tree::Started>| -> Vec<JobId> { started.iter().map(|x| x.id).collect() };
+    assert_eq!(ids(s.start(&mut Unbounded).expect("admits")), [first]);
+    assert_eq!(s.graph().memory(first), 100, "all of it promised");
+    assert!(
+        s.start(&mut Unbounded).expect("admits").is_empty(),
+        "the second waits"
+    );
+
+    s.planned(second, 10);
+    assert_eq!(s.graph().memory(second), 30, "a job that does not run");
+    s.planned(first, 120);
+    assert_eq!(s.free(), 0, "a plan above the promise");
+    s.planned(first, 60);
+    assert_eq!((s.graph().memory(first), s.free()), (60, 40));
+    assert_eq!(ids(s.start(&mut Unbounded).expect("admits")), [second]);
+    assert_eq!(s.free(), 10);
+    s.done(first);
+    assert_eq!(s.free(), 70, "its lowered promise freed");
+}
+
 /// **Claims keep the submission order** (`docs/spec/orchestration.md`
 /// §3.1): blocks `A`, `X` in three batches and `B`. `A`'s leaf and `X`'s
 /// first two are joined by an idle worker, carrying `X` open; while that
