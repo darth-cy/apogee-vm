@@ -87,13 +87,15 @@ impl Class {
     }
 
     /// The heights of `RX_IO`, `RX_ARITH`, `RX_CHAL` and `RX_ROUNDS`, as
-    /// measured (`docs/spec/orchestration.md` §1): the reference
-    /// deployment's tables keep a `−1` row below each, and the reference
-    /// leaf's run and a join's of its fan-in lie within them
-    /// (`tests/capacity.rs`).
+    /// measured (`docs/spec/orchestration.md` §1): each on the trace-height
+    /// menu (`constants::family::HEIGHT_MENU`), the reference deployment's
+    /// tables keep a `−1` row below each, and the reference leaf's run and a
+    /// join's of its fan-in lie within them (`tests/capacity.rs`). A height
+    /// off the menu derives no image (`HeightNotOnMenu`): `N20`'s `RX_ARITH`
+    /// and `RX_ROUNDS` are `2^22`, where `2^21` would hold them.
     pub fn heights(self) -> Rows {
         let [io, arith, chal, rounds]: [u32; 4] = match self {
-            Class::N20 => [1 << 18, 1 << 21, 1 << 18, 1 << 21],
+            Class::N20 => [1 << 18, 1 << 22, 1 << 18, 1 << 22],
             Class::N22 => [1 << 20, 1 << 22, 1 << 20, 1 << 22],
         };
         Rows {
