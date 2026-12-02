@@ -66,9 +66,8 @@ only at `s ∈ {0, 1}`. At any other `s` a scaled tuple is looked up instead: on
 | `RX_VALUE` | 5 | table, witness | the family's own `(stamp, call, value)` columns ([rx.md](rx.md) §4.3) | 4 | 0 |
 | `RX_BINOMIAL` | 6 | table, committed | `RX_CHAL`'s binomial table ([rx.md](rx.md) §4.3) | 4 | 0 |
 
-Channel 4 is retired, never to be reassigned. Channels 5 and 6 are RX's, specified and not yet
-built; `RX_VALUE`'s table is the one a prover writes, sound by [rx.md](rx.md) §6.2 and not by
-identity.
+Channel 4 is retired, never to be reassigned. Channels 5 and 6 are RX's; `RX_VALUE`'s table is the
+one a prover writes, sound by [rx.md](rx.md) §6.2 and not by identity.
 
 A virtual table is a closed form of the row index, never committed: the verifier evaluates its
 multilinear extension where the GKR pass ends (`gkr_verify::virtual_at_point`, [gkr.md](gkr.md) §2).
