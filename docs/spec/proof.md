@@ -680,7 +680,9 @@ admitted identities from a channel the prover does not control, refuses in order
 | F6 | `Statement` | `claims` has `nblocks` entries and the journal's `blocks` chain |
 
 and returns `claims`. F5 is the claim every opening below the top merged into ([recursion.md](recursion.md)
-§4.5): without it no proof below is sound ([pcs.md](pcs.md) §7.3).
+§4.5): without it no proof below is sound ([pcs.md](pcs.md) §7.3). What `verify_final` accepts
+holds under the composition assumption of [architecture.md](../architecture.md) §4, except with
+§11's error summed over the tree below it.
 
 The `verifier` CLI's one form is `verifier final <admitted> <dir> <stem>` ([tools.md](../tools.md)
 §6). `<admitted>` is the admitted list as a file, an identity a line as 128 lowercase hex digits,

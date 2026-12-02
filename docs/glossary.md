@@ -24,6 +24,7 @@ the literature fixes (GKR, LogUp, RISC-V) are not listed.
 | closing | holding a block's segments to its statement, C1–C5: every shard once and in order, the strings, the memory reconciliation; it yields the block's claim | [proof.md §10.3](spec/proof.md) |
 | column claims | every committed column's base claim at one point, which the shard's opening batch opens | [proof.md §5](spec/proof.md) |
 | commitment, opening | Akita's commitment to one group of columns — `M`, `W` or `S` — and the one proof of every claim on the groups of an opening batch's shards | [pcs.md](spec/pcs.md), [proof.md §3, §5](spec/proof.md) |
+| composition assumption | that each proof stays an argument of knowledge when its Fiat–Shamir hash, Poseidon2, runs inside the node that verifies it; a final proof's claims rest on it | [architecture.md §4](architecture.md) |
 | copower | `x < p` as `x·2^32/p < 2^32`, void without a direct bound | [lookup.md §11](spec/lookup.md) |
 | cycle-owning | the execution families 0–6, whose time windows are ordered | [proof.md §8](spec/proof.md) |
 | decoded table | an instruction family's setup columns: row `i` is pc `2i` | [program.md §5](spec/program.md) |

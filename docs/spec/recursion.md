@@ -18,7 +18,8 @@ classes and their menus (`recursion::class`), a class's table (§6.4), its image
 
 A node of layer `ℓ` verifies only proofs of lower layers, its own proof is made at `ℓ`
 ([proof.md](proof.md) §2), and the pathway that ends at a top node is post-quantum: its final
-verifier is [proof.md](proof.md) §10.4. The Groth16 pathway (a wrap at layer 256, `SETUP_EVAL`, a
+verifier is [proof.md](proof.md) §10.4, and it assumes Module-SIS and a hash alone, though no
+proof covers a quantum prover ([proof.md](proof.md) §11.3). The Groth16 pathway (a wrap at layer 256, `SETUP_EVAL`, a
 BN254 suite) is not specified here.
 
 ## 1. What a node proves
@@ -97,6 +98,15 @@ child's layer and its journal's `fam` and `layer`. By induction over the tree ev
 node lists rests on base blocks verified at layer 0 and on nodes of admitted identities, and every
 opening below it has merged its setup claim into the top journal's (§4.5): the final verifier
 checks that one claim and the top proof's own ([proof.md](proof.md) §10.4).
+
+**What the induction assumes.** Each step passes from a node's proof to its children's statements.
+The proof shows that the node's execution accepted its advice; that the children it names are true
+needs its prover to have known accepting proofs of them, and those to be sound with Poseidon2,
+computed in the node, as their Fiat–Shamir hash: [architecture.md](../architecture.md) §4's
+composition assumption. The layer rule keeps a node from computing its own proof's challenges
+([transcript.md](transcript.md) §5.3), the form of the known attacks on that assumption. The
+induction's error is [proof.md](proof.md) §11's, summed over the tree; its extraction's cost grows
+with every layer it descends.
 
 ## 2. The image
 

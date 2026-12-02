@@ -123,10 +123,35 @@ shard's witness commitment before its lookup challenges, and each opening batch'
 too and absorbs its shards' digests before the opening's first challenge ([proof.md](spec/proof.md)
 §2, §4, §5.2).
 
+A final proof composes the same arguments over a tree: each node's execution verifies its children,
+so its claims rest on theirs under the composition assumption (§4), and its error is every proof's
+in the tree summed ([proof.md](spec/proof.md) §11).
+
 ## 4. What it assumes
 
-- **Cryptography.** Poseidon2 as a random oracle for Fiat–Shamir, and Module-SIS at 128 bits of
-  quantum Core-SVP security for Akita's binding ([pcs.md](spec/pcs.md) §6).
+- **Cryptography.** Poseidon2 as a random oracle for Fiat–Shamir, in the classical model: no proof
+  covers a quantum prover ([transcript.md](spec/transcript.md) §5.3). Module-SIS at 128 bits of
+  quantum Core-SVP security for Akita's binding ([pcs.md](spec/pcs.md) §6). The 128 bits are that
+  lattice estimate's and the sponge's, not the soundness error, which is the arguments' own, LogUp's
+  the largest: about `2^−80` a reference block and `2^−74` over 64 of them
+  ([proof.md](spec/proof.md) §11).
+- **Recursive composition.** A node's proof shows that its execution ran the verifier and accepted
+  its advice. That the blocks below are true needs, at every layer, that whoever made the proof knew
+  accepting proofs of its children, and that those are sound although their Fiat–Shamir hash is
+  Poseidon2 computed in the node's execution, where the random-oracle argument has an oracle no
+  execution computes. The system assumes both: each proof stays an argument of knowledge, with
+  [proof.md](spec/proof.md) §11's error, when its oracle is Poseidon2 itself. No random-oracle proof
+  covers this. It is the heuristic deployed recursive arguments make: composition with extractors
+  is proved to constant depth (Bitansky, Canetti, Chiesa, Tromer, STOC 2013), and Fractal (Chiesa,
+  Ojha, Spooner, ePrint 2019/1076) recurses random-oracle arguments by instantiating the oracle with
+  a hash, as here. It rests on Poseidon2 behaving as a random oracle even to a prover that evaluates
+  it inside the proved execution: for any hash, Fiat–Shamir admits false proofs of a circuit that
+  computes its own verifier's challenges, which the layer rule keeps a node from doing
+  ([transcript.md](spec/transcript.md) §5.3). Extraction recurses from the top, its cost multiplied
+  at each layer, so the argument weakens with depth: `1 + ⌈log_F M⌉` layers for `M` leaves at a
+  fixed shape ([orchestration.md](spec/orchestration.md) §3.1), up to 255 by the format. If it
+  fails, a final proof shows only that its top node accepted its advice, and a block claim can be
+  false with every check passing; a block checked by `verify_block` does not rest on it.
 - **What a verifier must obtain itself.** The program identity, and for a final proof the admitted
   list. A key loads under whatever identity its own contents give, so a key for another program is
   refused only by comparing identities: `verify_final` holds the top key's identity to the admitted
