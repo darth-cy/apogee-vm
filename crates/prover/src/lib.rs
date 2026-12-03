@@ -1175,11 +1175,12 @@ fn opener_bytes(o: &Opener) -> usize {
 ///
 /// The root successor — the witness a batch's root fold commits, level 1's
 /// input, its class's `2^μ` entries padding included ([`root_successor`]) —
-/// and the tables the opening builds over it are the opening's working
-/// memory, at about 16 bytes an entry: `2^30` entries are about 17 GB. A
-/// batch of [`MAX_BATCH_SHARDS`] shards plans at every menu shape, and 256
-/// `POSEIDON2` shards at `2^22` are of a class of at least `2^35`, 550 GB,
-/// which a machine's own cut admits only where it holds them
+/// and the tables the opening builds over it are most of the opening's
+/// working memory ([`opening_bytes_of`]): 15.09 GiB for the reference
+/// block's, of class `2^30`, whose layout fills about half of it. A batch of
+/// [`MAX_BATCH_SHARDS`] shards plans at every menu shape, and 256
+/// `POSEIDON2` shards at `2^22` are of a class of at least `2^35` and an
+/// opening of 847 GiB, which a machine's own cut admits only where it holds them
 /// ([`BatchCut::for_machine`]); the reference block's 43 shards are of a
 /// class of at most `2^30` and stay one batch. The verifier never sees the
 /// budget: it checks the ceiling alone (`docs/spec/proof.md` §5.1).
@@ -1202,16 +1203,20 @@ const CUT_SHARDS_PER_CORE: u32 = 4;
 /// 2026-11-30, so no machine cuts finer than every machine did.
 const CUT_PER_FLOOR: u32 = 64;
 
-/// The least budget [`BatchCut::for_machine`] gives, `2^26` entries, about
-/// 1 GB of an opening's tables: a few shards a batch, on a machine whose
+/// The least budget [`BatchCut::for_machine`] gives, `2^26` entries, an
+/// opening of about 1 GiB: a few shards a batch, on a machine whose
 /// in-flight window leaves nothing.
 const CUT_BUDGET_FLOOR: usize = 1 << 26;
 
-/// The bytes an entry of a batch's root successor class costs it while it is
-/// held and opened: 16 for the running opening's tables, and 16 for the held
+/// The bytes an entry of a batch's root successor class the machine's cut
+/// budgets for it while it is held and opened: the running opening, about
+/// 14 at the reference block's class ([`opening_bytes_of`], 15.09 GiB at
+/// `2^30`) and about 27 where a batch's layout fills its class; and the held
 /// shards' columns and openers, about 7.5 bytes an entry of a batch's
 /// successor before alignment (1.99 GB held for 2.84·10^8 entries, 3.36 GB
 /// for 4.40·10^8), for the batch being opened and the one filling behind it.
+/// A budget over classes alone: what one batch's opening holds is its
+/// model's.
 const CUT_BYTES_PER_ENTRY: u64 = 32;
 
 const _: () = assert!(CUT_PER_FLOOR <= MAX_BATCH_SHARDS);
@@ -1324,8 +1329,8 @@ impl BatchCut {
     /// An eighth of the memory is left to the system, the executor's tables
     /// and the allocator ([`usable_memory`]), the window's subtraction
     /// stopping at 0. What the window leaves is shared by one running
-    /// opening's tables and the held shards' columns, 32 bytes an entry of a
-    /// batch's root successor class between them.
+    /// opening and the held shards' columns and openers, 32 bytes an entry of
+    /// a batch's root successor class between them ([`CUT_BYTES_PER_ENTRY`]).
     /// `per` follows the cores, four shards a core, so that a batch opened at
     /// exit takes about one wall clock on any machine, and never falls below
     /// 64.
@@ -1630,47 +1635,16 @@ fn record_bytes(family: FamilyId) -> u64 {
 
 /// What committing `entries` entries of a shard's columns under its root
 /// level `root` holds (`pcs::commit`; `docs/spec/streaming.md` §1): the
-/// `A` views it reads, as NTT spectra, a `u64` a coefficient under each of
-/// two primes, and the two primes' tables, four vectors of `d_A` each; the
-/// inner images, `n_A·d_A` field elements a block; and each outer slice's
-/// image and quotient, `n_B·64` field elements each, with, compressed, its
-/// chain (the image's bits, a byte each of its 64 a coefficient, the first
-/// map's quotient and image bits, the second's quotient and payload) and its
-/// payload again in the commitment. A slice's image digits and a block's
-/// accumulators are its rayon tasks', bounded by the pool and not counted
-/// here.
+/// `A` views it reads beside the opener it leaves,
+/// [`pcs::commit::views_bytes`] and [`pcs::commit::opener_bytes`]
+/// (`docs/spec/pcs.md` §8.1). A
+/// slice's image digits and a block's accumulators are its rayon tasks',
+/// bounded by the pool and not counted here.
 fn commit_bytes(root: &Level, entries: u64) -> u64 {
     if entries == 0 {
         return 0;
     }
-    commit_views(root) + opener_model(root, entries)
-}
-
-/// The part of [`commit_bytes`] that goes with the commitment: the `A`
-/// views it reads as NTT spectra and the two primes' tables.
-fn commit_views(root: &Level) -> u64 {
-    let (d, n_a) = (root.d_a as u64, root.n_a as u64);
-    16 * d * n_a * (root.m * root.src_digits) as u64 + 2 * 4 * 8 * d
-}
-
-/// The part of [`commit_bytes`] that stays, the opener `pcs::commit` leaves
-/// for `entries` entries under `root`: its inner images and each outer
-/// slice's image, quotient, chain and payload. What a held shard keeps of
-/// its `M` or `W` group until its batch is opened ([`HeldShard::bytes`]).
-fn opener_model(root: &Level, entries: u64) -> u64 {
-    let (d, n_a, n_b) = (root.d_a as u64, root.n_a as u64, root.n_b as u64);
-    let blocks = entries.div_ceil(root.block_len() as u64);
-    let slices = blocks.div_ceil(root.slice_blocks as u64);
-    let inner = 8 * n_a * d * blocks;
-    let image = 8 * n_b * D_C as u64;
-    let slice = 2 * image
-        + match root.compress {
-            true => {
-                (n_b * (D_C * Q_BITS) as u64) + (8 * D_F1 + D_F1 * Q_BITS + 3 * 8 * D_F2) as u64
-            }
-            false => image,
-        };
-    inner + slices * slice
+    pcs::commit::views_bytes(root) + pcs::commit::opener_bytes(root, entries)
 }
 
 impl FamilyRegistration {
@@ -1724,7 +1698,7 @@ impl FamilyRegistration {
     /// bytes (`docs/spec/streaming.md` §2): its committed columns, `M`, `W`
     /// and `S`, at 8 bytes an entry, the widest backing, and its `M` and `W`
     /// openers, what `pcs::commit` leaves of each under the shard's root
-    /// level ([`opener_model`]). A function of the circuit alone: an
+    /// level ([`pcs::commit::opener_bytes`]). A function of the circuit alone: an
     /// opener's lengths are its shape's. [`HeldShard::bytes`] of a shard of
     /// the family is at most this, less where a column's backing is
     /// narrower than 8 bytes.
@@ -1737,7 +1711,7 @@ impl FamilyRegistration {
             groups[..2]
                 .iter()
                 .filter(|&&c| c > 0)
-                .map(|&c| opener_model(&root, c as u64 * rows))
+                .map(|&c| pcs::commit::opener_bytes(&root, c as u64 * rows))
                 .sum()
         });
         columns + openers
@@ -2315,6 +2289,63 @@ fn class(shapes: &[Shape]) -> Option<usize> {
     Some(Layout::new(&s.parts(0)).class())
 }
 
+/// The most [`open_batch`] holds at once for a batch of shards of `kinds`,
+/// or one opened under a shape of `kinds`, its padded positions included,
+/// in bytes (`docs/spec/streaming.md` §2, "An opening's memory"):
+/// `pcs::open_bytes` of the batch's schedule, the peak of the opening's
+/// simultaneous allocations (`docs/spec/pcs.md` §8.1), and the padding
+/// shards' zero openers and columns, at most a set of each distinct kind
+/// whatever the mask. The held shards' columns and `M` and `W` openers are
+/// not in it: they are what [`FamilyRegistration::held_bytes`] bounds, as
+/// the key's `S` openers are the key's. A function of the kinds alone, so it
+/// needs no key; `u64::MAX` for a batch the planner refuses, which nothing
+/// opens.
+pub fn opening_bytes_of(kinds: &[Kind]) -> u64 {
+    let shapes: Vec<Shape> = kinds.iter().map(Kind::shape).collect();
+    match Schedule::new(&shapes, pcs::GROUPING) {
+        Some(s) => pcs::open_bytes(&s).saturating_add(padding_bytes(kinds)),
+        None => u64::MAX,
+    }
+}
+
+/// What [`PaddingOpeners`] holds for a shape of `kinds`, a planned batch's,
+/// whatever its mask: each distinct kind's zero openers, one a nonempty
+/// group, what `pcs::commit` leaves of as many entries ([`zero_opener`]); a
+/// zero column at each distinct height, a bit an entry; and the zeros
+/// every padding shard's point and values read.
+fn padding_bytes(kinds: &[Kind]) -> u64 {
+    let mut distinct: Vec<Kind> = Vec::new();
+    for kind in kinds {
+        if !distinct.contains(kind) {
+            distinct.push(*kind);
+        }
+    }
+    let mut heights: Vec<u32> = distinct.iter().map(|k| k.num_vars).collect();
+    heights.sort_unstable();
+    heights.dedup();
+    let openers: u64 = distinct
+        .iter()
+        .map(|kind| {
+            let root = kind
+                .shape()
+                .root()
+                .expect("a planned batch's kinds have root levels");
+            kind.columns
+                .iter()
+                .filter(|&&c| c > 0)
+                .map(|&c| pcs::commit::opener_bytes(&root, (c as u64) << kind.num_vars))
+                .sum::<u64>()
+        })
+        .sum();
+    let columns: u64 = heights.iter().map(|&v| 8 * (1u64 << v).div_ceil(64)).sum();
+    let zeros = distinct
+        .iter()
+        .map(|k| (k.num_vars as usize).max(k.width()))
+        .max()
+        .unwrap_or(0);
+    openers + columns + 16 * zeros as u64
+}
+
 /// Open batch `[start, start + shards.len())`, `docs/spec/proof.md` §5.2: a
 /// fresh sponge absorbs the global state digest and the range (O1), then each
 /// shard's digest (O2), then under a shape its shape and mask (O2a), and one
@@ -2881,8 +2912,9 @@ mod tests {
         reference
     }
 
-    /// The default budget, `2^30` entries, about 17 GB of an opening's
-    /// tables, cuts a batch of `MAX_BATCH_SHARDS` shards the planner plans,
+    /// The default budget, `2^30` entries, a class whose opening holds
+    /// 15.09 GiB at the reference block's layout ([`opening_bytes_of`]),
+    /// cuts a batch of `MAX_BATCH_SHARDS` shards the planner plans,
     /// and keeps the reference block's 43 shards one batch, its leading
     /// windows not split off.
     #[test]
@@ -3324,6 +3356,132 @@ mod tests {
         }
     }
 
+    /// The reference profile's shape with `count` `ADD_SUB_LUI_AUIPC` shards
+    /// at `2^22`: at 25 the review's 67-position shape, the reference block
+    /// padded at 24 positions under a profile routed to the larger class.
+    fn with_add_sub(count: u32) -> Vec<Kind> {
+        let mut profile = verifier_core::Profile::reference();
+        for f in profile.families.iter_mut() {
+            if f.0 == family::ADD_SUB_LUI_AUIPC {
+                f.2 = count;
+            }
+        }
+        profile.shape().expect("the profile's shape")
+    }
+
+    /// **An opening's model is its peak's allocations**
+    /// (`docs/spec/pcs.md` §8.1, `docs/spec/streaming.md` §2). At the
+    /// reference shape and the review's 67-position one, the root's layout
+    /// is the review's: its class, its end `L` and its binary run `B`. The
+    /// four buffers the review counts at the root's fused sumcheck as it was
+    /// — the witness, the witness's table over the class bound, the dense
+    /// weights beside their binding and the binary weights — are 21.80 and
+    /// 65.30 GiB. Now that moment is the witness and `26·L + 16·B`, the
+    /// witness's table over the layout, the dense and binary weights and the
+    /// dense weights' binding, beside the root's partials and their digits,
+    /// its response and its successor's opener, term for term; it is the
+    /// opening's peak, 15.03 and 53.88 GiB, and with the padding shards'
+    /// openers and columns, the model's own term, 15.09 and 53.94.
+    #[test]
+    fn an_openings_model_is_its_peak_allocations() {
+        let gib = |b: u64| format!("{:.2}", b as f64 / GIB as f64);
+        for (kinds, layout, reviewed, peak, padded) in [
+            (
+                reference(),
+                [1 << 30, 570_657_792, 2_944_000],
+                "21.80",
+                "15.03",
+                "15.09",
+            ),
+            (
+                with_add_sub(25),
+                [1 << 31, 2_109_775_360, 9_268_736],
+                "65.30",
+                "53.88",
+                "53.94",
+            ),
+        ] {
+            let shapes: Vec<Shape> = kinds.iter().map(Kind::shape).collect();
+            let s = Schedule::new(&shapes, pcs::GROUPING).expect("the shape plans");
+            let parts = s.parts(0);
+            let lay = Layout::new(&parts);
+            let [class, len, binary] =
+                [lay.class(), lay.len, lay.len - lay.c1.start].map(|x| x as u64);
+            assert_eq!([class, len, binary], layout, "{} positions", kinds.len());
+            assert_eq!(gib(class + 8 * class + 24 * len + 16 * binary), reviewed);
+
+            let l = parts[0].0;
+            let partials = lay.blocks as u64 * l.d_op() as u64 * (8 + l.open_digits as u64);
+            let response: u64 = parts
+                .iter()
+                .map(|(g, _)| (g.m * g.src_digits * g.d_a) as u64)
+                .sum();
+            let successor = pcs::commit::opener_bytes(&s.levels[0], class);
+            let moments = pcs::open_moments(&s);
+            let fused = moments
+                .iter()
+                .find(|m| (m.fold, m.at) == (Some(0), "fused"))
+                .expect("the root's fused sumcheck");
+            assert_eq!(
+                fused.bytes,
+                class + 26 * len + 16 * binary + partials + 8 * response + successor
+            );
+            assert_eq!(pcs::open_bytes(&s), fused.bytes, "the opening's peak");
+            assert_eq!(gib(fused.bytes), peak);
+            let model = opening_bytes_of(&kinds);
+            assert_eq!(model, fused.bytes + padding_bytes(&kinds));
+            assert_eq!(gib(model), padded);
+        }
+        assert_eq!(opening_bytes_of(&[]), u64::MAX, "no batch of no shard");
+    }
+
+    /// **A shape's padding is what `open_batch` builds for it**
+    /// (`docs/spec/streaming.md` §2): under the reference shape with no
+    /// position marked, every distinct kind padding, the zero openers, zero
+    /// columns and zeros [`PaddingOpeners`] holds are [`padding_bytes`].
+    #[test]
+    fn a_shapes_padding_is_what_open_batch_builds() {
+        let kinds = reference();
+        let shape = BatchShape {
+            mask: vec![false; kinds.len()],
+            kinds: kinds.clone(),
+        };
+        let padding = PaddingOpeners::new(&shape);
+        let openers: usize = padding
+            .kinds
+            .iter()
+            .flat_map(|(_, openers)| openers)
+            .map(|(o, _)| opener_bytes(o))
+            .sum();
+        let columns: usize = padding
+            .columns
+            .iter()
+            .map(|(_, c)| match c.backing() {
+                PolyBacking::U1(limbs, _) => 8 * limbs.len(),
+                _ => panic!("a zero column is bits"),
+            })
+            .sum();
+        let zeros = 16 * padding.zeros.len();
+        assert_eq!((openers + columns + zeros) as u64, padding_bytes(&kinds));
+    }
+
+    /// **An opening's model never falls as its shape grows**
+    /// (`docs/spec/pcs.md` §8.1): every prefix of the reference shape and of
+    /// the review's 67-position one holds at most the next, and the
+    /// reference shape, which the other embeds, at most it.
+    #[test]
+    fn an_openings_model_grows_with_its_shape() {
+        let (reference, wide) = (reference(), with_add_sub(25));
+        for kinds in [&reference, &wide] {
+            let model: Vec<u64> = (1..=kinds.len())
+                .map(|k| opening_bytes_of(&kinds[..k]))
+                .collect();
+            assert!(model.windows(2).all(|w| w[0] <= w[1]), "{model:?}");
+        }
+        assert_eq!(embedding(&wide, &reference).len(), reference.len());
+        assert!(opening_bytes_of(&reference) < opening_bytes_of(&wide));
+    }
+
     /// `APOGEE_BATCH_CUT`'s form replaces what it names and nothing else, and
     /// anything else is refused rather than read as something.
     #[test]
@@ -3590,7 +3748,7 @@ mod tests {
                 .root()
                 .expect("a registered shape's root level");
             let views = 16 * root.d_a * root.n_a * root.m * root.src_digits + 2 * 4 * 8 * root.d_a;
-            assert_eq!(commit_views(&root), views as u64);
+            assert_eq!(pcs::commit::views_bytes(&root), views as u64);
             for columns in committed_groups(a).into_iter().filter(|&c| c > 0) {
                 let opener = zero_opener(&root, a.trace_vars, columns);
                 let entries = (columns as u64) << a.trace_vars;
@@ -3601,7 +3759,7 @@ mod tests {
                     "{name}, {columns} columns",
                 );
                 assert_eq!(
-                    opener_model(&root, entries),
+                    pcs::commit::opener_bytes(&root, entries),
                     opener_bytes(&opener) as u64,
                     "{name}, {columns} columns: the opener a held shard keeps"
                 );
@@ -3637,7 +3795,7 @@ mod tests {
             let openers: u64 = groups[..2]
                 .iter()
                 .filter(|&&c| c > 0)
-                .map(|&c| opener_model(&root, (c as u64) << a.trace_vars))
+                .map(|&c| pcs::commit::opener_bytes(&root, (c as u64) << a.trace_vars))
                 .sum();
             assert_eq!(
                 f.held_bytes(),
