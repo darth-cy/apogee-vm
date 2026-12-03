@@ -7,7 +7,7 @@
 
 use std::fmt;
 
-use prover::{ProverError, ProverSetup};
+use prover::{FamilyRegistration, ProverError, ProverSetup};
 use recursion::class::{class_of, Class};
 use recursion::native::Item;
 use recursion::{NodeProof, ProveError, Table};
@@ -20,6 +20,29 @@ use crate::{Deployment, JobRecord, Planning};
 /// tables and 16 for the held shards' columns and openers, as the prover's
 /// own cut counts them.
 pub const BYTES_PER_ENTRY: u64 = 32;
+
+/// The **opening allowance** of a batch opened under `shape`
+/// (`docs/spec/orchestration.md` §4, "The opening allowance"): what its
+/// opening holds at once beside its held shards, the one figure the tree
+/// prices an opening at — a pinned block's before pass 1 and in its plan,
+/// and a node job's own. It is to be `prover::opening_bytes_of(shape)`, the
+/// opening's peak from its simultaneous allocations
+/// (`docs/spec/streaming.md` §2), which the prover does not give yet: until
+/// it does, the tables the cut counts, the half of [`BYTES_PER_ENTRY`] an
+/// entry of the shape's root class that is not the held shards. The switch
+/// is this function's one line.
+pub fn opening_allowance(shape: &[Kind]) -> u64 {
+    (BYTES_PER_ENTRY / 2).saturating_mul(class_of(shape) as u64)
+}
+
+/// What a pinned block's admission allows the held shards of a batch opened
+/// under `shape` before pass 1 has fixed its statement
+/// (`docs/spec/orchestration.md` §4, "Admission under `Pinned`"): the other
+/// half of [`BYTES_PER_ENTRY`] an entry of its root class, what the cut
+/// gives the held shards' columns and openers.
+pub(crate) fn held_allowance(shape: &[Kind]) -> u64 {
+    (BYTES_PER_ENTRY / 2).saturating_mul(class_of(shape) as u64)
+}
 
 /// A deployed class's fan-in (`docs/spec/orchestration.md` §1, §1.4): the
 /// most children a join of it takes, as its table at its menu estimates
@@ -198,15 +221,45 @@ impl NodeSetup {
     }
 
     /// A node job's memory estimate (`docs/spec/orchestration.md` §4): its
-    /// class's statement's in-flight window at `max_in_flight`, and its one
-    /// batch's opening, [`BYTES_PER_ENTRY`] an entry of `𝔫(c)`'s root class.
+    /// class's statement's in-flight window at `max_in_flight`, its one
+    /// batch's [`opening_allowance`] under `𝔫(c)`, and its statement's held
+    /// total, every shard held at its family's bound
+    /// (`ProverSetup::held_bytes`): the statement is one batch, which closes
+    /// at exit, so each shard proved is held until then.
     pub fn memory(&self, class: Class, max_in_flight: usize) -> Option<u64> {
         let node = self.get(class)?;
         let counts: Vec<u32> = class.profile().families.iter().map(|f| f.2).collect();
-        let window = node.setup.window_bytes(&counts, max_in_flight);
-        let opening = BYTES_PER_ENTRY.saturating_mul(class_of(&node.shape) as u64);
-        Some(window.saturating_add(opening))
+        let (families, config) = (&node.setup.families, &node.setup.vk.config);
+        Some(node_memory_of(
+            families,
+            config,
+            &counts,
+            &node.shape,
+            max_in_flight,
+        ))
     }
+}
+
+/// [`NodeSetup::memory`] of a node statement of `config` and shard counts
+/// `counts`, its families registered as `families` (`prover::register`),
+/// opened under `shape`, at `max_in_flight`: `prover::window_bytes_of`,
+/// [`opening_allowance`] and `prover::held_bytes_of`. It needs no key.
+///
+/// What was [`BYTES_PER_ENTRY`] an entry of the shape's root class splits:
+/// its 16 for the opening's tables is the opening allowance, and its 16 for
+/// the held shards is their own bound, every shard of the one batch held.
+fn node_memory_of(
+    families: &[FamilyRegistration],
+    config: &VmConfig,
+    counts: &[u32],
+    shape: &[Kind],
+    max_in_flight: usize,
+) -> u64 {
+    let window = prover::window_bytes_of(families, config, counts, max_in_flight);
+    let held = prover::held_bytes_of(families, config, counts);
+    window
+        .saturating_add(opening_allowance(shape))
+        .saturating_add(held)
 }
 
 #[cfg(test)]

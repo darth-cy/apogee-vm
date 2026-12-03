@@ -33,7 +33,7 @@ use verifier_core::{
 };
 
 use crate::job::{Closing, Job, JobId, Leaf, Unit};
-use crate::node::{fan_in, NodeSetup, Route, BYTES_PER_ENTRY};
+use crate::node::{fan_in, held_allowance, opening_allowance, NodeSetup, Route, BYTES_PER_ENTRY};
 use crate::schedule::{ClassPolicy, Fit, Policy, ScheduleError, Scheduler, Started};
 use crate::{JobRecord, Planning, RecordError};
 
@@ -712,24 +712,6 @@ fn route_classes(routes: &[Route]) -> Vec<usize> {
     routes.iter().map(|r| class_of(&r.shape)).collect()
 }
 
-/// The bytes a batch's opening of root class `class` costs while it is held
-/// and opened: [`BYTES_PER_ENTRY`] an entry.
-fn opening(class: usize) -> u64 {
-    BYTES_PER_ENTRY.saturating_mul(class as u64)
-}
-
-/// The bytes an entry of a batch's root class costs while it is opened under
-/// a held cap (`docs/spec/orchestration.md` §4, "Admission under
-/// `Pinned`"): the opening's tables, the half of [`BYTES_PER_ENTRY`] that is
-/// not the held shards, which the cap prices instead.
-const TABLE_BYTES_PER_ENTRY: u64 = BYTES_PER_ENTRY / 2;
-
-/// The tables of a batch's opening of root class `class`:
-/// [`TABLE_BYTES_PER_ENTRY`] an entry.
-fn tables(class: usize) -> u64 {
-    TABLE_BYTES_PER_ENTRY.saturating_mul(class as u64)
-}
-
 /// The largest `k ≤ k_max` whose `need(k)` is within `promise`, with that
 /// need (`docs/spec/orchestration.md` §4, "Admission under `Pinned`"): the
 /// most shards a job works at once in what it was promised. `need` grows
@@ -752,35 +734,43 @@ fn concurrency(
         })
 }
 
-/// What a pinned block is submitted at (`docs/spec/orchestration.md` §4,
-/// "Admission under `Pinned`"): `bound`, its window's at `k_max`
-/// ([`window_bound`]), and the opening of the largest of its routes' root
-/// classes `classes`. The most its plan can come to at any `k ≤ k_max`
-/// where its held cap is within the half of the opening that is not tables:
-/// a batch is opened under one of the routes' shapes, and `k` shards of the
-/// statement hold no more than `k` of the costliest family's. Its floor,
-/// known once pass 1 has fixed the statement, may pass that: a need above
-/// the promise ([`decide`]).
-fn pinned_reserve(classes: &[usize], bound: u64) -> u64 {
-    let largest = classes.iter().copied().max().unwrap_or(0);
-    bound.saturating_add(opening(largest))
+/// What a pinned block of routes `routes` is submitted at
+/// (`docs/spec/orchestration.md` §4, "Admission under `Pinned`"): `bound`,
+/// its window's at `k_max` ([`window_bound`]); the largest
+/// [`opening_allowance`] of its routes' shapes; and the largest
+/// [`held_allowance`], what admission allows the held shards. The most its
+/// plan can come to at any `k ≤ k_max` where its held cap is within that
+/// held allowance: a batch is opened under one of the routes' shapes, and
+/// `k` shards of the statement hold no more than `k` of the costliest
+/// family's. Its floor, known once pass 1 has fixed the statement, may pass
+/// that: a need above the promise ([`decide`]).
+fn pinned_reserve(routes: &[Route], bound: u64) -> u64 {
+    let most = |of: fn(&[Kind]) -> u64| routes.iter().map(|r| of(&r.shape)).max();
+    bound
+        .saturating_add(most(opening_allowance).unwrap_or(0))
+        .saturating_add(most(held_allowance).unwrap_or(0))
 }
 
-/// A pinned block as it starts (`docs/spec/orchestration.md` §4, "Admission
-/// under `Pinned`"), promised `promise`, its routes of root classes
-/// `classes`: refused where the smallest class's tables alone exceed the
-/// promise, which is then the budget, since every plan of it prices at least
-/// those tables and a floor beside them, `ProverError::Capacity` naming the
-/// tables; otherwise pass 1's shards in flight, the largest `k ≤ k_max`
-/// whose bound `pass1(k)` ([`pass1_bound`]) fits the promise — `k_max`
-/// wherever the whole estimate was promised — or `Capacity`.
+/// A pinned block of routes `routes` as it starts
+/// (`docs/spec/orchestration.md` §4, "Admission under `Pinned`"), promised
+/// `promise`: refused where the least [`opening_allowance`] of its routes'
+/// shapes alone exceeds the promise, which is then the budget, since every
+/// plan of it prices at least that allowance and a floor beside it,
+/// `ProverError::Capacity` naming the allowance; otherwise pass 1's shards
+/// in flight, the largest `k ≤ k_max` whose bound `pass1(k)`
+/// ([`pass1_bound`]) fits the promise — `k_max` wherever the whole estimate
+/// was promised — or `Capacity`.
 fn pinned_pass1(
-    classes: &[usize],
+    routes: &[Route],
     k_max: usize,
     promise: u64,
     pass1: impl Fn(usize) -> u64,
 ) -> Result<usize, ProverError> {
-    let least = tables(classes.iter().copied().min().unwrap_or(0));
+    let least = routes
+        .iter()
+        .map(|r| opening_allowance(&r.shape))
+        .min()
+        .unwrap_or(0);
     if least > promise {
         return Err(ProverError::Capacity {
             required: least,
@@ -861,8 +851,8 @@ struct Priced {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Need {
     /// `prices[k − 1]`, its price at `k ≤ k_max` shards in flight: the
-    /// window beside the cap at `k`, its largest batch's opening's tables and
-    /// its cap at `k`, growing with `k`. Never empty.
+    /// window beside the cap at `k`, its largest batch's opening allowance
+    /// and its cap at `k`, growing with `k`. Never empty.
     prices: Vec<u64>,
     /// The most its plan comes to: its price at `k_max` and the whole slack.
     /// A requeued block's estimate.
@@ -905,7 +895,7 @@ fn fitting(prices: &[u64], within: u64) -> Option<usize> {
 /// - the cap, the held floor with room for the other `k − 1` shards in
 ///   flight, the `k − 1` largest held bounds;
 /// - the price, the window beside the cap at `k`, the largest batch's
-///   opening's tables, and the cap;
+///   [`opening_allowance`], and the cap;
 ///
 /// and the slack, what the floor one batch behind adds. The cut, the batches
 /// and the floor are a function of the routes and the statement: no worker's
@@ -932,7 +922,7 @@ fn pinned_priced(
     let opened = batches
         .iter()
         .filter_map(|b| b.shape.as_ref())
-        .map(|s| tables(class_of(&s.kinds)))
+        .map(|s| opening_allowance(&s.kinds))
         .max()
         .unwrap_or(0);
     let ranges: Vec<[u32; 2]> = batches.iter().map(|b| b.range).collect();
@@ -1227,13 +1217,13 @@ pub fn prove(
         if routed.is_empty() {
             return Err(TreeError::NoLeaf { block: b });
         }
-        let classes = route_classes(&routed);
         let bound = window_bound(setup, options.max_in_flight);
+        let estimate = match planning {
+            Planning::Eager => leaf_reserve(&route_classes(&routed), options, bound),
+            Planning::Pinned { .. } => pinned_reserve(&routed, bound),
+        };
         routes.push(routed);
-        scheduler.submit(match planning {
-            Planning::Eager => leaf_reserve(&classes, options, bound),
-            Planning::Pinned { .. } => pinned_reserve(&classes, bound),
-        });
+        scheduler.submit(estimate);
     }
     scheduler.close();
     let run = Run {
@@ -1507,8 +1497,7 @@ fn launch(run: &Run, store: &Store, s: &Started) -> Result<Launch, ProverError> 
         (Planning::Eager, _) => Ok(at(k_max)),
         (Planning::Pinned { .. }, Job::Block(b)) => {
             let setup = store.blocks[*b].0;
-            let classes = route_classes(&run.routes[*b]);
-            pinned_pass1(&classes, k_max, s.memory, |k| pass1_bound(setup, k)).map(at)
+            pinned_pass1(&run.routes[*b], k_max, s.memory, |k| pass1_bound(setup, k)).map(at)
         }
         (Planning::Pinned { .. }, job) => {
             let class = job.class().expect("a node job");
@@ -2071,7 +2060,7 @@ mod tests {
             let options = machine(memory * GIB, k_max);
             let budget = prover::usable_memory(options.memory);
             let bound = window_bytes_of(&r.registered, &r.config, &r.bounds(k_max), k_max);
-            let estimate = pinned_reserve(&classes, bound);
+            let estimate = pinned_reserve(&routes, bound);
             assert_eq!(estimate, bound + 32 * GIB);
             let policy = Policy {
                 memory: budget,
@@ -2093,7 +2082,7 @@ mod tests {
             assert_eq!(started, [alone], "alone, the whole budget promised");
 
             let promise = started[0].memory;
-            assert_eq!(pinned_pass1(&classes, k_max, promise, pass1), Ok(first));
+            assert_eq!(pinned_pass1(&routes, k_max, promise, pass1), Ok(first));
             let priced = r.priced(&options, &r.counts, &r.shape);
             let plan = priced.plan(promise).expect("the plan fits");
             assert_eq!(
@@ -2136,7 +2125,7 @@ mod tests {
         let budget = prover::usable_memory(32 * GIB);
         assert_eq!(budget, 28 * GIB);
         assert_eq!(
-            pinned_pass1(&classes, 8, budget, pass1),
+            pinned_pass1(&routes, 8, budget, pass1),
             Ok(5),
             "the tables fit"
         );
@@ -2155,7 +2144,7 @@ mod tests {
             },
             6,
         );
-        let id = s.submit(pinned_reserve(&classes, 0));
+        let id = s.submit(pinned_reserve(&routes, 0));
         s.close();
         assert_eq!(s.start(&mut Unbounded).expect("admits").len(), 1, "alone");
         assert_eq!(
@@ -2176,7 +2165,7 @@ mod tests {
             required: 16 * GIB,
             available: 14 * GIB,
         };
-        assert_eq!(pinned_pass1(&classes, 8, budget, pass1), Err(before));
+        assert_eq!(pinned_pass1(&routes, 8, budget, pass1), Err(before));
         let menu = ProverError::Menu {
             position: 0,
             kind: r.shape[0],
@@ -2380,7 +2369,7 @@ mod tests {
         };
         let batches = |cut: &BatchCut| opening_batches(&r.shape, r.lead, cut);
         let priced = pinned_priced(&r.routes(), options, batches, model).expect("one batch");
-        let estimate = pinned_reserve(&route_classes(&r.routes()), 16 * GIB);
+        let estimate = pinned_reserve(&r.routes(), 16 * GIB);
         (priced, estimate)
     }
 
@@ -2409,7 +2398,7 @@ mod tests {
         assert_eq!(prices, [58, 61, 64, 67, 70, 73, 76, 79]);
         assert_eq!((estimate, priced.need.most), (48 * GIB, 81 * GIB));
         assert!(
-            priced.floor > estimate - tables(1 << 30) - 16 * GIB,
+            priced.floor > estimate - opening_allowance(&r.shape) - 16 * GIB,
             "past the allowance"
         );
         let mut grown = Vec::new();
