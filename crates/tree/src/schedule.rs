@@ -41,14 +41,15 @@ pub struct Policy {
 
 impl Policy {
     /// `class`'s, where it is affordable: its node job's estimate within the
-    /// machine's memory (`docs/spec/orchestration.md` §4).
+    /// machine's memory (`docs/spec/orchestration.md` §4). Never asked under
+    /// [`Scheduler::pinned`], whose classes are the deployment's (§6).
     pub fn affordable(&self, class: Class) -> Option<&ClassPolicy> {
         self.classes
             .iter()
             .find(|c| c.class == class && c.memory <= self.memory)
     }
 
-    /// `F`, the largest affordable class's fan-in.
+    /// `F`, the largest affordable class's fan-in: the eager joins' cap.
     pub fn fan_in(&self) -> usize {
         self.classes
             .iter()
@@ -95,8 +96,9 @@ pub struct Started {
 /// §3.1, §6). [`Scheduler::start`] answers one before it admits anything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScheduleError {
-    /// `with_shape`: the proofs of the top level, from the first unit, are
-    /// the ones that were there at the level below, with no join since.
+    /// `with_shape` or `pinned`: the proofs of the top level, from the first
+    /// unit, are the ones that were there at the level below, with no join
+    /// since.
     /// Passing a proof up changes its level and nothing a join of it holds,
     /// so every level above would repeat them: no class joins them.
     NoProgress { level: u32 },
@@ -147,8 +149,22 @@ enum Depth {
     /// Balanced: the eager joins until the end, and every idle worker's.
     Balanced,
     /// Any layer up to [`NODE_LAYER_MAX`]: the eager joins at the end, and
-    /// `with_shape`'s.
+    /// the fixed trees', `with_shape`'s and `pinned`'s.
     Any,
+}
+
+/// How the scheduler forms the tree (`docs/spec/orchestration.md` §3.1,
+/// §6), and which classes a join may be of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    /// `new`: the eager joins, in the classes the machine affords.
+    Eager,
+    /// `with_shape`: joins by level at this fan-in, in the classes the
+    /// machine affords.
+    Shape(usize),
+    /// `pinned`: joins by level at most this many children, in the
+    /// deployment's classes, affordable or not.
+    Pinned(usize),
 }
 
 /// Why a prefix of a run stops where it does.
@@ -168,15 +184,15 @@ enum Stop {
 #[derive(Clone, Debug)]
 pub struct Scheduler {
     policy: Policy,
-    /// `with_shape`'s fan-in: joins by level, each waiting for its group.
-    shape: Option<usize>,
+    /// Eager, or a fixed tree's joins by level, each waiting for its group.
+    mode: Mode,
     graph: JobGraph,
     /// The memory promised to running jobs.
     promised: u64,
     /// The `Final` job, once made.
     last: Option<JobId>,
-    /// `with_shape`: the first unit of each level's next group, the leaves'
-    /// first.
+    /// A fixed tree's: the first unit of each level's next group, the
+    /// leaves' first.
     cursors: Vec<Unit>,
 }
 
@@ -185,7 +201,7 @@ impl Scheduler {
     pub fn new(policy: Policy) -> Scheduler {
         Scheduler {
             policy,
-            shape: None,
+            mode: Mode::Eager,
             graph: JobGraph::default(),
             promised: 0,
             last: None,
@@ -198,10 +214,29 @@ impl Scheduler {
     /// level, `fan_in` proofs of one level at a time, each formed once all
     /// its proofs exist, fewer at the level's end or where the order or a
     /// class's capacity cuts the group, a group of one passed up unjoined.
+    /// Its classes are those the machine affords, so the tree is fixed on
+    /// one machine and may differ on another.
     pub fn with_shape(policy: Policy, fan_in: usize) -> Scheduler {
         assert!(fan_in >= 2, "a join takes two proofs at least");
         Scheduler {
-            shape: Some(fan_in),
+            mode: Mode::Shape(fan_in),
+            ..Scheduler::new(policy)
+        }
+    }
+
+    /// The scheduler of the tree a deployment pins
+    /// (`docs/spec/orchestration.md` §6): `with_shape`'s, at most
+    /// `max_children` proofs a join, each join's class chosen from the
+    /// deployment alone: its classes in order, smallest first, each up to
+    /// its own fan-in, the class a block's closing needs, and the capacity
+    /// over the join's children ([`Fit`]). Whether the machine affords a
+    /// class is never asked, so the tree is the same on every machine at any
+    /// timing; only admission reads the machine's memory, and a job of a
+    /// class above it starts when nothing runs, all of it promised.
+    pub fn pinned(policy: Policy, max_children: usize) -> Scheduler {
+        assert!(max_children >= 2, "a join takes two proofs at least");
+        Scheduler {
+            mode: Mode::Pinned(max_children),
             ..Scheduler::new(policy)
         }
     }
@@ -298,12 +333,12 @@ impl Scheduler {
     /// with nothing admitted, where the tree cannot form ([`ScheduleError`]):
     /// every join this pass may form is found before anything is admitted.
     pub fn start(&mut self, fit: &mut dyn Fit) -> Result<Vec<Started>, ScheduleError> {
-        let idle = match self.shape {
-            Some(fan_in) => {
+        let idle = match self.mode {
+            Mode::Eager => self.joins(fit)?,
+            Mode::Shape(fan_in) | Mode::Pinned(fan_in) => {
                 self.levels(fan_in, fit)?;
                 Vec::new()
             }
-            None => self.joins(fit)?,
         };
         if self.last.is_none() {
             if let Some(top) = self.graph.top() {
@@ -409,11 +444,11 @@ impl Scheduler {
 
     /// The blocks a leaf of the `b`-th block takes (`docs/spec/orchestration.md`
     /// §3.1): it, then each next block of one batch that has ended and waits
-    /// for a leaf of `class`, while the class holds them. Under `with_shape`,
-    /// it alone.
+    /// for a leaf of `class`, while the class holds them. Under `with_shape`
+    /// and `pinned`, it alone.
     fn shared(&self, b: usize, class: Class, fit: &mut dyn Fit) -> Vec<usize> {
         let mut blocks = vec![b];
-        if self.shape.is_some() {
+        if self.mode != Mode::Eager {
             return blocks;
         }
         let mut next = b + 1;
@@ -428,8 +463,20 @@ impl Scheduler {
         blocks
     }
 
+    /// A class a join may be of, its policy (`docs/spec/orchestration.md`
+    /// §3.1, §6): under `pinned`, any of the deployment's, which its fan-in
+    /// and capacity alone decide; otherwise one the machine affords.
+    fn joinable(&self, class: Class) -> Option<&ClassPolicy> {
+        match self.mode {
+            Mode::Pinned(_) => self.policy.classes.iter().find(|c| c.class == class),
+            Mode::Eager | Mode::Shape(_) => self.policy.affordable(class),
+        }
+    }
+
     /// How far a join over `run`'s start reaches by the order and the
-    /// fan-ins alone, at most `cap` proofs, and why it stops there.
+    /// fan-ins alone, at most `cap` proofs, and why it stops there: one that
+    /// closes a block, at most the fan-in of the class closing it, where a
+    /// join may be of it ([`Scheduler::joinable`]).
     fn reach(&self, run: &[JobId], cap: usize) -> (usize, Stop) {
         let mut best = 1;
         for m in 2..=run.len() {
@@ -438,7 +485,7 @@ impl Scheduler {
                 Err(Why::Broken) => return (best, Stop::Broken),
                 Ok(formed) => {
                     let room = match formed.class {
-                        Some(c) => self.policy.affordable(c).map_or(0, |c| c.fan_in),
+                        Some(c) => self.joinable(c).map_or(0, |c| c.fan_in),
                         None => cap,
                     }
                     .min(cap);
@@ -457,11 +504,13 @@ impl Scheduler {
     }
 
     /// The longest join over `run`'s start, of two proofs or more, that a
-    /// class holds: the smallest affordable class whose fan-in reaches it,
-    /// the one its closings need if it closes a block, and whose capacity
-    /// holds it ([`Fit`]); where `depth` is [`Depth::Balanced`], one
-    /// balanced too (`docs/spec/orchestration.md` §3.1, "Depth"), and no
-    /// capacity is asked of one that is not.
+    /// class holds: the smallest class a join may be of
+    /// ([`Scheduler::joinable`]: affordable, or under `pinned` any of the
+    /// deployment's) whose fan-in reaches it, the one its closings need if
+    /// it closes a block, and whose capacity holds it ([`Fit`]); where
+    /// `depth` is [`Depth::Balanced`], one balanced too
+    /// (`docs/spec/orchestration.md` §3.1, "Depth"), and no capacity is
+    /// asked of one that is not.
     ///
     /// Refused, [`ScheduleError::Layer`], under [`Depth::Any`], where the
     /// longest join the order allows is above [`NODE_LAYER_MAX`], the first
@@ -498,7 +547,7 @@ impl Scheduler {
                 None => self.policy.classes.iter().map(|c| c.class).collect(),
             };
             let found = classes.into_iter().find(|&c| {
-                self.policy.affordable(c).is_some_and(|p| p.fan_in >= m)
+                self.joinable(c).is_some_and(|p| p.fan_in >= m)
                     && fit.join(c, layer, &run[..m], &formed.closes)
             });
             if let Some(class) = found {
@@ -580,10 +629,11 @@ impl Scheduler {
         Ok(idle)
     }
 
-    /// `with_shape`'s formation (`docs/spec/orchestration.md` §6): at each
-    /// level, from its cursor, the next group of `fan_in` proofs once they
-    /// all exist, fewer at the level's end or where the order or the
-    /// capacity cuts it, and one alone passed up unjoined.
+    /// A fixed tree's formation, `with_shape`'s and `pinned`'s
+    /// (`docs/spec/orchestration.md` §6): at each level, from its cursor,
+    /// the next group of `fan_in` proofs once they all exist, fewer at the
+    /// level's end or where the order or the capacity cuts it, and one alone
+    /// passed up unjoined.
     ///
     /// Refused, [`ScheduleError::NoProgress`], where the top level, read
     /// from the first unit, holds the same proofs as the top level last read
