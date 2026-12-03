@@ -11,9 +11,9 @@ and how the same witness is checked against its circuits without a proof (§7).
 its caller gives ([proof.md](proof.md) §2), one above 256 refused as `ProverError::Layer` before
 any work: `host::prove` wraps it at layer 0, an app's, over the `ProverSetup` that `host::setup`
 builds from an ELF. Beside the block it returns a `StreamingReport`: each pass's wall clock and
-the executor's time inside it, the cycle and shard counts, the most shards held at once, the cut
-(§2), and the opening batches' count, the most bytes held for them at once, their wall clock and
-the part of it after the last shard was proved.
+the executor's time inside it, the cycle and shard counts, each pass's bound on the shards in
+flight and the most held at once, the cut (§2), and the opening batches' count, the most bytes
+held for them at once, their wall clock and the part of it after the last shard was proved.
 
 Its working memory follows the shards in flight, not the shard or cycle count: a partial buffer
 per family (§4), the last-access tables (§3), at most `max_in_flight` shards being worked and one
@@ -33,6 +33,40 @@ columns at 8 bytes an entry:
 ```text
 shard_bytes = 8·w_0·2^{n_0} + 16·(Σ_{k≥1} w_k·2^{n_k} + max_{k≥1} w_k·2^{n_k} + 2^{n_0})
 ```
+
+**What pass 1 holds** is less: it proves nothing, its worker filling a shard and committing the
+`M` columns among them, as a window round's task does over the final state (§2).
+`FamilyRegistration::pass1_shard_bytes` bounds one such shard, read from the code:
+
+```text
+pass1_shard_bytes = rows + records + 8·(w_0 + 2)·2^{n_0} + commit_M
+```
+
+| term | bytes |
+| --- | --- |
+| `rows`: the shard's, its worker's until it claims the next (§5) | 241 a row of an execution family, `trace::FamilyTrace`'s columns; `12 + 28·words + 8·carry` an entry of a delegation family, `trace::DelegationTrace`'s, `2^{n_0}` over its rows an entry; none for a window family, whose fill reads the final state every window shard shares. A buffer grows a row or an entry at a time and is handed over at its power of two, so it holds no more |
+| `records`: an execution family's fill's, beside its columns | its decoded row, 312 a row, and while a memory column builder runs, its frame's events, a vector a row of one 40-byte `Option<MemoryEvent>` a query: 24, its block rounded up to 16, and 16 for the allocator's header; none for any other family, whose fill writes its columns from its entries |
+| `8·(w_0 + 2)·2^{n_0}`: the fill's columns | every column at 8 bytes an entry, as a builder writes it, `u64` or `Fp`, or at its compacted backing's width; and two more, the one being compacted, held in both forms (`trace::column`), and one whole-height vector a builder holds beside it, the compact frame's gaps |
+| `commit_M`: the `M` group's commitment under the shard's root level (`pcs::commit`) | its `A` views as NTT spectra, `16·d_A·n_A·m·4`, and the two primes' tables, `64·d_A`; the inner images, `8·n_A·d_A` a block; each outer slice's image, quotient, compression chain and payload, `5,120·n_B + 2,688` |
+
+A slice's image digits and a block's accumulators, at most 1.4 MB a task at the root levels, are
+the pool's tasks', bounded by its threads and not by the shards; the executor's buffers, the
+waiting shards' rows and the final state are beside the window, as in pass 2 (§5).
+`prover::pass1_window_bytes_of(families, config, counts, max_in_flight)`, which needs no key, and
+`ProverSetup::pass1_window_bytes` are the `max_in_flight` largest over a statement's shards, as
+`window_bytes_of` is of `shard_bytes`. A pass-1 shard is a pass-2 shard's first steps, the same
+fill and the same commitment with fewer columns beside it. Over the reference profile's config
+the model is at most `shard_bytes` for every family but the two public windows of `2^12` rows,
+whose commitment's fixed tables, 0.38 MiB, are most of their 0.59 and 0.54 MiB and are more than
+`shard_bytes` counts, no commitment at all: 5.4 GiB for the `2^22` `ADD_SUB_LUI_AUIPC` shard
+against 15.6, 1.8 GiB for a `2^20` `MUL_DIV` one against 7.2; and the reference statement's
+pass-1 window is 5.4 GiB at one in flight against 15.6, 15.0 GiB at eight against 49.4.
+
+A job a worker cannot hold even idle at one shard in flight is refused,
+`ProverError::Capacity { required, available }`: the bytes it needs there and the worker's usable
+memory (§2). The caller may retry it on a larger worker; it is not an unsupported workload, a plan
+no route or shape forms (`ProverError::Menu`, §2). The prover makes none itself: a plan for pass 2
+returns it (§2).
 
 ## 2. The two passes
 
@@ -114,7 +148,8 @@ per      = clamp(4·cores, 64, MAX_BATCH_SHARDS)
 budget   = max(2^26, ⌊(memory − ⌊memory/8⌋ − window) / 32⌋)  entries, the subtraction stopping at 0
 ```
 
-An eighth of the memory is left to the system, the executor's tables and the allocator. What the
+An eighth of the memory is left to the system, the executor's tables and the allocator: the rest,
+`memory − ⌊memory/8⌋`, is `prover::usable_memory(memory)`, what a worker gives its jobs. What the
 window leaves goes to one running opening's tables, 16 bytes an entry of its root successor's
 class, and as much again to the held shards' columns and openers: about 7.5 bytes an entry of a
 batch's successor before alignment (measured: 1.99 GB held for 2.84·10^8 entries, 3.36 GB for
@@ -180,6 +215,21 @@ pass 1's statement and the
 key ([orchestration.md](orchestration.md) §2), on the thread that opened it and before the next
 opening begins, so the calls come one at a time, in the order the batches open. The hook reads
 what the block holds anyway, and changes no byte of it.
+
+**The plan for pass 2.** `prover::prove_block_streaming_planned(setup, io, pass1_in_flight, plan,
+on_batch, layer)` is `prove_block_streaming_events` with pass 2's concurrency the caller's too:
+pass 1 runs at `pass1_in_flight`, then `plan` is called once, with the statement's shard counts,
+and returns a `Pass2 { cut, max_in_flight }`, the cut the shards are opened in and the shards pass
+2 works at once, at least 1 (0 is the caller's bug and panics, as `max_in_flight` 0 does at every
+entry point). An `Err` from `plan` refuses the block there, as it is, after pass 1 and before any
+shard is proved: `ProverError::Capacity` where the block does not fit its worker even at one shard
+in flight (§1). Only the cut moves bytes (§5): the block is `prove_block_streaming_batched`'s under
+the plan's cut at any two concurrencies, and each batch is handed to `on_batch` as above. It is
+where a scheduler admits pass 2, whose window and batches' openings are known only then; pass 1,
+which holds less (§1), may run at more shards in flight. `prove_block_streaming_events` is it with
+pass 2 at its `max_in_flight` under the cut its `cut` returns, `prove_block_streaming_batched`
+under a fixed cut and no hook, and `prove_block_streaming` under the machine's cut at its
+`max_in_flight`.
 
 **What pass 2 holds.** From its GKR pass to its batch's opening a shard keeps its committed
 columns in their compact backing, at most 8 bytes an entry, its `M` and `W` openers, and its
@@ -306,12 +356,15 @@ round's task whose shard closes a batch opens it, as a worker does.
 
 **The knob.** `max_in_flight`, at least 1, is an argument because only the caller knows the
 machine; `host::prove` takes it from its caller. Under the machine's cut it also sizes the window
-the budget is left from (§2), so it can move the batches, and nothing else.
-`prover::DEFAULT_MAX_IN_FLIGHT`, 8, is what every proving path in the repository passes: on an
-r8i.8xlarge at `2^20` execution shards, 4 → 8 cut the business guests' prove time by 16–25% for
+the budget is left from (§2), so it can move the batches, and nothing else. Each pass has its
+own: the same at every entry point but `prove_block_streaming_planned`, whose plan gives pass 2's
+(§2). `prover::DEFAULT_MAX_IN_FLIGHT`, 8, is what every proving path in the repository passes: on
+an r8i.8xlarge at `2^20` execution shards, 4 → 8 cut the business guests' prove time by 16–25% for
 10–13 GiB more peak, the CPU-seconds unchanged, and 16 added nothing for an 11-shard statement.
-`StreamingReport::peak_in_flight` is the most shards claimed or in one round at once in either
-pass.
+`StreamingReport::pass1_max_in_flight` and `pass2_max_in_flight` are the two passes' bounds, the
+second 0 where no pass 2 ran (§7), and `peak_in_flight` the most shards claimed or in one round at
+once in either pass, at most the larger; each pass's own peak is its `pass 1 done` or `pass 2 done`
+log line's ([tools.md](../tools.md) §3).
 
 ## 6. The retained archived path
 
@@ -327,25 +380,36 @@ rebuilds, by re-executing, the columns pass 1 read, so a cell changed in either 
 contradict the other. A changed `M` column is recommitted in that fresh global phase, which moves
 every challenge.
 
-`prover::prove_block(setup, archive, plan, cut, layer)`, `advance(setup, archive, until, cut,
-layer)` and `finish(archive)` prove a block from an archive at `layer`, its batches `cut`'s (§2):
-under the same cut and layer, the streaming path's block over the same execution, byte for byte,
-and `ProverSetup::machine_cut` gives both paths one machine's cut. `crates/prover/tests/block.rs`
-holds the two equal, and nothing else calls them. `prove_block` refuses a plan that is not
-`plan_shards` of the archive's profile.
+`prover::prove_block(setup, archive, plan, cut, resume, layer)`, `advance(setup, archive, until,
+cut, resume, layer)` and `finish(archive)` prove a block from an archive at `layer`, its batches
+`cut`'s (§2): under the same cut and layer, the streaming path's block over the same execution,
+byte for byte, and `ProverSetup::machine_cut` gives both paths one machine's cut.
+`crates/prover/tests/block.rs` holds the two equal, and nothing else calls them. `prove_block`
+refuses a plan that is not `plan_shards` of the archive's profile.
 `advance` fills the archive's four later phase sections in order, timing each, and decodes any it
-already holds, so an imported archive resumes, and only under the layer, the key and the cut it
-was begun with, whose sections it holds. The global transcript reads two things its statement does
+already holds, so an imported archive resumes, only at the layer and under the key it was begun
+with, and its openings as `resume` says. The global transcript reads two things its statement does
 not carry, G1's layer and G5's identity, which binds G2's config and the rest of the key
 ([proof.md](proof.md) §2, [program.md](program.md) §8): `PostCommit` records both, and `advance`
 refuses, `ProverError::Archive`, one begun at another layer or under another key before it reads
-the sections after it. The batch transcripts read the cut's ranges, shapes and masks (§2,
-[proof.md](proof.md) §5.2), which `PostOpening` holds: `advance` refuses one whose batches are not
-the ones the cut plans for the statement. `PostGkr` reads no cut, a shard's transcript ending at
-S5; `Final` is written from `PostOpening`'s batches, and `prove_block` refuses, as
-`ProverError::Archive` and not by a panic, a final block `BlockProof::shape` refuses. The setup
-prefix (`pcs::shared_setup`) and `PROTOCOL_VERSION` are the build's. A stopped streaming run
-starts again. No column is stored: a phase rebuilds them from the archive. Its batches open by §2's
+the sections after it.
+
+**A retry's openings.** The batch transcripts read the cut's ranges, shapes and masks (§2,
+[proof.md](proof.md) §5.2), which `PostOpening` holds with the cut they were opened under. Nothing
+before them reads a cut: the global transcript absorbs the statement, the layer and the key, and
+a shard's transcript forks from the digest and ends at S5 over its own columns, so its GKR pass,
+`PostGkr`'s entry, and its proof and digest are the same under every cut. So openings another cut
+made are a retry's choice, `prover::Resume`: `Refuse`, the default, refuses them,
+`ProverError::Archive`; `Archived` keeps them where they are the batches their own cut plans for
+the statement, the block that cut's, and refuses them where not; `Rebuild` empties `PostOpening`
+and `Final` (`TraceArchive::truncate`, the filled phases staying a prefix) and opens every batch
+again under `cut` from `PostGkr`, one at a time in batch order, as a resumed archive does. Openings
+that are `cut`'s batches, ranges, shapes and masks, are kept under each, whatever cut recorded
+them, and an archive holding none opens under `cut` whatever `resume` says. `Final` is written
+from `PostOpening`'s batches, and `prove_block` refuses, as `ProverError::Archive` and not by a
+panic, a final block `BlockProof::shape` refuses. The setup prefix (`pcs::shared_setup`) and
+`PROTOCOL_VERSION` are the build's. A stopped streaming run starts again. No column is stored: a
+phase rebuilds them from the archive. Its batches open by §2's
 rule: where `advance` makes both the GKR passes and the openings, a batch is opened as soon as its
 shards' GKR passes are done, beside the later shards', by the rayon task whose shard closed it, one
 opening at a time, its shards' groups recommitted from columns rebuilt from the archive. `PostGkr`
@@ -359,7 +423,7 @@ byte too many or too few:
 | --- | --- |
 | `PostCommit` | the layer `u32` and the key's identity `Fp[8]` it was begun under, G1's and G5's; the statement's `PublicInputs` bytes, its memory commitments in and its roots not; the global transcript after G9 as its `postcard` snapshot ([transcript.md](transcript.md) §3); the five memory challenges; the digest |
 | `PostGkr` | per shard, in statement order: family `u32`, index `u32`, `ts_start` and `ts_end` `u64`, the witness commitment, the outputs, the GKR proof, the base claims' point, the shard transcript's snapshot after the GKR proof |
-| `PostOpening` | each shard's `ShardProof` bytes, then the batches as `BlockProof` encodes its `openings` |
+| `PostOpening` | the cut its batches were opened under: `per` `u32`, 1 to `MAX_BATCH_SHARDS`, `budget` `u64`, and its menu's presence byte, then, present, its shapes, each a list of kinds `(v u32, m u32, w u32, s u32)` of at most `MAX_BATCH_SHARDS`, [proof.md](proof.md) §9's batch shape without its mask bytes; each shard's `ShardProof` bytes, then the batches as `BlockProof` encodes its `openings` |
 | `Final` | the complete `PublicInputs` bytes, then the proofs, then the batches |
 
 ## 7. The circuit check

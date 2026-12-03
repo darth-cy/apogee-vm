@@ -88,7 +88,8 @@ should agree diverge there or inside a shard.
 
 **The openings.** `apogee stream cut`, after pass 1, gives the cut
 ([streaming.md](spec/streaming.md) §2): `per=`, a batch's most shards, `budget=`, the most
-entries of its root successor's class, `batches=`, and `by=`: `given`, a caller's cut; `machine`, one derived
+entries of its root successor's class, `batches=`, `in_flight=`, the shards pass 2 works at once,
+a plan's or else pass 1's, and `by=`: `given`, a caller's cut; `machine`, one derived
 from the machine, or `default` where its memory does not read, either with `+env` where
 `APOGEE_BATCH_CUT` replaced some of it. A derived cut adds its inputs, `memory=` (`unread` for
 `default`), `cores=` and `window=`, in bytes. Pass 2 opens each
@@ -98,7 +99,9 @@ the 12 bytes of range and length the block adds, and `ms=` its wall clock. `pass
 `batches=`, `held_bytes=`, the most columns and openers held at once, `open_ms=`, every opening's
 wall clock summed, and `tail_ms=`, the openings' wall clock after the last shard was proved, both
 parts of its `ms=`; the archived path's `apogee block openings done` gives `shards=` and
-`batches=`. A shard's `done bytes=` is its proof alone, which carries no opening.
+`batches=`, after `apogee block openings rebuilt held= planned=` where a retry rebuilds another
+cut's openings, its batch count and the cut's ([streaming.md](spec/streaming.md) §6). A shard's
+`done bytes=` is its proof alone, which carries no opening.
 
 **`self_check`** recomputes every gate on every row before the backward pass, a second forward
 pass ([gkr.md](spec/gkr.md) §5). `gkr::explain_self_check` turns a failure into the row's first
