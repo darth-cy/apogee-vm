@@ -350,4 +350,64 @@ mod tests {
             "a config no profile serves"
         );
     }
+
+    /// **A node job's estimate holds every shard of its one batch**
+    /// (`docs/spec/orchestration.md` §4, "Resources"), key-free over each
+    /// class's node statement, its profile's counts at its config's heights:
+    /// `BatchCut::for_node` cuts it as one batch, every position, which
+    /// closes at exit, so every shard proved is held until then. Its estimate
+    /// at `k` is the window at `k`, the opening allowance of `𝔫(c)` and that
+    /// held total. Where 32 bytes an entry of its root class priced the
+    /// opening's tables and the held shards, 16 each, `N20`'s 14 shards hold
+    /// 5.97 GiB against the 4 GiB its 16 bytes an entry of `2^28` allowed,
+    /// and `N22`'s 24 hold 8.83 GiB against 8 at `2^29`: at eight shards in
+    /// flight `N20`'s estimate is 32.56 GiB, where it was 30.59, and `N22`'s
+    /// 60.89, where it was 60.06.
+    #[test]
+    fn a_node_jobs_estimate_holds_every_shard_of_its_one_batch() {
+        let gib = |bytes: u64| format!("{:.2}", bytes as f64 / (1u64 << 30) as f64);
+        for (class, figures) in [
+            (Class::N20, ["5.97", "32.56", "30.59"]),
+            (Class::N22, ["8.83", "60.89", "60.06"]),
+        ] {
+            let config = VmConfig {
+                families: class.config(),
+                bytecode_size_words: 0,
+            };
+            let registered = prover::register(&config).expect("every family registers");
+            let profile = class.profile();
+            let counts: Vec<u32> = profile.families.iter().map(|f| f.2).collect();
+            let shape = class.shape().expect("its node shape");
+            let lead = profile
+                .families
+                .iter()
+                .filter(|f| [family::INIT_TEARDOWN, family::ZERO_WINDOWS].contains(&f.0))
+                .map(|f| f.2 as usize)
+                .sum();
+            let cut = prover::BatchCut::for_node(shape.clone());
+            let batches = prover::opening_batches(&shape, lead, &cut).expect("its own shape");
+            let shards = shape.len() as u32;
+            assert_eq!(prover::PlannedBatch::ranges(&batches), [[0, shards]]);
+            let held = prover::held_bytes_of(&registered, &config, &counts);
+            let opening = opening_allowance(&shape);
+            for k in 1..=8 {
+                let window = prover::window_bytes_of(&registered, &config, &counts, k);
+                let estimate = node_memory_of(&registered, &config, &counts, &shape, k);
+                assert_eq!(estimate, window + opening + held, "{}", class.name());
+            }
+            let window = prover::window_bytes_of(&registered, &config, &counts, 8);
+            let was = window + BYTES_PER_ENTRY * class_of(&shape) as u64;
+            let estimate = node_memory_of(&registered, &config, &counts, &shape, 8);
+            let shown = [held, estimate, was].map(gib);
+            assert_eq!(shown, figures, "{}", class.name());
+            println!(
+                "{}: {shards} shards, held {}, opening allowance {}, at eight {} where it was {}",
+                class.name(),
+                shown[0],
+                gib(opening),
+                shown[1],
+                shown[2]
+            );
+        }
+    }
 }

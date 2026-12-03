@@ -2255,6 +2255,78 @@ mod tests {
         }
     }
 
+    /// **A held cap stops at the statement's total** (`docs/spec/orchestration.md`
+    /// §4, "Admission under `Pinned`"): each shard is reserved once, from its
+    /// claim to the end of its batch's opening, so no cap past every shard
+    /// held is used, and none is priced. The reference block, one batch
+    /// `[0, 43)`, has a floor of every shard, 8.49 GiB, the total, where the
+    /// floor and room for the seven other shards in flight would come to
+    /// 15.44 GiB at eight: at every `k_max` from one to eight its cap at each
+    /// `k` is the total, its price the window beside the cap, the opening
+    /// allowance and the total, and its plan, promised 224 GiB, runs at
+    /// `k_max` under the total, at the most its plan comes to, a requeue's
+    /// estimate. With a second `ADD_SUB_LUI_AUIPC` shard, two batches, the
+    /// floor is 10.86 GiB and the total 10.87, where floor and room would come
+    /// to 19.55 at eight: the cap reaches the total from two shards in
+    /// flight, and the slack one batch behind adds is taken only within it,
+    /// in the plan and in the most it comes to.
+    #[test]
+    fn a_held_cap_stops_at_the_statements_total() {
+        let r = Reference::new();
+        let opening = opening_allowance(&r.shape);
+        for (add, figures) in [
+            (1, ["8.49", "8.49", "15.44"]),
+            (2, ["10.86", "10.87", "19.55"]),
+        ] {
+            let (counts, kinds) = r.with_add(add);
+            let total = prover::held_bytes_of(&r.registered, &r.config, &counts);
+            let room = |k| held_window_of(&r.registered, &r.config, &counts, k);
+            let beside = |k| window_beside_held_of(&r.registered, &r.config, &counts, k);
+            for k_max in 1..=8 {
+                let options = machine(256 * GIB, k_max);
+                let priced = r.priced(&options, &counts, &kinds);
+                let what = format!("{add} add/sub shards, {k_max} in flight");
+                assert_eq!(priced.batches.len(), add as usize, "{what}");
+                let floor = priced.floor;
+                assert_eq!(priced.total, total, "{what}");
+                for k in 1..=k_max {
+                    let cap = priced.caps[k - 1];
+                    assert_eq!(cap, (floor + room(k - 1)).min(total), "{what}: at {k}");
+                    assert_eq!(priced.need.prices[k - 1], beside(k) + opening + cap);
+                    if add == 1 || k > 1 {
+                        assert_eq!(cap, total, "{what}: every shard held at {k}");
+                    }
+                }
+                let plan = priced
+                    .plan(prover::usable_memory(options.memory))
+                    .expect("within 224 GiB");
+                assert_eq!(plan.in_flight, k_max, "{what}");
+                assert_eq!(
+                    plan.held,
+                    Some([floor, total]),
+                    "{what}: the slack within it"
+                );
+                assert_eq!(
+                    plan.memory, priced.need.most,
+                    "{what}: the most it comes to"
+                );
+                if k_max == 8 {
+                    let shown = [floor, total, floor + room(7)].map(|b| format!("{:.2}", gib(b)));
+                    assert_eq!(shown, figures, "{what}");
+                    println!(
+                        "{add} add/sub shards in {} batches: floor {}, every shard {}, where the \
+                         room for seven would come to {}; at eight {:.2} GiB",
+                        priced.batches.len(),
+                        shown[0],
+                        shown[1],
+                        shown[2],
+                        gib(plan.memory)
+                    );
+                }
+            }
+        }
+    }
+
     /// A pinned scheduler of `budget` bytes whose blocks are submitted at
     /// `estimates`, in order, started: each block's job.
     fn running(budget: u64, estimates: &[u64]) -> (Scheduler, Vec<JobId>) {
