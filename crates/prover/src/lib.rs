@@ -1648,30 +1648,55 @@ fn commit_bytes(root: &Level, entries: u64) -> u64 {
 }
 
 impl FamilyRegistration {
-    /// The most a worker holds while it proves one shard of the family, in
-    /// bytes (`docs/spec/streaming.md` §1): the committed columns at 8 bytes
-    /// an entry, every inner layer as `Fp2`, the copy of the widest one
-    /// `gkr::prove` reduces, and an `eq` table over the rows.
+    /// The most a pass-2 worker holds while it proves one shard of the
+    /// family, in bytes (`docs/spec/streaming.md` §1): the most of the
+    /// shard's three stages. Its **fill**, [`FamilyRegistration::fill_bytes`],
+    /// over the shard's rows, which go once the fill has read them. Its
+    /// **commitments**: the committed columns at 8 bytes an entry, the `M`
+    /// opener beside the `W` one being formed and the views `pcs::commit`
+    /// reads. And its **GKR pass**: the columns and both openers, which the
+    /// shard keeps for its opening, every inner layer as `Fp2`, the copy of
+    /// the widest one `gkr::prove` reduces, and an `eq` table over the rows.
+    /// An opener is charged once, as its shard's held bound charges it.
     pub fn shard_bytes(&self) -> u64 {
         let a = &self.circuit.artifact;
         let cells = |k: usize| u64::from(a.layer_width(k)) << a.layer_vars(k);
         let inner: u64 = (1..=a.depth()).map(cells).sum();
         let widest = (1..=a.depth()).map(cells).max().unwrap_or(0);
-        8 * cells(0) + 16 * (inner + widest + (1u64 << a.trace_vars))
+        let columns = 8 * cells(0);
+        let openers = self.openers_bytes();
+        let views = opening_shape(a)
+            .root()
+            .map_or(0, |root| pcs::commit::views_bytes(&root));
+        let commit = columns + views + openers;
+        let gkr = columns + openers + 16 * (inner + widest + (1u64 << a.trace_vars));
+        self.fill_bytes().max(commit).max(gkr)
     }
 
     /// The most a pass-1 worker holds for one shard of the family, in bytes
-    /// (`docs/spec/streaming.md` §1): the shard's rows, which its worker
-    /// holds until it claims the next, none for a window family, whose fill
-    /// reads the final state every window shard shares; an execution
-    /// family's fill's records a row; the fill's columns, every committed
-    /// column at 8 bytes an entry, as a builder writes it (`u64` or `Fp`)
-    /// or at its compacted backing's width, and two more, the one being
-    /// compacted in both forms (`trace::column`) and one whole-height
-    /// vector a builder holds beside it; and the `M` group's commitment
-    /// under the shard's root level. Pass 1 proves nothing, so no inner
-    /// layer is ever built.
+    /// (`docs/spec/streaming.md` §1): its fill,
+    /// [`FamilyRegistration::fill_bytes`], whose rows its worker holds until
+    /// it claims the next, and the `M` group's commitment under the shard's
+    /// root level. Pass 1 proves nothing, so no inner layer is ever built.
     pub fn pass1_shard_bytes(&self) -> u64 {
+        let a = &self.circuit.artifact;
+        let memory = committed_groups(a)[0] as u64 * (1u64 << a.trace_vars);
+        let commit = opening_shape(a)
+            .root()
+            .map_or(0, |root| commit_bytes(&root, memory));
+        self.fill_bytes() + commit
+    }
+
+    /// The most a worker's fill of one shard of the family holds, in either
+    /// pass, in bytes (`docs/spec/streaming.md` §1): the shard's rows, none
+    /// for a window family, whose fill reads the final state every window
+    /// shard shares; an execution family's fill's records a row; and the
+    /// fill's columns, every committed column at 8 bytes an entry, as a
+    /// builder writes it (`u64` or `Fp`) or at its compacted backing's width,
+    /// the multiplicities pass 2 counts among them, and two more, the one
+    /// being compacted in both forms (`trace::column`) and one whole-height
+    /// vector a builder holds beside it.
+    fn fill_bytes(&self) -> u64 {
         let a = &self.circuit.artifact;
         let rows = 1u64 << a.trace_vars;
         let chunk = if program::owns_cycles(self.family) {
@@ -1687,34 +1712,38 @@ impl FamilyRegistration {
             false => 0,
         };
         let columns = 8 * (u64::from(a.layer_width(0)) + 2) * rows;
-        let memory = committed_groups(a)[0] as u64 * rows;
-        let commit = opening_shape(a)
-            .root()
-            .map_or(0, |root| commit_bytes(&root, memory));
-        chunk + records + columns + commit
+        chunk + records + columns
     }
 
     /// The most a proved shard of the family holds for its opening batch, in
     /// bytes (`docs/spec/streaming.md` §2): its committed columns, `M`, `W`
     /// and `S`, at 8 bytes an entry, the widest backing, and its `M` and `W`
-    /// openers, what `pcs::commit` leaves of each under the shard's root
-    /// level ([`pcs::commit::opener_bytes`]). A function of the circuit alone: an
-    /// opener's lengths are its shape's. [`HeldShard::bytes`] of a shard of
-    /// the family is at most this, less where a column's backing is
-    /// narrower than 8 bytes.
+    /// openers ([`FamilyRegistration::openers_bytes`]). A function of the
+    /// circuit alone: an opener's lengths are its shape's. [`HeldShard::bytes`]
+    /// of a shard of the family is at most this, less where a column's backing
+    /// is narrower than 8 bytes.
     pub fn held_bytes(&self) -> u64 {
         let a = &self.circuit.artifact;
         let rows = 1u64 << a.trace_vars;
         let groups = committed_groups(a);
         let columns = 8 * groups.iter().map(|&c| c as u64).sum::<u64>() * rows;
-        let openers = opening_shape(a).root().map_or(0, |root| {
+        columns + self.openers_bytes()
+    }
+
+    /// A shard's `M` and `W` openers, what `pcs::commit` leaves of each under
+    /// the shard's root level ([`pcs::commit::opener_bytes`]): held from the
+    /// group's commitment, in pass 2, to its batch's opening.
+    fn openers_bytes(&self) -> u64 {
+        let a = &self.circuit.artifact;
+        let rows = 1u64 << a.trace_vars;
+        let groups = committed_groups(a);
+        opening_shape(a).root().map_or(0, |root| {
             groups[..2]
                 .iter()
                 .filter(|&&c| c > 0)
                 .map(|&c| pcs::commit::opener_bytes(&root, c as u64 * rows))
                 .sum()
-        });
-        columns + openers
+        })
     }
 }
 
@@ -1840,9 +1869,13 @@ pub fn held_window_of(
 /// registered as `families` ([`register`]): its `max_in_flight` costliest
 /// shards' [`FamilyRegistration::shard_bytes`] less their held bounds, which
 /// the cap reserves for each from its claim (`docs/spec/streaming.md` §2,
-/// "What a capped pass 2 holds"). The cap, this and one opening's tables are
-/// what a capped pass 2 holds at most. [`ProverSetup::window_beside_held`]
-/// over a setup's own; it needs no key.
+/// "What a capped pass 2 holds"): what a shard in flight holds past its
+/// reservation at the most of its stages. Its held bound, its committed
+/// columns and its `M` and `W` openers, is within its `shard_bytes`, each
+/// charged once, and reserved from its claim, before the openers exist. The
+/// cap, this and one opening ([`opening_bytes_of`]) are what a capped pass 2
+/// holds at most. [`ProverSetup::window_beside_held`] over a setup's own; it
+/// needs no key.
 pub fn window_beside_held_of(
     families: &[FamilyRegistration],
     config: &VmConfig,
@@ -4045,6 +4078,69 @@ mod tests {
                 gib(behind)
             );
         }
+    }
+
+    /// **A pass-2 shard is the most of its three stages**
+    /// (`docs/spec/streaming.md` §1). For every family of the reference
+    /// config, `shard_bytes` is the largest of the shard's fill, its
+    /// commitments and its GKR pass, each recomputed here; every base column
+    /// is committed; and above `2^12` rows the GKR pass is the largest, its
+    /// fill's rows, gone once the fill has read them, in none of it, and its
+    /// held bound, the columns and both openers, within it once, so a shard
+    /// holds its GKR pass's layers past its reservation. The reference
+    /// statement's window at 1, 2 and 8 in flight, and beside a held cap at 8,
+    /// are the page's.
+    #[test]
+    fn a_pass_2_shard_is_the_most_of_its_three_stages() {
+        let (config, registered, counts) = reference_config();
+        for f in &registered {
+            let a = &f.circuit.artifact;
+            let name = program::family_name(f.family);
+            let rows = 1u64 << a.trace_vars;
+            let cells = |k: usize| u64::from(a.layer_width(k)) << a.layer_vars(k);
+            let inner: u64 = (1..=a.depth()).map(cells).sum();
+            let widest = (1..=a.depth()).map(cells).max().unwrap_or(0);
+            let layers = 16 * (inner + widest + rows);
+            let root = opening_shape(a).root().expect("a root level");
+            let groups = committed_groups(a);
+            let columns = 8 * groups.iter().sum::<usize>() as u64 * rows;
+            assert_eq!(
+                8 * cells(0),
+                columns,
+                "{name}: every base column is committed"
+            );
+            let openers: u64 = groups[..2]
+                .iter()
+                .filter(|&&c| c > 0)
+                .map(|&c| pcs::commit::opener_bytes(&root, c as u64 * rows))
+                .sum();
+            let memory = groups[0] as u64 * rows;
+            assert_eq!(
+                f.pass1_shard_bytes(),
+                f.fill_bytes() + commit_bytes(&root, memory),
+                "{name}: pass 1 is the fill and the M commitment"
+            );
+            let commit = columns + pcs::commit::views_bytes(&root) + openers;
+            let gkr = columns + openers + layers;
+            assert_eq!(
+                f.shard_bytes(),
+                f.fill_bytes().max(commit).max(gkr),
+                "{name}"
+            );
+            assert_eq!(f.held_bytes(), columns + openers, "{name}");
+            if a.trace_vars > 12 {
+                assert_eq!(f.shard_bytes(), gkr, "{name}: the GKR pass is the most");
+                assert_eq!(f.shard_bytes() - f.held_bytes(), layers, "{name}");
+            }
+        }
+        let gib = |b: u64| format!("{:.2}", b as f64 / GIB as f64);
+        let window = |k| gib(window_bytes_of(&registered, &config, &counts, k));
+        assert_eq!(
+            [window(1), window(2), window(8)],
+            ["15.57", "22.78", "49.48"]
+        );
+        let beside = window_beside_held_of(&registered, &config, &counts, 8);
+        assert_eq!(gib(beside), "42.38");
     }
 
     /// **Pass 1 holds less than pass 2** (`docs/spec/streaming.md` §1). Over

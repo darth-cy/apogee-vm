@@ -674,7 +674,11 @@ fn pass1(
         .map_err(|e| ProverError::Trace(e.to_string()))?;
     let piped = pipeline(1, run, max_in_flight, &Open, |chunk| {
         let height = setup.registration(chunk.family).height;
-        memory_commitment(setup, chunk.family, &chunk_source(setup, io, chunk, height))
+        memory_commitment(
+            setup,
+            chunk.family,
+            &chunk_source(setup, io, &chunk, height),
+        )
     })?;
     report.pass1_execute_ns = piped.execute_ns;
     let mut peak = piped.peak_in_flight;
@@ -936,12 +940,17 @@ fn pass2(
     let run = StreamingRun::new(&setup.program.image, io, &setup.program.tables, config)
         .map_err(|e| ProverError::Trace(e.to_string()))?;
     let piped = pipeline(2, run, max_in_flight, gate, |chunk| {
-        let height = setup.registration(chunk.family).height;
-        let source = chunk_source(setup, io, chunk, height);
-        let (proof, held) = prove_source(&ctx, chunk.family, chunk.index, &source)?;
+        let (family, index) = (chunk.family, chunk.index);
+        let height = setup.registration(family).height;
+        // The fill takes the chunk, so the shard's rows go as soon as its
+        // columns are filled: its commitments, its GKR pass and an opening
+        // read none of them (`docs/spec/streaming.md` §1).
+        let (proof, held) = prove_filled(&ctx, family, index, move || {
+            crate::shard_columns_of(setup, family, &chunk_source(setup, io, &chunk, height))
+        })?;
         // The worker opens what its shard closes before it gives the shard
         // back: an opening holds the worker's place in the window.
-        place(chunk.family, chunk.index, proof, held);
+        place(family, index, proof, held);
         Ok(())
     })?;
     report.pass2_execute_ns = piped.execute_ns;
@@ -1020,8 +1029,10 @@ fn pass2(
             round
                 .par_iter()
                 .map(|&(family, index)| {
-                    let source = window_source(setup, io, &done, &windows, family, index);
-                    let (proof, held) = prove_source(&ctx, family, index, &source)?;
+                    let (proof, held) = prove_filled(&ctx, family, index, || {
+                        let source = window_source(setup, io, &done, &windows, family, index);
+                        crate::shard_columns_of(setup, family, &source)
+                    })?;
                     place(family, index, proof, held);
                     Ok(())
                 })
@@ -1091,19 +1102,20 @@ fn window_source<'a>(
     }
 }
 
-/// One shard's proof from its fill's source: the committed columns, then the
-/// GKR proof over one base layer, and the shard held for its opening batch.
-/// Pass 2's work on a shard, for a chunk a worker claimed and for a window
-/// shard alike.
-fn prove_source(
+/// One shard's proof: `fill` makes its committed columns, then the GKR proof
+/// over one base layer, and the shard held for its opening batch. Pass 2's
+/// work on a shard, for a chunk a worker claimed and for a window shard
+/// alike; what `fill` takes goes when it returns, a chunk's rows with it
+/// (`docs/spec/streaming.md` §1).
+fn prove_filled(
     ctx: &ProvingContext,
     family: FamilyId,
     index: u32,
-    source: &ShardSource,
+    fill: impl FnOnce() -> Result<Vec<(PolyAddress, MultilinearPoly)>, ProverError>,
 ) -> Result<(ShardProof, HeldShard), ProverError> {
     #[cfg(feature = "debug-info")]
     let clock = debug::Clock::start();
-    let columns = crate::shard_columns_of(ctx.setup, family, source)?;
+    let columns = fill()?;
     #[cfg(feature = "debug-info")]
     let fill_ms = clock.ms();
     let (proof, held, _events) = crate::prove_shard_columns(ctx, family, index, columns);
@@ -1243,7 +1255,7 @@ pub fn witness_block_streaming<T: Send, E: Send>(
         &Open,
         |chunk| {
             let height = setup.registration(chunk.family).height;
-            let source = chunk_source(setup, io, chunk, height);
+            let source = chunk_source(setup, io, &chunk, height);
             witness(chunk.family, chunk.index, &source, Vec::new())
         },
         WitnessError::Execution,
@@ -1378,7 +1390,7 @@ impl<T: Send, R: Send> Gate for Capped<'_, T, R> {
 
 /// **The pipeline**: `workers` threads over one executor, each claiming the
 /// next shard the moment it has finished its own, and `work` run on every shard
-/// the execution fills.
+/// the execution fills, which it takes, rows and all.
 ///
 /// These are the prover's only threads, and this is its one lock but pass
 /// 2's openings' ([`crate::eager`]), which `work` takes and the pipeline never
@@ -1424,7 +1436,7 @@ fn pipeline<T: Send>(
     run: StreamingRun<'_>,
     workers: usize,
     gate: &dyn Gate,
-    work: impl Fn(&ShardChunk) -> Result<T, ProverError> + Sync,
+    work: impl Fn(ShardChunk) -> Result<T, ProverError> + Sync,
 ) -> Result<Piped<T>, ProverError> {
     pipeline_with(pass, run, workers, gate, work, |e| {
         ProverError::Trace(e.to_string())
@@ -1439,7 +1451,7 @@ fn pipeline_with<T: Send, E: Send>(
     run: StreamingRun<'_>,
     workers: usize,
     gate: &dyn Gate,
-    work: impl Fn(&ShardChunk) -> Result<T, E> + Sync,
+    work: impl Fn(ShardChunk) -> Result<T, E> + Sync,
     stopped: fn(EmuError) -> E,
 ) -> Result<Piped<T>, E> {
     let source = Mutex::new(Source::new(pass, workers, run, stopped));
@@ -1490,7 +1502,7 @@ enum NoShard {
 fn worker<T, E>(
     source: &Mutex<Source<'_, E>>,
     gate: &dyn Gate,
-    work: &impl Fn(&ShardChunk) -> Result<T, E>,
+    work: &impl Fn(ShardChunk) -> Result<T, E>,
 ) -> Vec<(ShardId, T)> {
     let _stop = StopOnPanic(source, gate);
     let mut mine = Vec::new();
@@ -1528,15 +1540,18 @@ fn worker<T, E>(
                 return mine;
             }
         };
-        match work(&chunk) {
+        let id = (chunk.family, chunk.index);
+        // `work` takes the chunk, the shard's rows, and they go before the
+        // next claim at the latest, so a worker never holds two shards' rows:
+        // pass 2's as soon as its fill has read them (`docs/spec/streaming.md`
+        // §1).
+        match work(chunk) {
             Ok(result) => {
-                mine.push(((chunk.family, chunk.index), result));
+                mine.push((id, result));
                 held = Some((seq, None));
             }
             Err(error) => held = Some((seq, Some(error))),
         }
-        // `chunk`, the shard's rows, goes here: before the next claim, so a
-        // worker never holds two shards' rows.
     }
 }
 
@@ -1852,7 +1867,7 @@ mod tests {
             let piped = pipeline(1, run(&guest), workers, &Open, |chunk| {
                 let start = Instant::now();
                 std::thread::sleep(Duration::from_millis(2));
-                Ok((rows(chunk), start, Instant::now()))
+                Ok((rows(&chunk), start, Instant::now()))
             })
             .expect("nothing here fails");
 
