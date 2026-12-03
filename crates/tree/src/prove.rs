@@ -175,7 +175,8 @@ pub enum TreeError {
     /// The job's record does not hold in its nodes' deployment, for the
     /// reason it names (`docs/spec/orchestration.md` §4, "The job's
     /// record"): another admitted list or routing, the job begun in another
-    /// deployment. Refused before anything else.
+    /// deployment, or a planning policy that forms no tree. Refused before
+    /// anything else.
     Record(RecordError),
     /// No block, or setups and inputs not one a block.
     NoBlock,
@@ -915,9 +916,9 @@ fn leaf_reserve(classes: &[usize], options: &Options, bound: u64) -> u64 {
 /// every worker, each job at the most shards in flight its promise holds.
 ///
 /// Refused before anything else where `record` does not hold in the nodes'
-/// deployment, its admitted list or its routing not theirs
-/// (`JobRecord::check`, `TreeError::Record`), and before any job where a
-/// block has no route; otherwise the earliest failure in submission order
+/// deployment, its admitted list or its routing not theirs, or its policy
+/// forms no tree (`JobRecord::check`, `TreeError::Record`), and before any
+/// job where a block has no route; otherwise the earliest failure in submission order
 /// once every running job has ended — among them a job this worker cannot
 /// run even idle at one shard in flight (`TreeError::Capacity`), whose
 /// promise is released as any job's end releases it — and no partial final
@@ -1966,5 +1967,43 @@ mod tests {
         };
         assert_eq!(deployment(&first).record().routing, first);
         assert_ne!(deployment(&first).record(), deployment(&second).record());
+    }
+
+    /// **A record whose planning forms no tree is refused, never a panic**
+    /// (`docs/spec/orchestration.md` §4, "The job's record"), the review's
+    /// case: `Pinned { max_children: 1 }`, and 0, beside the nodes' own
+    /// admitted list and routing, as a record restored from storage may hold
+    /// them. `tree::prove` refuses each, `RecordError::Planning`, before
+    /// anything else: before the empty block list, and so before
+    /// `Scheduler::pinned`, whose assertion such a record reached once it
+    /// had a block. Pinned at two, the reference's six and `Eager` pass to
+    /// the next refusal, no block.
+    #[test]
+    fn a_record_whose_planning_forms_no_tree_is_refused() {
+        let nodes = NodeSetup {
+            classes: Vec::new(),
+            profiles: vec![(Profile::reference(), Class::N20)],
+            admitted: vec![ProgramIdentity(ZERO_DIGEST)],
+            planning: Planning::REFERENCE,
+        };
+        let options = machine(64 * GIB, 8);
+        let refusal = |planning: Planning| {
+            let record = JobRecord {
+                planning,
+                ..nodes.record()
+            };
+            prove(&nodes, &[], &record, &options).err()
+        };
+        for max_children in [0, 1] {
+            let planning = Planning::Pinned { max_children };
+            assert!(!planning.is_valid(), "{planning:?}");
+            let refused = Some(TreeError::Record(RecordError::Planning));
+            assert_eq!(refusal(planning), refused, "{planning:?}");
+        }
+        let pinned = Planning::Pinned { max_children: 2 };
+        for planning in [pinned, Planning::REFERENCE, Planning::Eager] {
+            assert!(planning.is_valid(), "{planning:?}");
+            assert_eq!(refusal(planning), Some(TreeError::NoBlock), "{planning:?}");
+        }
     }
 }

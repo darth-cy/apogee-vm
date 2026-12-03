@@ -91,6 +91,19 @@ impl Planning {
             Planning::Pinned { .. } => 2,
         }
     }
+
+    /// Whether it forms a tree (`docs/spec/orchestration.md` §1.5, §4):
+    /// `Eager` always, `Pinned` where `max_children` is at least 2, the
+    /// fewest children a join takes. [`Deployment::with_planning`] panics at
+    /// one that does not, a programmer's error; a record restored from
+    /// storage may hold one, which [`JobRecord::check`] refuses before
+    /// anything is set up.
+    pub fn is_valid(&self) -> bool {
+        match self {
+            Planning::Eager => true,
+            Planning::Pinned { max_children } => *max_children >= 2,
+        }
+    }
 }
 
 /// The policy a deployment's new jobs take unless it sets another
@@ -126,7 +139,10 @@ impl JobRecord {
     /// order (`docs/spec/orchestration.md` §4, "The job's record"), before
     /// anything is set up: refused where its admitted list is not the
     /// deployment's, [`RecordError::Admitted`], or its routing,
-    /// [`RecordError::Routing`], in that order.
+    /// [`RecordError::Routing`], and where its planning policy forms no tree,
+    /// [`RecordError::Planning`], in that order. A record is data a retry
+    /// restores from storage: what it holds is refused here, never a panic
+    /// later.
     pub fn check(
         &self,
         admitted: &[ProgramIdentity],
@@ -137,6 +153,9 @@ impl JobRecord {
         }
         if self.routing != routing {
             return Err(RecordError::Routing);
+        }
+        if !self.planning.is_valid() {
+            return Err(RecordError::Planning);
         }
         Ok(())
     }
@@ -156,6 +175,10 @@ pub enum RecordError {
     /// classes or another order: the job began in another deployment, whose
     /// blocks may route to other leaves even where it admits the same list.
     Routing,
+    /// Its planning policy forms no tree ([`Planning::is_valid`]): `Pinned`
+    /// of fewer than two children a join, which no deployment sets and a
+    /// record restored from storage may hold.
+    Planning,
 }
 
 impl fmt::Display for RecordError {
@@ -170,6 +193,11 @@ impl fmt::Display for RecordError {
                 f,
                 "the job's record routes other profiles, leaf classes or order than the \
                  deployment's nodes: it began in another deployment"
+            ),
+            RecordError::Planning => write!(
+                f,
+                "the job's record's planning policy forms no tree: a pinned join of fewer than \
+                 two children"
             ),
         }
     }
@@ -291,12 +319,12 @@ impl Deployment {
     }
 
     /// It, its new jobs planned by `planning` (`docs/spec/orchestration.md`
-    /// §1.5). Panics for a pinned tree of fewer than two children a join,
-    /// which no join forms.
+    /// §1.5). Panics for a policy that forms no tree
+    /// ([`Planning::is_valid`]), a pinned tree of fewer than two children a
+    /// join, which no join forms: a programmer's error here, where a record
+    /// restored with one is refused ([`RecordError::Planning`]).
     pub fn with_planning(self, planning: Planning) -> Deployment {
-        if let Planning::Pinned { max_children } = planning {
-            assert!(max_children >= 2, "a join takes two proofs at least");
-        }
+        assert!(planning.is_valid(), "a join takes two proofs at least");
         Deployment { planning, ..self }
     }
 
