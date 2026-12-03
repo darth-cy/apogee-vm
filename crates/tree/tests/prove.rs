@@ -111,7 +111,8 @@ fn a_block_in_four_batches_closes() {
         shape: Some(4),
         ..Options::machine()
     };
-    let fin = tree::prove(&nodes, &[(&setup, &io)], &options).unwrap_or_else(|e| panic!("{e}"));
+    let fin = tree::prove(&nodes, &[(&setup, &io)], &nodes.record(), &options)
+        .unwrap_or_else(|e| panic!("{e}"));
     report("a block in four batches", &fin);
 
     let jobs: Vec<&Job> = fin.report.iter().map(|r| &r.job).collect();

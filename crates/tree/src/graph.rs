@@ -48,9 +48,9 @@ pub struct Node {
     pub content: Content,
     /// Taken over by a join.
     pub taken: bool,
-    /// Its level under `with_shape` (`docs/spec/orchestration.md` §6): a
-    /// leaf's 1, a join's one above its children's, and one more each time
-    /// it is passed up unjoined.
+    /// Its level under a fixed tree, `with_shape`'s or `pinned`'s
+    /// (`docs/spec/orchestration.md` §6): a leaf's 1, a join's one above its
+    /// children's, and one more each time it is passed up unjoined.
     pub level: u32,
     /// Its weight (`docs/spec/orchestration.md` §3.1, "Depth"): the leaves
     /// under it, a leaf's 1 and a join's its children's sum.
@@ -380,7 +380,8 @@ impl JobGraph {
         id
     }
 
-    /// Pass a proof up a level unjoined (`with_shape`).
+    /// Pass a proof up a level unjoined (a fixed tree's, `with_shape`'s or
+    /// `pinned`'s).
     pub(crate) fn pass_up(&mut self, id: JobId) {
         self.jobs[id.0].node.as_mut().expect("a node").level += 1;
     }

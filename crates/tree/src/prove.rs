@@ -1,10 +1,13 @@
 //! The tree proved on one machine (`docs/spec/orchestration.md` §4): the
-//! [`Scheduler`] driven by real jobs. Each admitted job runs on a thread of
-//! its own, sharing rayon's pool with the others: a block by
-//! `prove_block_streaming_events` at layer 0, its batches handed back as
-//! they open; a node by [`NodeSetup::prove`]; `Final` by `verify_final`.
-//! The loop here applies what they report, keeps their proofs, builds each
-//! job's items, and asks the scheduler what to start next.
+//! [`Scheduler`] driven by real jobs, under the planning policy of the
+//! job's record. Each admitted job runs on a thread of its own, sharing
+//! rayon's pool with the others: a block by `prove_block_streaming_planned`
+//! at layer 0, its plan made once pass 1 has fixed its statement and its
+//! batches handed back as they open; a node by [`NodeSetup::prove`];
+//! `Final` by `verify_final`. The loop here decides how many shards each job
+//! works at once as it starts, applies what the jobs report, keeps their
+//! proofs and the blocks' plans, builds each job's items, and asks the
+//! scheduler what to start next.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -16,7 +19,7 @@ use std::time::Instant;
 use constants::memory::{READ_ROOT, WRITE_ROOT};
 use emulator::GuestIo;
 use field::Fp2;
-use prover::{BatchCut, BatchReady, ProverError, ProverSetup};
+use prover::{BatchCut, BatchReady, Pass2, PlannedBatch, ProverError, ProverSetup};
 use recursion::class::{class_of, Class};
 use recursion::native::Item;
 use recursion::node::Sink;
@@ -24,39 +27,48 @@ use recursion::{NodeProof, PlanError, ProveError};
 use transcript::Digest;
 use verifier::proof_archive::{write_final, FinalPaths};
 use verifier_core::{
-    record_chain, BlockClaim, BlockProof, Kind, ProgramIdentity, PublicInputs, VerifyError,
-    VerifyingKey, ZERO_DIGEST,
+    record_chain, BatchShape, BlockClaim, BlockProof, Kind, ProgramIdentity, PublicInputs,
+    VerifyError, VerifyingKey, ZERO_DIGEST,
 };
 
 use crate::job::{Closing, Job, JobId, Leaf, Unit};
 use crate::node::{fan_in, NodeSetup, Route, BYTES_PER_ENTRY};
 use crate::schedule::{ClassPolicy, Fit, Policy, ScheduleError, Scheduler, Started};
+use crate::{JobRecord, Planning};
 
 /// The memory a machine whose memory does not read is taken to have: about
 /// what the prover's default cut asks of one, `prover::DEFAULT_BATCH_BUDGET`
 /// entries at [`BYTES_PER_ENTRY`] and its in-flight window.
 pub const UNREAD_MEMORY: u64 = 64 << 30;
 
-/// How a tree is proved: the machine's, or a test's.
+/// The worker's limits (`docs/spec/orchestration.md` §4, "Resources"): the
+/// machine's, or a test's. The deployment's policy comes apart, in the job's
+/// record ([`JobRecord`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {
-    /// Every job's `max_in_flight`, the machine's.
+    /// `k_max`, the most shards a job works at once: every job's under
+    /// `Planning::Eager`; under `Planning::Pinned` each job's bound, below
+    /// which it runs at the most its promise holds. At least 1.
     pub max_in_flight: usize,
-    /// The machine's memory, in bytes.
+    /// The machine's memory, in bytes: the scheduler's budget under `Eager`,
+    /// and under `Pinned` its usable part, `prover::usable_memory`.
     pub memory: u64,
+    /// Its cores, which the eager cut reads and the pinned one does not.
     pub cores: usize,
-    /// A cut in place of the machine's, under each block's shapes: a test's
-    /// way to a block of several batches.
+    /// A cut in place of the policy's base under each block's shapes, the
+    /// machine's (`Eager`) or `BatchCut::WHOLE` (`Pinned`): a test's way to
+    /// a block of several batches.
     pub cut: Option<BatchCut>,
-    /// `with_shape`'s fan-in, where the tree is fixed
-    /// (`docs/spec/orchestration.md` §6).
+    /// `with_shape`'s fan-in, where the eager policy's tree is fixed
+    /// (`docs/spec/orchestration.md` §6). `Pinned` does not read it: its
+    /// tree is its record's.
     pub shape: Option<usize>,
 }
 
 impl Options {
     /// This machine's: `prover::machine_memory` ([`UNREAD_MEMORY`] where it
     /// does not read) and `prover::machine_cores`, at
-    /// `prover::DEFAULT_MAX_IN_FLIGHT`, the eager tree.
+    /// `prover::DEFAULT_MAX_IN_FLIGHT`, no cut and no fixed shape.
     pub fn machine() -> Options {
         Options {
             max_in_flight: prover::DEFAULT_MAX_IN_FLIGHT,
@@ -75,26 +87,59 @@ pub struct JobReport {
     pub job: Job,
     /// The memory admission promised it.
     pub memory: u64,
+    /// Its promise once lowered, at most `memory` (`Scheduler::planned`): a
+    /// block's to its plan's estimate, once pass 1 has fixed its statement;
+    /// under `Planning::Pinned` a node job's to its need at the shards it
+    /// runs at, as it starts.
+    pub planned: u64,
+    /// The shards it worked at once (`docs/spec/orchestration.md` §4): a
+    /// block's in pass 1 and in pass 2, pass 2's 0 until its plan; a node
+    /// job's in both; none for `Final` and for a job refused as it started.
+    pub in_flight: [usize; 2],
     /// Its wall clock, from the run's start, in nanoseconds.
     pub start_ns: u64,
     pub end_ns: u64,
 }
 
+/// A batch of a block's plan (`docs/spec/orchestration.md` §4, "The plan"):
+/// its statement positions and the shape and mask it is opened under, as
+/// `ProverSetup::statement_batches` plans it, and the class of its leaf, its
+/// shape's route's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoutedBatch {
+    /// `[a, b)`.
+    pub range: [u32; 2],
+    /// Its shape and mask (`docs/spec/proof.md` §5.3): a batch cut by its
+    /// block's routes always has one.
+    pub shape: Option<BatchShape>,
+    /// The class of the route that names its shape; `None` where none does,
+    /// which only a cut not kept makes, and its event is refused
+    /// (`TreeError::Shape`).
+    pub class: Option<Class>,
+}
+
 /// A final proof (`docs/spec/proof.md` §10.4), as a tree ends: the top
-/// node's key and block, the claims its journal lists, and what each job
-/// took.
+/// node's key and block, the claims its journal lists, the record it was
+/// proved under, each block's plan, and what each job took.
 ///
 /// It carries no admitted list to be verified under. The list its prover
 /// ran under is recorded in its top's public input, a `NodeInput`, which is
 /// the prover's claim: whoever accepts the proof holds its own list
-/// ([`FinalProof::verify`]).
+/// ([`FinalProof::verify`]). Its record's list is the same claim, kept for a
+/// retry of the job, never for verifying it.
 #[derive(Clone, Debug)]
 pub struct FinalProof {
     pub vk: VerifyingKey,
     pub block: BlockProof,
     pub claims: Vec<BlockClaim>,
-    /// Each job's wall clock, memory and layer (`Job::layer`), in the order
-    /// they started.
+    /// The job's record (`docs/spec/orchestration.md` §4): the admitted list
+    /// and the planning policy it was proved under.
+    pub record: JobRecord,
+    /// Each block's plan, in submission order: its batches, each with its
+    /// leaf's class.
+    pub plans: Vec<Vec<RoutedBatch>>,
+    /// Each job's wall clock, memory, shards in flight and layer
+    /// (`Job::layer`), in the order they started.
     pub report: Vec<JobReport>,
 }
 
@@ -122,15 +167,21 @@ impl FinalProof {
     }
 }
 
-/// Why no final proof (`docs/spec/orchestration.md` §4, "Failure"): the
-/// earliest failing job in submission order, or a tree that cannot form.
+/// Why no final proof (`docs/spec/orchestration.md` §4, "Failure"): a
+/// record of another deployment, the earliest failing job in submission
+/// order, or a tree that cannot form.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TreeError {
+    /// The job's record admits another list than its nodes' deployment
+    /// (`docs/spec/orchestration.md` §4, "The job's record"): the job began
+    /// in another deployment, and is refused before anything else.
+    Record,
     /// No block, or setups and inputs not one a block.
     NoBlock,
     /// The `block`-th block has no route (`docs/spec/orchestration.md` §4):
-    /// no profile of the deployment serves its config, or none whose leaf
-    /// class this machine affords.
+    /// no profile of the deployment serves its config, or, under
+    /// `Planning::Eager`, none whose leaf class this machine affords. An
+    /// unsupported workload.
     NoLeaf {
         block: usize,
     },
@@ -138,11 +189,25 @@ pub enum TreeError {
         block: usize,
         error: ProverError,
     },
-    /// A batch opened under a shape none of its block's routes names: the
-    /// block's cut is the routes' shapes, so only a cut not kept makes one.
+    /// Batch `batch` of the `block`-th block opened other than the block's
+    /// plan recorded it — another batch count or another range or shape at
+    /// its index — or under a shape none of the block's routes names: the
+    /// plan is made with the cut the prover opens by, so only a cut not kept
+    /// makes one.
     Shape {
         block: usize,
         batch: usize,
+    },
+    /// Job `job` does not fit this worker even idle at one shard in flight
+    /// (`docs/spec/orchestration.md` §4, "Capacity and unsupported"): it
+    /// needs `required` bytes there — before a block's pass 1, its smallest
+    /// opening, the least any plan of it needs — and the worker's budget is
+    /// `available`. Not an unsupported workload: the caller may retry the
+    /// job, under its record, on a larger worker.
+    Capacity {
+        job: JobId,
+        required: u64,
+        available: u64,
     },
     Node {
         job: JobId,
@@ -153,8 +218,9 @@ pub enum TreeError {
     Panic {
         job: JobId,
     },
-    /// Nothing runs and nothing can start: no affordable class holds a join
-    /// of two of the proofs left.
+    /// Nothing runs and nothing can start: no class a join may be of, under
+    /// `Planning::Eager` an affordable one, holds a join of two of the proofs
+    /// left.
     Stuck,
     /// The scheduler refuses to form the tree (`docs/spec/orchestration.md`
     /// §3.1, §6).
@@ -164,6 +230,11 @@ pub enum TreeError {
 impl fmt::Display for TreeError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
+            TreeError::Record => write!(
+                f,
+                "the job's record admits another list than the deployment's nodes: it began in \
+                 another deployment"
+            ),
             TreeError::NoBlock => write!(f, "no block, or not one setup and one input a block"),
             TreeError::NoLeaf { block } => write!(
                 f,
@@ -172,12 +243,24 @@ impl fmt::Display for TreeError {
             TreeError::Block { block, error } => write!(f, "block {block}: {error:?}"),
             TreeError::Shape { block, batch } => write!(
                 f,
-                "block {block}: batch {batch} opened under a shape none of its routes names"
+                "block {block}: batch {batch} opened other than its plan, or under a shape none \
+                 of its routes names"
             ),
+            TreeError::Capacity {
+                job,
+                required,
+                available,
+            } => {
+                let capacity = ProverError::Capacity {
+                    required: *required,
+                    available: *available,
+                };
+                write!(f, "job {}: {capacity}", job.0)
+            }
             TreeError::Node { job, error } => write!(f, "node job {}: {error}", job.0),
             TreeError::Final(e) => write!(f, "the top proof is refused: {e}"),
             TreeError::Panic { job } => write!(f, "job {} panicked", job.0),
-            TreeError::Stuck => write!(f, "no affordable class joins the proofs left"),
+            TreeError::Stuck => write!(f, "no class a join may be of joins the proofs left"),
             TreeError::Schedule(e) => write!(f, "the tree cannot form: {e}"),
         }
     }
@@ -190,9 +273,10 @@ impl std::error::Error for TreeError {}
 #[allow(clippy::large_enum_variant)]
 enum Event {
     Batch(usize, Box<BatchReady>),
-    /// A block's estimate once pass 1 has fixed its statement, made with its
-    /// cut ([`leaf_cut`]): what its promise is lowered to.
-    Planned(JobId, u64),
+    /// The `usize`-th block's plan once pass 1 has fixed its statement
+    /// ([`BlockPlan`]), pushed before any of its batches opens: recorded,
+    /// and its estimate what its promise is lowered to.
+    Planned(JobId, usize, BlockPlan),
     Block(JobId, usize, Result<BlockProof, ProverError>),
     Node(JobId, Result<NodeProof, ProveError>),
     Final(JobId, Result<Vec<BlockClaim>, VerifyError>),
@@ -512,11 +596,14 @@ impl Fit for Capacity<'_, '_> {
     }
 }
 
-/// The policy of `nodes` on a machine of `options` (`docs/spec/orchestration.md`
-/// §4): each class's node job's memory and fan-in.
-pub fn policy(nodes: &NodeSetup, options: &Options) -> Policy {
+/// The policy of `nodes` under `planning` on a worker of `options`
+/// (`docs/spec/orchestration.md` §4): its budget, the machine's memory under
+/// `Eager` and its usable part, `prover::usable_memory`, under `Pinned`; and
+/// each class's node job's memory at `options.max_in_flight`, and its
+/// fan-in.
+pub fn policy(nodes: &NodeSetup, planning: Planning, options: &Options) -> Policy {
     Policy {
-        memory: options.memory,
+        memory: budget(planning, options),
         classes: nodes
             .classes
             .iter()
@@ -531,14 +618,235 @@ pub fn policy(nodes: &NodeSetup, options: &Options) -> Policy {
     }
 }
 
+/// What the scheduler promises its jobs on a worker of `options` under
+/// `planning` (`docs/spec/orchestration.md` §4, "Resources").
+fn budget(planning: Planning, options: &Options) -> u64 {
+    match planning {
+        Planning::Eager => options.memory,
+        Planning::Pinned { .. } => prover::usable_memory(options.memory),
+    }
+}
+
+/// `k` shards of each of `setup`'s program's families: the statement a
+/// window bound is taken over before pass 1 has fixed the real one.
+fn bound_counts(setup: &ProverSetup, k: usize) -> Vec<u32> {
+    let families = setup.vk.config.families.len();
+    vec![u32::try_from(k).unwrap_or(u32::MAX); families]
+}
+
 /// A bound on a block's in-flight window before pass 1 has fixed its
 /// statement (`docs/spec/orchestration.md` §4): `max_in_flight` shards of
 /// each of its program's families, `ProverSetup::window_bytes` at those
 /// counts. Admission's alone: the cut is made at the statement's own window.
 fn window_bound(setup: &ProverSetup, max_in_flight: usize) -> u64 {
-    let families = setup.vk.config.families.len();
-    let bound = vec![u32::try_from(max_in_flight).unwrap_or(u32::MAX); families];
-    setup.window_bytes(&bound, max_in_flight)
+    setup.window_bytes(&bound_counts(setup, max_in_flight), max_in_flight)
+}
+
+/// Pass 1's bound on a block's in-flight window at `k` shards in flight,
+/// before it has fixed the statement (`docs/spec/orchestration.md` §4,
+/// "Admission under `Pinned`"): `ProverSetup::pass1_window_bytes` of `k`
+/// shards of each family (`docs/spec/streaming.md` §1).
+fn pass1_bound(setup: &ProverSetup, k: usize) -> u64 {
+    setup.pass1_window_bytes(&bound_counts(setup, k), k)
+}
+
+/// The root class of each route's shape, in the routes' order.
+fn route_classes(routes: &[Route]) -> Vec<usize> {
+    routes.iter().map(|r| class_of(&r.shape)).collect()
+}
+
+/// The bytes a batch's opening of root class `class` costs while it is held
+/// and opened: [`BYTES_PER_ENTRY`] an entry.
+fn opening(class: usize) -> u64 {
+    BYTES_PER_ENTRY.saturating_mul(class as u64)
+}
+
+/// The largest `k ≤ k_max` whose `need(k)` is within `promise`, with that
+/// need (`docs/spec/orchestration.md` §4, "Admission under `Pinned`"): the
+/// most shards a job works at once in what it was promised. `need` grows
+/// with `k`. Where even `k = 1` needs more, the job cannot run on this
+/// worker, idle or not: `ProverError::Capacity`, its need at 1 and the
+/// promise. `k_max` is at least 1, as at every entry point.
+fn concurrency(
+    k_max: usize,
+    promise: u64,
+    need: impl Fn(usize) -> u64,
+) -> Result<(usize, u64), ProverError> {
+    assert!(k_max >= 1, "max_in_flight must be at least 1");
+    (1..=k_max)
+        .rev()
+        .map(|k| (k, need(k)))
+        .find(|&(_, n)| n <= promise)
+        .ok_or_else(|| ProverError::Capacity {
+            required: need(1),
+            available: promise,
+        })
+}
+
+/// What a pinned block is submitted at (`docs/spec/orchestration.md` §4,
+/// "Admission under `Pinned`"): `bound`, its window's at `k_max`
+/// ([`window_bound`]), and the opening of the largest of its routes' root
+/// classes `classes`. The most its plan can come to at any `k ≤ k_max`: a
+/// batch is opened under one of the routes' shapes, and `k` shards of the
+/// statement hold no more than `k` of the costliest family's.
+fn pinned_reserve(classes: &[usize], bound: u64) -> u64 {
+    let largest = classes.iter().copied().max().unwrap_or(0);
+    bound.saturating_add(opening(largest))
+}
+
+/// A pinned block as it starts (`docs/spec/orchestration.md` §4, "Admission
+/// under `Pinned`"), promised `promise`, its routes of root classes
+/// `classes`: refused where the smallest class's opening alone exceeds the
+/// promise, since no plan of it fits, `ProverError::Capacity` naming that
+/// opening; otherwise pass 1's shards in flight, the largest `k ≤ k_max`
+/// whose bound `pass1(k)` ([`pass1_bound`]) fits the promise — `k_max`
+/// wherever the whole estimate was promised — or `Capacity`.
+fn pinned_pass1(
+    classes: &[usize],
+    k_max: usize,
+    promise: u64,
+    pass1: impl Fn(usize) -> u64,
+) -> Result<usize, ProverError> {
+    let least = opening(classes.iter().copied().min().unwrap_or(0));
+    if least > promise {
+        return Err(ProverError::Capacity {
+            required: least,
+            available: promise,
+        });
+    }
+    concurrency(k_max, promise, pass1).map(|(k, _)| k)
+}
+
+/// A block's plan for pass 2, made once pass 1 has fixed its statement
+/// (`docs/spec/orchestration.md` §4, "The plan"): the cut its shards are
+/// opened in, its batches each with its leaf's class, the shards pass 2
+/// works at once, and the block's estimate there, which its promise falls
+/// to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BlockPlan {
+    cut: BatchCut,
+    batches: Vec<RoutedBatch>,
+    in_flight: usize,
+    memory: u64,
+}
+
+/// `batches`, a statement's as the prover plans them under its block's cut,
+/// each with its leaf's class: the class of the route that names its shape,
+/// the routes each shape once (`docs/spec/orchestration.md` §3.1, §4).
+fn routed(batches: Vec<PlannedBatch>, routes: &[Route]) -> Vec<RoutedBatch> {
+    batches
+        .into_iter()
+        .map(|b| {
+            let class = b
+                .shape
+                .as_ref()
+                .and_then(|s| routes.iter().find(|r| r.shape == s.kinds))
+                .map(|r| r.class);
+            RoutedBatch {
+                range: b.range,
+                shape: b.shape,
+                class,
+            }
+        })
+        .collect()
+}
+
+/// The pinned plan of a block of routes `routes` on a worker of `options`,
+/// promised `promise` (`docs/spec/orchestration.md` §4): the cut
+/// `BatchCut::for_leaf` of the routes' shapes over `BatchCut::WHOLE`, or a
+/// test's `options.cut`; its batches, `batches` of that cut — the statement's
+/// as `ProverSetup::statement_batches` plans them, a `ProverError::Menu`
+/// there an unsupported workload — each with its leaf's class; and pass 2's
+/// shards in flight, the largest `k ≤ options.max_in_flight` whose price, the
+/// largest batch's opening and `window(k)`, the statement's `window_bytes`,
+/// fits the promise, that price the block's estimate. Where none does,
+/// `ProverError::Capacity`, the price at `k = 1`. The cut and batches are a
+/// function of the routes and the statement: no worker's memory or cores
+/// reach them, and its promise moves only the shards in flight.
+fn pinned_plan(
+    routes: &[Route],
+    options: &Options,
+    promise: u64,
+    batches: impl FnOnce(&BatchCut) -> Result<Vec<PlannedBatch>, ProverError>,
+    window: impl Fn(usize) -> u64,
+) -> Result<BlockPlan, ProverError> {
+    let shapes = routes.iter().map(|r| r.shape.clone()).collect();
+    let cut = BatchCut::for_leaf(shapes, options.cut.clone().unwrap_or(BatchCut::WHOLE));
+    let batches = routed(batches(&cut)?, routes);
+    // A batch cut by a menu always names its shape (`opening_batches`).
+    let largest = batches
+        .iter()
+        .filter_map(|b| b.shape.as_ref())
+        .map(|s| opening(class_of(&s.kinds)))
+        .max()
+        .unwrap_or(0);
+    let (in_flight, memory) = concurrency(options.max_in_flight, promise, |k| {
+        largest.saturating_add(window(k))
+    })?;
+    Ok(BlockPlan {
+        cut,
+        batches,
+        in_flight,
+        memory,
+    })
+}
+
+/// The eager plan of a block of routes `routes` on a machine of `options`
+/// (`docs/spec/orchestration.md` §4): [`leaf_cut`] at `window`, the
+/// statement's `window_bytes` at `options.max_in_flight`, its estimate
+/// there; its batches, `batches` of that cut, each with its leaf's class;
+/// and pass 2 at `options.max_in_flight`, as pass 1.
+fn eager_plan(
+    routes: &[Route],
+    options: &Options,
+    batches: impl FnOnce(&BatchCut) -> Result<Vec<PlannedBatch>, ProverError>,
+    window: u64,
+) -> Result<BlockPlan, ProverError> {
+    let shapes: Vec<Vec<Kind>> = routes.iter().map(|r| r.shape.clone()).collect();
+    let (cut, memory) = leaf_cut(&shapes, options, window);
+    let batches = routed(batches(&cut)?, routes);
+    Ok(BlockPlan {
+        cut,
+        batches,
+        in_flight: options.max_in_flight,
+        memory,
+    })
+}
+
+/// The class of the leaf of batch `batch` of `batches`, opened over `range`
+/// under `shape` (`docs/spec/orchestration.md` §4, "The plan"): that of its
+/// block's plan's batch at its index, where that batch is the one opened —
+/// the plan's batch count, the batch's range and shape — and a route names
+/// its shape; `None` otherwise.
+fn matched(
+    plan: &[RoutedBatch],
+    batch: usize,
+    batches: usize,
+    range: [u32; 2],
+    shape: Option<&BatchShape>,
+) -> Option<Class> {
+    let planned = plan.get(batch)?;
+    let same = plan.len() == batches && planned.range == range;
+    (same && planned.shape.as_ref() == shape)
+        .then_some(planned.class)
+        .flatten()
+}
+
+/// A job's refusal as the tree reports it (`docs/spec/orchestration.md` §4,
+/// "Failure"): a capacity refusal is job `job`'s, which a larger worker may
+/// take; any other is the `block`-th block's.
+fn refused(job: JobId, block: usize, error: ProverError) -> TreeError {
+    match error {
+        ProverError::Capacity {
+            required,
+            available,
+        } => TreeError::Capacity {
+            job,
+            required,
+            available,
+        },
+        error => TreeError::Block { block, error },
+    }
 }
 
 /// The machine's cut at an in-flight window of `window` bytes
@@ -602,39 +910,63 @@ fn leaf_reserve(classes: &[usize], options: &Options, bound: u64) -> u64 {
 
 /// Every block of `blocks`, `(setup, io)` in submission order, proved for
 /// recursion and joined to one final proof (`docs/spec/orchestration.md`
-/// §2–§4) in `nodes`' deployment, on a machine of `options`: the eager
-/// tree, or `with_shape`'s. Refused before any job where a block has no
-/// route, no profile serving its config with an affordable leaf class;
-/// otherwise the earliest failure in submission order once every running
-/// job has ended, and no partial final proof.
+/// §2–§4) in `nodes`' deployment, under `record`'s planning policy, on a
+/// worker of `options`: the deployment's policy and the worker's limits
+/// apart. Under `Planning::Eager` the eager tree, or `with_shape`'s where
+/// `options.shape` fixes it, every job at `options.max_in_flight`; under
+/// `Planning::Pinned` the pinned tree, its batches and nodes the same on
+/// every worker, each job at the most shards in flight its promise holds.
+///
+/// Refused before anything else where `record`'s admitted list is not the
+/// nodes' (`TreeError::Record`), and before any job where a block has no
+/// route; otherwise the earliest failure in submission order once every
+/// running job has ended — among them a job this worker cannot run even
+/// idle at one shard in flight (`TreeError::Capacity`), whose promise is
+/// released as any job's end releases it — and no partial final proof.
 pub fn prove(
     nodes: &NodeSetup,
     blocks: &[(&ProverSetup, &GuestIo)],
+    record: &JobRecord,
     options: &Options,
 ) -> Result<FinalProof, TreeError> {
+    if record.admitted != nodes.admitted {
+        return Err(TreeError::Record);
+    }
     if blocks.is_empty() {
         return Err(TreeError::NoBlock);
     }
-    let policy = policy(nodes, options);
+    let planning = record.planning;
+    let policy = policy(nodes, planning, options);
     // Each block's routes: its cut's menu, each shape with its batches'
-    // leaf class, chosen here and carried to each batch's leaf.
+    // leaf class, chosen here and recorded in each batch's plan.
     let mut routes: Vec<Vec<Route>> = Vec::with_capacity(blocks.len());
-    let mut scheduler = match options.shape {
-        Some(f) => Scheduler::with_shape(policy.clone(), f),
-        None => Scheduler::new(policy.clone()),
+    let mut scheduler = match (planning, options.shape) {
+        (Planning::Pinned { max_children }, _) => Scheduler::pinned(policy.clone(), max_children),
+        (Planning::Eager, Some(f)) => Scheduler::with_shape(policy.clone(), f),
+        (Planning::Eager, None) => Scheduler::new(policy.clone()),
     };
     for (b, (setup, _)) in blocks.iter().enumerate() {
-        let routed = nodes.routes(&setup.vk.config, |c| policy.affordable(c).is_some());
+        let routed = nodes.routes(&setup.vk.config, |c| match planning {
+            Planning::Eager => policy.affordable(c).is_some(),
+            Planning::Pinned { .. } => true,
+        });
         if routed.is_empty() {
             return Err(TreeError::NoLeaf { block: b });
         }
-        let shapes: Vec<Vec<Kind>> = routed.iter().map(|r| r.shape.clone()).collect();
+        let classes = route_classes(&routed);
         let bound = window_bound(setup, options.max_in_flight);
         routes.push(routed);
-        let classes: Vec<usize> = shapes.iter().map(|s| class_of(s)).collect();
-        scheduler.submit(leaf_reserve(&classes, options, bound));
+        scheduler.submit(match planning {
+            Planning::Eager => leaf_reserve(&classes, options, bound),
+            Planning::Pinned { .. } => pinned_reserve(&classes, bound),
+        });
     }
     scheduler.close();
+    let run = Run {
+        planning,
+        options,
+        routes: &routes,
+    };
 
     let inbox = Inbox {
         events: Mutex::new(Vec::new()),
@@ -654,6 +986,9 @@ pub fn prove(
     let begun = Instant::now();
     let ns = |at: Instant| at.saturating_duration_since(begun).as_nanos() as u64;
     let mut report: Vec<JobReport> = Vec::new();
+    // Each block's plan, from its `Planned` event, which comes before any
+    // of its batches'.
+    let mut plans: Vec<Option<Vec<RoutedBatch>>> = vec![None; blocks.len()];
     let mut failed: Option<(Unit, TreeError)> = None;
     let mut verdict: Option<Vec<BlockClaim>> = None;
 
@@ -664,19 +999,18 @@ pub fn prove(
                 let id = match event {
                     Event::Batch(b, ready) => {
                         let (k, n) = (ready.batch, ready.batches);
-                        // The batch names the menu entry it was cut under,
-                        // one of its block's routes, each shape once: its
-                        // leaf's class is that route's.
-                        let class = ready.opening.shape.as_ref().and_then(|s| {
-                            routes[b]
-                                .iter()
-                                .find(|r| r.shape == s.kinds)
-                                .map(|r| r.class)
-                        });
+                        // The batch is its block's plan's `k`-th, its range
+                        // checked: its leaf's class is the one recorded
+                        // there, its shape's route's.
+                        let range = [ready.opening.start, ready.opening.end];
+                        let shape = ready.opening.shape.as_ref();
+                        let class = plans[b]
+                            .as_deref()
+                            .and_then(|plan| matched(plan, k, n, range, shape));
                         store.opened(b, *ready);
                         match class {
                             Some(class) => scheduler.opened(b, k, n, class),
-                            None => record(
+                            None => earliest(
                                 &mut failed,
                                 Unit { block: b, batch: k },
                                 TreeError::Shape { block: b, batch: k },
@@ -684,8 +1018,13 @@ pub fn prove(
                         }
                         continue;
                     }
-                    Event::Planned(id, memory) => {
-                        scheduler.planned(id, memory);
+                    Event::Planned(id, b, plan) => {
+                        scheduler.planned(id, plan.memory);
+                        if let Some(r) = report.iter_mut().find(|r| r.id == id) {
+                            r.planned = scheduler.graph().memory(id);
+                            r.in_flight[1] = plan.in_flight;
+                        }
+                        plans[b] = Some(plan.batches);
                         continue;
                     }
                     Event::Block(id, b, Ok(block)) => {
@@ -694,7 +1033,7 @@ pub fn prove(
                     }
                     Event::Block(id, b, Err(error)) => {
                         let at = Unit { block: b, batch: 0 };
-                        record(&mut failed, at, TreeError::Block { block: b, error });
+                        earliest(&mut failed, at, refused(id, b, error));
                         id
                     }
                     Event::Node(id, Ok(proof)) => {
@@ -704,7 +1043,7 @@ pub fn prove(
                     }
                     Event::Node(id, Err(error)) => {
                         let at = first_unit(&scheduler, id);
-                        record(&mut failed, at, TreeError::Node { job: id, error });
+                        earliest(&mut failed, at, TreeError::Node { job: id, error });
                         id
                     }
                     Event::Final(id, Ok(claims)) => {
@@ -712,12 +1051,12 @@ pub fn prove(
                         id
                     }
                     Event::Final(id, Err(e)) => {
-                        record(&mut failed, first_unit(&scheduler, id), TreeError::Final(e));
+                        earliest(&mut failed, first_unit(&scheduler, id), TreeError::Final(e));
                         id
                     }
                     Event::Panic(id) => {
                         let at = first_unit(&scheduler, id);
-                        record(&mut failed, at, TreeError::Panic { job: id });
+                        earliest(&mut failed, at, TreeError::Panic { job: id });
                         id
                     }
                 };
@@ -737,22 +1076,52 @@ pub fn prove(
                 match started {
                     Ok(started) => {
                         for s in started {
+                            let start_ns = ns(Instant::now());
+                            // How many shards it works at once, and what its
+                            // promise falls to as it starts; or it cannot run
+                            // on this worker at all, and ends here, its
+                            // promise released.
+                            let launched = launch(&run, &store, &s);
+                            if let Ok(Launch {
+                                memory: Some(memory),
+                                ..
+                            }) = launched
+                            {
+                                scheduler.planned(s.id, memory);
+                            }
+                            let in_flight = match (&launched, &s.job) {
+                                (Err(_), _) | (_, Job::Final(_)) => [0, 0],
+                                (Ok(l), Job::Block(_)) => [l.in_flight, 0],
+                                (Ok(l), _) => [l.in_flight; 2],
+                            };
                             report.push(JobReport {
                                 id: s.id,
                                 job: s.job.clone(),
                                 memory: s.memory,
-                                start_ns: ns(Instant::now()),
+                                planned: scheduler.graph().memory(s.id),
+                                in_flight,
+                                start_ns,
                                 end_ns: 0,
                             });
-                            spawn(scope, &inbox, &mut store, &routes, options, s);
+                            match launched {
+                                Ok(l) => spawn(scope, &inbox, &mut store, &run, s, l.in_flight),
+                                Err(error) => {
+                                    let at = first_unit(&scheduler, s.id);
+                                    earliest(&mut failed, at, refused(s.id, at.block, error));
+                                    scheduler.done(s.id);
+                                    if let Some(r) = report.last_mut() {
+                                        r.end_ns = start_ns;
+                                    }
+                                }
+                            }
                         }
                         if scheduler.running() == 0 {
-                            record(&mut failed, LAST, TreeError::Stuck);
+                            earliest(&mut failed, LAST, TreeError::Stuck);
                         }
                     }
                     // Nothing was admitted: what runs ends, and the run
                     // with it.
-                    Err(e) => record(&mut failed, LAST, TreeError::Schedule(e)),
+                    Err(e) => earliest(&mut failed, LAST, TreeError::Schedule(e)),
                 }
             }
             if scheduler.running() == 0 {
@@ -773,8 +1142,60 @@ pub fn prove(
         vk: nodes.get(class).expect("a deployed class").vk().clone(),
         block: proof.block,
         claims,
+        record: record.clone(),
+        plans: plans.into_iter().map(Option::unwrap_or_default).collect(),
         report,
     })
+}
+
+/// What every job of a run reads beside its own inputs: the policy of the
+/// job's record, the worker's limits and each block's routes.
+struct Run<'r> {
+    planning: Planning,
+    options: &'r Options,
+    routes: &'r [Vec<Route>],
+}
+
+/// How a started job runs (`docs/spec/orchestration.md` §4): the shards it
+/// works at once — a block's in pass 1, whose pass 2 its plan sets — and
+/// what its promise falls to as it starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Launch {
+    in_flight: usize,
+    memory: Option<u64>,
+}
+
+/// How `s` runs under `run`'s policy, its promise `s.memory`
+/// (`docs/spec/orchestration.md` §4). Under `Eager` every job at
+/// `options.max_in_flight`. Under `Pinned` a block as [`pinned_pass1`]
+/// decides, and a node job of class `c` at the largest `k` whose
+/// `NodeSetup::memory(c, k)` its promise holds, the promise lowered to
+/// that; where none does, `ProverError::Capacity`, and the job does not
+/// run. `Final` works no shards.
+fn launch(run: &Run, store: &Store, s: &Started) -> Result<Launch, ProverError> {
+    let k_max = run.options.max_in_flight;
+    let at = |in_flight| Launch {
+        in_flight,
+        memory: None,
+    };
+    match (run.planning, &s.job) {
+        (_, Job::Final(_)) => Ok(at(0)),
+        (Planning::Eager, _) => Ok(at(k_max)),
+        (Planning::Pinned { .. }, Job::Block(b)) => {
+            let setup = store.blocks[*b].0;
+            let classes = route_classes(&run.routes[*b]);
+            pinned_pass1(&classes, k_max, s.memory, |k| pass1_bound(setup, k)).map(at)
+        }
+        (Planning::Pinned { .. }, job) => {
+            let class = job.class().expect("a node job");
+            let memory = |k| store.nodes.memory(class, k).expect("a deployed class");
+            let (in_flight, need) = concurrency(k_max, s.memory, memory)?;
+            Ok(Launch {
+                in_flight,
+                memory: Some(need),
+            })
+        }
+    }
 }
 
 /// A unit past every block's: where `Final` and a tree that cannot form
@@ -785,7 +1206,7 @@ const LAST: Unit = Unit {
 };
 
 /// Keep `error` if it is the earliest in submission order, at `at`.
-fn record(failed: &mut Option<(Unit, TreeError)>, at: Unit, error: TreeError) {
+fn earliest(failed: &mut Option<(Unit, TreeError)>, at: Unit, error: TreeError) {
     if failed.as_ref().is_none_or(|(u, _)| at < *u) {
         *failed = Some((at, error));
     }
@@ -808,38 +1229,52 @@ fn guarded(inbox: &Inbox, id: JobId, work: impl FnOnce() -> Event) {
     inbox.push(event);
 }
 
-/// Start `s` on a thread of `scope`, its inputs taken from `store` now, and
-/// what it is the last to read dropped from the store: the job holds its
-/// own (`docs/spec/orchestration.md` §4, "What the loop keeps").
+/// Start `s` on a thread of `scope` at `in_flight` shards at once
+/// ([`launch`]), its inputs taken from `store` now, and what it is the last
+/// to read dropped from the store: the job holds its own
+/// (`docs/spec/orchestration.md` §4, "What the loop keeps").
 fn spawn<'scope, 's: 'scope>(
     scope: &'scope std::thread::Scope<'scope, '_>,
     inbox: &'scope Inbox,
     store: &mut Store<'s>,
-    routes: &[Vec<Route>],
-    options: &Options,
+    run: &Run,
     s: Started,
+    in_flight: usize,
 ) {
-    let (id, nodes, mif) = (s.id, store.nodes, options.max_in_flight);
+    let (id, nodes, mif) = (s.id, store.nodes, in_flight);
     match s.job {
         Job::Block(b) => {
             let (setup, io) = store.blocks[b];
-            let shapes: Vec<Vec<Kind>> = routes[b].iter().map(|r| r.shape.clone()).collect();
-            let options = options.clone();
+            let routes = run.routes[b].clone();
+            let (planning, options, promise) = (run.planning, run.options.clone(), s.memory);
             scope.spawn(move || {
                 guarded(inbox, id, || {
-                    // The block's cut, once pass 1 has fixed its statement:
-                    // at the statement's own in-flight window, its estimate
-                    // there, within what admission reserved, lowering the
-                    // job's promise.
-                    let cut = |counts: &[u32]| {
-                        let window = setup.window_bytes(counts, mif);
-                        let (cut, memory) = leaf_cut(&shapes, &options, window);
-                        inbox.push(Event::Planned(id, memory));
-                        cut
+                    // The block's plan, once pass 1 has fixed its statement
+                    // (§4, "The plan"): handed to the loop before pass 2
+                    // opens any batch, its estimate within the promise and
+                    // lowering it; a `Capacity` refuses the block here.
+                    let plan = |counts: &[u32]| {
+                        let batches = |cut: &BatchCut| setup.statement_batches(counts, cut);
+                        let plan = match planning {
+                            Planning::Eager => {
+                                let window = setup.window_bytes(counts, options.max_in_flight);
+                                eager_plan(&routes, &options, batches, window)
+                            }
+                            Planning::Pinned { .. } => {
+                                let window = |k| setup.window_bytes(counts, k);
+                                pinned_plan(&routes, &options, promise, batches, window)
+                            }
+                        }?;
+                        let pass2 = Pass2 {
+                            cut: plan.cut.clone(),
+                            max_in_flight: plan.in_flight,
+                        };
+                        inbox.push(Event::Planned(id, b, plan));
+                        Ok(pass2)
                     };
                     let on_batch = |ready: BatchReady| inbox.push(Event::Batch(b, Box::new(ready)));
                     let result =
-                        prover::prove_block_streaming_events(setup, io, mif, cut, on_batch, 0);
+                        prover::prove_block_streaming_planned(setup, io, mif, plan, on_batch, 0);
                     Event::Block(id, b, result.map(|(block, _)| block))
                 })
             });
@@ -890,8 +1325,12 @@ fn spawn<'scope, 's: 'scope>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::node::routes;
+    use crate::schedule::Unbounded;
+    use crate::Deployment;
     use constants::family;
-    use prover::{opening_batches, FamilyRegistration, PlannedBatch};
+    use field::Fp;
+    use prover::{opening_batches, pass1_window_bytes_of, window_bytes_of, FamilyRegistration};
     use verifier_core::{Profile, VmConfig};
 
     const GIB: u64 = 1 << 30;
@@ -940,11 +1379,49 @@ mod tests {
         /// Admission's bound on the window at `mif` shards in flight
         /// ([`window_bound`]'s counts), and the statement's own window.
         fn windows(&self, mif: usize) -> (u64, u64) {
-            let bounds = vec![u32::try_from(mif).unwrap(); self.config.families.len()];
             let at = |counts: &[u32]| {
                 prover::window_bytes_of(&self.registered, &self.config, counts, mif)
             };
-            (at(&bounds), at(&self.counts))
+            (at(&self.bounds(mif)), at(&self.counts))
+        }
+
+        /// `k` shards of each family ([`bound_counts`]).
+        fn bounds(&self, k: usize) -> Vec<u32> {
+            vec![u32::try_from(k).unwrap(); self.config.families.len()]
+        }
+
+        /// The reference statement with `add` shards of `ADD_SUB_LUI_AUIPC`:
+        /// its counts in config order, and its shards' kinds in statement
+        /// order, its profile's shape (`ProverSetup::statement_kinds`).
+        fn with_add(&self, add: u32) -> (Vec<u32>, Vec<Kind>) {
+            let mut profile = Profile::reference();
+            for f in profile.families.iter_mut() {
+                if f.0 == family::ADD_SUB_LUI_AUIPC {
+                    f.2 = add;
+                }
+            }
+            let count = |f: u32| {
+                profile
+                    .families
+                    .iter()
+                    .find(|p| p.0 == f)
+                    .map_or(0, |p| p.2)
+            };
+            let counts = self
+                .config
+                .families
+                .iter()
+                .map(|&(f, _)| count(f))
+                .collect();
+            (counts, profile.shape().expect("a shape"))
+        }
+
+        /// The reference deployment's routes for a block of its config: the
+        /// reference shape in `N20`, whatever the worker affords.
+        fn routes(&self) -> Vec<Route> {
+            routes(&[(Profile::reference(), Class::N20)], &self.config, |_| {
+                true
+            })
         }
     }
 
@@ -1072,5 +1549,348 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// GiB, as a figure.
+    fn gib(bytes: u64) -> f64 {
+        bytes as f64 / GIB as f64
+    }
+
+    /// **A pinned plan is the same on every worker**
+    /// (`docs/spec/orchestration.md` §1.2, §4): the reference deployment's
+    /// one route, the reference shape in `N20`, cut over `BatchCut::WHOLE`.
+    /// The reference counts, 43 shards, are one batch `[0, 43)`, every
+    /// position marked; with a second `ADD_SUB_LUI_AUIPC` shard, 44 shards,
+    /// two, `[0, 8)` and `[8, 44)`, each under the reference shape, the first
+    /// marked at its first eight positions and the second at all but its
+    /// first seven, each of `N20`. The cut and the batches are the same on
+    /// workers of 64 and 96 GiB, of 8, 18 and 64 cores, at 1, 2 and 8 shards
+    /// in flight, each promised its whole budget: only pass 2's shards in
+    /// flight, and so the estimate, follow the worker.
+    #[test]
+    fn a_pinned_plan_is_the_same_on_every_worker() {
+        let r = Reference::new();
+        let routes = r.routes();
+        let route = Route {
+            shape: r.shape.clone(),
+            class: Class::N20,
+        };
+        assert_eq!(routes, [route]);
+        let positions = r.shape.len();
+        let batch = |range: [u32; 2], marked: std::ops::Range<usize>| RoutedBatch {
+            range,
+            shape: Some(BatchShape {
+                kinds: r.shape.clone(),
+                mask: (0..positions).map(|g| marked.contains(&g)).collect(),
+            }),
+            class: Some(Class::N20),
+        };
+        let cases = [
+            (1, vec![batch([0, 43], 0..43)]),
+            (2, vec![batch([0, 8], 0..8), batch([8, 44], 7..43)]),
+        ];
+        let whole = BatchCut::for_leaf(vec![r.shape.clone()], BatchCut::WHOLE);
+        for (add, want) in cases {
+            let (counts, kinds) = r.with_add(add);
+            assert_eq!(kinds.len(), 42 + add as usize);
+            for memory in [64, 96] {
+                for cores in [8, 18, 64] {
+                    for k in [1, 2, 8] {
+                        let options = Options {
+                            cores,
+                            ..machine(memory * GIB, k)
+                        };
+                        let promise = prover::usable_memory(options.memory);
+                        let what = format!("{add} add shards, {memory} GiB, {cores} cores, {k}");
+                        let plan = pinned_plan(
+                            &routes,
+                            &options,
+                            promise,
+                            |cut| opening_batches(&kinds, r.lead, cut),
+                            |k| window_bytes_of(&r.registered, &r.config, &counts, k),
+                        )
+                        .unwrap_or_else(|e| panic!("{what}: {e}"));
+                        assert_eq!(plan.cut, whole, "{what}");
+                        assert_eq!(plan.batches, want, "{what}");
+                        assert!(plan.in_flight <= k && plan.memory <= promise, "{what}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// **Pinned admission turns only the shards in flight**
+    /// (`docs/spec/orchestration.md` §4, "Admission under `Pinned`"), at the
+    /// model's own figures for the reference block. Its estimate, the window
+    /// bound at `k_max` and its route's 32 GiB opening, is past each budget
+    /// here, so a pinned scheduler starts it alone, the whole budget
+    /// promised. On 96 GiB, 84 usable, at eight, pass 1 runs at eight and
+    /// pass 2 at eight, 81.45 GiB; on 64 GiB, 56 usable, at eight, pass 1 at
+    /// eight and pass 2 at two, 54.77 GiB; at two, both at two, 54.77 GiB.
+    /// The plan is one batch `[0, 43)` each time, and the promise falls to
+    /// its price. On 32 GiB, 28 usable, the 32 GiB opening alone exceeds the
+    /// budget: refused before pass 1, `Capacity` naming 32 and 28 GiB, the
+    /// job's, which a larger worker may take, where a menu refusal is its
+    /// block's, an unsupported workload.
+    #[test]
+    fn pinned_admission_turns_only_the_shards_in_flight() {
+        let r = Reference::new();
+        let routes = r.routes();
+        let classes = route_classes(&routes);
+        assert_eq!(classes, [1 << 30]);
+        let window = |k| window_bytes_of(&r.registered, &r.config, &r.counts, k);
+        let pass1 = |k| pass1_window_bytes_of(&r.registered, &r.config, &r.bounds(k), k);
+        for (memory, k_max, first, second, need) in [
+            (96, 8, 8, 8, "81.45"),
+            (64, 8, 8, 2, "54.77"),
+            (64, 2, 2, 2, "54.77"),
+        ] {
+            let options = machine(memory * GIB, k_max);
+            let budget = prover::usable_memory(options.memory);
+            let bound = window_bytes_of(&r.registered, &r.config, &r.bounds(k_max), k_max);
+            let estimate = pinned_reserve(&classes, bound);
+            assert_eq!(estimate, bound + 32 * GIB);
+            let policy = Policy {
+                memory: budget,
+                classes: vec![ClassPolicy {
+                    class: Class::N20,
+                    memory: GIB,
+                    fan_in: 6,
+                }],
+            };
+            let mut s = Scheduler::pinned(policy, 6);
+            let id = s.submit(estimate);
+            s.close();
+            let started = s.start(&mut Unbounded).expect("admits");
+            let alone = Started {
+                id,
+                job: Job::Block(0),
+                memory: budget,
+            };
+            assert_eq!(started, [alone], "alone, the whole budget promised");
+
+            let promise = started[0].memory;
+            assert_eq!(pinned_pass1(&classes, k_max, promise, pass1), Ok(first));
+            let plan = pinned_plan(
+                &routes,
+                &options,
+                promise,
+                |cut| opening_batches(&r.shape, r.lead, cut),
+                window,
+            )
+            .expect("the plan fits");
+            let ranges: Vec<[u32; 2]> = plan.batches.iter().map(|b| b.range).collect();
+            assert_eq!(ranges, [[0, 43]]);
+            assert_eq!(plan.in_flight, second);
+            assert_eq!(plan.memory, window(second) + 32 * GIB);
+            assert_eq!(format!("{:.2}", gib(plan.memory)), need);
+            s.planned(id, plan.memory);
+            assert_eq!(
+                s.free(),
+                budget - plan.memory,
+                "the promise falls to the price"
+            );
+            println!(
+                "{memory} GiB at {k_max}: budget {:.2}, estimate {:.2}, pass 1 at {first} \
+                 (bound {:.2}), pass 2 at {second}, {:.2}",
+                gib(budget),
+                gib(estimate),
+                gib(pass1(first)),
+                gib(plan.memory)
+            );
+        }
+
+        let budget = prover::usable_memory(32 * GIB);
+        assert_eq!(budget, 28 * GIB);
+        let capacity = ProverError::Capacity {
+            required: 32 * GIB,
+            available: 28 * GIB,
+        };
+        assert_eq!(
+            pinned_pass1(&classes, 8, budget, pass1),
+            Err(capacity.clone())
+        );
+        assert_eq!(
+            refused(JobId(0), 0, capacity),
+            TreeError::Capacity {
+                job: JobId(0),
+                required: 32 * GIB,
+                available: 28 * GIB
+            }
+        );
+        let menu = ProverError::Menu {
+            position: 0,
+            kind: r.shape[0],
+        };
+        assert_eq!(
+            refused(JobId(0), 0, menu.clone()),
+            TreeError::Block {
+                block: 0,
+                error: menu
+            }
+        );
+    }
+
+    /// **A node job runs at the most shards its promise holds**
+    /// (`docs/spec/orchestration.md` §4, "Admission under `Pinned`"): over
+    /// needs of 10, 18, 25, 31 and 36 at one to five shards in flight, a
+    /// promise of 40 runs five, 30 three, 18 two and 10 one, each at its
+    /// need; `k_max` caps it; 9 holds none, `Capacity` naming the need at one
+    /// and the promise. Through a pinned scheduler of 30 whose class asks 36,
+    /// the leaf of a block of one batch starts alone, all 30 promised, runs
+    /// at three, and its promise falls to 25.
+    #[test]
+    fn a_node_job_runs_at_the_most_shards_its_promise_holds() {
+        let needs = [10, 18, 25, 31, 36];
+        let need = |k: usize| needs[k - 1];
+        for (k_max, promise, want) in [
+            (5, 40, (5, 36)),
+            (5, 36, (5, 36)),
+            (5, 35, (4, 31)),
+            (5, 30, (3, 25)),
+            (5, 18, (2, 18)),
+            (5, 10, (1, 10)),
+            (2, 40, (2, 18)),
+            (1, 40, (1, 10)),
+        ] {
+            assert_eq!(concurrency(k_max, promise, need), Ok(want), "{promise}");
+        }
+        assert_eq!(
+            concurrency(5, 9, need),
+            Err(ProverError::Capacity {
+                required: 10,
+                available: 9
+            })
+        );
+
+        let policy = Policy {
+            memory: 30,
+            classes: vec![ClassPolicy {
+                class: Class::N20,
+                memory: need(5),
+                fan_in: 6,
+            }],
+        };
+        let mut s = Scheduler::pinned(policy, 6);
+        let block = s.submit(5);
+        s.close();
+        let started = s.start(&mut Unbounded).expect("admits");
+        assert_eq!(started.iter().map(|x| x.id).collect::<Vec<_>>(), [block]);
+        s.opened(0, 0, 1, Class::N20);
+        s.done(block);
+        let started = s.start(&mut Unbounded).expect("admits");
+        assert!(matches!(
+            started[..],
+            [Started {
+                job: Job::Leaf { .. },
+                memory: 30,
+                ..
+            }]
+        ));
+        let (k, memory) = concurrency(5, started[0].memory, need).expect("it fits");
+        assert_eq!((k, memory), (3, 25));
+        s.planned(started[0].id, memory);
+        assert_eq!(s.free(), 5);
+    }
+
+    /// **An opening is matched to its plan by its index**
+    /// (`docs/spec/orchestration.md` §4, "The plan"): the 44-shard plan's
+    /// batches, each opened at its index, over its range and under its shape,
+    /// are `N20`'s. Another index, a batch count other than the plan's, a
+    /// range or a mask moved, or a batch past the plan, match nothing, nor
+    /// does a batch whose shape no route names.
+    #[test]
+    fn an_opening_is_matched_to_its_plan_by_its_index() {
+        let r = Reference::new();
+        let routes = r.routes();
+        let (counts, kinds) = r.with_add(2);
+        let plan = pinned_plan(
+            &routes,
+            &machine(96 * GIB, 8),
+            u64::MAX,
+            |cut| opening_batches(&kinds, r.lead, cut),
+            |k| window_bytes_of(&r.registered, &r.config, &counts, k),
+        )
+        .expect("the plan")
+        .batches;
+        let shape = |k: usize| plan[k].shape.clone().expect("a shape");
+        for (k, range) in [(0, [0, 8]), (1, [8, 44])] {
+            assert_eq!(
+                matched(&plan, k, 2, range, Some(&shape(k))),
+                Some(Class::N20)
+            );
+            assert_eq!(matched(&plan, 1 - k, 2, range, Some(&shape(k))), None);
+            assert_eq!(matched(&plan, k, 3, range, Some(&shape(k))), None);
+            let moved = [range[0], range[1] - 1];
+            assert_eq!(matched(&plan, k, 2, moved, Some(&shape(k))), None);
+            let mut other = shape(k);
+            other.mask[0] = !other.mask[0];
+            assert_eq!(matched(&plan, k, 2, range, Some(&other)), None);
+            assert_eq!(matched(&plan, k, 2, range, None), None);
+        }
+        assert_eq!(matched(&plan, 2, 2, [44, 45], Some(&shape(1))), None);
+        let unrouted = routed(
+            vec![PlannedBatch {
+                range: [0, 43],
+                shape: plan[0].shape.clone(),
+            }],
+            &[],
+        );
+        assert_eq!(unrouted[0].class, None);
+        assert_eq!(matched(&unrouted, 0, 1, [0, 43], Some(&shape(0))), None);
+    }
+
+    /// **A record of another deployment is refused before anything else**
+    /// (`docs/spec/orchestration.md` §1.5, §4, "The job's record"): nodes
+    /// whose admitted list is two identities refuse a record of one of them,
+    /// of the two in the other order, of three or of none,
+    /// `TreeError::Record`, before they look for a block. Their own record,
+    /// a new job's, and one of another policy, a retry's, pass that check and
+    /// meet the next: no block. A deployment's record is its list and its
+    /// policy, `Eager`, version 1, unless it sets another: `REFERENCE` is
+    /// pinned at six, version 2.
+    #[test]
+    fn a_record_of_another_deployment_is_refused() {
+        let (a, b) = (ProgramIdentity(ZERO_DIGEST), ProgramIdentity([Fp::ONE; 8]));
+        let nodes = NodeSetup {
+            classes: Vec::new(),
+            profiles: vec![(Profile::reference(), Class::N20)],
+            admitted: vec![a, b],
+            planning: Planning::Eager,
+        };
+        let options = machine(64 * GIB, 8);
+        let refusal = |record: &JobRecord| prove(&nodes, &[], record, &options).err();
+        let own = nodes.record();
+        assert_eq!(
+            own,
+            JobRecord {
+                admitted: vec![a, b],
+                planning: Planning::Eager
+            }
+        );
+        assert_eq!(refusal(&own), Some(TreeError::NoBlock));
+        let retry = JobRecord {
+            planning: Planning::REFERENCE,
+            ..own.clone()
+        };
+        assert_eq!(refusal(&retry), Some(TreeError::NoBlock), "a retry's");
+        for admitted in [vec![a], vec![b, a], vec![a, b, a], Vec::new()] {
+            let other = JobRecord {
+                admitted,
+                planning: Planning::Eager,
+            };
+            assert_eq!(refusal(&other), Some(TreeError::Record), "{other:?}");
+        }
+
+        let deployment = Deployment {
+            classes: Vec::new(),
+            profiles: Vec::new(),
+            planning: Planning::Eager,
+        };
+        let eager = deployment.record();
+        assert_eq!((eager.admitted.len(), eager.planning.version()), (0, 1));
+        let pinned = deployment.with_planning(Planning::REFERENCE).record();
+        assert_eq!(pinned.planning, Planning::Pinned { max_children: 6 });
+        assert_eq!(pinned.planning.version(), 2);
     }
 }

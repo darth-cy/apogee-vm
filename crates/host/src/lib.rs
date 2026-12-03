@@ -237,5 +237,6 @@ pub fn prove_final(
     let nodes =
         tree::NodeSetup::new(deployment).map_err(|e| format!("the deployment's nodes: {e}"))?;
     let blocks: Vec<(&ProverSetup, &GuestIo)> = setups.iter().copied().zip(ios).collect();
-    tree::prove(&nodes, &blocks, &tree::Options::machine()).map_err(|e| e.to_string())
+    let record = deployment.record();
+    tree::prove(&nodes, &blocks, &record, &tree::Options::machine()).map_err(|e| e.to_string())
 }
