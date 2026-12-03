@@ -493,6 +493,38 @@ fn a_blocks_plan_lowers_its_promise() {
     assert_eq!(s.free(), 70, "its lowered promise freed");
 }
 
+/// **A refused job's promise is freed** (`docs/spec/orchestration.md` §4,
+/// "Failure"): under `pinned(6)` on a budget of 100, `N20`'s node job at
+/// 150, a block of 150 starts alone, all 100 promised, and a block of 30
+/// waits. Refused as it starts, `Capacity`, the first ends at once, as
+/// `tree::prove` ends it: nothing is promised and nothing runs, so no
+/// reservation outlives it, and the second would start whole. The second's
+/// leaf, of `N20`, starts alone in the same way, all 100 promised, and its
+/// refusal frees all of it too.
+#[test]
+fn a_refused_jobs_promise_is_freed() {
+    let mut s = Scheduler::pinned(costly_n20(100), 6);
+    let (first, second) = (s.submit(150), s.submit(30));
+    s.close();
+    let ids =
+        |started: Vec<tree::Started>| -> Vec<JobId> { started.iter().map(|x| x.id).collect() };
+    assert_eq!(ids(s.start(&mut Unbounded).expect("admits")), [first]);
+    assert_eq!((s.graph().memory(first), s.free()), (100, 0), "alone");
+    assert!(s.start(&mut Unbounded).expect("admits").is_empty());
+
+    s.done(first);
+    assert_eq!((s.free(), s.running()), (100, 0), "nothing promised");
+    assert_eq!(ids(s.start(&mut Unbounded).expect("admits")), [second]);
+    s.opened(1, 0, 1, Class::N20);
+    s.done(second);
+    let started = s.start(&mut Unbounded).expect("admits");
+    let leaf = started[0].id;
+    assert!(matches!(started[0].job, Job::Leaf { .. }));
+    assert_eq!((s.graph().memory(leaf), s.free()), (100, 0), "alone");
+    s.done(leaf);
+    assert_eq!((s.free(), s.running()), (100, 0), "nothing promised");
+}
+
 /// **Claims keep the submission order** (`docs/spec/orchestration.md`
 /// §3.1): blocks `A`, `X` in three batches and `B`. `A`'s leaf and `X`'s
 /// first two are joined by an idle worker, carrying `X` open; while that
