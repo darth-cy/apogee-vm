@@ -215,10 +215,13 @@ fn write_cut(w: &mut Writer, cut: &BatchCut) {
 }
 
 /// [`write_cut`]'s inverse, refusing what no cut a batch was opened under
-/// is: a `per` outside 1 to `MAX_BATCH_SHARDS`, a budget past `usize`, a
-/// presence byte but 0 or 1, and a shape of more than `MAX_BATCH_SHARDS`
-/// positions; a count the bytes left cannot hold is refused before anything
-/// is reserved.
+/// is: a budget past `usize`, a presence byte but 0 or 1, and any cut
+/// [`BatchCut::check`] refuses, the check every entry point holds a caller's
+/// cut to before any work (`docs/spec/streaming.md` §2) — a `per` outside 1
+/// to `MAX_BATCH_SHARDS`, and a shape of no position, of more than
+/// `MAX_BATCH_SHARDS` or with a kind not bounded. A count the bytes left
+/// cannot hold, and a `per` or a shape's count the check refuses, are
+/// refused before anything is reserved.
 fn read_cut(r: &mut Reader) -> Read<BatchCut> {
     let per = r.u32()?;
     if !(1..=MAX_BATCH_SHARDS).contains(&per) {
@@ -246,7 +249,9 @@ fn read_cut(r: &mut Reader) -> Read<BatchCut> {
                 .collect::<Read<_>>()?,
         ),
     };
-    Ok(BatchCut { per, budget, menu })
+    let cut = BatchCut { per, budget, menu };
+    cut.check()?;
+    Ok(cut)
 }
 
 /// `PostGkr`: one entry per statement shard, in statement order.
@@ -431,11 +436,13 @@ fn fill(
 ///
 /// **The block is proved at `layer`**, the caller's (`docs/spec/proof.md`
 /// §2), one above `constants::MAX_LAYER` refused before any work, **under
-/// `setup`'s key and `cut`**. An archive resumes only at the layer and under
-/// the key it was begun with (`docs/spec/streaming.md` §6): its `PostCommit`
-/// records the layer G1 absorbed and the key's identity G5 absorbed, and one
-/// begun at another layer or under another key is refused,
-/// `ProverError::Archive`, before any later section is read.
+/// `setup`'s key and `cut`**, one no batch is opened under refused before
+/// any work too, `ProverError::Cut` ([`BatchCut::check`]: its whole menu,
+/// since `PostOpening` records it). An archive resumes only at the layer
+/// and under the key it was begun with (`docs/spec/streaming.md` §6): its
+/// `PostCommit` records the layer G1 absorbed and the key's identity G5
+/// absorbed, and one begun at another layer or under another key is
+/// refused, `ProverError::Archive`, before any later section is read.
 ///
 /// **Its openings resume as `resume` says.** Its `PostOpening` holds the
 /// batches the batch transcripts read and the cut they were opened under.
@@ -455,6 +462,7 @@ pub fn advance(
     layer: u32,
 ) -> Result<(), ProverError> {
     crate::check_layer(layer)?;
+    crate::check_cut(&cut)?;
     if until == Phase::PostExecution {
         return Ok(());
     }
@@ -724,6 +732,7 @@ pub fn prove_block(
     layer: u32,
 ) -> Result<BlockProof, ProverError> {
     crate::check_layer(layer)?;
+    crate::check_cut(&cut)?;
     debug_only!(debug::banner("prove_block"));
     dlog!(
         Phase,
@@ -777,7 +786,7 @@ pub fn finish(
 mod tests {
     use super::*;
     use field::{Fp, Fp2};
-    use verifier_core::{BatchShape, BoundaryFinals, Kind};
+    use verifier_core::{BatchShape, BoundaryFinals, Kind, VmConfig};
 
     fn global() -> GlobalCommitState {
         let statement = PublicInputs {
@@ -1144,5 +1153,195 @@ mod tests {
         let mut r = Reader::new(&w.bytes);
         assert_eq!(decode_openings(&mut r), Ok(batches()));
         assert_eq!(r.finish(), Ok(()));
+    }
+
+    /// A config of four families, one shard of each: `INIT_TEARDOWN`'s,
+    /// `ADD_SUB_LUI_AUIPC`'s at `2^20` and the two public windows', its counts
+    /// in config order. A guest that fills one add/sub shard has its
+    /// statement.
+    fn four() -> (VmConfig, Vec<u32>) {
+        use constants::family;
+        let config = VmConfig {
+            families: vec![
+                (family::ADD_SUB_LUI_AUIPC, 1 << 20),
+                (family::INIT_TEARDOWN, 1 << 16),
+                (family::PUBLIC_INPUT, family::PUBLIC_WINDOW_HEIGHT),
+                (family::PUBLIC_OUTPUT, family::PUBLIC_WINDOW_HEIGHT),
+            ],
+            bytecode_size_words: 0,
+        };
+        (config, vec![1; 4])
+    }
+
+    /// A setup of `config` that is no program's: its families registered,
+    /// its key's config and its identity `begun()`'s, and nothing else — no
+    /// image, no circuit in its key, no setup opener. `advance` reads no more
+    /// of a setup until it opens a batch, so it resumes an archive's sections
+    /// and plans its batches over this one; and it proves nothing, so a call
+    /// that reached any work over it would fail by another refusal.
+    fn standin(config: VmConfig) -> ProverSetup {
+        ProverSetup {
+            program: crate::Program {
+                image: loader::ProgramImage {
+                    entry: 0,
+                    segments: Vec::new(),
+                    slot_base: 0,
+                    slots: Vec::new(),
+                    delegations: Vec::new(),
+                    rx: Vec::new(),
+                },
+                tables: program::DecodedTables {
+                    code_version: 0,
+                    families: Vec::new(),
+                },
+                config: config.clone(),
+            },
+            families: crate::register(&config).expect("every family registers"),
+            vk: verifier_core::VerifyingKey {
+                code_version: 0,
+                config,
+                entry_pc: 0,
+                identity: begun().identity,
+                setup_commitments: Vec::new(),
+                circuits: Vec::new(),
+                pcs: verifier_core::Setup(std::sync::Arc::from(Vec::new())),
+            },
+            setup_openers: Vec::new(),
+        }
+    }
+
+    /// The archive of an execution of no cycle: whatever its later sections
+    /// hold is a test's, written by hand.
+    fn empty_archive() -> TraceArchive {
+        TraceArchive::from_execution(
+            trace::FamilyTraces {
+                families: Vec::new(),
+                delegations: Vec::new(),
+            },
+            trace::MemoryEventLog::new(),
+            trace::CycleProfile {
+                counts: Vec::new(),
+                whole_calls: Vec::new(),
+            },
+            trace::IoStreams {
+                input: Vec::new(),
+                output: Vec::new(),
+            },
+            Vec::new(),
+            PhaseTiming { wall_nanos: 1 },
+        )
+    }
+
+    /// A recorded cut read back whole: [`read_cut`], then nothing after it.
+    fn read_back(cut: &BatchCut) -> Read<BatchCut> {
+        let mut w = Writer::new();
+        write_cut(&mut w, cut);
+        let mut r = Reader::new(&w.bytes);
+        read_cut(&mut r).and_then(|cut| r.finish().map(|()| cut))
+    }
+
+    /// **A cut is checked before any work, and when it is read back**
+    /// (`docs/spec/streaming.md` §2, §6). `BatchCut::check` admits the cuts
+    /// the prover makes and refuses a `per` of 0 or past `MAX_BATCH_SHARDS`
+    /// and, under a menu, a shape of no position, of more than
+    /// `MAX_BATCH_SHARDS` positions or with a kind out of bounds. A usable
+    /// shape beside a long one is no excuse: the planner passes over the long
+    /// one and plans by the other, but the record holds both. Every entry
+    /// point that takes a caller's cut refuses it, `ProverError::Cut`, before
+    /// it reads the archive or runs the guest, over a setup of no program;
+    /// and the reader holds a recorded cut to the same check, with the same
+    /// reason.
+    #[test]
+    fn a_bad_menu_is_refused_before_any_work_and_when_read_back() {
+        let (config, counts) = four();
+        let setup = standin(config);
+        let usable = setup.statement_kinds(&counts);
+        let at = MAX_BATCH_SHARDS as usize;
+        let long = vec![usable[1]; at + 1];
+        let bad = BatchCut::for_leaf(vec![usable.clone(), long], BatchCut::WHOLE);
+        let planned = setup
+            .statement_batches(&counts, &bad)
+            .expect("the planner passes over the long shape");
+        assert_eq!(PlannedBatch::ranges(&planned), [[0, 4]]);
+
+        let admitted = [
+            BatchCut::DEFAULT,
+            BatchCut::WHOLE,
+            BatchCut::for_node(usable.clone()),
+            BatchCut::for_leaf(vec![usable.clone(), vec![usable[1]; at]], BatchCut::DEFAULT),
+            BatchCut {
+                menu: Some(Vec::new()),
+                ..BatchCut::DEFAULT
+            },
+        ];
+        for cut in admitted {
+            assert_eq!(cut.check(), Ok(()), "{cut:?}");
+            assert_eq!(read_back(&cut), Ok(cut.clone()), "{cut:?}");
+        }
+        let wide = Kind {
+            num_vars: 20,
+            columns: [verifier_core::MAX_KIND_COLUMNS, 1, 0],
+        };
+        let short = Kind {
+            num_vars: 11,
+            columns: [3, 0, 0],
+        };
+        let positions = "a cut's shape has more than MAX_BATCH_SHARDS positions";
+        let refused = [
+            (bad.clone(), positions),
+            (
+                BatchCut {
+                    per: 0,
+                    ..BatchCut::DEFAULT
+                },
+                "a cut's per is not 1 to MAX_BATCH_SHARDS",
+            ),
+            (
+                BatchCut {
+                    per: MAX_BATCH_SHARDS + 1,
+                    ..BatchCut::WHOLE
+                },
+                "a cut's per is not 1 to MAX_BATCH_SHARDS",
+            ),
+            (
+                BatchCut::for_leaf(vec![usable.clone(), Vec::new()], BatchCut::WHOLE),
+                "a cut's shape has no position",
+            ),
+            (
+                BatchCut::for_leaf(vec![usable.clone(), vec![short]], BatchCut::WHOLE),
+                "a batch shape's kind has fewer rows than 2^12 or more than 2^22",
+            ),
+            (
+                BatchCut::for_node(vec![usable[0], wide]),
+                "a batch shape's kind has more than MAX_KIND_COLUMNS columns",
+            ),
+        ];
+        for (cut, why) in refused {
+            assert_eq!(cut.check(), Err(why), "{cut:?}");
+            assert_eq!(read_back(&cut), Err(why), "{cut:?}: read back");
+        }
+
+        let mut archive = empty_archive();
+        let refused = || Err(ProverError::Cut(positions.into()));
+        for until in [Phase::PostCommit, Phase::Final] {
+            for resume in [Resume::Refuse, Resume::Archived, Resume::Rebuild] {
+                let advanced = advance(&setup, &mut archive, until, bad.clone(), resume, 0);
+                assert_eq!(advanced, refused(), "{until:?}, {resume:?}");
+            }
+        }
+        // Refused before the plan is held to the archive's profile.
+        let plan = ShardPlan { shards: Vec::new() };
+        let block = prove_block(&setup, &mut archive, &plan, bad.clone(), Resume::Refuse, 0);
+        assert_eq!(block.map(|_| ()), refused());
+        assert!(
+            archive.content(Phase::PostCommit).is_none(),
+            "no global phase was committed"
+        );
+        let io = emulator::GuestIo {
+            input: Vec::new(),
+            advice: Vec::new(),
+        };
+        let streamed = crate::prove_block_streaming_batched(&setup, &io, 1, bad, 0);
+        assert_eq!(streamed.map(|_| ()), refused());
     }
 }

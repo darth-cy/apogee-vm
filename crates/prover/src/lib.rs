@@ -142,7 +142,12 @@ pub enum ProverError {
     /// resume at another layer, under another key or under another cut than
     /// it was begun with (`docs/spec/streaming.md` §6).
     Archive(String),
-    /// [`BATCH_CUT_VAR`] names no cut (`docs/spec/streaming.md` §2).
+    /// A cut no batch is opened under (`docs/spec/streaming.md` §2):
+    /// [`BATCH_CUT_VAR`] that names no cut, which the string names, or a
+    /// caller's cut that [`BatchCut::check`] refuses, a menu shape of no
+    /// position or of more than [`MAX_BATCH_SHARDS`] among them. Refused
+    /// before any work, or, for the cut a plan for pass 2 returns, before
+    /// any shard is proved.
     Cut(String),
     /// The layer the caller asked to prove at is above
     /// `constants::MAX_LAYER`, 256: no verifier accepts a proof made at it
@@ -189,7 +194,7 @@ impl std::fmt::Display for ProverError {
             ProverError::Key(e) => write!(f, "the verifying key: {e}"),
             ProverError::Trace(e) => write!(f, "the trace: {e}"),
             ProverError::Archive(e) => write!(f, "the trace archive: {e}"),
-            ProverError::Cut(e) => write!(f, "the batch cut {BATCH_CUT_VAR}: {e}"),
+            ProverError::Cut(e) => write!(f, "the batch cut: {e}"),
             ProverError::Layer { layer } => write!(
                 f,
                 "the layer {layer} is above {}: no proof is made at it",
@@ -1387,6 +1392,43 @@ impl BatchCut {
         }
         Ok(cut)
     }
+
+    /// Whether a batch can be opened under it and its record read back
+    /// (`docs/spec/streaming.md` §2, §6): `per` from 1 to
+    /// [`MAX_BATCH_SHARDS`], and under a menu every shape of 1 to
+    /// [`MAX_BATCH_SHARDS`] positions, each kind bounded ([`Kind::bounded`]),
+    /// what a batch shape is held to (`docs/spec/proof.md` §5.3).
+    ///
+    /// The whole menu is held to it, a shape the planner passes over too:
+    /// an archive's `PostOpening` records every shape, and its reader takes
+    /// back only what this admits, so a cut that failed it would make an
+    /// archive its own retry refuses. Every entry point that takes a
+    /// caller's cut refuses one that fails it, [`ProverError::Cut`], before
+    /// any work; a machine's cut, overridden or not, passes it.
+    pub fn check(&self) -> Result<(), &'static str> {
+        if !(1..=MAX_BATCH_SHARDS).contains(&self.per) {
+            return Err("a cut's per is not 1 to MAX_BATCH_SHARDS");
+        }
+        for shape in self.menu.iter().flatten() {
+            if shape.is_empty() {
+                return Err("a cut's shape has no position");
+            }
+            if shape.len() > MAX_BATCH_SHARDS as usize {
+                return Err("a cut's shape has more than MAX_BATCH_SHARDS positions");
+            }
+            for kind in shape {
+                kind.bounded()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `cut`, if a batch can be opened under it ([`BatchCut::check`]), or its
+/// refusal, [`ProverError::Cut`]. Every entry point that takes a caller's cut
+/// checks it before any work, as it checks the layer.
+pub(crate) fn check_cut(cut: &BatchCut) -> Result<(), ProverError> {
+    cut.check().map_err(|e| ProverError::Cut(e.into()))
 }
 
 impl Default for BatchCut {
@@ -1403,12 +1445,17 @@ pub(crate) fn cut_override() -> Result<Option<String>, ProverError> {
         Ok(spec) => {
             BatchCut::DEFAULT
                 .overridden(&spec)
-                .map_err(ProverError::Cut)?;
+                .map_err(override_error)?;
             Ok(Some(spec))
         }
         Err(std::env::VarError::NotPresent) => Ok(None),
-        Err(std::env::VarError::NotUnicode(_)) => Err(ProverError::Cut("it is not unicode".into())),
+        Err(std::env::VarError::NotUnicode(_)) => Err(override_error("it is not unicode".into())),
     }
+}
+
+/// [`BATCH_CUT_VAR`]'s refusal `e`, naming the variable.
+fn override_error(e: String) -> ProverError {
+    ProverError::Cut(format!("{BATCH_CUT_VAR}: {e}"))
 }
 
 /// A cut as a proof derived it, with what it was derived from, for the log.
@@ -1807,7 +1854,7 @@ impl ProverSetup {
         });
         let spec = cut_override()?;
         let cut = match &spec {
-            Some(spec) => machine.overridden(spec).map_err(ProverError::Cut)?,
+            Some(spec) => machine.overridden(spec).map_err(override_error)?,
             None => machine,
         };
         Ok(DerivedCut {

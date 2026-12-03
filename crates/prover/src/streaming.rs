@@ -328,7 +328,8 @@ pub fn prove_block_streaming(
 /// [`crate::BATCH_CUT_VAR`] does not reach: a test's way to a block of
 /// several batches from a small statement, or to the batches a smaller
 /// budget cuts, and a caller's way to one cut on every machine. At `layer`,
-/// as [`prove_block_streaming`] proves.
+/// as [`prove_block_streaming`] proves. A cut no batch is opened under,
+/// [`BatchCut::check`]'s refusal, is [`ProverError::Cut`] before any work.
 pub fn prove_block_streaming_batched(
     setup: &ProverSetup,
     io: &GuestIo,
@@ -337,6 +338,7 @@ pub fn prove_block_streaming_batched(
     layer: u32,
 ) -> Result<(BlockProof, StreamingReport), ProverError> {
     crate::check_layer(layer)?;
+    crate::check_cut(&cut)?;
     let fixed = move |_: &[u32]| Ok(Pass2 { cut, max_in_flight });
     stream(setup, io, max_in_flight, Some(Box::new(fixed)), None, layer)
 }
@@ -403,7 +405,9 @@ where
 /// - `Ok(Pass2 { cut, max_in_flight })`: pass 2 works `max_in_flight` shards
 ///   at once and opens them in the batches `cut` makes. A `max_in_flight` of
 ///   0 is the caller's bug and panics there, as `max_in_flight` 0 does at
-///   every entry point.
+///   every entry point; a `cut` no batch is opened under,
+///   [`BatchCut::check`]'s refusal, is [`ProverError::Cut`] there, before
+///   any shard is proved.
 /// - `Err(e)`: the block is refused there, `e` as it is, pass 1's work spent
 ///   and no shard proved. [`ProverError::Capacity`] is how a plan says the
 ///   block does not fit its worker even at one shard in flight.
@@ -494,7 +498,9 @@ fn stream<'h>(
     );
     report.pass2_max_in_flight = max_in_flight;
     report.cut = cut.clone();
-    // Under a menu no shape fits, refused here: after pass 1, before pass 2.
+    // A cut no batch is opened under, and under a menu no shape fits,
+    // refused here: after pass 1, before pass 2.
+    crate::check_cut(&cut)?;
     let batches = setup.statement_batches(counts, &cut)?;
     dlog!(
         Phase,
