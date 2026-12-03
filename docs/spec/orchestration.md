@@ -6,11 +6,12 @@ on many (§5), and what a schedule changes (§6). One rule runs through it, the 
 rule**: a job starts as soon as its inputs exist and the machine admits it, so no job waits for
 work it does not read. The node is [recursion.md](recursion.md); the block prover, whose batches
 already open as soon as they close, is [streaming.md](streaming.md). The prover's hooks are built
-(§2, §4: `prove_block_streaming_events`, `BatchCut::WHOLE`, `BatchCut::for_leaf`), and so are the
-batch shapes they cut by ([proof.md](proof.md) §5.3), the classes and their menus (§1, §1.2:
-`recursion::class`), a class's table, image and plan ([recursion.md](recursion.md) §2, §6.4,
-§6.5), a node's cost (§1.4: `recursion::cost`), a node's proof (§2.1: `recursion::prove`), the
-deployment (§1.5: `tree::Deployment`), and `crates/tree`'s jobs, graph and scheduler (§2.1, §3, §4:
+(§2, §4: `prove_block_streaming_planned`, `prove_block_streaming_events`, `BatchCut::WHOLE`,
+`BatchCut::for_leaf`), and so are the batch shapes they cut by ([proof.md](proof.md) §5.3), the
+classes and their menus (§1, §1.2: `recursion::class`), a class's table, image and plan
+([recursion.md](recursion.md) §2, §6.4, §6.5), a node's cost (§1.4: `recursion::cost`), a node's
+proof (§2.1: `recursion::prove`), the deployment and its planning policy (§1.5: `tree::Deployment`,
+`tree::Planning`), and `crates/tree`'s jobs, graph and scheduler (§2.1, §3, §4:
 `tree::{NodeSetup, Job, JobGraph, Scheduler}`, `tree::prove` and `host::prove_final`).
 
 ## 1. Node classes
@@ -272,6 +273,24 @@ and the list is what a verifier of the deployment hands `verify_final`, from its
 `Deployment::reference()` is §1.2's reference deployment, and `Deployment::cost(class, layer,
 items)` is `recursion::cost` at the class's table and that input.
 
+A deployment also sets its **planning policy**, `tree::Planning`: what decides a block's batches
+and the tree over them. It is versioned, and a job records the one it began under (§4):
+
+| policy | version | a block's cut (§4) | its tree (§3.1, §6) |
+| --- | --- | --- | --- |
+| `Eager` | 1 | the machine's, from the worker's memory and cores and the statement's in-flight window | the eager joins in the classes the worker affords, or `with_shape`'s where a test fixes it |
+| `Pinned { max_children }` | 2 | `BatchCut::WHOLE` under the routes' shapes | `Scheduler::pinned` at `max_children`, at least 2, in the deployment's classes |
+
+Under `Pinned` a block's batches — their ranges, shapes and masks — and every leaf and join, its
+class, layer, children and closings, are a function of the deployment, the policy and the blocks:
+the same on every worker, at any timing. A worker decides only when each job starts, beside which
+others, and with how many shards in flight (§4). `Deployment::new` sets `Eager`, and
+`Deployment::with_planning(planning)` another; `Planning::version()` is its number.
+`Planning::REFERENCE`, `Pinned { max_children: 6 }`, is the policy planned for the reference
+deployment, its joins of six (§1); `Deployment::reference()` stays `Eager`, every new job's
+default, until the owner's acceptance runs pass. Switching is choosing the policy new jobs take, and
+so is rolling back. Neither policy reaches a table, an identity, the proof format or the verifier.
+
 A deployment is refused where it names no class, where a profile's leaf class is not one of its
 classes, and where a class's table, image or identity fails. Every class joins every class (§1.2),
 so a small class beside a large one holds the large one's node shape and its `SHARD`s in its
@@ -281,7 +300,7 @@ table, and a table at or above a height does not derive (§1.3).
 
 | job | input | output | runs |
 | --- | --- | --- | --- |
-| `Block(b)` | block `b`'s setup and I/O; its routes' shapes, its cut made from them once pass 1 has fixed the statement (§4) | after pass 1, its estimate at the statement's window and the statement's memory part and `glob`; as each batch opens, its `BatchReady`; at the end, the `BlockProof` | the streaming prover, at layer 0 |
+| `Block(b)` | block `b`'s setup and I/O; its routes, its plan made from them once pass 1 has fixed the statement (§4) | after pass 1, its plan — its cut, its batches each with its leaf's class, pass 2's shards in flight — and its estimate there, and the statement's memory part and `glob`; as each batch opens, its `BatchReady`; at the end, the `BlockProof` | the streaming prover, at layer 0 |
 | `Leaf(items)` | batches (`BatchReady`) or whole blocks | a `NodeProof` | §2.1 |
 | `Join(children, closing)` | node proofs; for each block it closes, the block's statement and key | a `NodeProof` | §2.1 |
 | `Final` | the top `NodeProof` | the final proof ([proof.md](proof.md) §10.4) | `verify_final` once, then the archive |
@@ -289,11 +308,16 @@ table, and a table at or above a height does not derive (§1.3).
 `BatchReady` is what a leaf needs of one batch `[a, b)`: the shard proofs of its positions, its
 `Opening`, `glob`, the statement's memory commitments and window list, the strings where it holds a
 public window, and the key. The prover makes it at the batch's eager opening ([streaming.md](streaming.md)
-§2): `prover::prove_block_streaming_events(setup, io, max_in_flight, cut, on_batch, layer)`, the
-layer last as at every entry point, calls `cut` once pass 1 has fixed the statement, with its shard
-counts, and opens the batches the cut it returns makes; it calls `on_batch` with each batch as it is
-opened, in the order they open, and returns the block as `prove_block_streaming_batched` does under
-that cut. A `prover::BatchReady` holds:
+§2): `prover::prove_block_streaming_planned(setup, io, pass1_in_flight, plan, on_batch, layer)`, the
+layer last as at every entry point, runs pass 1 at `pass1_in_flight` shards in flight, calls `plan`
+once pass 1 has fixed the statement, with its shard counts, and runs pass 2 under the
+`Pass2 { cut, max_in_flight }` it returns: the batches that cut makes, that many shards in flight.
+An `Err` from `plan` refuses the block there, before any shard is proved. It calls `on_batch` with
+each batch as it is opened, in the order they open, and returns the block as
+`prove_block_streaming_batched` does under that cut. `prove_block_streaming_events(setup, io,
+max_in_flight, cut, on_batch, layer)` is it at one concurrency, under the cut its `cut` returns.
+`tree::prove` proves every block through the first, its plan the policy's (§4). A
+`prover::BatchReady` holds:
 
 ```text
 batch, batches   its place in batch order, and the block's batch count
@@ -365,9 +389,10 @@ proof covers a run of consecutive units.
   Blocks too small to fill a leaf share one: when a block's leaf is admitted (§4) it takes the
   blocks of one batch after it that have ended and wait for a leaf of the same class, consecutive,
   while the class's capacity holds (`Cost::fits`). A leaf's class is its batch's route's (§4): the
-  class the block's routing chose for the shape the batch was opened under, carried from the
-  routing to the leaf. It is never looked up by shape among the deployment's profiles, two of
-  which may name one shape and different leaf classes.
+  class the block's routing chose for the shape the batch is opened under, recorded with the
+  batch in the block's plan and carried to its leaf by the batch's index. It is never looked up by
+  shape among the deployment's profiles, two of which may name one shape and different leaf
+  classes.
 - **Order.** Claims keep the order the blocks were submitted in: a node lists its items' claims in
   order ([recursion.md](recursion.md) §1.2), a join's children are consecutive, and a node carries
   open at most one block, after every block it claims. A child's claims are taken over before a
@@ -425,59 +450,110 @@ proof covers a run of consecutive units.
 
 ## 4. One machine
 
-`tree::Scheduler` holds the job graph and runs ready jobs concurrently:
+`tree::Scheduler` holds the job graph and runs ready jobs concurrently, under the planning policy
+the job's record carries (§1.5, "The job's record" below):
 
-- **Resources.** The machine's memory and cores, `prover::machine_memory` and
-  `prover::machine_cores` ([streaming.md](streaming.md) §2). Each job has a memory estimate:
-  `Block(b)`'s from its cut's model, its in-flight window and 32 bytes an entry of the largest
-  root class among its shapes within the budget, its held columns and one opening's tables
-  ([streaming.md](streaming.md) §1, §2): at admission the most that can come to at any window up
-  to a bound, and once pass 1 has fixed the statement at its own window (below); a node job's from
-  its class: its
-  statement's `window_bytes` at `max_in_flight` and 32 bytes an entry of `𝔫(c)`'s root class, 16 to
-  48 GB by class (design §7.1); `Final`'s, none. A class is **affordable** where its node job's
-  estimate is within the machine's memory: joins run in affordable classes, and so do leaves, a
-  block's routes keeping only its affordable leaf classes (below).
-- **Admission.** A ready job starts when its estimate fits the memory not yet promised to running
+- **Resources.** The worker's limits, `tree::Options`, apart from the policy: its memory and
+  cores, `prover::machine_memory` and `prover::machine_cores` ([streaming.md](streaming.md) §2),
+  and `max_in_flight`, `k_max`, the most shards a job works at once. The scheduler's **budget** is
+  the memory under `Eager`; under `Pinned` it is the usable memory, `prover::usable_memory(memory)`,
+  `memory − ⌊memory/8⌋`, the share a machine's cut leaves its jobs ([streaming.md](streaming.md)
+  §2), and the cores are not read. Each job has a memory estimate: `Block(b)`'s by the policy (the
+  cut for recursion, and admission under `Pinned`, below); a node job's from its class, its
+  statement's `window_bytes` at `k_max` and 32 bytes an entry of `𝔫(c)`'s root class, 16 to 48 GB
+  by class (design §7.1), `NodeSetup::memory(c, k_max)`; `Final`'s, none. Under `Eager` a class is
+  **affordable** where its node job's estimate is within the machine's memory: joins run in
+  affordable classes, and so do leaves, a block's routes keeping only its affordable leaf classes
+  (below). `Pinned` asks no class to be affordable (§6).
+- **Admission.** A ready job starts when its estimate fits the budget not yet promised to running
   jobs. Ready jobs are taken downstream first — `Final`, then joins, then leaves, then a new block —
   and within a kind in submission order; a new block's pass 1 starts only when nothing downstream is
-  ready or nothing downstream fits. A job whose estimate exceeds the machine's memory starts only
-  when nothing runs, and runs alone, all of the memory promised it, until it estimates again
-  below that. A running job's new estimate lowers its promise, never raises it, and what it frees
-  admits other jobs (`Scheduler::planned`): a block's, once pass 1 has fixed its statement.
+  ready or nothing downstream fits. A job whose estimate exceeds the budget starts only when
+  nothing runs, and runs alone, all of the budget promised it, until it estimates again below
+  that. A running job's new estimate lowers its promise, never raises it, and what it frees admits
+  other jobs (`Scheduler::planned`): a block's, once pass 1 has fixed its statement, and under
+  `Pinned` a node job's as it starts.
 - **Cores.** Every job's own parallelism is rayon's global pool ([streaming.md](streaming.md) §5),
-  which running jobs share; `max_in_flight` is the machine's, as `prove_block_streaming` takes it.
+  which running jobs share. Under `Eager` every job works `k_max` shards at once, as
+  `prove_block_streaming` takes `max_in_flight`; under `Pinned` each works the most its promise
+  holds, up to `k_max` (below).
 - **The cut for recursion.** Before any job, each block bound for recursion is **routed**: the
   profiles that serve its config (§1.2), in the order the deployment names them, each with its
-  leaf class, keep those whose leaf class is affordable, and each shape is kept once, with the
-  class of the first profile that names it. Those are the block's **routes**. A block with no
-  route left is refused before any job, `TreeError::NoLeaf`: no profile serves its config, or none
-  whose leaf class the machine affords. A profile whose class is not affordable drops out of the
-  routes and refuses no block that another serves. `BatchCut::for_leaf(shapes, machine)`, `shapes`
-  the routes', is `machine`, the machine's cut ([streaming.md](streaming.md) §2), under the menu
-  `shapes`, by ascending root class, so each batch is a run a shape embeds, opened under it, of at
-  most `per` shards, the shape's class within `budget`. Its leaf is of that shape's route's class:
-  the batch names the menu entry it was cut under, which the menu holds once, and the class comes
-  from the block's own routes. The machine sets `per` and `budget` and the deployment the shapes,
-  which already fit a leaf; the prover, below `recursion`, takes the shapes and not the class. A
-  machine whose budget admits none of them cannot prove the block for recursion, as one that
-  cannot hold a class's opening cannot prove the class: the scheduler places the `Block(b)` where a
-  shape's class fits. A block whose shards no route's shape embeds is refused by the prover after
-  pass 1, `ProverError::Menu` (§1.2). The machine's cut reads the statement's in-flight window,
-  which pass 1 fixes, so the block's cut is made then: `prove_block_streaming_events` asks for it
-  with the statement's shard counts, and the tree gives `BatchCut::for_leaf(shapes, machine)` over
-  the machine's cut at the statement's `window_bytes`, the cut the prover itself makes there; its
-  estimate there lowers the job's promise. Before pass 1 the scheduler knows the window only by a
-  bound, `max_in_flight` shards of each of the program's families, and reserves the most the
-  estimate can come to at any window up to it. A smaller window leaves a larger budget, which may
-  admit a larger shape, so the estimate peaks at the bound or at the largest window that still
-  admits some shape (`BatchCut::max_window`). The cut pass 1 allows therefore always fits what was
-  reserved, and the promise only falls. The reference block, 43 shards one batch under its shape
-  at a `2^30` class, 32 GiB of opening: on 96 GiB at eight shards in flight its bound is about
-  124.5 GiB, past the machine, so it runs alone, and its window, about 49.4 GiB, gives an estimate
-  of 81.4 GiB; on 64 GiB at two its bound, about 31.1 GiB, leaves no budget for the shape, but any
-  window up to 24 GiB would, so admission reserves 56 GiB, the usable memory, and its window,
-  about 22.8 GiB, gives 54.8 GiB.
+  leaf class, each shape kept once, with the class of the first profile that names it — under
+  `Eager` only those whose leaf class is affordable. Those are the block's **routes**. A block with
+  no route is refused before any job, `TreeError::NoLeaf`: no profile serves its config, or, under
+  `Eager`, none whose leaf class the machine affords; there a profile whose class is not affordable
+  drops out of the routes and refuses no block that another serves. `BatchCut::for_leaf(shapes,
+  base)`, `shapes` the routes', is the cut `base` under the menu `shapes`, by ascending root class,
+  so each batch is a run a shape embeds, opened under it, of at most `per` shards, the shape's
+  class within `budget`. Its leaf is of that shape's route's class (the plan, below). The
+  deployment sets the shapes, which already fit a leaf; the prover, below `recursion`, takes the
+  shapes and not the class. A block whose shards no route's shape embeds is refused by the prover
+  after pass 1, `ProverError::Menu` (§1.2). The base is the policy's, and a test's `Options::cut`
+  replaces it:
+  - `Pinned`: `BatchCut::WHOLE`, `per` the ceiling and no budget, so the shapes alone cut the
+    block: the opening's class is the plan's and not the worker's, and the batches are the same on
+    every worker. The reference block is one batch, `[0, 43)`, under the reference shape; with a
+    second `ADD_SUB_LUI_AUIPC` shard it is two, `[0, 8)` and `[8, 44)` (§1.2), on every worker.
+  - `Eager`: the machine's cut ([streaming.md](streaming.md) §2), which sets `per` and `budget`. A
+    machine whose budget admits none of the shapes cannot prove the block for recursion, as one
+    that cannot hold a class's opening cannot prove the class: the scheduler places the `Block(b)`
+    where a shape's class fits. The machine's cut reads the statement's in-flight window, which
+    pass 1 fixes, so the block's cut is made then, at the statement's `window_bytes`, the cut the
+    prover itself makes there, and its estimate is that window and 32 bytes an entry of the
+    largest root class among its shapes within the budget: its held columns and one opening's
+    tables ([streaming.md](streaming.md) §1, §2). Before pass 1 the scheduler knows the window
+    only by a bound, `k_max` shards of each of the program's families, and reserves the most the
+    estimate can come to at any window up to it. A smaller window leaves a larger budget, which
+    may admit a larger shape, so the estimate peaks at the bound or at the largest window that
+    still admits some shape (`BatchCut::max_window`). The cut pass 1 allows therefore always fits
+    what was reserved, and the promise only falls. The reference block, 43 shards one batch under
+    its shape at a `2^30` class, 32 GiB of opening: on 96 GiB at eight shards in flight its bound
+    is about 124.5 GiB, past the machine, so it runs alone, and its window, about 49.4 GiB, gives
+    an estimate of 81.4 GiB; on 64 GiB at two its bound, about 31.1 GiB, leaves no budget for the
+    shape, but any window up to 24 GiB would, so admission reserves 56 GiB, the usable memory, and
+    its window, about 22.8 GiB, gives 54.8 GiB.
+- **The plan.** Once pass 1 has fixed the statement, the block's plan is made by the hook
+  `prove_block_streaming_planned` calls with its shard counts (§2): its cut; its batches,
+  `ProverSetup::statement_batches` under that cut, each with its range `[a, b)`, its shape and
+  mask, and its leaf's class, its shape's route's (`tree::RoutedBatch`); pass 2's shards in
+  flight; and its estimate there, to which its promise falls. The hook hands the plan to the loop
+  before pass 2 begins, so the loop has recorded it before any of the block's batch events, and
+  matches each to it by the batch's index: the batch count must be the plan's and the batch's
+  range and shape the recorded ones, and its leaf is of the recorded class. A batch other than its
+  plan's, or under a shape no route names, which only a cut not kept makes, is
+  `TreeError::Shape`. Under `Eager` pass 2 runs at `k_max`; under `Pinned`, as below.
+- **Admission under `Pinned`.** A worker turns one knob, `k`, the shards a job works at once, from
+  `k_max` down to 1; no batch, class or byte of a proof moves with it ([streaming.md](streaming.md)
+  §5).
+  - A `Block(b)` is submitted at `window_bound(k_max) + 32·c_max`, `window_bound(k)` the
+    `window_bytes` of `k` shards of each of its program's families and `c_max` the largest root
+    class among its routes' shapes: the most its plan can come to at any `k ≤ k_max`. As it
+    starts, it is refused, `Capacity`, where the smallest route class's opening alone, 32 bytes an
+    entry, exceeds its promise: no plan of it fits the worker. Otherwise pass 1 runs at the largest
+    `k ≤ k_max` whose pass-1 bound, `ProverSetup::pass1_window_bytes` of `k` shards of each family
+    ([streaming.md](streaming.md) §1), fits the promise — `k_max` wherever the whole estimate was
+    promised — or the block is refused, `Capacity`.
+  - Once pass 1 has fixed the statement, the plan is priced at its largest batch's opening, 32
+    bytes an entry of its root class, and the statement's `window_bytes` at `k`. Pass 2 runs at the
+    largest `k ≤ k_max` whose price fits the promise, which falls to that price; where none does,
+    the hook returns `ProverError::Capacity`, the price at `k = 1`, and the block is refused there,
+    before any shard is proved.
+  - A leaf or a join of class `c`, as it starts, runs at the largest `k ≤ k_max` with
+    `NodeSetup::memory(c, k)` within its promise, which falls to that, or is refused, `Capacity`.
+
+  The reference block's estimate at eight shards in flight, 124.5 GiB of window bound and 32 GiB of
+  opening, is past a worker of 96 GiB, whose budget is 84 GiB: it runs alone, pass 1 at eight,
+  bounded by 43.3 GiB, and its plan, one batch at 32 GiB, takes 81.45 GiB at eight. On 64 GiB, a
+  budget of 56 GiB, pass 2 runs at two, 54.77 GiB, whether `k_max` is eight or two. On 32 GiB, 28
+  GiB, its opening alone exceeds the budget: it is refused before pass 1.
+- **Capacity and unsupported.** A job this worker cannot run even idle at `k = 1` is refused,
+  `TreeError::Capacity { job, required, available }`: the bytes it needs there — before pass 1, its
+  smallest opening, the least any plan of it needs — and the budget; a block's comes from its plan
+  as `ProverError::Capacity` ([streaming.md](streaming.md) §1). The caller may retry it on a larger
+  worker. An **unsupported workload** is one that forms no valid plan: `TreeError::NoLeaf`, no
+  route, and `ProverError::Menu`, no route's shape embeds the statement; under `Pinned` neither
+  depends on the worker.
 - **What the loop keeps.** A job's inputs are kept only until the last job that reads them has
   started, as its memory is promised only while it runs. An opening batch of a block of several
   batches is kept from its event until its leaf starts; after that only its shards' roots remain,
@@ -491,16 +567,32 @@ proof covers a run of consecutive units.
   and the top's until the final proof is returned (E5).
 - **Failure.** A job's refusal stops the run with its error, the earliest in submission order, as
   the streaming pipeline returns its earliest failure ([streaming.md](streaming.md) §5); no partial
-  final proof is written. The scheduler's refusal stops it too, `TreeError::Schedule`: a join above
+  final proof is written. A capacity refusal is one: its job's promise is released as any job's end
+  releases it, no job starts after it, and every running job runs to its end, so the run returns
+  with nothing promised. The scheduler's refusal stops it too, `TreeError::Schedule`: a join above
   layer 255 (§3.1), or a fixed tree that cannot progress (§6). It falls after every block in
   submission order, as `TreeError::Stuck` does, where no class holds a join of two of the proofs
   left.
+- **The job's record.** A proving job runs under a record,
+  `tree::JobRecord { admitted, planning }`: its deployment's admitted list (§1.5) and planning
+  policy, made from the deployment as the job begins (`Deployment::record`) and returned with its
+  final proof (`FinalProof::record`). A retry passes the record its job began with, so the job
+  finishes under the policy it began under, whichever the deployment sets for new jobs now; under
+  `Pinned` it makes the same plan on any worker, a larger one included. `tree::prove` refuses a
+  record whose admitted list is not its nodes', `TreeError::Record`, before anything else: a job is
+  retried only in the deployment it began in. No proof is carried from one run to the next: a
+  retry proves every job again.
 
-`host::prove_final(setups, ios, deployment) -> Result<FinalProof, String>` is the entry point, block
-`i` being `ios[i]` under `setups[i]`: it proves every block, builds the tree and returns the final
-proof, beside a report of each job's wall clock, memory and layer. It is `tree::prove(nodes, blocks,
-options)` over the deployment's `NodeSetup`, at the machine's options; a test's options fix a cut
-or the tree's shape (§6). `FinalProof::verify(admitted)` is `verify_final` under `admitted`, the
+`host::prove_final(setups, ios, deployment) -> Result<FinalProof, String>` is the entry point of a
+new job, block `i` being `ios[i]` under `setups[i]`: it proves every block, builds the tree and
+returns the final proof, beside its record, each block's plan and a report of each job's wall
+clock, memory, shards in flight and layer. It is `tree::prove(nodes, blocks, record, options)`
+over the deployment's `NodeSetup`, the deployment's policy in its record (`Deployment::record`) and
+the worker's limits in its options (`Options::machine`), apart. `host::prove_final_as(setups, ios,
+deployment, record)` is a retry's, under the record it is given, refused where the record's
+admitted list is not the deployment's before any node is set up. A test's options set a worker's
+limits, a cut or, under `Eager`, the tree's shape (§6), which `Pinned` does not read.
+`FinalProof::verify(admitted)` is `verify_final` under `admitted`, the
 caller's trusted identities from a channel the prover does not control, as the `verifier` CLI's
 `<admitted>` is ([proof.md](proof.md) §10.4, [tools.md](../tools.md) §6). A final proof carries no
 list to be verified under: its top's public input records the prover's list, and F2 holds that
@@ -550,3 +642,10 @@ beside which others, and with how many shards in flight (§4); under one cut non
 proof ([streaming.md](streaming.md) §2, §5). The tree waits where the eager one would not, each
 group for all its proofs, and shares no leaf across blocks; `NoProgress` and the layer limit hold as
 under `with_shape`.
+
+`tree::prove` forms the tree its record's policy names (§1.5): under `Planning::Pinned {
+max_children }`, `Scheduler::pinned(policy, max_children)`, the policy's memory the worker's
+budget (§4), and since the blocks' cuts are then the deployment's too, the whole tree, its batches
+with it, is the same on every worker; under `Planning::Eager`, `Scheduler::new`, or
+`Scheduler::with_shape(policy, F)` where a test's `Options::shape` sets `F`, which `Pinned` does
+not read.
