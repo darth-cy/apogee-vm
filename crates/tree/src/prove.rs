@@ -33,7 +33,7 @@ use verifier_core::{
 };
 
 use crate::job::{Closing, Job, JobId, Leaf, Unit};
-use crate::node::{fan_in, held_allowance, opening_allowance, NodeSetup, Route, BYTES_PER_ENTRY};
+use crate::node::{fan_in, opening_allowance, NodeSetup, Route, BYTES_PER_ENTRY};
 use crate::schedule::{ClassPolicy, Fit, Policy, ScheduleError, Scheduler, Started};
 use crate::{JobRecord, Planning, RecordError};
 
@@ -737,18 +737,22 @@ fn concurrency(
 /// What a pinned block of routes `routes` is submitted at
 /// (`docs/spec/orchestration.md` §4, "Admission under `Pinned`"): `bound`,
 /// its window's at `k_max` ([`window_bound`]); the largest
-/// [`opening_allowance`] of its routes' shapes; and the largest
-/// [`held_allowance`], what admission allows the held shards. The most its
-/// plan can come to at any `k ≤ k_max` where its held cap is within that
-/// held allowance: a batch is opened under one of the routes' shapes, and
-/// `k` shards of the statement hold no more than `k` of the costliest
-/// family's. Its floor, known once pass 1 has fixed the statement, may pass
-/// that: a need above the promise ([`decide`]).
-fn pinned_reserve(routes: &[Route], bound: u64) -> u64 {
-    let most = |of: fn(&[Kind]) -> u64| routes.iter().map(|r| of(&r.shape)).max();
+/// [`opening_allowance`] of its routes' shapes; and the largest held bound
+/// of a full batch under one of them, `held` of its route's counts
+/// (`ProverSetup::held_bytes`), every position held. The most its plan can
+/// come to at any `k ≤ k_max` where its held cap is within that full
+/// batch's: a batch is opened under one of the routes' shapes, and `k`
+/// shards of the statement hold no more than `k` of the costliest family's.
+/// A block of one batch is capped at its statement's total, at most a full
+/// batch's; a floor past it, known once pass 1 has fixed the statement, is a
+/// need above the promise ([`decide`]), which the loop grows or requeues, so
+/// the estimate need not bound every plan.
+fn pinned_reserve(routes: &[Route], bound: u64, held: impl Fn(&[u32]) -> u64) -> u64 {
+    let opening = routes.iter().map(|r| opening_allowance(&r.shape)).max();
+    let batch = routes.iter().map(|r| held(&r.counts)).max();
     bound
-        .saturating_add(most(opening_allowance).unwrap_or(0))
-        .saturating_add(most(held_allowance).unwrap_or(0))
+        .saturating_add(opening.unwrap_or(0))
+        .saturating_add(batch.unwrap_or(0))
 }
 
 /// A pinned block of routes `routes` as it starts
@@ -1236,7 +1240,7 @@ pub fn prove(
         let bound = window_bound(setup, options.max_in_flight);
         let estimate = match planning {
             Planning::Eager => leaf_reserve(&route_classes(&routed), options, bound),
-            Planning::Pinned { .. } => pinned_reserve(&routed, bound),
+            Planning::Pinned { .. } => pinned_reserve(&routed, bound, |c| setup.held_bytes(c)),
         };
         routes.push(routed);
         scheduler.submit(estimate);
@@ -1747,6 +1751,13 @@ mod tests {
             (at(&self.bounds(mif)), at(&self.counts))
         }
 
+        /// The held bound of a statement of `counts`, every shard held
+        /// (`prover::held_bytes_of`): of a route's counts, a full batch's
+        /// under its shape.
+        fn held(&self) -> impl Fn(&[u32]) -> u64 + '_ {
+            |counts| prover::held_bytes_of(&self.registered, &self.config, counts)
+        }
+
         /// `k` shards of each family ([`bound_counts`]).
         fn bounds(&self, k: usize) -> Vec<u32> {
             vec![u32::try_from(k).unwrap(); self.config.families.len()]
@@ -1987,9 +1998,10 @@ mod tests {
         let routes = r.routes();
         let route = Route {
             shape: r.shape.clone(),
+            counts: r.counts.clone(),
             class: Class::N20,
         };
-        assert_eq!(routes, [route]);
+        assert_eq!(routes, [route], "the reference profile's counts");
         let positions = r.shape.len();
         let batch = |range: [u32; 2], marked: std::ops::Range<usize>| RoutedBatch {
             range,
@@ -2038,24 +2050,27 @@ mod tests {
 
     /// **Pinned admission turns only the shards in flight**
     /// (`docs/spec/orchestration.md` §4, "Admission under `Pinned`"), at the
-    /// model's own figures for the reference block. Its estimate, the window
-    /// bound at `k_max`, its route's opening allowance, 15.09 GiB, and the
-    /// 16 GiB it allows the held shards, is past each budget here, so a
-    /// pinned scheduler starts it alone, the whole budget promised. Its plan
-    /// is one batch `[0, 43)` each time, its held floor every shard, 8.49
-    /// GiB, the statement's total and so its cap at every `k`, and no batch
-    /// behind it; its price at `k` is the window beside the cap, the opening
-    /// allowance and the cap. On 96 GiB, 84 usable, at eight, pass 1 runs at
-    /// eight and pass 2 at eight, 65.96 GiB; on 64 GiB, 56 usable, at eight,
-    /// pass 1 at eight and pass 2 at four, 53.06 GiB; at two, both at two,
-    /// 42.91 GiB; on 48 GiB, 42 usable, at eight, pass 1 at seven and pass 2
-    /// at one, 36.77 GiB. The promise falls to the price. On 32 GiB, 28
-    /// usable, the allowance fits and pass 1 runs at five, but no price does,
-    /// and the whole budget is promised: refused after pass 1, `Capacity`
-    /// naming the price at one, 36.77 GiB, and 28 GiB. On 16 GiB, 14 usable,
-    /// the allowance alone exceeds the budget: refused before pass 1, naming
-    /// 15.09 and 14 GiB. Each the job's, which a larger worker may take,
-    /// where a menu refusal is its block's, an unsupported workload.
+    /// model's own figures for the reference block. Its estimate is the
+    /// window bound at `k_max`, its route's opening allowance, 15.09 GiB, and
+    /// a full batch's held bound under the route's shape, 8.49 GiB, the
+    /// reference statement's every shard: 148.15 GiB at eight, past each
+    /// budget here, so a pinned scheduler starts it alone, the whole budget
+    /// promised; and 54.72 GiB at two, within 64 GiB's 56, so it is promised
+    /// its estimate. Its plan is one batch `[0, 43)` each time, its held
+    /// floor every shard, 8.49 GiB, the statement's total and so its cap at
+    /// every `k`, and no batch behind it; its price at `k` is the window
+    /// beside the cap, the opening allowance and the cap. On 96 GiB, 84
+    /// usable, at eight, pass 1 runs at eight and pass 2 at eight, 65.96 GiB;
+    /// on 64 GiB, 56 usable, at eight, pass 1 at eight and pass 2 at four,
+    /// 53.06 GiB; at two, both at two, 42.91 GiB; on 48 GiB, 42 usable, at
+    /// eight, pass 1 at seven and pass 2 at one, 36.77 GiB. The promise falls
+    /// to the price. On 32 GiB, 28 usable, the allowance fits and pass 1 runs
+    /// at five, but no price does, and the whole budget is promised: refused
+    /// after pass 1, `Capacity` naming the price at one, 36.77 GiB, and 28
+    /// GiB. On 16 GiB, 14 usable, the allowance alone exceeds the budget:
+    /// refused before pass 1, naming 15.09 and 14 GiB. Each the job's, which
+    /// a larger worker may take, where a menu refusal is its block's, an
+    /// unsupported workload.
     #[test]
     fn pinned_admission_turns_only_the_shards_in_flight() {
         let r = Reference::new();
@@ -2076,17 +2091,22 @@ mod tests {
         // statement's total, past which no cap is kept.
         let floor = prover::held_bytes_of(&r.registered, &r.config, &r.counts);
         assert_eq!(format!("{:.2}", gib(floor)), "8.49");
-        for (memory, k_max, first, second, need) in [
-            (96, 8, 8, 8, "65.96"),
-            (64, 8, 8, 4, "53.06"),
-            (64, 2, 2, 2, "42.91"),
-            (48, 8, 7, 1, "36.77"),
+        for (memory, k_max, submitted, first, second, need) in [
+            (96, 8, "148.15", 8, 8, "65.96"),
+            (64, 8, "148.15", 8, 4, "53.06"),
+            (64, 2, "54.72", 2, 2, "42.91"),
+            (48, 8, "148.15", 7, 1, "36.77"),
         ] {
             let options = machine(memory * GIB, k_max);
             let budget = prover::usable_memory(options.memory);
             let bound = window_bytes_of(&r.registered, &r.config, &r.bounds(k_max), k_max);
-            let estimate = pinned_reserve(&routes, bound);
-            assert_eq!(estimate, bound + opening + 16 * GIB);
+            let estimate = pinned_reserve(&routes, bound, r.held());
+            assert_eq!(
+                estimate,
+                bound + opening + floor,
+                "a full batch's held bound"
+            );
+            assert_eq!(format!("{:.2}", gib(estimate)), submitted);
             let policy = Policy {
                 memory: budget,
                 classes: vec![ClassPolicy {
@@ -2099,12 +2119,13 @@ mod tests {
             let id = s.submit(estimate);
             s.close();
             let started = s.start(&mut Unbounded).expect("admits");
-            let alone = Started {
+            let promised = Started {
                 id,
                 job: Job::Block(0),
-                memory: budget,
+                memory: estimate.min(budget),
             };
-            assert_eq!(started, [alone], "alone, the whole budget promised");
+            let what = format!("{memory} GiB at {k_max}");
+            assert_eq!(started, [promised], "{what}: its estimate, or the budget");
 
             let promise = started[0].memory;
             assert_eq!(pinned_pass1(&routes, k_max, promise, pass1), Ok(first));
@@ -2163,9 +2184,14 @@ mod tests {
             },
             6,
         );
-        let id = s.submit(pinned_reserve(&routes, 0));
+        let bound = window_bytes_of(&r.registered, &r.config, &r.bounds(8), 8);
+        let id = s.submit(pinned_reserve(&routes, bound, r.held()));
         s.close();
-        assert_eq!(s.start(&mut Unbounded).expect("admits").len(), 1, "alone");
+        let started = s.start(&mut Unbounded).expect("admits");
+        assert_eq!(
+            started[0].memory, budget,
+            "alone, the whole budget promised"
+        );
         assert_eq!(
             answer(&mut s, id, &priced.need, false),
             (Err(after.clone()), None)
@@ -2204,13 +2230,17 @@ mod tests {
     /// 106 shards, which without a cap may hold every shard at once, is 64
     /// batches under the reference route, each opened under its shape, at
     /// its 15.09 GiB opening allowance. Its floor is 10.86 GiB, against
-    /// 158.62 GiB every shard held. On 64 GiB at eight, pass 2 runs at two,
-    /// its cap the floor, room for the other shard in flight and part of the
-    /// slack one batch behind would add, what the promise leaves: 14.53 GiB,
-    /// the estimate the whole promise; on 256 GiB at eight, at eight, all of
-    /// that slack, 29.92 GiB. Each estimate, the window beside the cap, the
-    /// opening allowance and the cap, is within the promise, and the cap far
-    /// below every shard held.
+    /// 158.62 GiB every shard held, and past the full batch's 8.49 GiB its
+    /// submission allows: at eight it is submitted at 148.15 GiB. On 64 GiB,
+    /// the whole 56 promised, pass 2 runs at two, its cap the floor, room for
+    /// the other shard in flight and part of the slack one batch behind would
+    /// add, what the promise leaves: 14.53 GiB, the estimate the whole
+    /// promise. On 256 GiB, promised its estimate, it runs at eight, its
+    /// price about 10 MiB within the promise, so its cap takes almost none of
+    /// that slack: 27.55 GiB; promised the most its plan comes to, as a
+    /// requeued block is, all of it, 29.92 GiB. Each estimate, the window
+    /// beside the cap, the opening allowance and the cap, is within the
+    /// promise, and the cap far below every shard held.
     #[test]
     fn a_block_of_many_batches_is_priced_at_its_cap_not_at_every_shard() {
         let r = Reference::new();
@@ -2218,13 +2248,23 @@ mod tests {
         let model = r.model(&counts);
         let every = prover::held_bytes_of(&r.registered, &r.config, &counts);
         let opening = opening_allowance(&r.shape);
-        for (memory, slack, at, figure) in [(64, false, 2, "14.53"), (256, true, 8, "29.92")] {
+        let bound = window_bytes_of(&r.registered, &r.config, &r.bounds(8), 8);
+        let estimate = pinned_reserve(&r.routes(), bound, r.held());
+        assert_eq!(format!("{:.2}", gib(estimate)), "148.15");
+        for (memory, requeued, slack, at, figure) in [
+            (64, false, false, 2, "14.53"),
+            (256, false, false, 8, "27.55"),
+            (256, true, true, 8, "29.92"),
+        ] {
             let options = machine(memory * GIB, 8);
-            let promise = prover::usable_memory(options.memory);
-            let plan = r
-                .priced(&options, &counts, &kinds)
-                .plan(promise)
-                .expect("the plan fits");
+            let priced = r.priced(&options, &counts, &kinds);
+            // Admission's promise, its estimate or the whole budget; or a
+            // requeued block's, the most its plan comes to.
+            let promise = match requeued {
+                false => estimate.min(prover::usable_memory(options.memory)),
+                true => priced.need.most,
+            };
+            let plan = priced.plan(promise).expect("the plan fits");
             assert_eq!(plan.batches.len(), 64);
             let k = plan.in_flight;
             let [floor, cap] = plan.held.expect("a pinned plan caps");
@@ -2246,8 +2286,10 @@ mod tests {
             assert_eq!(plan.memory, (model.window)(k) + opening + cap);
             assert!(plan.memory <= promise && cap < every / 4);
             println!(
-                "106 shards in 64 batches on {memory} GiB: pass 2 at {k}, {:.2} GiB: cap {:.2} \
-                 (floor {:.2}, room {:.2}, slack {:.2} of {:.2}), against {:.2} every shard",
+                "106 shards in 64 batches on {memory} GiB, promised {:.2}: pass 2 at {k}, {:.2} \
+                 GiB: cap {:.2} (floor {:.2}, room {:.2}, slack {:.2} of {:.2}), against {:.2} \
+                 every shard",
+                gib(promise),
                 gib(plan.memory),
                 gib(cap),
                 gib(floor),
@@ -2454,14 +2496,14 @@ mod tests {
     /// The plan of a block whose floor passes the allowance it was submitted
     /// with, as a model gives it (`docs/spec/orchestration.md` §4, "A need
     /// above the promise"): the reference route and statement, one batch
-    /// under the reference shape, its opening allowance `a`, 15.09 GiB, and
-    /// 16 GiB allowed for its held shards, but a floor of 40 GiB, 42 one batch
-    /// behind, 2 GiB a shard in flight beside the cap and 1 GiB of room a
-    /// shard, its shards 50 GiB held in all, past every cap here. Its price is
-    /// `a` and 42 GiB at one shard in flight, 3 more a shard, `a` and 63 at
-    /// eight; the most its plan comes to, `a` and 65. Submitted at its window
-    /// bound, 16 GiB at eight, `a` and the held shards' 16 GiB: `a` and 32
-    /// GiB, below every price.
+    /// under the reference shape, its opening allowance `a`, 15.09 GiB, and a
+    /// full batch's held bound under it allowed for its held shards, 8.49
+    /// GiB, but a floor of 40 GiB, 42 one batch behind, 2 GiB a shard in
+    /// flight beside the cap and 1 GiB of room a shard, its shards 50 GiB held
+    /// in all, past every cap here. Its price is `a` and 42 GiB at one shard
+    /// in flight, 3 more a shard, `a` and 63 at eight; the most its plan
+    /// comes to, `a` and 65. Submitted at its window bound, 16 GiB at eight,
+    /// `a` and the full batch's 8.49 GiB: 39.58 GiB, below every price.
     fn past_the_allowance(r: &Reference, options: &Options) -> (Priced, u64) {
         let model = Pass2Model {
             window: |k: usize| 2 * GIB * k as u64,
@@ -2471,7 +2513,7 @@ mod tests {
         };
         let batches = |cut: &BatchCut| opening_batches(&r.shape, r.lead, cut);
         let priced = pinned_priced(&r.routes(), options, batches, model).expect("one batch");
-        let estimate = pinned_reserve(&r.routes(), 16 * GIB);
+        let estimate = pinned_reserve(&r.routes(), 16 * GIB, r.held());
         (priced, estimate)
     }
 
@@ -2479,7 +2521,7 @@ mod tests {
     /// where the block fits** (`docs/spec/orchestration.md` §4, "A need above
     /// the promise"), the loop's steps on a scheduler as `tree::prove` takes
     /// them, at the figures of [`past_the_allowance`]. On a worker of 96 GiB,
-    /// 84 usable, at eight, the block is submitted at 47.09 GiB beside a job
+    /// 84 usable, at eight, the block is submitted at 39.58 GiB beside a job
     /// of 0 to 36 GiB, so both start. Once pass 1 has fixed the statement its
     /// plan fits no `k` in its promise. Beside a job of at most 26 GiB the
     /// loop grows its promise to the largest price the memory not yet
@@ -2506,8 +2548,11 @@ mod tests {
             .iter()
             .all(|p| (p - a).is_multiple_of(GIB)));
         let most = priced.need.most;
-        assert_eq!((estimate - a, most - a), (32 * GIB, 65 * GIB));
-        assert!(priced.floor > estimate - a - 16 * GIB, "past the allowance");
+        assert_eq!(most - a, 65 * GIB);
+        let batch = r.held()(&r.counts);
+        assert_eq!(estimate, 16 * GIB + a + batch, "a full batch's held bound");
+        assert_eq!(format!("{:.2}", gib(estimate)), "39.58");
+        assert!(priced.floor > batch, "past the allowance");
         let mut grown = Vec::new();
         for other in 0..=36 {
             let (mut s, ids) = running(budget, &[other * GIB, estimate]);

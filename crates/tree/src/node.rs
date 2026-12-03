@@ -8,7 +8,7 @@
 use std::fmt;
 
 use prover::{FamilyRegistration, ProverError, ProverSetup};
-use recursion::class::{class_of, Class};
+use recursion::class::Class;
 use recursion::native::Item;
 use recursion::{NodeProof, ProveError, Table};
 use verifier_core::{Kind, NodeInput, Profile, ProgramIdentity, VmConfig};
@@ -32,15 +32,6 @@ pub fn opening_allowance(shape: &[Kind]) -> u64 {
     prover::opening_bytes_of(shape)
 }
 
-/// What a pinned block's admission allows the held shards of a batch opened
-/// under `shape` before pass 1 has fixed its statement
-/// (`docs/spec/orchestration.md` §4, "Admission under `Pinned`"): half of
-/// [`BYTES_PER_ENTRY`] an entry of its root class, what the eager pricing
-/// gives the held shards' columns and openers.
-pub(crate) fn held_allowance(shape: &[Kind]) -> u64 {
-    (BYTES_PER_ENTRY / 2).saturating_mul(class_of(shape) as u64)
-}
-
 /// A deployed class's fan-in (`docs/spec/orchestration.md` §1, §1.4): the
 /// most children a join of it takes, as its table at its menu estimates
 /// them, `recursion::cost::fan_in`. What a join's capacity holds is
@@ -50,23 +41,28 @@ pub fn fan_in(table: &Table) -> usize {
 }
 
 /// A route of a block bound for recursion (`docs/spec/orchestration.md` §4,
-/// "The cut for recursion"): a shape its batches may be cut by, and the
-/// class of the leaf of a batch cut by it, chosen as the block is routed.
+/// "The cut for recursion"): a shape its batches may be cut by; the shard
+/// counts, in the config's order, of the profile that names it, the
+/// statement the shape is of, whose held total is a full batch's under it
+/// ("Admission under `Pinned`"); and the class of the leaf of a batch cut by
+/// it, chosen as the block is routed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Route {
     pub shape: Vec<Kind>,
+    pub counts: Vec<u32>,
     pub class: Class,
 }
 
 /// The routes of a block of `config` (`docs/spec/orchestration.md` §4): of
 /// `profiles`, a deployment's in its order, those that serve `config`
 /// (`Profile::serves`) and whose leaf class is `affordable`, each shape
-/// once, with the class of the first profile that names it. None where no
-/// profile serves the config, or none of an affordable class: the block is
-/// refused before any job. A profile whose class is not affordable drops
-/// out and refuses no block another serves. Under `Planning::Eager` a class
-/// is affordable where the machine affords it; `Planning::Pinned` asks no
-/// class to be, `|_| true`, so its routes are the deployment's alone.
+/// once, with the counts, in the config's order, and the class of the first
+/// profile that names it. None where no profile serves the config, or none
+/// of an affordable class: the block is refused before any job. A profile
+/// whose class is not affordable drops out and refuses no block another
+/// serves. Under `Planning::Eager` a class is affordable where the machine
+/// affords it; `Planning::Pinned` asks no class to be, `|_| true`, so its
+/// routes are the deployment's alone.
 ///
 /// A batch's class is its block's route for the shape it was cut under,
 /// never a class looked up by shape among every profile: two profiles may
@@ -85,8 +81,17 @@ pub fn routes(
             continue;
         };
         if routes.iter().all(|r| r.shape != shape) {
+            // A profile that serves the config names each of its families.
+            let count = |f: u32| {
+                profile
+                    .families
+                    .iter()
+                    .find(|p| p.0 == f)
+                    .map_or(0, |p| p.2)
+            };
             routes.push(Route {
                 shape,
+                counts: config.families.iter().map(|&(f, _)| count(f)).collect(),
                 class: *class,
             });
         }
@@ -279,6 +284,16 @@ mod tests {
         }
     }
 
+    /// `profile`'s shard counts in `config`'s order, one for each of its
+    /// families.
+    fn counts_of(profile: &Profile, config: &VmConfig) -> Vec<u32> {
+        let count = |f: u32| profile.families.iter().find(|p| p.0 == f).map(|p| p.2);
+        let counts = config.families.iter().map(|&(f, _)| count(f));
+        counts
+            .collect::<Option<_>>()
+            .expect("the profile serves the config")
+    }
+
     /// The reference profile with `ATOMICS` at `2^20` and no shard: another
     /// config, the reference's shape.
     fn with_atomics() -> Profile {
@@ -304,17 +319,20 @@ mod tests {
         );
         let profiles = [(other.clone(), Class::N22), (reference.clone(), Class::N20)];
         let all = |_: Class| true;
+        let (config, others) = (config_of(&reference), config_of(&other));
         assert_eq!(
-            routes(&profiles, &config_of(&reference), all),
+            routes(&profiles, &config, all),
             [Route {
                 shape: shape.clone(),
+                counts: counts_of(&reference, &config),
                 class: Class::N20
             }]
         );
         assert_eq!(
-            routes(&profiles, &config_of(&other), all),
+            routes(&profiles, &others, all),
             [Route {
                 shape,
+                counts: counts_of(&other, &others),
                 class: Class::N22
             }]
         );
@@ -332,9 +350,11 @@ mod tests {
         let reference = Profile::reference();
         let config = config_of(&reference);
         let shape = reference.shape().expect("the reference shape");
+        let counts = counts_of(&reference, &config);
         let profiles = [(reference.clone(), Class::N22), (reference, Class::N20)];
         let route = |class| Route {
             shape: shape.clone(),
+            counts: counts.clone(),
             class,
         };
         assert_eq!(routes(&profiles, &config, |_| true), [route(Class::N22)]);
