@@ -387,13 +387,18 @@ pub fn streamed_cut_at(setup: &ProverSetup, io: &GuestIo, cut: BatchCut, layer: 
     block
 }
 
-/// The report's bounds: the shards in flight, one batch counted per opening,
-/// and the cut the batches are of.
+/// The report's bounds: the shards in flight, both passes at the bound
+/// given, one batch counted per opening, and the cut the batches are of.
 fn in_bounds(setup: &ProverSetup, block: &BlockProof, report: &StreamingReport) {
     assert!(
         report.peak_in_flight <= IN_FLIGHT,
         "{} shards in flight above the bound {IN_FLIGHT}",
         report.peak_in_flight
+    );
+    assert_eq!(
+        (report.pass1_max_in_flight, report.pass2_max_in_flight),
+        (IN_FLIGHT, IN_FLIGHT),
+        "both passes at the bound given"
     );
     assert_eq!(
         report.batches,

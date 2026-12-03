@@ -6,6 +6,7 @@
 //! ProverSetup::new        register every family of the program's VmConfig, build its key
 //! prove_block_streaming   one execution as a block, in two passes: how every block is proved
 //! prove_block_streaming_events  the same under the caller's cut, made after pass 1, each batch handed over as it opens
+//! prove_block_streaming_planned the same under the caller's plan for pass 2, its cut and its shards in flight
 //! statement_inputs        an archive's shard counts, windows and boundary
 //! global_commit_phase     run the global transcript over the statement, at a layer
 //! prove_shard             one shard: lookup challenges, GKR, the shard digest
@@ -118,8 +119,8 @@ pub use fill::{family_fill, Fill, ShardRows, ShardSource};
 pub use phases::{advance, finish, prove_block};
 pub use streaming::{
     prove_block_streaming, prove_block_streaming_batched, prove_block_streaming_events,
-    witness_block_streaming, BatchReady, ShardWitness, StreamingReport, WitnessError,
-    WitnessedBlock, DEFAULT_MAX_IN_FLIGHT,
+    prove_block_streaming_planned, witness_block_streaming, BatchReady, Pass2, ShardWitness,
+    StreamingReport, WitnessError, WitnessedBlock, DEFAULT_MAX_IN_FLIGHT,
 };
 
 /// Every way the prover refuses. One flat enum.
@@ -158,6 +159,16 @@ pub enum ProverError {
     /// the prover refuses it as soon as its counts exist, before committing
     /// anything more (`docs/spec/streaming.md` §2).
     Rows { rows: u64 },
+    /// The job does not fit its worker even idle at its least concurrency,
+    /// one shard in flight: it needs `required` bytes there, and the worker
+    /// has `available`, its usable memory ([`usable_memory`]). Not an
+    /// unsupported workload, which is a plan no route or shape forms
+    /// ([`ProverError::Menu`]): a worker too small, and the caller may retry
+    /// on a larger one (`docs/spec/streaming.md` §1). The prover makes none
+    /// itself; a plan for pass 2 returns it
+    /// ([`prove_block_streaming_planned`]), which refuses the block there,
+    /// after pass 1 and before any shard is proved.
+    Capacity { required: u64, available: u64 },
 }
 
 impl std::fmt::Display for ProverError {
@@ -193,6 +204,19 @@ impl std::fmt::Display for ProverError {
                 f,
                 "the statement has {rows} rows, more than 2^32: no verifier accepts it"
             ),
+            ProverError::Capacity {
+                required,
+                available,
+            } => {
+                let gib = |b: u64| b as f64 / (1u64 << 30) as f64;
+                write!(
+                    f,
+                    "the job needs {required} bytes ({:.2} GiB) at one shard in flight and the \
+                     worker has {available} ({:.2} GiB): it runs only on a larger worker",
+                    gib(*required),
+                    gib(*available)
+                )
+            }
         }
     }
 }
@@ -1176,6 +1200,14 @@ const CUT_BYTES_PER_ENTRY: u64 = 32;
 
 const _: () = assert!(CUT_PER_FLOOR <= MAX_BATCH_SHARDS);
 
+/// What a worker of `memory` bytes gives its jobs: all but an eighth, which
+/// is left to the system, the executor's tables and the allocator
+/// (`docs/spec/streaming.md` §2). The share [`BatchCut::for_machine`] cuts
+/// within, and a scheduler's budget.
+pub fn usable_memory(memory: u64) -> u64 {
+    memory - memory / 8
+}
+
 /// How the prover cuts a statement's shards into opening batches
 /// ([`opening_batches`]). Prover policy, not protocol: the verifier reads the
 /// cut from the block and holds it only to a partition of batches of at most
@@ -1274,15 +1306,15 @@ impl BatchCut {
     /// ```
     ///
     /// An eighth of the memory is left to the system, the executor's tables
-    /// and the allocator, the subtraction stopping at 0. What the window
-    /// leaves is shared by one running opening's tables and the held shards'
-    /// columns, 32 bytes an entry of a batch's root successor class between
-    /// them.
+    /// and the allocator ([`usable_memory`]), the window's subtraction
+    /// stopping at 0. What the window leaves is shared by one running
+    /// opening's tables and the held shards' columns, 32 bytes an entry of a
+    /// batch's root successor class between them.
     /// `per` follows the cores, four shards a core, so that a batch opened at
     /// exit takes about one wall clock on any machine, and never falls below
     /// 64.
     pub fn for_machine(memory: u64, cores: usize, window: u64) -> BatchCut {
-        let free = memory.saturating_sub(memory / 8).saturating_sub(window);
+        let free = usable_memory(memory).saturating_sub(window);
         let budget = usize::try_from(free / CUT_BYTES_PER_ENTRY)
             .unwrap_or(usize::MAX)
             .max(CUT_BUDGET_FLOOR);
@@ -1308,7 +1340,7 @@ impl BatchCut {
         if entries <= CUT_BUDGET_FLOOR {
             return Some(u64::MAX);
         }
-        let usable = memory.saturating_sub(memory / 8);
+        let usable = usable_memory(memory);
         let opening = u64::try_from(entries)
             .ok()?
             .checked_mul(CUT_BYTES_PER_ENTRY)?;
@@ -2889,6 +2921,46 @@ mod tests {
         assert_eq!(
             check_rows(&config, &[1025]),
             Err(ProverError::Rows { rows: 1025 << 22 })
+        );
+    }
+
+    /// **A worker gives its jobs all but an eighth** (`docs/spec/streaming.md`
+    /// §2): 56 GiB of 64, 84 of 96, the share `BatchCut::for_machine` cuts
+    /// within and `BatchCut::max_window` reads back.
+    #[test]
+    fn a_worker_gives_its_jobs_all_but_an_eighth() {
+        assert_eq!(usable_memory(64 * GIB), 56 * GIB);
+        assert_eq!(usable_memory(96 * GIB), 84 * GIB);
+        assert_eq!(usable_memory(0), 0);
+        assert_eq!(usable_memory(7), 7, "an eighth of 7 bytes is none");
+        assert_eq!(usable_memory(u64::MAX), u64::MAX - u64::MAX / 8);
+        for m in [GIB, 64 * GIB, 96 * GIB] {
+            let budget = usize::try_from(usable_memory(m) / CUT_BYTES_PER_ENTRY).unwrap();
+            assert_eq!(
+                BatchCut::for_machine(m, 18, 0).budget,
+                budget.max(CUT_BUDGET_FLOOR),
+                "{m}"
+            );
+            assert_eq!(
+                BatchCut::max_window(m, 1 << 30),
+                usable_memory(m).checked_sub(CUT_BYTES_PER_ENTRY << 30),
+                "{m}"
+            );
+        }
+    }
+
+    /// A capacity refusal names what the job needs at one shard in flight
+    /// and what its worker has.
+    #[test]
+    fn a_capacity_refusal_names_both_sizes() {
+        let refused = ProverError::Capacity {
+            required: 40 * GIB,
+            available: 28 * GIB,
+        };
+        assert_eq!(
+            refused.to_string(),
+            "the job needs 42949672960 bytes (40.00 GiB) at one shard in flight and the worker \
+             has 30064771072 (28.00 GiB): it runs only on a larger worker"
         );
     }
 }

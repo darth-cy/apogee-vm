@@ -54,7 +54,8 @@ use common::{empty_io, setup};
 use emulator::GuestIo;
 use prover::{
     prove_block_streaming, prove_block_streaming_batched, prove_block_streaming_events,
-    root_successor, BatchCut, BatchReady, PlannedBatch, ProverSetup, StreamingReport,
+    prove_block_streaming_planned, root_successor, BatchCut, BatchReady, Pass2, PlannedBatch,
+    ProverError, ProverSetup, StreamingReport,
 };
 use verifier_core::{BlockProof, MAX_BATCH_SHARDS};
 
@@ -437,4 +438,77 @@ fn e3_whole_is_one_batch() {
         "the hook moved a byte"
     );
     verifier::verify_block(&setup.vk, &block, block.statement(), 1).expect("it verifies at 1");
+}
+
+/// **A plan sets pass 2 and moves no byte but its cut's**
+/// (`docs/spec/streaming.md` §2, §5). `guests/shards`' statement, pass 1 at
+/// eight in flight and pass 2 at one under two shards a batch: the plan is
+/// asked once, with the statement's shard counts; the report records eight
+/// and one; the events are the block's batches; and the block is
+/// `prove_block_streaming_batched`'s under the plan's cut, at eight in both
+/// passes, byte for byte. A plan that refuses, `ProverError::Capacity`,
+/// refuses the block as it is, after pass 1, and hands no batch over.
+#[test]
+#[ignore = "proves the shards statement twice and runs its pass 1 once more: the dev server"]
+fn e3_a_plan_sets_pass_2_and_moves_no_byte() {
+    let setup = common::shards_setup();
+    let io = empty_io();
+    let two = BatchCut {
+        per: 2,
+        ..BatchCut::DEFAULT
+    };
+    let mut asked: Vec<Vec<u32>> = Vec::new();
+    let mut events = Vec::new();
+    let (block, report) = prove_block_streaming_planned(
+        &setup,
+        &io,
+        8,
+        |counts: &[u32]| {
+            asked.push(counts.to_vec());
+            Ok(Pass2 {
+                cut: two.clone(),
+                max_in_flight: 1,
+            })
+        },
+        |ready| events.push(ready),
+        0,
+    )
+    .expect("the block proves");
+    assert_eq!(
+        asked,
+        [block.statement().shard_counts.clone()],
+        "the plan is made once, of the statement's shard counts"
+    );
+    assert_eq!(
+        (report.pass1_max_in_flight, report.pass2_max_in_flight),
+        (8, 1),
+        "each pass's bound"
+    );
+    assert!(report.peak_in_flight <= 8, "{report:?}");
+    assert_eq!(report.cut, two, "the plan's cut");
+    assert_eq!(ranges(&block), [[0, 1], [1, 3], [3, 5], [5, 6]]);
+    events_are_the_blocks(&setup, &block, &events, 0);
+    let (batched, _) = prove_block_streaming_batched(&setup, &io, 8, two, 0)
+        .expect("the block proves under the plan's cut");
+    assert!(
+        batched.to_bytes() == block.to_bytes(),
+        "pass 2's concurrency moved a byte"
+    );
+    verifier::verify_block(&setup.vk, &block, block.statement(), 0).expect("it verifies");
+
+    let capacity = ProverError::Capacity {
+        required: 1 << 40,
+        available: 1 << 30,
+    };
+    let mut handed = 0;
+    let refused = prove_block_streaming_planned(
+        &setup,
+        &io,
+        8,
+        |_: &[u32]| Err(capacity.clone()),
+        |_| handed += 1,
+        0,
+    );
+    assert_eq!(refused.map(|_| ()), Err(capacity), "the plan's refusal");
+    assert_eq!(handed, 0, "no batch was handed over");
 }

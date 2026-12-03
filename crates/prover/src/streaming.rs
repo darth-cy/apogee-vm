@@ -97,8 +97,9 @@ pub struct StreamingReport {
     /// The most shards held at once in either pass, each claimed by a worker —
     /// or in one of the window families' rounds — and not yet finished: its
     /// rows, and whatever columns, forward pass and proof it had grown into
-    /// so far. At most `max_in_flight`, which is what the peak is a function
-    /// of.
+    /// so far. At most the larger of `pass1_max_in_flight` and
+    /// `pass2_max_in_flight`, which are what the peak is a function of; each
+    /// pass's own is its `pass 1 done` or `pass 2 done` debug line's.
     ///
     /// It does not count a shard the executor has filled and no worker has
     /// claimed yet. That is rows and nothing else, at most one shard of them
@@ -107,7 +108,17 @@ pub struct StreamingReport {
     /// worker that opens the batch its shard closed counts that shard until
     /// the opening ends.
     pub peak_in_flight: usize,
-    pub max_in_flight: usize,
+    /// The shards pass 1 works at once, at most: its workers, and its window
+    /// rounds' bound. Every entry point's `max_in_flight`, and
+    /// [`prove_block_streaming_planned`]'s `pass1_in_flight`.
+    pub pass1_max_in_flight: usize,
+    /// The shards pass 2 works at once, at most: the plan's
+    /// ([`Pass2::max_in_flight`]) under [`prove_block_streaming_planned`],
+    /// `max_in_flight` at every other entry point; 0 where no pass 2 ran
+    /// ([`witness_block_streaming`]). The two bounds are a report's two
+    /// passes' concurrency, and the block depends on neither
+    /// (`docs/spec/streaming.md` §5).
+    pub pass2_max_in_flight: usize,
     /// The cut the statement's shards were opened under: the caller's, or the
     /// machine's, derived once pass 1 had fixed the statement
     /// (`docs/spec/streaming.md` §2).
@@ -176,6 +187,20 @@ pub struct BatchReady {
     pub vk: Arc<VerifyingKey>,
     /// The layer it is proved at (`docs/spec/proof.md` §2).
     pub layer: u32,
+}
+
+/// What pass 2 runs under, as a plan made once pass 1 has fixed the
+/// statement gives it ([`prove_block_streaming_planned`]): the cut the
+/// statement's shards are opened in, and the shards pass 2 works at once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pass2 {
+    /// The cut the statement's shards are opened in
+    /// (`docs/spec/streaming.md` §2): it alone moves the block's bytes.
+    pub cut: BatchCut,
+    /// The shards pass 2 works at once, its workers and its window rounds'
+    /// bound, at least 1. Pass 1's need not be it: what a worker holds in
+    /// pass 1 is less (`docs/spec/streaming.md` §1).
+    pub max_in_flight: usize,
 }
 
 /// The hook a proof hands its batches to: called one batch at a time, so a
@@ -312,7 +337,7 @@ pub fn prove_block_streaming_batched(
     layer: u32,
 ) -> Result<(BlockProof, StreamingReport), ProverError> {
     crate::check_layer(layer)?;
-    let fixed = |_: &[u32]| cut;
+    let fixed = move |_: &[u32]| Ok(Pass2 { cut, max_in_flight });
     stream(setup, io, max_in_flight, Some(Box::new(fixed)), None, layer)
 }
 
@@ -342,7 +367,8 @@ pub fn prove_block_streaming_batched(
 /// returns, byte for byte: the hook copies proofs and openings out of the
 /// block and puts nothing in. At `layer`, the caller's
 /// (`docs/spec/proof.md` §2), last as at every entry point: 0 for an app's
-/// block.
+/// block. [`prove_block_streaming_planned`] with pass 2 at `max_in_flight`
+/// too, under the cut `cut` returns.
 pub fn prove_block_streaming_events<C, F>(
     setup: &ProverSetup,
     io: &GuestIo,
@@ -355,69 +381,128 @@ where
     C: FnOnce(&[u32]) -> BatchCut,
     F: FnMut(BatchReady) + Send,
 {
+    let plan = move |counts: &[u32]| {
+        Ok(Pass2 {
+            cut: cut(counts),
+            max_in_flight,
+        })
+    };
+    prove_block_streaming_planned(setup, io, max_in_flight, plan, on_batch, layer)
+}
+
+/// [`prove_block_streaming_events`], pass 2 run under the caller's plan: the
+/// cut the statement's shards are opened in and the shards pass 2 works at
+/// once, both made once pass 1 has fixed the statement
+/// (`docs/spec/streaming.md` §2). The hook a scheduler admits a block's
+/// pass 2 through: what pass 2 holds, its in-flight window and its batches'
+/// openings, is known only then, and pass 1 holds less (§1).
+///
+/// Pass 1 runs at `pass1_in_flight`, at least 1. `plan` is then called once,
+/// with the statement's shard counts, after pass 1 and before pass 2:
+///
+/// - `Ok(Pass2 { cut, max_in_flight })`: pass 2 works `max_in_flight` shards
+///   at once and opens them in the batches `cut` makes. A `max_in_flight` of
+///   0 is the caller's bug and panics there, as `max_in_flight` 0 does at
+///   every entry point.
+/// - `Err(e)`: the block is refused there, `e` as it is, pass 1's work spent
+///   and no shard proved. [`ProverError::Capacity`] is how a plan says the
+///   block does not fit its worker even at one shard in flight.
+///
+/// Neither pass's concurrency reaches a byte (`docs/spec/streaming.md` §5):
+/// the block is [`prove_block_streaming_batched`]'s under the cut the plan
+/// returns, at any `pass1_in_flight` and `max_in_flight`, and `on_batch`
+/// gets its batches as [`prove_block_streaming_events`] hands them over. The
+/// report records both bounds ([`StreamingReport::pass1_max_in_flight`],
+/// [`StreamingReport::pass2_max_in_flight`]). At `layer`, the caller's, last
+/// as at every entry point.
+pub fn prove_block_streaming_planned<P, F>(
+    setup: &ProverSetup,
+    io: &GuestIo,
+    pass1_in_flight: usize,
+    plan: P,
+    on_batch: F,
+    layer: u32,
+) -> Result<(BlockProof, StreamingReport), ProverError>
+where
+    P: FnOnce(&[u32]) -> Result<Pass2, ProverError>,
+    F: FnMut(BatchReady) + Send,
+{
     crate::check_layer(layer)?;
     let on_batch = Mutex::new(on_batch);
     stream(
         setup,
         io,
-        max_in_flight,
-        Some(Box::new(cut)),
+        pass1_in_flight,
+        Some(Box::new(plan)),
         Some(&on_batch),
         layer,
     )
 }
 
-/// The caller's cut, made from the statement's shard counts once pass 1 has
-/// fixed them.
-type CutOf<'c> = Box<dyn FnOnce(&[u32]) -> BatchCut + 'c>;
+/// The caller's plan for pass 2, made from the statement's shard counts once
+/// pass 1 has fixed them.
+type PlanOf<'p> = Box<dyn FnOnce(&[u32]) -> Result<Pass2, ProverError> + 'p>;
 
-/// Both passes, under the cut `given` makes of the statement's shard counts
-/// or, for `None`, the machine's, either made once pass 1 has fixed the
+/// Both passes, pass 1 at `pass1_in_flight` and pass 2 under the plan `given`
+/// makes of the statement's shard counts or, for `None`, under the machine's
+/// cut at `pass1_in_flight`, either made once pass 1 has fixed the
 /// statement, handing each batch to `on_batch` as it is opened if there is
 /// one, at `layer`, which the caller has checked.
 fn stream<'h>(
     setup: &ProverSetup,
     io: &GuestIo,
-    max_in_flight: usize,
-    given: Option<CutOf<'_>>,
+    pass1_in_flight: usize,
+    given: Option<PlanOf<'_>>,
     on_batch: Option<&'h Hook<'h>>,
     layer: u32,
 ) -> Result<(BlockProof, StreamingReport), ProverError> {
-    assert!(max_in_flight >= 1, "max_in_flight must be at least 1");
+    assert!(pass1_in_flight >= 1, "max_in_flight must be at least 1");
     debug_only!(debug::banner("prove_block_streaming"));
     dlog!(
         Phase,
         "apogee stream   begin max_in_flight={} families={}",
-        max_in_flight,
+        pass1_in_flight,
         setup.families.len()
     );
     let mut report = StreamingReport {
-        max_in_flight,
+        pass1_max_in_flight: pass1_in_flight,
         ..StreamingReport::default()
     };
-    let (global, done) = pass1(setup, io, max_in_flight, layer, &mut report)?;
+    let (global, done) = pass1(setup, io, pass1_in_flight, layer, &mut report)?;
     let counts = &global.statement.shard_counts;
+    // Pass 2's plan, now that pass 1 has fixed the statement: the caller's,
+    // whose refusal refuses the block here, or the machine's cut at pass 1's
+    // bound.
     let derived = given
         .is_none()
-        .then(|| setup.derive_cut(counts, max_in_flight))
+        .then(|| setup.derive_cut(counts, pass1_in_flight))
         .transpose()?;
-    let cut = match given {
-        Some(cut_of) => cut_of(counts),
-        None => derived
-            .as_ref()
-            .expect("derived where none is given")
-            .cut
-            .clone(),
+    let Pass2 { cut, max_in_flight } = match given {
+        Some(plan_of) => plan_of(counts)?,
+        None => Pass2 {
+            cut: derived
+                .as_ref()
+                .expect("derived where none is given")
+                .cut
+                .clone(),
+            max_in_flight: pass1_in_flight,
+        },
     };
+    assert!(
+        max_in_flight >= 1,
+        "pass 2's max_in_flight must be at least 1: a plan of 0 is its caller's bug"
+    );
+    report.pass2_max_in_flight = max_in_flight;
     report.cut = cut.clone();
     // Under a menu no shape fits, refused here: after pass 1, before pass 2.
     let batches = setup.statement_batches(counts, &cut)?;
     dlog!(
         Phase,
-        "apogee stream   cut per={} budget={} batches={} by={}",
+        "apogee stream   cut per={} budget={} batches={} in_flight={} by={}",
         cut.per,
         cut.budget,
         batches.len(),
+        max_in_flight,
         match &derived {
             None => "given".to_string(),
             Some(d) => format!(
@@ -928,7 +1013,8 @@ pub struct WitnessedBlock<T> {
     /// The caller's result for every statement shard, in statement order.
     pub shards: Vec<T>,
     /// Pass 1's fields of a [`StreamingReport`]: the cycle and shard counts,
-    /// the most shards held at once, the wall clock and the executor's time.
+    /// the most shards held at once and their bound, the wall clock and the
+    /// executor's time. Its `pass2_max_in_flight` is 0: no pass 2 runs.
     pub report: StreamingReport,
 }
 
@@ -1048,7 +1134,7 @@ pub fn witness_block_streaming<T: Send, E: Send>(
         cycles: done.execution.cycle_count,
         shards: order.len(),
         peak_in_flight: peak,
-        max_in_flight,
+        pass1_max_in_flight: max_in_flight,
         pass1_ns: started.elapsed().as_nanos() as u64,
         pass1_execute_ns: piped.execute_ns,
         ..StreamingReport::default()

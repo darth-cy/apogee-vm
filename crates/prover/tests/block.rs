@@ -24,7 +24,7 @@ use constants::family;
 use field::{Fp, Fp2};
 use prover::{
     advance, global_commit_phase, open_batch, prove_block, prove_shard_columns, public_inputs,
-    shard_columns, statement_inputs, BatchCut, PlannedBatch, ProverSetup, ProvingContext,
+    shard_columns, statement_inputs, BatchCut, Pass2, PlannedBatch, ProverSetup, ProvingContext,
 };
 use trace::{plan_shards, Phase, TraceArchive};
 use verifier::{verify_block, verify_shard};
@@ -554,6 +554,29 @@ fn a_layer_above_256_is_refused_before_any_work() {
             refused()
         );
         assert_eq!(handed, 0, "layer {layer}: no batch was handed over");
+        let mut planned = false;
+        assert_eq!(
+            prover::prove_block_streaming_planned(
+                &setup,
+                &io,
+                common::IN_FLIGHT,
+                |_: &[u32]| {
+                    planned = true;
+                    Ok(Pass2 {
+                        cut: BatchCut::WHOLE,
+                        max_in_flight: 1,
+                    })
+                },
+                |_| handed += 1,
+                layer
+            )
+            .unwrap_err(),
+            refused()
+        );
+        assert!(
+            !planned && handed == 0,
+            "layer {layer}: nothing was planned"
+        );
         assert_eq!(
             prove_block(&setup, &mut archive, &plan, BatchCut::DEFAULT, layer).unwrap_err(),
             refused()
