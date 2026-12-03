@@ -5,15 +5,16 @@
 //! at layer 0, its plan made once pass 1 has fixed its statement and its
 //! batches handed back as they open; a node by [`NodeSetup::prove`];
 //! `Final` by `verify_final`. The loop here decides how many shards each job
-//! works at once as it starts, applies what the jobs report, keeps their
-//! proofs and the blocks' plans, builds each job's items, and asks the
-//! scheduler what to start next.
+//! works at once as it starts, applies what the jobs report, answers a
+//! pinned block whose plan needs more than its promise, growing it or
+//! requeueing the block, keeps their proofs and the blocks' plans, builds
+//! each job's items, and asks the scheduler what to start next.
 
 use std::collections::HashMap;
 use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::Instant;
 
 use constants::memory::{READ_ROOT, WRITE_ROOT};
@@ -87,10 +88,12 @@ pub struct JobReport {
     pub job: Job,
     /// The memory admission promised it.
     pub memory: u64,
-    /// Its promise once lowered, at most `memory` (`Scheduler::planned`): a
-    /// block's to its plan's estimate, once pass 1 has fixed its statement;
-    /// under `Planning::Pinned` a node job's to its need at the shards it
-    /// runs at, as it starts.
+    /// Its promise once its plan set it: a block's to its plan's estimate,
+    /// once pass 1 has fixed its statement, lowered (`Scheduler::planned`)
+    /// or, under `Planning::Pinned`, grown from the memory not yet promised
+    /// (`Scheduler::grow`, `docs/spec/orchestration.md` §4, "A need above the
+    /// promise"); under `Planning::Pinned` a node job's to its need at the
+    /// shards it runs at, as it starts. `memory` where neither happened.
     pub planned: u64,
     /// The shards it worked at once (`docs/spec/orchestration.md` §4): a
     /// block's in pass 1 and in pass 2, pass 2's 0 until its plan; a node
@@ -104,6 +107,10 @@ pub struct JobReport {
     /// Its wall clock, from the run's start, in nanoseconds.
     pub start_ns: u64,
     pub end_ns: u64,
+    /// Whether this attempt of a block ended requeued
+    /// (`docs/spec/orchestration.md` §4, "A need above the promise"): ready
+    /// again, its next attempt the next report of its id.
+    pub requeued: bool,
 }
 
 /// A batch of a block's plan (`docs/spec/orchestration.md` §4, "The plan"):
@@ -144,7 +151,8 @@ pub struct FinalProof {
     /// leaf's class.
     pub plans: Vec<Vec<RoutedBatch>>,
     /// Each job's wall clock, memory, shards in flight and layer
-    /// (`Job::layer`), in the order they started.
+    /// (`Job::layer`), in the order they started; a requeued block's each
+    /// attempt.
     pub report: Vec<JobReport>,
 }
 
@@ -216,6 +224,14 @@ pub enum TreeError {
         required: u64,
         available: u64,
     },
+    /// Block job `job` needed more than its promise after it was requeued
+    /// once (`docs/spec/orchestration.md` §4, "A need above the promise"):
+    /// its readmission promised it the most its plan comes to, or the whole
+    /// budget, which holds its price at one shard, and its pass 1 fixes the
+    /// same plan, so this is the tree's own error, never a worker too small.
+    Requeue {
+        job: JobId,
+    },
     Node {
         job: JobId,
         error: ProveError,
@@ -260,6 +276,11 @@ impl fmt::Display for TreeError {
                 };
                 write!(f, "job {}: {capacity}", job.0)
             }
+            TreeError::Requeue { job } => write!(
+                f,
+                "job {}: its plan needs more than its promise after a requeue: the tree's own error",
+                job.0
+            ),
             TreeError::Node { job, error } => write!(f, "node job {}: {error}", job.0),
             TreeError::Final(e) => write!(f, "the top proof is refused: {e}"),
             TreeError::Panic { job } => write!(f, "job {} panicked", job.0),
@@ -278,8 +299,12 @@ enum Event {
     Batch(usize, Box<BatchReady>),
     /// The `usize`-th block's plan once pass 1 has fixed its statement
     /// ([`BlockPlan`]), pushed before any of its batches opens: recorded,
-    /// and its estimate what its promise is lowered to.
+    /// and its estimate what its promise becomes.
     Planned(JobId, usize, BlockPlan),
+    /// The `usize`-th block's need above its promise, a pinned plan's
+    /// ([`Need`]), its hook waiting for the answer ([`answer`]): the promise
+    /// its plan is made within, or the refusal that ends its attempt.
+    Need(JobId, usize, Need, mpsc::Sender<Result<u64, ProverError>>),
     Block(JobId, usize, Result<BlockProof, ProverError>),
     Node(JobId, Result<NodeProof, ProveError>),
     Final(JobId, Result<Vec<BlockClaim>, VerifyError>),
@@ -287,26 +312,40 @@ enum Event {
 }
 
 /// The jobs' events, and the loop's wake-up: one lock, held only to push or
-/// to take them.
+/// to take them. `None` once the loop has ended, which drops what it held
+/// and what comes after, a need's answer with it, so that no hook waits on
+/// a loop that is gone (`docs/spec/orchestration.md` §4, "No deadlock").
 struct Inbox {
-    events: Mutex<Vec<(Event, Instant)>>,
+    events: Mutex<Option<Vec<(Event, Instant)>>>,
     wake: Condvar,
 }
 
 impl Inbox {
     fn push(&self, event: Event) {
         let mut events = self.events.lock().unwrap_or_else(|e| e.into_inner());
-        events.push((event, Instant::now()));
-        self.wake.notify_one();
+        if let Some(events) = events.as_mut() {
+            events.push((event, Instant::now()));
+            self.wake.notify_one();
+        }
     }
 
     /// The events so far, waiting for one if there is none.
     fn take(&self) -> Vec<(Event, Instant)> {
         let mut events = self.events.lock().unwrap_or_else(|e| e.into_inner());
-        while events.is_empty() {
+        while events.as_ref().is_some_and(Vec::is_empty) {
             events = self.wake.wait(events).unwrap_or_else(|e| e.into_inner());
         }
-        std::mem::take(&mut *events)
+        events.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+}
+
+/// Closes its inbox as it drops, as the loop ends, by a panic too: every
+/// need not answered is dropped, and its hook's wait ends as a refusal.
+struct Closed<'a>(&'a Inbox);
+
+impl Drop for Closed<'_> {
+    fn drop(&mut self) {
+        *self.0.events.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }
 
@@ -701,9 +740,12 @@ fn concurrency(
 /// What a pinned block is submitted at (`docs/spec/orchestration.md` §4,
 /// "Admission under `Pinned`"): `bound`, its window's at `k_max`
 /// ([`window_bound`]), and the opening of the largest of its routes' root
-/// classes `classes`. The most its plan can come to at any `k ≤ k_max`: a
-/// batch is opened under one of the routes' shapes, and `k` shards of the
-/// statement hold no more than `k` of the costliest family's.
+/// classes `classes`. The most its plan can come to at any `k ≤ k_max`
+/// where its held cap is within the half of the opening that is not tables:
+/// a batch is opened under one of the routes' shapes, and `k` shards of the
+/// statement hold no more than `k` of the costliest family's. Its floor,
+/// known once pass 1 has fixed the statement, may pass that: a need above
+/// the promise ([`decide`]).
 fn pinned_reserve(classes: &[usize], bound: u64) -> u64 {
     let largest = classes.iter().copied().max().unwrap_or(0);
     bound.saturating_add(opening(largest))
@@ -711,9 +753,10 @@ fn pinned_reserve(classes: &[usize], bound: u64) -> u64 {
 
 /// A pinned block as it starts (`docs/spec/orchestration.md` §4, "Admission
 /// under `Pinned`"), promised `promise`, its routes of root classes
-/// `classes`: refused where the smallest class's opening alone exceeds the
-/// promise, since no plan of it fits, `ProverError::Capacity` naming that
-/// opening; otherwise pass 1's shards in flight, the largest `k ≤ k_max`
+/// `classes`: refused where the smallest class's tables alone exceed the
+/// promise, which is then the budget, since every plan of it prices at least
+/// those tables and a floor beside them, `ProverError::Capacity` naming the
+/// tables; otherwise pass 1's shards in flight, the largest `k ≤ k_max`
 /// whose bound `pass1(k)` ([`pass1_bound`]) fits the promise — `k_max`
 /// wherever the whole estimate was promised — or `Capacity`.
 fn pinned_pass1(
@@ -722,7 +765,7 @@ fn pinned_pass1(
     promise: u64,
     pass1: impl Fn(usize) -> u64,
 ) -> Result<usize, ProverError> {
-    let least = opening(classes.iter().copied().min().unwrap_or(0));
+    let least = tables(classes.iter().copied().min().unwrap_or(0));
     if least > promise {
         return Err(ProverError::Capacity {
             required: least,
@@ -736,7 +779,7 @@ fn pinned_pass1(
 /// (`docs/spec/orchestration.md` §4, "The plan"): the cut its shards are
 /// opened in, its batches each with its leaf's class, the shards pass 2
 /// works at once, under `Pinned` its held floor and cap, `[floor, cap]`, and
-/// the block's estimate there, which its promise falls to.
+/// the block's estimate there, which its promise becomes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct BlockPlan {
     cut: BatchCut,
@@ -779,39 +822,94 @@ fn routed(batches: Vec<PlannedBatch>, routes: &[Route]) -> Vec<RoutedBatch> {
         .collect()
 }
 
+/// A pinned block's plan once pass 1 has fixed its statement, priced at
+/// each `k ≤ k_max` before any promise is read (`docs/spec/orchestration.md`
+/// §4, "Admission under `Pinned`"): its cut, its batches each with its
+/// leaf's class, its held floor, the slack the floor one batch behind adds,
+/// its cap at each `k` before any slack, and its [`Need`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Priced {
+    cut: BatchCut,
+    batches: Vec<RoutedBatch>,
+    floor: u64,
+    /// What the floor one batch behind adds to the floor: the most of what
+    /// a promise leaves that the cap takes.
+    slack: u64,
+    /// `caps[k − 1]`: the floor and room for the other `k − 1` shards in
+    /// flight, whose claims reserve them, the `k − 1` largest held bounds.
+    caps: Vec<u64>,
+    need: Need,
+}
+
+/// What a pinned block's plan prices, all the loop reads of a need above its
+/// promise (`docs/spec/orchestration.md` §4, "A need above the promise").
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Need {
+    /// `prices[k − 1]`, its price at `k ≤ k_max` shards in flight: the
+    /// window beside the cap at `k`, its largest batch's opening's tables and
+    /// its cap at `k`, growing with `k`. Never empty.
+    prices: Vec<u64>,
+    /// The most its plan comes to: its price at `k_max` and the whole slack.
+    /// A requeued block's estimate.
+    most: u64,
+}
+
+impl Priced {
+    /// Its plan within `promise`: pass 2 at the largest `k` whose price fits
+    /// it, its cap taking, of what the promise leaves there, up to the whole
+    /// slack, so that a batch can fill and close while the one before it
+    /// opens; its estimate the price and that slack. `None` where no `k`'s
+    /// price fits, a need above the promise.
+    fn plan(&self, promise: u64) -> Option<BlockPlan> {
+        let k = fitting(&self.need.prices, promise)?;
+        let price = self.need.prices[k - 1];
+        let slack = self.slack.min(promise - price);
+        Some(BlockPlan {
+            cut: self.cut.clone(),
+            batches: self.batches.clone(),
+            in_flight: k,
+            held: Some([self.floor, self.caps[k - 1].saturating_add(slack)]),
+            memory: price + slack,
+        })
+    }
+}
+
+/// The largest `k` whose price, `prices[k − 1]`, is within `within`.
+fn fitting(prices: &[u64], within: u64) -> Option<usize> {
+    (1..=prices.len()).rev().find(|&k| prices[k - 1] <= within)
+}
+
 /// The pinned plan of a block of routes `routes` on a worker of `options`,
-/// promised `promise` (`docs/spec/orchestration.md` §4): the cut
-/// `BatchCut::for_leaf` of the routes' shapes over `BatchCut::WHOLE`, or a
-/// test's `options.cut`; its batches, `batches` of that cut — the statement's
-/// as `ProverSetup::statement_batches` plans them, a `ProverError::Menu`
-/// there an unsupported workload — each with its leaf's class; pass 2's
-/// shards in flight and its held cap, priced by `model`:
+/// priced (`docs/spec/orchestration.md` §4): the cut `BatchCut::for_leaf` of
+/// the routes' shapes over `BatchCut::WHOLE`, or a test's `options.cut`; its
+/// batches, `batches` of that cut — the statement's as
+/// `ProverSetup::statement_batches` plans them, a `ProverError::Menu` there
+/// an unsupported workload — each with its leaf's class; and, by `model`,
+/// at each `k ≤ options.max_in_flight`:
 ///
-/// - `k`, the largest `≤ options.max_in_flight` whose need fits the
-///   promise: the window beside the cap at `k`, the largest batch's
-///   opening's tables, and the held floor with room for the other `k − 1`
-///   shards in flight, the `k − 1` largest held bounds;
-/// - the cap, that floor and room and, of what the promise leaves at `k`,
-///   up to what the floor one batch behind adds, so that a batch can fill
-///   and close while the one before it opens;
-/// - the block's estimate, the window, the tables and the cap.
+/// - the cap, the held floor with room for the other `k − 1` shards in
+///   flight, the `k − 1` largest held bounds;
+/// - the price, the window beside the cap at `k`, the largest batch's
+///   opening's tables, and the cap;
 ///
-/// Where no `k` fits, `ProverError::Capacity`, the need at `k = 1`: the
-/// window of one, the tables and the floor. The cut and batches are a
-/// function of the routes and the statement: no worker's memory or cores
-/// reach them, and its promise moves only the shards in flight and the cap
-/// above its floor.
-fn pinned_plan(
+/// and the slack, what the floor one batch behind adds. The cut, the batches
+/// and the floor are a function of the routes and the statement: no worker's
+/// memory or cores reach them, and its promise moves only the shards in
+/// flight and the cap above the floor ([`Priced::plan`]).
+fn pinned_priced(
     routes: &[Route],
     options: &Options,
-    promise: u64,
     batches: impl FnOnce(&BatchCut) -> Result<Vec<PlannedBatch>, ProverError>,
     model: Pass2Model<
         impl Fn(usize) -> u64,
         impl Fn(usize) -> u64,
         impl Fn(&[[u32; 2]], usize) -> u64,
     >,
-) -> Result<BlockPlan, ProverError> {
+) -> Result<Priced, ProverError> {
+    assert!(
+        options.max_in_flight >= 1,
+        "max_in_flight must be at least 1"
+    );
     let shapes = routes.iter().map(|r| r.shape.clone()).collect();
     let cut = BatchCut::for_leaf(shapes, options.cut.clone().unwrap_or(BatchCut::WHOLE));
     let batches = routed(batches(&cut)?, routes);
@@ -824,23 +922,125 @@ fn pinned_plan(
         .unwrap_or(0);
     let ranges: Vec<[u32; 2]> = batches.iter().map(|b| b.range).collect();
     let floor = (model.floor)(&ranges, 0);
-    let behind = (model.floor)(&ranges, 1).max(floor);
+    let slack = (model.floor)(&ranges, 1).max(floor) - floor;
     // The floor, and room for the other shards in flight, which a claim
     // reserves.
-    let cap_at = |k: usize| floor.saturating_add((model.held)(k - 1));
-    let (in_flight, need) = concurrency(options.max_in_flight, promise, |k| {
-        (model.window)(k)
-            .saturating_add(opened)
-            .saturating_add(cap_at(k))
-    })?;
-    let slack = (behind - floor).min(promise - need);
-    Ok(BlockPlan {
+    let caps: Vec<u64> = (1..=options.max_in_flight)
+        .map(|k| floor.saturating_add((model.held)(k - 1)))
+        .collect();
+    let prices: Vec<u64> = (1..)
+        .zip(&caps)
+        .map(|(k, &cap)| (model.window)(k).saturating_add(opened).saturating_add(cap))
+        .collect();
+    let most = prices[prices.len() - 1].saturating_add(slack);
+    Ok(Priced {
         cut,
         batches,
-        in_flight,
-        held: Some([floor, cap_at(in_flight) + slack]),
-        memory: need + slack,
+        floor,
+        slack,
+        caps,
+        need: Need { prices, most },
     })
+}
+
+/// What a pinned block's need comes to (`docs/spec/orchestration.md` §4, "A
+/// need above the promise").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Decision {
+    /// No need: the largest `k` whose price fits the promise.
+    Fits(usize),
+    /// Grown: no `k`'s price fits the promise, and `in_flight` is the
+    /// largest whose price fits the promise and the memory not yet promised,
+    /// `memory`, which the promise grows to.
+    Grow { in_flight: usize, memory: u64 },
+    /// Requeued: none fits that either, but the price at `k = 1` fits the
+    /// budget. The attempt ends, and the block is ready again at `memory`,
+    /// the most its plan comes to.
+    Requeue { memory: u64 },
+    /// Refused: the price at `k = 1`, `required`, exceeds the budget,
+    /// `available`. No worker of this budget runs the block.
+    Capacity { required: u64, available: u64 },
+}
+
+/// What the loop decides for a pinned block's `need`, promised `promise`,
+/// beside `free` bytes not yet promised to any job, on a budget of `budget`
+/// (`docs/spec/orchestration.md` §4, "A need above the promise"): a pure
+/// function of the four, never growing past the budget. A block whose price
+/// at one shard fits the budget is never refused.
+fn decide(need: &Need, promise: u64, free: u64, budget: u64) -> Decision {
+    if let Some(k) = fitting(&need.prices, promise) {
+        return Decision::Fits(k);
+    }
+    let most = promise.saturating_add(free).min(budget);
+    if let Some(k) = fitting(&need.prices, most) {
+        return Decision::Grow {
+            in_flight: k,
+            memory: need.prices[k - 1],
+        };
+    }
+    let least = need.prices[0];
+    if least <= budget {
+        Decision::Requeue { memory: need.most }
+    } else {
+        Decision::Capacity {
+            required: least,
+            available: budget,
+        }
+    }
+}
+
+/// What the loop does as a block's attempt ends, having ended it at its need
+/// (`docs/spec/orchestration.md` §4, "A need above the promise").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ending {
+    /// Ready again, at this estimate (`Scheduler::requeue`).
+    Requeue(u64),
+    /// Refused, `TreeError::Requeue`: a need after its requeue.
+    Again,
+}
+
+/// The loop's answer to job `id`'s need, a pinned block's, on `scheduler`,
+/// `requeued` where the block was requeued before
+/// (`docs/spec/orchestration.md` §4, "A need above the promise"): the
+/// promise its plan is made within, grown where [`decide`] grows it; or the
+/// refusal its hook returns, which ends the attempt, with what the loop does
+/// as it ends unless it is a plain `Capacity`, refused as any job's. A
+/// block's second need, which the promise its requeue left it rules out, is
+/// refused whatever [`decide`] says.
+fn answer(
+    scheduler: &mut Scheduler,
+    id: JobId,
+    need: &Need,
+    requeued: bool,
+) -> (Result<u64, ProverError>, Option<Ending>) {
+    let promise = scheduler.graph().memory(id);
+    let (free, budget) = (scheduler.free(), scheduler.policy().memory);
+    // What ends an attempt the loop ends at its need: the price at one shard
+    // and the most the block could be promised now. The loop acts on its
+    // own ending, never on this.
+    let ended = ProverError::Capacity {
+        required: need.prices[0],
+        available: promise.saturating_add(free),
+    };
+    match decide(need, promise, free, budget) {
+        Decision::Fits(_) => (Ok(promise), None),
+        _ if requeued => (Err(ended), Some(Ending::Again)),
+        Decision::Grow { memory, .. } => {
+            assert!(scheduler.grow(id, memory), "the memory not yet promised");
+            (Ok(memory), None)
+        }
+        Decision::Requeue { memory } => (Err(ended), Some(Ending::Requeue(memory))),
+        Decision::Capacity {
+            required,
+            available,
+        } => (
+            Err(ProverError::Capacity {
+                required,
+                available,
+            }),
+            None,
+        ),
+    }
 }
 
 /// The eager plan of a block of routes `routes` on a machine of `options`
@@ -968,16 +1168,18 @@ fn leaf_reserve(classes: &[usize], options: &Options, bound: u64) -> u64 {
 /// apart. Under `Planning::Eager` the eager tree, or `with_shape`'s where
 /// `options.shape` fixes it, every job at `options.max_in_flight`; under
 /// `Planning::Pinned` the pinned tree, its batches and nodes the same on
-/// every worker, each job at the most shards in flight its promise holds.
+/// every worker, each job at the most shards in flight its promise holds, a
+/// block whose plan needs more than its promise grown from the memory not
+/// yet promised or requeued at its price ([`answer`]).
 ///
 /// Refused before anything else where `record` does not hold in the nodes'
 /// deployment, its admitted list or its routing not theirs, or its policy
 /// forms no tree (`JobRecord::check`, `TreeError::Record`), and before any
-/// job where a block has no route; otherwise the earliest failure in submission order
-/// once every running job has ended — among them a job this worker cannot
-/// run even idle at one shard in flight (`TreeError::Capacity`), whose
-/// promise is released as any job's end releases it — and no partial final
-/// proof.
+/// job where a block has no route; otherwise the earliest failure in
+/// submission order once every running job has ended — among them a job
+/// this worker cannot run even idle at one shard in flight
+/// (`TreeError::Capacity`), whose promise is released as any job's end
+/// releases it — and no partial final proof.
 pub fn prove(
     nodes: &NodeSetup,
     blocks: &[(&ProverSetup, &GuestIo)],
@@ -1024,7 +1226,7 @@ pub fn prove(
     };
 
     let inbox = Inbox {
-        events: Mutex::new(Vec::new()),
+        events: Mutex::new(Some(Vec::new())),
         wake: Condvar::new(),
     };
     let mut store = Store {
@@ -1044,11 +1246,18 @@ pub fn prove(
     // Each block's plan, from its `Planned` event, which comes before any
     // of its batches'.
     let mut plans: Vec<Option<Vec<RoutedBatch>>> = vec![None; blocks.len()];
+    // What the loop does as a block's attempt ends, where it ended it at
+    // its need; and whether each block was requeued, which it is once.
+    let mut ending: Vec<Option<Ending>> = vec![None; blocks.len()];
+    let mut requeued = vec![false; blocks.len()];
     let mut failed: Option<(Unit, TreeError)> = None;
     let mut verdict: Option<Vec<BlockClaim>> = None;
 
     std::thread::scope(|scope| {
+        // As the loop ends, by a panic too, no hook waits on it.
+        let _closed = Closed(&inbox);
         let mut events = Vec::new();
+        let mut needs = Vec::new();
         loop {
             for (event, at) in events.drain(..) {
                 let id = match event {
@@ -1075,7 +1284,7 @@ pub fn prove(
                     }
                     Event::Planned(id, b, plan) => {
                         scheduler.planned(id, plan.memory);
-                        if let Some(r) = report.iter_mut().find(|r| r.id == id) {
+                        if let Some(r) = attempt(&mut report, id) {
                             r.planned = scheduler.graph().memory(id);
                             r.in_flight[1] = plan.in_flight;
                             r.held = plan.held;
@@ -1083,13 +1292,31 @@ pub fn prove(
                         plans[b] = Some(plan.batches);
                         continue;
                     }
-                    Event::Block(id, b, Ok(block)) => {
-                        store.ended(b, block);
-                        id
+                    // Answered once every event taken with it is applied.
+                    Event::Need(id, b, need, reply) => {
+                        needs.push((b, id, need, reply));
+                        continue;
                     }
-                    Event::Block(id, b, Err(error)) => {
-                        let at = Unit { block: b, batch: 0 };
-                        earliest(&mut failed, at, refused(id, b, error));
+                    Event::Block(id, b, result) => {
+                        let unit = Unit { block: b, batch: 0 };
+                        match (ending[b].take(), result) {
+                            // Its attempt ended at its need: ready again,
+                            // its promise freed.
+                            (Some(Ending::Requeue(memory)), Err(_)) => {
+                                scheduler.requeue(id, memory);
+                                requeued[b] = true;
+                                if let Some(r) = attempt(&mut report, id) {
+                                    r.end_ns = ns(at);
+                                    r.requeued = true;
+                                }
+                                continue;
+                            }
+                            (Some(Ending::Again), _) => {
+                                earliest(&mut failed, unit, TreeError::Requeue { job: id })
+                            }
+                            (_, Ok(block)) => store.ended(b, block),
+                            (_, Err(error)) => earliest(&mut failed, unit, refused(id, b, error)),
+                        }
                         id
                     }
                     Event::Node(id, Ok(proof)) => {
@@ -1117,9 +1344,18 @@ pub fn prove(
                     }
                 };
                 scheduler.done(id);
-                if let Some(r) = report.iter_mut().find(|r| r.id == id) {
+                if let Some(r) = attempt(&mut report, id) {
                     r.end_ns = ns(at);
                 }
+            }
+            // Each need, in submission order, after the ends taken with it
+            // and before anything is admitted; its hook waits on the answer,
+            // and one that is gone, its job failed, has ended itself.
+            needs.sort_by_key(|n| n.0);
+            for (b, id, need, reply) in needs.drain(..) {
+                let (promise, end) = answer(&mut scheduler, id, &need, requeued[b]);
+                ending[b] = end;
+                let _ = reply.send(promise);
             }
             if scheduler.finished().is_some() {
                 break;
@@ -1159,6 +1395,7 @@ pub fn prove(
                                 held: None,
                                 start_ns,
                                 end_ns: 0,
+                                requeued: false,
                             });
                             match launched {
                                 Ok(l) => spawn(scope, &inbox, &mut store, &run, s, l.in_flight),
@@ -1203,6 +1440,11 @@ pub fn prove(
         plans: plans.into_iter().map(Option::unwrap_or_default).collect(),
         report,
     })
+}
+
+/// Job `id`'s report, its latest attempt's: a requeued block reports each.
+fn attempt(report: &mut [JobReport], id: JobId) -> Option<&mut JobReport> {
+    report.iter_mut().rev().find(|r| r.id == id)
 }
 
 /// What every job of a run reads beside its own inputs: the policy of the
@@ -1308,8 +1550,9 @@ fn spawn<'scope, 's: 'scope>(
                 guarded(inbox, id, || {
                     // The block's plan, once pass 1 has fixed its statement
                     // (§4, "The plan"): handed to the loop before pass 2
-                    // opens any batch, its estimate within the promise and
-                    // lowering it; a `Capacity` refuses the block here.
+                    // opens any batch, its estimate within the promise, or
+                    // within the promise the loop grew; a refusal ends the
+                    // attempt here, which the loop may requeue.
                     let plan = |pass1: &Pass1| {
                         let counts = &pass1.counts;
                         let batches = |cut: &BatchCut| setup.statement_batches(counts, cut);
@@ -1326,7 +1569,26 @@ fn spawn<'scope, 's: 'scope>(
                                         setup.held_floor(pass1, ranges, behind)
                                     },
                                 };
-                                pinned_plan(&routes, &options, promise, batches, model)
+                                let priced = pinned_priced(&routes, &options, batches, model)?;
+                                match priced.plan(promise) {
+                                    Some(plan) => Ok(plan),
+                                    // A need above the promise (§4): the
+                                    // loop's answer, the promise it grew or
+                                    // what ends the attempt. A loop gone by a
+                                    // panic answers nothing, and ends it.
+                                    None => {
+                                        let (reply, answered) = mpsc::channel();
+                                        let need = priced.need.clone();
+                                        inbox.push(Event::Need(id, b, need, reply));
+                                        let gone = ProverError::Capacity {
+                                            required: priced.need.prices[0],
+                                            available: promise,
+                                        };
+                                        let promise = answered.recv().unwrap_or(Err(gone))?;
+                                        let plan = priced.plan(promise);
+                                        Ok(plan.expect("a promise the loop answers holds a price"))
+                                    }
+                                }
                             }
                         }?;
                         let pass2 = Pass2 {
@@ -1482,6 +1744,15 @@ mod tests {
                 .map(|&(f, _)| count(f))
                 .collect();
             (counts, profile.shape().expect("a shape"))
+        }
+
+        /// The pinned plan of the statement of `counts`, its shards' kinds
+        /// in statement order `kinds`, under the reference deployment's
+        /// routes on a worker of `options`, priced ([`pinned_priced`]).
+        fn priced(&self, options: &Options, counts: &[u32], kinds: &[Kind]) -> Priced {
+            let batches = |cut: &BatchCut| opening_batches(kinds, self.lead, cut);
+            pinned_priced(&self.routes(), options, batches, self.model(counts))
+                .expect("the statement's batches")
         }
 
         /// The reference deployment's routes for a block of its config: the
@@ -1713,14 +1984,10 @@ mod tests {
                         };
                         let promise = prover::usable_memory(options.memory);
                         let what = format!("{add} add shards, {memory} GiB, {cores} cores, {k}");
-                        let plan = pinned_plan(
-                            &routes,
-                            &options,
-                            promise,
-                            |cut| opening_batches(&kinds, r.lead, cut),
-                            r.model(&counts),
-                        )
-                        .unwrap_or_else(|e| panic!("{what}: {e}"));
+                        let plan = r
+                            .priced(&options, &counts, &kinds)
+                            .plan(promise)
+                            .unwrap_or_else(|| panic!("{what}: within the promise"));
                         assert_eq!(plan.cut, whole, "{what}");
                         assert_eq!(plan.batches, want, "{what}");
                         assert!(plan.in_flight <= k && plan.memory <= promise, "{what}");
@@ -1748,11 +2015,15 @@ mod tests {
     /// GiB, 84 usable, at eight, pass 1 runs at eight and pass 2 at eight,
     /// 73.78 GiB, its cap 15.44 GiB; on 64 GiB, 56 usable, at eight, pass 1
     /// at eight and pass 2 at three, 53.23 GiB, its cap 11.94 GiB; at two,
-    /// both at two, 46.19 GiB, its cap 10.87 GiB. The promise falls to the
-    /// price. On 32 GiB, 28 usable, the 32 GiB opening alone exceeds the
-    /// budget: refused before pass 1, `Capacity` naming 32 and 28 GiB, the
-    /// job's, which a larger worker may take, where a menu refusal is its
-    /// block's, an unsupported workload.
+    /// both at two, 46.19 GiB, its cap 10.87 GiB; on 48 GiB, 42 usable, at
+    /// eight, pass 1 at seven and pass 2 at one, 37.67 GiB under the floor
+    /// alone. The promise falls to the price. On 32 GiB, 28 usable, the 16
+    /// GiB of tables fit and pass 1 runs at five, but no price does, and the
+    /// whole budget is promised: refused after pass 1, `Capacity` naming the
+    /// price at one, 37.67 GiB, and 28 GiB. On 16 GiB, 14 usable, the tables
+    /// alone exceed the budget: refused before pass 1, naming 16 and 14 GiB.
+    /// Each the job's, which a larger worker may take, where a menu refusal
+    /// is its block's, an unsupported workload.
     #[test]
     fn pinned_admission_turns_only_the_shards_in_flight() {
         let r = Reference::new();
@@ -1769,6 +2040,7 @@ mod tests {
             (96, 8, 8, 8, "73.78", "15.44"),
             (64, 8, 8, 3, "53.23", "11.94"),
             (64, 2, 2, 2, "46.19", "10.87"),
+            (48, 8, 7, 1, "37.67", "8.49"),
         ] {
             let options = machine(memory * GIB, k_max);
             let budget = prover::usable_memory(options.memory);
@@ -1796,14 +2068,12 @@ mod tests {
 
             let promise = started[0].memory;
             assert_eq!(pinned_pass1(&classes, k_max, promise, pass1), Ok(first));
-            let plan = pinned_plan(
-                &routes,
-                &options,
-                promise,
-                |cut| opening_batches(&r.shape, r.lead, cut),
-                r.model(&r.counts),
-            )
-            .expect("the plan fits");
+            let priced = r.priced(&options, &r.counts, &r.shape);
+            let plan = priced.plan(promise).expect("the plan fits");
+            assert_eq!(
+                decide(&priced.need, promise, 0, budget),
+                Decision::Fits(second)
+            );
             let ranges: Vec<[u32; 2]> = plan.batches.iter().map(|b| b.range).collect();
             assert_eq!(ranges, [[0, 43]]);
             assert_eq!(plan.in_flight, second);
@@ -1839,22 +2109,48 @@ mod tests {
 
         let budget = prover::usable_memory(32 * GIB);
         assert_eq!(budget, 28 * GIB);
-        let capacity = ProverError::Capacity {
-            required: 32 * GIB,
-            available: 28 * GIB,
-        };
         assert_eq!(
             pinned_pass1(&classes, 8, budget, pass1),
-            Err(capacity.clone())
+            Ok(5),
+            "the tables fit"
+        );
+        let priced = r.priced(&machine(32 * GIB, 8), &r.counts, &r.shape);
+        assert_eq!(priced.plan(budget), None, "no price does");
+        let at_one = priced.need.prices[0];
+        assert_eq!(format!("{:.2}", gib(at_one)), "37.67");
+        let after = ProverError::Capacity {
+            required: at_one,
+            available: 28 * GIB,
+        };
+        let mut s = Scheduler::pinned(
+            Policy {
+                memory: budget,
+                classes: Vec::new(),
+            },
+            6,
+        );
+        let id = s.submit(pinned_reserve(&classes, 0));
+        s.close();
+        assert_eq!(s.start(&mut Unbounded).expect("admits").len(), 1, "alone");
+        assert_eq!(
+            answer(&mut s, id, &priced.need, false),
+            (Err(after.clone()), None)
         );
         assert_eq!(
-            refused(JobId(0), 0, capacity),
+            refused(JobId(0), 0, after),
             TreeError::Capacity {
                 job: JobId(0),
-                required: 32 * GIB,
+                required: at_one,
                 available: 28 * GIB
             }
         );
+        let budget = prover::usable_memory(16 * GIB);
+        assert_eq!(budget, 14 * GIB);
+        let before = ProverError::Capacity {
+            required: 16 * GIB,
+            available: 14 * GIB,
+        };
+        assert_eq!(pinned_pass1(&classes, 8, budget, pass1), Err(before));
         let menu = ProverError::Menu {
             position: 0,
             kind: r.shape[0],
@@ -1883,21 +2179,16 @@ mod tests {
     #[test]
     fn a_block_of_many_batches_is_priced_at_its_cap_not_at_every_shard() {
         let r = Reference::new();
-        let routes = r.routes();
         let (counts, kinds) = r.with_add(64);
         let model = r.model(&counts);
         let every = prover::held_bytes_of(&r.registered, &r.config, &counts);
         for (memory, slack, at, figure) in [(64, false, 2, "13.64"), (256, true, 8, "29.92")] {
             let options = machine(memory * GIB, 8);
             let promise = prover::usable_memory(options.memory);
-            let plan = pinned_plan(
-                &routes,
-                &options,
-                promise,
-                |cut| opening_batches(&kinds, r.lead, cut),
-                r.model(&counts),
-            )
-            .expect("the plan fits");
+            let plan = r
+                .priced(&options, &counts, &kinds)
+                .plan(promise)
+                .expect("the plan fits");
             assert_eq!(plan.batches.len(), 64);
             let k = plan.in_flight;
             let [floor, cap] = plan.held.expect("a pinned plan caps");
@@ -1930,6 +2221,233 @@ mod tests {
                 gib(every)
             );
         }
+    }
+
+    /// A pinned scheduler of `budget` bytes whose blocks are submitted at
+    /// `estimates`, in order, started: each block's job.
+    fn running(budget: u64, estimates: &[u64]) -> (Scheduler, Vec<JobId>) {
+        let policy = Policy {
+            memory: budget,
+            classes: Vec::new(),
+        };
+        let mut s = Scheduler::pinned(policy, 6);
+        let ids: Vec<JobId> = estimates.iter().map(|&e| s.submit(e)).collect();
+        s.close();
+        let started = s.start(&mut Unbounded).expect("admits");
+        assert_eq!(started.len(), ids.len(), "every block starts");
+        (s, ids)
+    }
+
+    /// **A need is decided from the promise, what is free and the budget**
+    /// (`docs/spec/orchestration.md` §4, "A need above the promise"), at the
+    /// reference block's own prices on a worker at eight shards in flight:
+    /// 37.67 GiB at one to 73.78 at eight, its one batch leaving no slack, so
+    /// the most its plan comes to is 73.78. Promised 56 GiB it fits at three,
+    /// 53.23, whatever is free. Promised 30, as a block submitted below its
+    /// floor would be: beside 26 GiB free it grows to three, 53.23; beside
+    /// 100 free on a budget of 56, to three still, never past the budget;
+    /// beside 5 free, 35 holds no price, but the budget, 84, holds the price
+    /// at one: requeued at 73.78. On a budget of 28 GiB, 32 GiB's, the price
+    /// at one exceeds it: refused, `Capacity`, 37.67 and 28 GiB, the one
+    /// answer that refuses a block. The 106-shard statement's most is its
+    /// price at eight and the whole slack, what its floor one batch behind
+    /// adds. Through `answer`, on a scheduler: a grow raises the promise from
+    /// what is free and nothing else; a requeue is the loop's to make as the
+    /// attempt ends, and changes nothing yet; a refusal changes nothing; and a
+    /// requeued block's second need is refused whatever is free.
+    #[test]
+    fn a_need_is_decided_from_the_promise_what_is_free_and_the_budget() {
+        let r = Reference::new();
+        let need = r.priced(&machine(96 * GIB, 8), &r.counts, &r.shape).need;
+        let figures: Vec<String> = need
+            .prices
+            .iter()
+            .map(|&p| format!("{:.2}", gib(p)))
+            .collect();
+        assert_eq!(figures[0], "37.67");
+        assert_eq!(figures[2], "53.23");
+        assert_eq!(figures[7], "73.78");
+        assert_eq!(need.most, need.prices[7], "one batch: no slack");
+        let (at_one, at_three) = (need.prices[0], need.prices[2]);
+        for free in [0, 26 * GIB] {
+            assert_eq!(decide(&need, 56 * GIB, free, 84 * GIB), Decision::Fits(3));
+        }
+        let grow = Decision::Grow {
+            in_flight: 3,
+            memory: at_three,
+        };
+        assert_eq!(decide(&need, 30 * GIB, 26 * GIB, 84 * GIB), grow);
+        assert_eq!(
+            decide(&need, 30 * GIB, 100 * GIB, 56 * GIB),
+            grow,
+            "the budget"
+        );
+        let requeue = Decision::Requeue { memory: need.most };
+        assert_eq!(decide(&need, 30 * GIB, 5 * GIB, 84 * GIB), requeue);
+        let capacity = Decision::Capacity {
+            required: at_one,
+            available: 28 * GIB,
+        };
+        assert_eq!(decide(&need, 28 * GIB, 0, 28 * GIB), capacity);
+
+        let (counts, kinds) = r.with_add(64);
+        let many = r.priced(&machine(256 * GIB, 8), &counts, &kinds);
+        assert!(many.slack > 0, "a batch behind adds");
+        assert_eq!(many.need.most, many.need.prices[7] + many.slack);
+
+        // On a scheduler of 84 GiB: a block of 30 beside one of 28, 26 free.
+        let (mut s, ids) = running(84 * GIB, &[28 * GIB, 30 * GIB]);
+        let id = ids[1];
+        assert_eq!(answer(&mut s, id, &need, false), (Ok(at_three), None));
+        assert_eq!(
+            (s.graph().memory(id), s.free()),
+            (at_three, 84 * GIB - 28 * GIB - at_three)
+        );
+        // Beside one of 49, 5 free: the loop requeues it as it ends.
+        let (mut s, ids) = running(84 * GIB, &[49 * GIB, 30 * GIB]);
+        let (id, free) = (ids[1], 5 * GIB);
+        let ended = ProverError::Capacity {
+            required: at_one,
+            available: 35 * GIB,
+        };
+        let requeued = (Err(ended.clone()), Some(Ending::Requeue(need.most)));
+        assert_eq!(answer(&mut s, id, &need, false), requeued);
+        assert_eq!(
+            (s.graph().memory(id), s.free()),
+            (30 * GIB, free),
+            "nothing yet"
+        );
+        // A second need, after a requeue, beside memory that would grow it.
+        let (mut s, ids) = running(84 * GIB, &[28 * GIB, 30 * GIB]);
+        let again = (
+            Err(ProverError::Capacity {
+                required: at_one,
+                available: 56 * GIB,
+            }),
+            Some(Ending::Again),
+        );
+        assert_eq!(answer(&mut s, ids[1], &need, true), again);
+        assert_eq!(s.graph().memory(ids[1]), 30 * GIB, "not grown");
+        // Alone on 28 GiB: refused, as any job's refusal.
+        let (mut s, ids) = running(28 * GIB, &[30 * GIB]);
+        let refusal = ProverError::Capacity {
+            required: at_one,
+            available: 28 * GIB,
+        };
+        assert_eq!(answer(&mut s, ids[0], &need, false), (Err(refusal), None));
+    }
+
+    /// The plan of a block whose floor passes the allowance it was submitted
+    /// with, as a model gives it (`docs/spec/orchestration.md` §4, "A need
+    /// above the promise"): the reference route and statement, one batch at
+    /// its `2^30` class, 16 GiB of tables and as much allowed for its held
+    /// shards, but a floor of 40 GiB, 42 one batch behind, 2 GiB a shard in
+    /// flight beside the cap and 1 GiB of room a shard. Its price is 58 GiB at
+    /// one shard in flight and 3 more a shard, 79 at eight; the most its plan
+    /// comes to, 81. Submitted at its window bound, 16 GiB at eight, and its
+    /// 32 GiB opening: 48 GiB, below every price.
+    fn past_the_allowance(r: &Reference, options: &Options) -> (Priced, u64) {
+        let model = Pass2Model {
+            window: |k: usize| 2 * GIB * k as u64,
+            held: |k: usize| GIB * k as u64,
+            floor: |_: &[[u32; 2]], behind: usize| (40 + 2 * behind.min(1) as u64) * GIB,
+        };
+        let batches = |cut: &BatchCut| opening_batches(&r.shape, r.lead, cut);
+        let priced = pinned_priced(&r.routes(), options, batches, model).expect("one batch");
+        let estimate = pinned_reserve(&route_classes(&r.routes()), 16 * GIB);
+        (priced, estimate)
+    }
+
+    /// **A need above the promise grows, or is requeued, and never refused
+    /// where the block fits** (`docs/spec/orchestration.md` §4, "A need above
+    /// the promise"), the loop's steps on a scheduler as `tree::prove` takes
+    /// them, at the figures of [`past_the_allowance`]. On a worker of 96 GiB,
+    /// 84 usable, at eight, the block is submitted at 48 GiB beside a job of
+    /// 0 to 36 GiB, so both start. Once pass 1 has fixed the statement its
+    /// plan fits no `k` in its promise. Beside a job of at most 26 GiB the
+    /// loop grows its promise to the largest price the memory not yet
+    /// promised holds, and the plan runs at that `k`, its estimate its
+    /// promise, every promise within the budget. Beside a larger one it is
+    /// requeued: its promise freed, it waits while the other runs, starts as
+    /// that one ends, promised 81 GiB, and its plan fits at eight, 79 GiB and
+    /// 2 of slack, with no second need. On 64 GiB, 56 usable, its price at
+    /// one, 58 GiB, exceeds the budget: refused, `Capacity`, the only
+    /// refusal, on a worker that does not hold it.
+    #[test]
+    fn a_need_above_the_promise_grows_or_is_requeued_never_refused_where_it_fits() {
+        let r = Reference::new();
+        let options = machine(96 * GIB, 8);
+        let budget = prover::usable_memory(options.memory);
+        let (priced, estimate) = past_the_allowance(&r, &options);
+        let prices: Vec<u64> = priced.need.prices.iter().map(|p| p / GIB).collect();
+        assert_eq!(prices, [58, 61, 64, 67, 70, 73, 76, 79]);
+        assert_eq!((estimate, priced.need.most), (48 * GIB, 81 * GIB));
+        assert!(
+            priced.floor > estimate - tables(1 << 30) - 16 * GIB,
+            "past the allowance"
+        );
+        let mut grown = Vec::new();
+        for other in 0..=36 {
+            let (mut s, ids) = running(budget, &[other * GIB, estimate]);
+            let (first, id) = (ids[0], ids[1]);
+            assert_eq!(priced.plan(estimate), None, "a need above the promise");
+            let (promise, ending) = answer(&mut s, id, &priced.need, false);
+            assert!(s.policy().memory - s.free() <= budget, "within the budget");
+            match (promise, ending) {
+                (Ok(promise), None) => {
+                    let plan = priced.plan(promise).expect("the grown promise holds it");
+                    assert_eq!(plan.memory, promise, "{other} GiB: no slack");
+                    assert_eq!(s.free(), budget - other * GIB - promise);
+                    let next = priced.need.prices.get(plan.in_flight);
+                    let held = next.is_none_or(|&next| next > promise + s.free());
+                    assert!(held, "{other} GiB: the largest price what is free holds");
+                    grown.push(other);
+                }
+                (Err(_), Some(Ending::Requeue(memory))) => {
+                    assert_eq!(memory, priced.need.most);
+                    // Its attempt ends, and the loop requeues it.
+                    s.requeue(id, memory);
+                    assert_eq!(
+                        s.free(),
+                        budget - other * GIB,
+                        "{other} GiB: its promise freed"
+                    );
+                    let started = s.start(&mut Unbounded).expect("admits");
+                    assert!(started.is_empty(), "{other} GiB: it waits beside the other");
+                    s.done(first);
+                    let started = s.start(&mut Unbounded).expect("admits");
+                    let again = Started {
+                        id,
+                        job: Job::Block(1),
+                        memory,
+                    };
+                    assert_eq!(started, [again], "{other} GiB: started again at its price");
+                    let plan = priced.plan(memory).expect("its promise holds its price");
+                    assert_eq!((plan.in_flight, plan.memory), (8, 81 * GIB));
+                    let answered = answer(&mut s, id, &priced.need, true);
+                    assert_eq!(answered, (Ok(memory), None), "{other} GiB: no second need");
+                }
+                answered => panic!("{other} GiB: {answered:?}"),
+            }
+        }
+        assert_eq!(
+            grown,
+            (0..=26).collect::<Vec<u64>>(),
+            "grown while 58 GiB is free"
+        );
+
+        let small = machine(64 * GIB, 8);
+        let (priced, estimate) = past_the_allowance(&r, &small);
+        let budget = prover::usable_memory(small.memory);
+        let (mut s, ids) = running(budget, &[estimate]);
+        let refusal = ProverError::Capacity {
+            required: 58 * GIB,
+            available: budget,
+        };
+        assert_eq!(
+            answer(&mut s, ids[0], &priced.need, false),
+            (Err(refusal), None)
+        );
     }
 
     /// **A node job runs at the most shards its promise holds**
@@ -2003,17 +2521,8 @@ mod tests {
     #[test]
     fn an_opening_is_matched_to_its_plan_by_its_index() {
         let r = Reference::new();
-        let routes = r.routes();
         let (counts, kinds) = r.with_add(2);
-        let plan = pinned_plan(
-            &routes,
-            &machine(96 * GIB, 8),
-            u64::MAX,
-            |cut| opening_batches(&kinds, r.lead, cut),
-            r.model(&counts),
-        )
-        .expect("the plan")
-        .batches;
+        let plan = r.priced(&machine(96 * GIB, 8), &counts, &kinds).batches;
         let shape = |k: usize| plan[k].shape.clone().expect("a shape");
         for (k, range) in [(0, [0, 8]), (1, [8, 44])] {
             assert_eq!(
