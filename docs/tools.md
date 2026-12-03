@@ -89,11 +89,17 @@ should agree diverge there or inside a shard.
 **The openings.** `apogee stream cut`, after pass 1, gives the cut
 ([streaming.md](spec/streaming.md) §2): `per=`, a batch's most shards, `budget=`, the most
 entries of its root successor's class, `batches=`, `in_flight=`, the shards pass 2 works at once,
-a plan's or else pass 1's, `held=`, pass 2's held cap in bytes and its `floor=`, or `none`, and
+a plan's or else pass 1's, `held=`, pass 2's held cap in bytes and its `floor=`, or `none`,
+`delay_ms=` where `APOGEE_OPEN_DELAY_MS` is set (below), and
 `by=`: `given`, a caller's cut; `machine`, one derived
 from the machine, or `default` where its memory does not read, either with `+env` where
 `APOGEE_BATCH_CUT` replaced some of it. A derived cut adds its inputs, `memory=` (`unread` for
-`default`), `cores=` and `window=`, in bytes. Pass 2 opens each
+`default`), `cores=` and `window=`, in bytes. `APOGEE_OPEN_DELAY_MS=<milliseconds>` makes every
+pass-2 opening sleep that long before it starts, in the one opening's turn, so closed batches back
+up behind it, held: a measurement switch for the backlog a held cap bounds
+([streaming.md](spec/streaming.md) §2), never for production, changing no proof byte; read once a
+proof, one that does not parse is refused before any work, as `APOGEE_BATCH_CUT`'s is, and the
+sleep counts in `open_ms=` and `tail_ms=`. Pass 2 opens each
 batch as soon as its last shard is proved, mid-run or at exit, between two `apogee open` lines,
 `[a, b) begin shards=` and `[a, b) done bytes= ms=`: `bytes=` is its `Opening`'s encoding, without
 the 12 bytes of range and length the block adds, and `ms=` its wall clock. `pass 2 done` gives

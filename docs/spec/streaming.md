@@ -171,6 +171,15 @@ takes a whole cut in place of both, and a smaller `per` is a test's way to sever
 small statement. `BatchCut::WHOLE`, `per` the ceiling and no budget, is the cut under which a
 statement the planner plans in at most `MAX_BATCH_SHARDS` shards is one batch.
 
+**The opening delay.** `APOGEE_OPEN_DELAY_MS`, a whole number of milliseconds, is a measurement
+switch, never for production: where it is set, every batch pass 2 opens sleeps that long before its
+opening starts, in the one opening's turn (below), so the batches that close meanwhile wait behind
+it, held, as they do wherever openings lag their shards, and a test can make that backlog form.
+It is read once a proof, before pass 1, by every entry point that runs pass 2, and one that does not
+parse is `ProverError::OpenDelay`, before any work; unset, no opening sleeps. The order and the
+moments batches are opened at reach no byte (§5), so it changes no proof byte, only what the report
+measures: `held_bytes`, `held_waits`, and `open_ns` and `open_tail_ns`, which count the sleep.
+
 **The cut for recursion.** A cut may carry a **menu**, `BatchCut::menu`: a list of batch shapes
 ([proof.md](proof.md) §5.3), a recursion class's ([orchestration.md](orchestration.md) §1.2). Under
 one, `opening_batches` cuts by it in place of the two runs above:
