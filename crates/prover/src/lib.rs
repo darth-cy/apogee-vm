@@ -150,6 +150,10 @@ pub enum ProverError {
     /// before any work, or, for the cut a plan for pass 2 returns, before
     /// any shard is proved.
     Cut(String),
+    /// [`OPEN_DELAY_VAR`] that names no delay, which the string names: a
+    /// measurement switch's value, refused before any work, as
+    /// [`BATCH_CUT_VAR`]'s is (`docs/spec/streaming.md` §2).
+    OpenDelay(String),
     /// The layer the caller asked to prove at is above
     /// `constants::MAX_LAYER`, 256: no verifier accepts a proof made at it
     /// (`docs/spec/proof.md` §2, §6 step 1), so the prover refuses before any
@@ -196,6 +200,7 @@ impl std::fmt::Display for ProverError {
             ProverError::Trace(e) => write!(f, "the trace: {e}"),
             ProverError::Archive(e) => write!(f, "the trace archive: {e}"),
             ProverError::Cut(e) => write!(f, "the batch cut: {e}"),
+            ProverError::OpenDelay(e) => write!(f, "the opening delay: {e}"),
             ProverError::Layer { layer } => write!(
                 f,
                 "the layer {layer} is above {}: no proof is made at it",
@@ -1457,6 +1462,48 @@ pub(crate) fn cut_override() -> Result<Option<String>, ProverError> {
 /// [`BATCH_CUT_VAR`]'s refusal `e`, naming the variable.
 fn override_error(e: String) -> ProverError {
     ProverError::Cut(format!("{BATCH_CUT_VAR}: {e}"))
+}
+
+/// The environment variable that delays every opening of pass 2
+/// (`docs/spec/streaming.md` §2, "The opening delay"): a whole number of
+/// milliseconds each batch sleeps before its opening starts, in the one
+/// opening's turn, so the batches that close meanwhile back up behind it. A
+/// measurement switch, never for production: when a batch is opened reaches
+/// no proof byte.
+pub const OPEN_DELAY_VAR: &str = "APOGEE_OPEN_DELAY_MS";
+
+/// [`OPEN_DELAY_VAR`] as `std::env::var` reads it, the delay it names:
+/// unset, none; set, a whole number of milliseconds, digits optionally
+/// grouped by `_` as [`BATCH_CUT_VAR`]'s are. Anything else is
+/// [`ProverError::OpenDelay`], naming the variable and what does not parse.
+pub(crate) fn open_delay_of(
+    read: Result<String, std::env::VarError>,
+) -> Result<std::time::Duration, ProverError> {
+    let refused = |e: String| ProverError::OpenDelay(format!("{OPEN_DELAY_VAR}: {e}"));
+    let value = match read {
+        Ok(value) => value,
+        Err(std::env::VarError::NotPresent) => return Ok(std::time::Duration::ZERO),
+        Err(std::env::VarError::NotUnicode(_)) => return Err(refused("it is not unicode".into())),
+    };
+    let digits: String = value.trim().chars().filter(|&c| c != '_').collect();
+    // `u64`'s parse takes a leading `+`, which no count of milliseconds has.
+    match digits.parse() {
+        Ok(ms) if digits.bytes().all(|b| b.is_ascii_digit()) => {
+            Ok(std::time::Duration::from_millis(ms))
+        }
+        _ => Err(refused(format!(
+            "{:?} is not a whole number of milliseconds",
+            value.trim()
+        ))),
+    }
+}
+
+/// [`OPEN_DELAY_VAR`], read now ([`open_delay_of`]): what every opening of
+/// pass 2 sleeps before it starts, zero where it is unset. One that does
+/// not parse is [`ProverError::OpenDelay`], which the streaming prover
+/// returns before any work.
+pub(crate) fn open_delay() -> Result<std::time::Duration, ProverError> {
+    open_delay_of(std::env::var(OPEN_DELAY_VAR))
 }
 
 /// A cut as a proof derived it, with what it was derived from, for the log.
@@ -3332,6 +3379,68 @@ mod tests {
         }
         let past = format!("per={}", MAX_BATCH_SHARDS + 1);
         assert!(machine.clone().overridden(&past).is_err(), "{past}");
+    }
+
+    /// **`APOGEE_OPEN_DELAY_MS` is a whole number of milliseconds or
+    /// nothing** (`docs/spec/streaming.md` §2, "The opening delay"), as
+    /// `std::env::var` reads it: unset is no delay; a value is its
+    /// milliseconds, `_`-grouped digits as `APOGEE_BATCH_CUT`'s, surrounding
+    /// space ignored, 0 among them; and anything else, one not unicode
+    /// among them, is `ProverError::OpenDelay`, naming the variable and the
+    /// value, which the streaming prover returns before any work.
+    #[test]
+    fn the_open_delay_is_milliseconds_or_refused() {
+        use std::env::VarError;
+        use std::time::Duration;
+        assert_eq!(
+            open_delay_of(Err(VarError::NotPresent)),
+            Ok(Duration::ZERO),
+            "unset: no delay"
+        );
+        for (value, ms) in [
+            ("0", 0),
+            ("250", 250),
+            (" 1_500 ", 1500),
+            ("18446744073709551615", u64::MAX),
+        ] {
+            assert_eq!(
+                open_delay_of(Ok(value.into())),
+                Ok(Duration::from_millis(ms)),
+                "{value:?}"
+            );
+        }
+        for bad in [
+            "",
+            " ",
+            "_",
+            "+5",
+            "-5",
+            "1.5",
+            "5ms",
+            "1e3",
+            "0x10",
+            "18446744073709551616",
+        ] {
+            assert_eq!(
+                open_delay_of(Ok(bad.into())),
+                Err(ProverError::OpenDelay(format!(
+                    "APOGEE_OPEN_DELAY_MS: {:?} is not a whole number of milliseconds",
+                    bad.trim()
+                ))),
+                "{bad:?}"
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let garbled = std::ffi::OsString::from_vec(vec![0xff]);
+            assert_eq!(
+                open_delay_of(Err(VarError::NotUnicode(garbled))),
+                Err(ProverError::OpenDelay(
+                    "APOGEE_OPEN_DELAY_MS: it is not unicode".into()
+                ))
+            );
+        }
     }
 
     /// The probe's readings, from the files' own forms, and the window's

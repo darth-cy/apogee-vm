@@ -62,7 +62,7 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use emulator::{EmuError, GuestIo, ShardChunk, StreamedExecution, StreamingRun};
 use rayon::prelude::*;
@@ -343,7 +343,10 @@ pub const DEFAULT_MAX_IN_FLIGHT: usize = 8;
 /// opening. One opening runs at a time; a batch that closes meanwhile waits
 /// for it, and batches waiting together open lowest first. No batch's
 /// opening reads another's, so the order reaches no byte
-/// (`docs/spec/streaming.md` §2).
+/// (`docs/spec/streaming.md` §2). [`crate::OPEN_DELAY_VAR`], a measurement
+/// switch read before pass 1 here and at every entry point that runs pass
+/// 2, delays each opening, in its turn, to make closed batches back up; one
+/// that does not parse is [`ProverError::OpenDelay`] before any work.
 ///
 /// **Only an execution that exits 0 is proved.** Any other status is
 /// [`ProverError::NonzeroExit`], the moment pass 1's execution ends and before
@@ -518,6 +521,10 @@ fn stream<'h>(
     layer: u32,
 ) -> Result<(BlockProof, StreamingReport), ProverError> {
     assert!(pass1_in_flight >= 1, "max_in_flight must be at least 1");
+    // The measurement switch that delays pass 2's openings, read once, here,
+    // so one that does not parse is refused before any work
+    // (`docs/spec/streaming.md` §2, "The opening delay").
+    let delay = crate::open_delay()?;
     debug_only!(debug::banner("prove_block_streaming"));
     dlog!(
         Phase,
@@ -571,7 +578,7 @@ fn stream<'h>(
     let batches = setup.statement_batches(counts, &cut)?;
     dlog!(
         Phase,
-        "apogee stream   cut per={} budget={} batches={} in_flight={} held={} by={}",
+        "apogee stream   cut per={} budget={} batches={} in_flight={} held={} {}by={}",
         cut.per,
         cut.budget,
         batches.len(),
@@ -580,6 +587,10 @@ fn stream<'h>(
             let floor = setup.held_floor(&fixed, &PlannedBatch::ranges(&batches), 0);
             format!("{cap} floor={floor}")
         }),
+        match delay.is_zero() {
+            true => String::new(),
+            false => format!("delay_ms={} ", delay.as_millis()),
+        },
         match &derived {
             None => "given".to_string(),
             Some(d) => format!(
@@ -617,6 +628,7 @@ fn stream<'h>(
         max_in_flight,
         batches,
         held,
+        delay,
         events.as_ref(),
         &mut report,
     )?;
@@ -853,6 +865,10 @@ fn chunk_source<'a>(
 /// hold it and a batch is closing, and a window round takes the shards the
 /// cap admits (`docs/spec/streaming.md` §2, "The held cap"). `None` is the
 /// pass without it.
+///
+/// Each opening sleeps `delay` first, in its turn: the measurement switch
+/// [`crate::OPEN_DELAY_VAR`], zero where it is unset
+/// (`docs/spec/streaming.md` §2, "The opening delay").
 #[allow(clippy::too_many_arguments)]
 fn pass2(
     setup: &ProverSetup,
@@ -862,6 +878,7 @@ fn pass2(
     max_in_flight: usize,
     batches: Vec<PlannedBatch>,
     held: Option<u64>,
+    delay: Duration,
     events: Option<&Events<'_>>,
     report: &mut StreamingReport,
 ) -> Result<(Vec<ShardProof>, Vec<OpeningBatch>), ProverError> {
@@ -894,6 +911,11 @@ fn pass2(
         None => &Open,
     };
     let open = |start: u32, shards: Vec<(ShardProof, HeldShard)>| {
+        // The opening delay, in this opening's turn, so the batches that
+        // close meanwhile wait behind it, held: a measurement's backlog.
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
         let (proofs, held): (Vec<ShardProof>, Vec<HeldShard>) = shards.into_iter().unzip();
         // The shape the cut planned the batch under, if any.
         let shape = batches
