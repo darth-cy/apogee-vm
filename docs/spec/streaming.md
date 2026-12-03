@@ -29,12 +29,26 @@ A shard costs its height times its circuit's width ([circuits.md](circuits.md) �
 of its rows are live. `gkr::forward` holds every inner layer as `Fp2` elements,
 `16·Σ_{k≥1} w_k·2^{n_k}` bytes over layer `k`'s width and variable count (4.2 GiB for a `2^20`
 `MUL_DIV` shard, 16.4 GiB for a `2^22` `MEM_SUBWORD` one), and `gkr::prove` adds a copy of the
-layer it reduces and an `eq` table. `ProverSetup::shard_bytes` is that bound, beside the committed
-columns at 8 bytes an entry:
+layer it reduces and an `eq` table. A pass-2 worker proves a shard in three stages, and
+`ProverSetup::shard_bytes` is the most of them:
 
 ```text
-shard_bytes = 8·w_0·2^{n_0} + 16·(Σ_{k≥1} w_k·2^{n_k} + max_{k≥1} w_k·2^{n_k} + 2^{n_0})
+fill        = rows + records + 8·(w_0 + 2)·2^{n_0}
+commitments = 8·w_0·2^{n_0} + views + opener_M + opener_W
+gkr         = 8·w_0·2^{n_0} + opener_M + opener_W
+              + 16·(Σ_{k≥1} w_k·2^{n_k} + max_{k≥1} w_k·2^{n_k} + 2^{n_0})
+shard_bytes = max(fill, commitments, gkr)
 ```
+
+The **fill** is pass 1's (below), its columns every base column, the multiplicities among them;
+it reads the shard's rows, which the worker lets go as soon as the columns are filled, so neither
+later stage holds them. The **commitments** hold the base layer, every column of which is
+committed, at 8 bytes an entry, the `M` opener beside the `W` one being formed, and the `A` views
+`pcs::commit` reads (`commit_M`'s terms, below). The **GKR pass** holds the columns and both
+openers, which the shard keeps for its opening (§2), beside its layers. An opener is charged once,
+as the shard's held bound charges it (§2). Every family of the reference config of more than
+`2^12` rows peaks in its GKR pass: 15.6 GiB for the `2^22` `ADD_SUB_LUI_AUIPC` shard, whose
+964 MiB of rows are gone by then.
 
 **What pass 1 holds** is less: it proves nothing, its worker filling a shard and committing the
 `M` columns among them, as a window round's task does over the final state (§2).
@@ -59,10 +73,10 @@ waiting shards' rows and the final state are beside the window, as in pass 2 (§
 `window_bytes_of` is of `shard_bytes`. A pass-1 shard is a pass-2 shard's first steps, the same
 fill and the same commitment with fewer columns beside it. Over the reference profile's config
 the model is at most `shard_bytes` for every family but the two public windows of `2^12` rows,
-whose commitment's fixed tables, 0.38 MiB, are most of their 0.59 and 0.54 MiB and are more than
-`shard_bytes` counts, no commitment at all: 5.4 GiB for the `2^22` `ADD_SUB_LUI_AUIPC` shard
-against 15.6, 1.8 GiB for a `2^20` `MUL_DIV` one against 7.2; and the reference statement's
-pass-1 window is 5.4 GiB at one in flight against 15.6, 15.0 GiB at eight against 49.4.
+0.59 and 0.54 MiB, which count their fill beside their commitment's fixed tables, 0.38 MiB of
+them, and come to 32 bytes past it: 5.4 GiB for the `2^22` `ADD_SUB_LUI_AUIPC` shard against 15.6,
+1.8 GiB for a `2^20` `MUL_DIV` one against 7.2; and the reference statement's pass-1 window is
+5.4 GiB at one in flight against 15.6, 15.0 GiB at eight against 49.5.
 
 A job a worker cannot hold even idle at one shard in flight is refused,
 `ProverError::Capacity { required, available }`: the bytes it needs there and the worker's usable
@@ -393,7 +407,12 @@ window_beside_held(k) + C + open
 
 for its shards and openings, `window_beside_held(k)` the `k` costliest shards' `shard_bytes − h`:
 `prover::window_beside_held_of(families, config, counts, k)`, which needs no key, and
-`ProverSetup::window_beside_held`. The claims in flight are reserved too, so under the floor alone
+`ProverSetup::window_beside_held`. A shard's `h`, its committed columns and its `M` and `W`
+openers, is within its `shard_bytes` once and reserved from its claim, before the openers exist,
+so what it holds past its reservation is its fill's rows and records, or its GKR pass's layers,
+at whichever stage is the most: the reference statement's window beside a cap is 42.38 GiB at
+eight in flight, and its window 15.57, 22.78 and 49.48 GiB at one, two and eight. The claims in
+flight are reserved too, so under the floor alone
 all but one may wait while a batch is closing; `prover::held_window_of(…, k − 1)` and
 `ProverSetup::held_window`, the `k − 1` largest `h`, is the room beside the floor at which `k` run
 while the closing batches are the floor's, the room a scheduler that sizes a cap for `k` adds
@@ -476,10 +495,10 @@ the two the other way (§2). Within a shard, parallelism is rayon over data.
 
 | held | bound | by |
 | --- | --- | --- |
-| claimed shards, and all built from them | `max_in_flight` | one a worker; asserted in `Source::claim` |
+| claimed shards, and all built from them | `max_in_flight` | one a worker, in pass 2 its rows only until its fill has read them (§1); asserted in `Source::claim` |
 | filled, unclaimed shards | rows only, one per family but an RX call's | the executor steps only for a claim with nothing waiting, a step fills at most one buffer a family but an RX call's families (§4) and the exit one; asserted in `Source::admit`. A claim a held cap refuses leaves its shard waiting, so the executor waits with it |
 | proved shards' committed columns and openers | the block's committed entries; under a held cap at least its floor, the cap | held from a shard's GKR pass to its batch's opening, as soon as the batch closes; under a cap, reserved from the shard's claim, a claim the cap does not hold waiting while a batch is closing (§2) |
-| openings running | one, its root successor's class within `budget` | `prover::eager`: a batch that closes while another is opened waits for it (§2) |
+| openings running | one, its root successor's class within `budget`, at most `opening_bytes_of` its batch (§2) | `prover::eager`: a batch that closes while another is opened waits for it (§2) |
 
 The executor never runs ahead of demand, and no worker waits for another: a slow shard holds one
 worker, and an opening the worker that runs it, its place in the window held until the opening
