@@ -706,9 +706,8 @@ they do for an honest prover's columns; and anything [proof.md](proof.md) §1's 
 that this execution does not choose: the identity a verifier holds, the key.
 
 **Cost**, measured on 2026-11-24 on an Apple M5 Pro (18 cores, 48 GB), release build, under
-`apogee-host`'s `guard.sh 8 900`, on `guests/amazon`'s batch from
-`crates/emulator/tests/guests.rs` (77 signed purchases, 3,860,659 cycles) with its execution
-families at `2^20`, 22 statement shards:
+`apogee-host`'s `guard.sh 8 900`, on a guest's run of 3,860,659 cycles with its execution families
+at `2^20`, 22 statement shards:
 
 | | wall | peak RSS |
 | --- | --- | --- |

@@ -48,7 +48,7 @@ fn main() {
 and append it to the list in `guests/Cargo.toml`:
 
 ```toml
-members = ["fib", "echo", "rvc-dense", "amm", "orderbook", "atomics", "opcodes", "heap", "addsub", "control", "alu", "mem", "shards", "public-io", "precompiles", "amazon", "hello"]
+members = ["fib", "echo", "rvc-dense", "amm", "orderbook", "atomics", "opcodes", "heap", "addsub", "control", "alu", "mem", "shards", "public-io", "precompiles", "rx-chain", "rx-ops", "hello"]
 ```
 
 - `#![no_std]`: the target is bare metal. `extern crate alloc;` adds `Vec`, `Box` and `String`
@@ -65,7 +65,6 @@ The guests in the tree are worked examples:
 | `fib` | the smallest SDK guest: a `u32` in, a `u32` out |
 | `echo`, `heap` | the allocator: advice copied through heap buffers, `Vec` and `Box` churn |
 | `amm`, `orderbook` | 128- and 256-bit integers with no heap; `BTreeMap`, sorting, a sorted order from advice checked |
-| `amazon` | a database of two tables a proof follows by digest (§3.3); requests signed with Falcon-512 (§3.1) |
 | `atomics`, `opcodes`, `rvc-dense` | the A extension from `core::sync::atomic`; every RV64IMAC instruction; RVC expansion |
 | `addsub`, `control`, `alu`, `mem`, `shards` | assembly with its own `_start` and no SDK, checking its own result and exiting 0; `shards` fills two `2^20` shards |
 
@@ -126,7 +125,7 @@ fn main() {
   business data, signed or opened against the state, and what attests it, a key, a signature, a
   table's proof; no byte that is format alone, a constant header, padding or trailing zeros. Every
   byte it carries is consumed, so one missing or extra throws every read after it into a refusal,
-  and a byte past the last read is a panic (`guests/amazon`, §3.3).
+  and a byte past the last read is a panic.
 
 `digest` is a collision-resistant hash: a sponge of `guest_sdk::poseidon2_permute`, say (§3.1).
 [ecall-abi.md](spec/ecall-abi.md) §6 lists the SDK.
@@ -195,10 +194,10 @@ Cutting a guest's cycles has more than one strategy, and two are in use:
   calls instead of running it (§3.1).
 - **The input's format.** Whoever builds the input, a backend say, can shape it so the guest does
   less, and the guest presumes that shape rather than making it: it asserts the shape and never
-  sorts. `guests/amazon`'s advice holds each record its batch reads once, ascending by key, so its
-  batch runs in memory and each table costs one validation and one finalization however its
-  requests interleave (§3.3). The requests' order is the builder's policy and becomes part of the
-  batch: the guest proves the order it is given, and another order can be another result.
+  sorts. Advice that holds each record a batch reads once, ascending by key, lets the batch run in
+  memory, each table costing one validation and one finalization however its requests interleave
+  (§3.3). The requests' order is the builder's policy and becomes part of the batch: the guest
+  proves the order it is given, and another order can be another result.
 
   The builder also knows where each record lies, so it says so and the guest checks instead of
   searching; records laid out as whole `u64`s are read and edited where they lie.
@@ -257,13 +256,8 @@ let after = poseidon2_compress(&users.root(), &listings.root()); // the finaliza
 
 `guest_sdk::mpt` is [precompiles.md](spec/precompiles.md) §5's.
 
-`guests/amazon` is the two-table case: users keyed by address, listings by id, its snapshot the
-compression of the two roots. Its actions are purchases, each signed by its buyer with Falcon-512
-(§3.1). The public input is the snapshot and the market; the requests, keys and signatures are
-advice, and every request applies or the batch panics, so the backend that builds the batch leaves
-out any request that cannot apply. It is specialized on its structure: each request carries its
-records' places, checked instead of searched, and records are edited where they lie and written back
-by place. Its layout is documented in its source.
+The sketch is the two-table case: users keyed by address, listings by id, the snapshot the
+compression of the two roots.
 
 ## 4. Build it
 

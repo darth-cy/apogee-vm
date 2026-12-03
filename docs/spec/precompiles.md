@@ -8,8 +8,8 @@ mechanism (§1, §2), the calls' circuits (§3, §4, §6–§9) and the SDK over
 §6.2–§6.3; Falcon-512's HashToPoint, §7.7). A seventh, `RX_RUN`, the recursion coprocessor, is
 specified in [rx.md](rx.md) on this page's mechanism, its SDK `guest_sdk::rx` (rx.md §3.1, §4.1).
 
-The VM has no Keccak precompile. A bitwise hash is inefficient to prove: in a 254-purchase
-`guests/amazon` proof, Keccak's three families took 25.8% of shard time against Poseidon2's 5.3%.
+The VM has no Keccak precompile. A bitwise hash is inefficient to prove: in a measured application
+proof of 2026-11, Keccak's three families took 25.8% of shard time against Poseidon2's 5.3%.
 A scheme that specifies SHAKE or SHA-3 has its hashing replaced by a Poseidon2-A64-C5
 construction, as Falcon-512's HashToPoint is (§7.7). Restoring Keccak is a negative choice.
 
@@ -738,8 +738,8 @@ that constant and then the very bytes the decode call reads `h` from (§8), so i
 and names the key a signature verifies under. `salt` is the signature's 40 bytes before `s2`.
 `context` is the application's, 0 to 255 bytes, FIPS 204's and 206's convention: a signer refuses
 a longer one, as the SDK's verifier does by a panic, and a signature under one context does not
-verify under another. The address is the key's name in a guest's state (`guests/amazon`), 256
-bits, each of its four lanes below `p`.
+verify under another. The address is the key's name in a guest's state, 256 bits, each of its four
+lanes below `p`.
 
 **Sampling.** The SDK makes HashToPoint's rejection itself: it compares each squeezed lane with `T`
 in guest code, a proven compare, and keeps each lane below it as the next of `c`'s 128, converting

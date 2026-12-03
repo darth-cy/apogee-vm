@@ -2911,7 +2911,7 @@ mod tests {
 
     /// The reference block's 43 shards, in statement order
     /// (`docs/spec/proof.md` §1.2), its [`REFERENCE_LEAD`] leading window
-    /// shards first: the measured Amazon run of 2026-11-22
+    /// shards first: a block measured on 2026-11-22
     /// (`crates/verifier-core`'s `tests/plan.rs`, which lists them by family).
     fn reference() -> Vec<Kind> {
         use family as x;

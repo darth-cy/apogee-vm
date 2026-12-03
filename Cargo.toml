@@ -96,9 +96,8 @@ postcard = { version = "1", default-features = false }
 sha3 = "0.10"
 
 # Test only. Falcon-512 with Poseidon2's HashToPoint, the host's half: keys,
-# signatures, the key digest and the address, which the SDK's verifier and
-# `guests/amazon` are held to. Never linked by the prover, the verifier or a
-# guest.
+# signatures, the key digest and the address, which the SDK's verifier is
+# held to. Never linked by the prover, the verifier or a guest.
 apogee-falcon512 = { path = "tools/falcon512/rust" }
 
 # Test only. The MPT precompile's crit-bit trie, the host's half: tables, their

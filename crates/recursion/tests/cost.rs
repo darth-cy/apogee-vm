@@ -3,13 +3,10 @@
 //! its class's, past the class's limits as the plan refuses them; each
 //! class's price over its statement, and, recorded at the first run, the
 //! two prices beside the design's §8.2. Ignored, with the proving suites:
-//! the cost grows with the items of a proved block, and the reference leaf
-//! fits `N20`.
+//! the cost grows with the items of a proved block.
 
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;
-
-use std::path::Path;
 
 use field::{Fp, Fp2};
 use pcs_verify::params::GROUPING;
@@ -24,16 +21,7 @@ use recursion::plan::{lay, plan, PlanError};
 use recursion::programs::frame::Record;
 use recursion::programs::opening::Root;
 use recursion::table::{self, names, Table};
-use verifier_core::{
-    BlockProof, NodeInput, NodeJournal, NodeLists, Profile, ProgramIdentity, VerifyingKey,
-    ZERO_DIGEST,
-};
-
-/// `class`'s table at the reference deployment's menu.
-fn reference(class: Class) -> Table {
-    table::table(class, &Menu::reference(class))
-        .unwrap_or_else(|e| panic!("{}'s table: {e}", class.name()))
-}
+use verifier_core::{NodeInput, NodeJournal, NodeLists, Profile, ProgramIdentity, ZERO_DIGEST};
 
 /// `N20`'s table deployed alone, its menu its own node shape: no profile,
 /// so it closes no block from segments.
@@ -319,71 +307,4 @@ fn the_cost_grows_with_the_items() {
             &format!("{} to {} blocks", n + 1, n + 2),
         );
     }
-}
-
-/// The reference block proved for recursion, one batch under the reference
-/// shape (`docs/spec/orchestration.md` §1.2), and its key: the dev server's
-/// proof archive, `<directory>/<stem>` in `APOGEE_REFERENCE_LEAF`
-/// (`verifier::proof_archive`), proved under
-/// `BatchCut::for_leaf([the reference shape], machine)`: what
-/// `tests/leaf.rs`'s `the_reference_block_proved_for_recursion_is_archived`
-/// writes.
-fn reference_leaf() -> (VerifyingKey, BlockProof) {
-    let path = std::env::var("APOGEE_REFERENCE_LEAF")
-        .expect("APOGEE_REFERENCE_LEAF names the reference block's archive, proved for recursion");
-    let path = Path::new(&path);
-    let dir = path
-        .parent()
-        .expect("APOGEE_REFERENCE_LEAF is <directory>/<stem>");
-    let stem = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .expect("APOGEE_REFERENCE_LEAF is <directory>/<stem>");
-    let (vk, _, public, block) =
-        verifier::proof_archive::read_proof(dir, stem).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(&public, block.statement(), "the archive's statement");
-    (vk, block)
-}
-
-fn report(what: &str, c: &Cost) {
-    println!(
-        "{what}: rows {:?} ({} permutations), {} calls, {} advice bytes; table {:?}; \
-         price {:.1} CPU-s; over {:?}",
-        c.rows,
-        c.perms(),
-        c.calls,
-        c.advice,
-        c.table,
-        c.cpu(),
-        c.over()
-    );
-}
-
-/// **The reference leaf fits `N20`** (`docs/spec/orchestration.md` §1.2,
-/// §1.4): the reference block, one batch under its shape, verified whole by
-/// one leaf, is within every limit of `N20` at the reference deployment's
-/// menu, its cost the plan's.
-#[test]
-#[ignore = "record at the first dev-server run"]
-fn the_reference_leaf_fits_n20() {
-    let (vk, block) = reference_leaf();
-    let shape = Profile::reference().shape().expect("the reference shape");
-    assert_eq!(block.openings.len(), 1, "one batch");
-    assert_eq!(
-        block.openings[0].shape.as_ref().map(|s| &s.kinds),
-        Some(&shape),
-        "under the reference shape"
-    );
-    let items = [Item::Block {
-        vk: &vk,
-        block: &block,
-    }];
-    let input = leaf_input();
-
-    let n20 = reference(Class::N20);
-    let c = cost(&n20, &input, &items).unwrap_or_else(|e| panic!("N20: {e:?}"));
-    report("N20", &c);
-    assert_eq!(c.over(), None, "the reference leaf fits N20");
-    let p = plan(&n20, &input, &items).unwrap_or_else(|e| panic!("N20's plan: {e:?}"));
-    assert_eq!(c.rows, p.rows, "the plan's rows");
 }

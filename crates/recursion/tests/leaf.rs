@@ -3,47 +3,23 @@
 //! its input and its plan's payload padded to the class's `k` windows,
 //! held to the executor's layout; and, `#[ignore]`d for the dev server, a
 //! leaf proved and verified at layer 1 (`recursion::prove_leaf`), its
-//! journal read back: over `guests/public-io`'s block, and over the
-//! reference block, stage D's check (the recursion design's §10).
-//!
-//! **The reference block** is `guests/amazon`'s measured run of 2026-11-22
-//! (`metrics/apogee-amazon-proving-2026-11-22-18-51-58`): the guest built at
-//! the release profile, its 72-byte input and its advice, at that run's
-//! heights, every family at `2^16` but the cycle-owning ones at `2^20` and
-//! `ADD_SUB_LUI_AUIPC` at `2^22`; its statement is the reference profile
-//! (`verifier_core::Profile::reference`). Proved for recursion it is one
-//! batch under the reference shape, and
-//! [`the_reference_block_proved_for_recursion_is_archived`] writes it where
-//! `APOGEE_REFERENCE_LEAF` names, `<directory>/<stem>`
-//! (`verifier::proof_archive`), for this file's leaf and `tests/cost.rs`'s
-//! `the_reference_leaf_fits_n20` to read:
-//!
-//! ```text
-//! APOGEE_REFERENCE_RUN=<the run's raw/>  APOGEE_REFERENCE_LEAF=<dir>/<stem> \
-//!   cargo test --release -p recursion --test leaf -- --ignored --test-threads=1 \
-//!   the_reference_block_proved_for_recursion_is_archived
-//! ```
+//! journal read back, over `guests/public-io`'s block.
 
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Instant;
 
-use constants::family;
 use constants::guest_memory::ADVICE_ORIGIN;
-use emulator::GuestIo;
 use field::{Fp, Fp2};
 use pcs_verify::SetupClaim;
-use program::ProgramParams;
 use prover::BatchCut;
 use recursion::class::{Class, Menu, WINDOW_HEIGHT};
 use recursion::image::{finish_data, FRAME_BYTES, START_DATA};
 use recursion::native::{Call, Item, Run};
 use recursion::plan::{lay, PlanError};
 use recursion::programs::frame::Record;
-use recursion::table::{self, names, Table};
+use recursion::table::{self, names};
 use recursion::{prove, prove_leaf, NodeProof, NodeSetup};
 use verifier_core::{
     blocks_chain, check_setup_claim, BlockClaim, BlockProof, NodeInput, NodeJournal, NodeLists,
@@ -104,12 +80,6 @@ fn synthetic(phases: &[(String, usize)]) -> Run {
         lists: NodeLists::default(),
         calls,
     }
-}
-
-/// `class`'s table at the reference deployment's menu.
-fn reference(class: Class) -> Table {
-    table::table(class, &Menu::reference(class))
-        .unwrap_or_else(|e| panic!("{}'s table: {e}", class.name()))
 }
 
 /// **A node's executor gets its input and its payload, in exactly its
@@ -284,8 +254,7 @@ fn public_io_advice() -> Vec<u8> {
 /// shape (every family of its config, `Profile::of`), one batch; its leaf in
 /// `N20` with that profile on its menu, proved and verified at layer 1 by
 /// `prove_leaf`, admitting `N20`'s identity, held as `holds_the_leaf` holds
-/// it. A smaller check than the reference block's, and one that needs no
-/// archive.
+/// it.
 #[test]
 #[ignore = "proves guests/public-io's block (a 2^20 statement), sets up N20's image and proves an N20 node, an N20 node is about 1.5 billion cells (orchestration.md §1.4): the dev server, --test-threads=1"]
 fn a_public_io_blocks_leaf_proves_and_verifies() {
@@ -315,241 +284,4 @@ fn a_public_io_blocks_leaf_proves_and_verifies() {
         .unwrap_or_else(|e| panic!("the leaf: {e}"));
     report("public-io's leaf", &leaf, started.elapsed().as_secs_f64());
     holds_the_leaf(&node, &admitted, vk, &block, &leaf);
-}
-
-// ---------------------------------------------------------------------------
-// The reference block
-// ---------------------------------------------------------------------------
-
-/// The reference heights, the measured run's (`h20`): every family at
-/// `2^16`, the cycle-owning ones at `2^20` and `ADD_SUB_LUI_AUIPC` at its
-/// default, `2^22`; derivation pins the public windows at `2^12`.
-fn reference_params() -> ProgramParams {
-    let mut heights = [1u32 << 16; family::COUNT as usize];
-    for (f, h) in heights.iter_mut().enumerate() {
-        if family::CYCLE_OWNING[f] {
-            *h = 1 << 20;
-        }
-    }
-    let add = family::ADD_SUB_LUI_AUIPC as usize;
-    heights[add] = family::DEFAULT_HEIGHTS[add];
-    ProgramParams {
-        heights,
-        ..ProgramParams::defaults()
-    }
-}
-
-/// `guests/<name>` built at the release profile, as the measured run built
-/// it (`cd guests/amazon && cargo build --release`): `test_support`'s
-/// command, `--release`, into `target/guests`, the environment's flags
-/// cleared. `test_support::guest_elf` builds the dev profile, another
-/// statement.
-fn release_elf(name: &str) -> Vec<u8> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let target = root.join("target/guests");
-    let mut command = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
-    command
-        .current_dir(root.join("guests").join(name))
-        .args([
-            "build",
-            "--release",
-            "--target",
-            "riscv64imac-unknown-none-elf",
-        ])
-        .env("CARGO_TARGET_DIR", &target);
-    for key in [
-        "RUSTFLAGS",
-        "CARGO_ENCODED_RUSTFLAGS",
-        "CARGO_BUILD_RUSTFLAGS",
-        "CARGO_BUILD_TARGET",
-        "RUSTC_WRAPPER",
-        "RUSTC_WORKSPACE_WRAPPER",
-    ] {
-        command.env_remove(key);
-    }
-    let out = command
-        .output()
-        .unwrap_or_else(|e| panic!("running cargo for guests/{name}: {e}"));
-    assert!(
-        out.status.success(),
-        "guests/{name} does not build at release:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let path = target
-        .join("riscv64imac-unknown-none-elf/release")
-        .join(name);
-    std::fs::read(&path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()))
-}
-
-/// The measured run's input and advice, and the journal it committed:
-/// `amazon.input`, `amazon.advice` and `amazon.journal` in the directory
-/// `APOGEE_REFERENCE_RUN` names (the run's `raw/`, or the batch the
-/// `bizbench` driver wrote).
-fn reference_run() -> (GuestIo, Vec<u8>) {
-    let dir = std::env::var("APOGEE_REFERENCE_RUN")
-        .expect("APOGEE_REFERENCE_RUN names the reference run's directory");
-    let read = |what: &str| {
-        let path = Path::new(&dir).join(format!("amazon.{what}"));
-        std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-    };
-    (
-        GuestIo {
-            input: read("input"),
-            advice: read("advice"),
-        },
-        read("journal"),
-    )
-}
-
-/// `APOGEE_REFERENCE_LEAF`, `<directory>/<stem>`: where the reference block
-/// proved for recursion is archived (`verifier::proof_archive`).
-fn reference_leaf_path() -> (PathBuf, String) {
-    let path = std::env::var("APOGEE_REFERENCE_LEAF")
-        .expect("APOGEE_REFERENCE_LEAF names the reference block's archive, <directory>/<stem>");
-    let path = Path::new(&path);
-    let dir = path
-        .parent()
-        .expect("APOGEE_REFERENCE_LEAF is <directory>/<stem>");
-    let stem = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .expect("APOGEE_REFERENCE_LEAF is <directory>/<stem>");
-    (dir.to_path_buf(), stem.to_string())
-}
-
-/// The reference profile's counts, one a family of `config`, 0 for a
-/// family it does not name.
-fn reference_counts(config: &verifier_core::VmConfig) -> Vec<u32> {
-    let profile = Profile::reference();
-    config
-        .families
-        .iter()
-        .map(|&(f, _)| {
-            profile
-                .families
-                .iter()
-                .find(|p| p.0 == f)
-                .map_or(0, |p| p.2)
-        })
-        .collect()
-}
-
-/// **The reference block, proved for recursion and archived**
-/// (`docs/spec/orchestration.md` §1.2, §4): `guests/amazon` at release over
-/// the measured run's input and advice, at its heights, under
-/// `BatchCut::for_leaf([the reference shape], machine)`, `machine` this
-/// machine's cut of a statement of the reference counts: one batch under the
-/// reference shape; its journal the measured run's; `verify_block` accepts
-/// it at layer 0; and its key and block are written to
-/// `APOGEE_REFERENCE_LEAF`, which `the_reference_blocks_leaf_proves_and_
-/// verifies` here and `tests/cost.rs`'s reference leaf read. Its statement's
-/// profile is printed beside the reference profile: a statement with fewer
-/// shards is the same batch, padded.
-///
-/// A machine whose budget is below the reference shape's root class refuses
-/// it, `ProverError::Menu` (P1's note): run it where the budget holds `2^30`.
-#[test]
-#[ignore = "proves the reference block, guests/amazon's measured run: 5.4 million cycles, 43 shards, about 40 GiB at 8 in flight, about a minute on the dev server, --test-threads=1; needs APOGEE_REFERENCE_RUN and APOGEE_REFERENCE_LEAF"]
-fn the_reference_block_proved_for_recursion_is_archived() {
-    let (io, journal) = reference_run();
-    let (dir, stem) = reference_leaf_path();
-    let setup = host::setup(&release_elf("amazon"), &reference_params())
-        .unwrap_or_else(|e| panic!("guests/amazon: {e}"));
-    let shape = Profile::reference().shape().expect("the reference shape");
-    let machine = setup
-        .machine_cut(&reference_counts(&setup.vk.config), common::IN_FLIGHT)
-        .unwrap_or_else(|e| panic!("the machine's cut: {e:?}"));
-    let cut = BatchCut::for_leaf(vec![shape.clone()], machine);
-    let started = Instant::now();
-    let (block, report) =
-        prover::prove_block_streaming_batched(&setup, &io, common::IN_FLIGHT, cut, 0)
-            .unwrap_or_else(|e| panic!("the reference block under its shape: {e:?}"));
-    let wall = started.elapsed().as_secs_f64();
-    let public = block.statement();
-    assert_eq!(public.output, journal, "the measured run's journal");
-
-    let found = Profile::of(&setup.vk.config, &public.shard_counts);
-    let sorted = |p: &Profile| {
-        let mut f = p.families.clone();
-        f.sort_unstable();
-        f
-    };
-    if sorted(&found) != sorted(&Profile::reference()) {
-        println!(
-            "the reference block's statement is not the reference profile: {:?}",
-            found.families
-        );
-    }
-    assert_eq!(block.openings.len(), 1, "one batch");
-    let opened = block.openings[0].shape.as_ref().expect("under a shape");
-    assert_eq!(opened.kinds, shape, "the reference shape");
-    verifier::verify_block(&setup.vk, &block, public, 0).expect("the reference block verifies");
-
-    let paths = verifier::proof_archive::write_proof(&dir, &stem, &setup.vk, &block)
-        .unwrap_or_else(|e| panic!("writing the archive: {e}"));
-    println!(
-        "the reference block: {wall:.1} s, {} cycles, {} shards, {} of {} positions marked, \
-         pass 1 {:.1} s, pass 2 {:.1} s, openings {:.1} s; archived at {}",
-        report.cycles,
-        report.shards,
-        opened.mask.iter().filter(|&&m| m).count(),
-        opened.kinds.len(),
-        report.pass1_ns as f64 / 1e9,
-        report.pass2_ns as f64 / 1e9,
-        report.open_ns as f64 / 1e9,
-        paths.block.display()
-    );
-}
-
-/// The reference block proved for recursion, and its key: the archive
-/// `APOGEE_REFERENCE_LEAF` names.
-fn reference_block() -> (VerifyingKey, BlockProof) {
-    let (dir, stem) = reference_leaf_path();
-    let (vk, _, public, block) =
-        verifier::proof_archive::read_proof(&dir, &stem).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(&public, block.statement(), "the archive's statement");
-    (vk, block)
-}
-
-/// **The reference block's leaf proves and verifies**: stage D's check
-/// (the recursion design's §10, `docs/spec/orchestration.md` §2.1). The
-/// reference block, one batch under the reference shape, `verify_block`'s
-/// at layer 0; a leaf over it whole in `N20` at the reference deployment's
-/// menu, admitting `N20`'s identity: planned (the native run accepts it, as
-/// `verify_block` does: §6.6's check 1), proved at layer 1 under
-/// `BatchCut::for_node(𝔫(N20))`, its journal the native run's (check 2's
-/// value for value, at the journal), verified at layer 1 by `prove_leaf`;
-/// held as `holds_the_leaf` holds it: its claim the block's `(identity,
-/// io)`, its setup claim holding, a final proof of that claim.
-#[test]
-#[ignore = "needs APOGEE_REFERENCE_LEAF, the archive the_reference_block_proved_for_recursion_is_archived writes; sets up N20's image and proves an N20 node, an N20 node is about 1.5 billion cells (orchestration.md §1.4): the dev server, --test-threads=1"]
-fn the_reference_blocks_leaf_proves_and_verifies() {
-    let (vk, block) = reference_block();
-    let shape = Profile::reference().shape().expect("the reference shape");
-    assert_eq!(block.openings.len(), 1, "one batch");
-    assert_eq!(
-        block.openings[0].shape.as_ref().map(|s| &s.kinds),
-        Some(&shape),
-        "under the reference shape"
-    );
-    verifier::verify_block(&vk, &block, block.statement(), 0)
-        .expect("the reference block verifies");
-
-    let started = Instant::now();
-    let node = NodeSetup::new(reference(Class::N20)).unwrap_or_else(|e| panic!("N20's image: {e}"));
-    println!(
-        "N20's image set up in {:.1} s: {} programs",
-        started.elapsed().as_secs_f64(),
-        node.table.entries.len()
-    );
-    let admitted = vec![node.identity()];
-    let items = [Item::Block {
-        vk: &vk,
-        block: &block,
-    }];
-    let started = Instant::now();
-    let leaf = prove_leaf(&node, &admitted, &items, common::IN_FLIGHT)
-        .unwrap_or_else(|e| panic!("the reference leaf: {e}"));
-    report("the reference leaf", &leaf, started.elapsed().as_secs_f64());
-    holds_the_leaf(&node, &admitted, &vk, &block, &leaf);
 }

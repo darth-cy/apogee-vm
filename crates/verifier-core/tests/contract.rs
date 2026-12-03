@@ -56,7 +56,7 @@ fn every_menu_shape_alone_contracts_as_it_walks() {
     }
 }
 
-/// The reference block's 43 shards (the measured Amazon run of 2026-11-22),
+/// The reference block's 43 shards (a block measured on 2026-11-22),
 /// one batch.
 #[test]
 fn the_reference_block_contracts_as_it_walks() {

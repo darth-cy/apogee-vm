@@ -105,7 +105,7 @@ fn every_menu_successor_is_aligned_and_its_tail_its_class() {
     );
 }
 
-/// The reference block's 43 shards (the measured Amazon run of 2026-11-22)
+/// The reference block's 43 shards (a block measured on 2026-11-22)
 /// open as one batch, within the setup, under either grouping, every fold's
 /// successor aligned.
 #[test]

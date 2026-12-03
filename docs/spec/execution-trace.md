@@ -156,10 +156,10 @@ passes `max_cycles` cycles: the cycle that would be number `max_cycles + 1` is t
 `CycleLimit { limit }`, raised before it is recorded, so a guest that never exits is stopped. The
 cap is checked where the clock is, in the same per-cycle comparison against the lower of the cap
 and the clock's last cycle `2^36 − 1` (§1); a cap the clock reaches first leaves `ClockOverflow`.
-`run` is `run_bounded` at `u64::MAX`, unchanged, and the cap costs nothing measurable: over
-`guests/amazon`'s batch from `crates/emulator/tests/guests.rs`, 3,860,659 cycles, in a release
-build on an Apple M5 Pro on 2026-11-24, the medians of 15 runs are 67.4 ms for `run`, 67.5 ms for
-`run_bounded` and 67.1 ms for `run` before the cap, 57 MHz each.
+`run` is `run_bounded` at `u64::MAX`, unchanged, and the cap costs nothing measurable: over a
+guest's run of 3,860,659 cycles, in a release build on an Apple M5 Pro on 2026-11-24, the medians
+of 15 runs are 67.4 ms for `run`, 67.5 ms for `run_bounded` and 67.1 ms for `run` before the cap,
+57 MHz each.
 
 Four points differ from a hosted RV64IMAC. `sc` always succeeds, storing and writing 0, as the
 circuits do ([memory-ops.md](memory-ops.md)). A misaligned halfword, word or doubleword access is
