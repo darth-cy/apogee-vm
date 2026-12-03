@@ -104,8 +104,18 @@ pub struct JobReport {
     /// (`docs/spec/orchestration.md` §4); `None` for any other job, and
     /// under `Planning::Eager`, which caps nothing.
     pub held: Option<[u64; 2]>,
-    /// Its wall clock, from the run's start, in nanoseconds.
+    /// A block's claims its held cap held back, the prover's
+    /// `StreamingReport::held_waits` (`docs/spec/streaming.md` §2, "The held
+    /// cap"); 0 for any other job, and for a block that ended without its
+    /// proof.
+    pub held_waits: u64,
+    /// Its wall clock, in nanoseconds from [`FinalProof::begun`],
+    /// `tree::prove`'s entry: its start; when its promise became `planned`,
+    /// a block's at its plan, a node job's at its start, and its start where
+    /// that never happened; and its end. Its promise was `memory` before
+    /// `planned_ns` and `planned` from then.
     pub start_ns: u64,
+    pub planned_ns: u64,
     pub end_ns: u64,
     /// Whether this attempt of a block ended requeued
     /// (`docs/spec/orchestration.md` §4, "A need above the promise"): ready
@@ -154,6 +164,10 @@ pub struct FinalProof {
     /// (`Job::layer`), in the order they started; a requeued block's each
     /// attempt.
     pub report: Vec<JobReport>,
+    /// The instant its report's times count from, `tree::prove`'s entry
+    /// (`JobReport::start_ns`): the clock a caller reads its own samples
+    /// against.
+    pub begun: Instant,
 }
 
 impl FinalProof {
@@ -305,7 +319,8 @@ enum Event {
     /// ([`Need`]), its hook waiting for the answer ([`answer`]): the promise
     /// its plan is made within, or the refusal that ends its attempt.
     Need(JobId, usize, Need, mpsc::Sender<Result<u64, ProverError>>),
-    Block(JobId, usize, Result<BlockProof, ProverError>),
+    /// A block's proof and its held cap's waits, or its refusal.
+    Block(JobId, usize, Result<(BlockProof, u64), ProverError>),
     Node(JobId, Result<NodeProof, ProveError>),
     Final(JobId, Result<Vec<BlockClaim>, VerifyError>),
     Panic(JobId),
@@ -1186,6 +1201,8 @@ pub fn prove(
     record: &JobRecord,
     options: &Options,
 ) -> Result<FinalProof, TreeError> {
+    // The clock every job's times count from, `FinalProof::begun`.
+    let begun = Instant::now();
     record
         .check(&nodes.admitted, &nodes.profiles)
         .map_err(TreeError::Record)?;
@@ -1240,7 +1257,6 @@ pub fn prove(
         node_proofs: HashMap::new(),
     };
     let mut memo = HashMap::new();
-    let begun = Instant::now();
     let ns = |at: Instant| at.saturating_duration_since(begun).as_nanos() as u64;
     let mut report: Vec<JobReport> = Vec::new();
     // Each block's plan, from its `Planned` event, which comes before any
@@ -1286,6 +1302,7 @@ pub fn prove(
                         scheduler.planned(id, plan.memory);
                         if let Some(r) = attempt(&mut report, id) {
                             r.planned = scheduler.graph().memory(id);
+                            r.planned_ns = ns(at);
                             r.in_flight[1] = plan.in_flight;
                             r.held = plan.held;
                         }
@@ -1314,7 +1331,12 @@ pub fn prove(
                             (Some(Ending::Again), _) => {
                                 earliest(&mut failed, unit, TreeError::Requeue { job: id })
                             }
-                            (_, Ok(block)) => store.ended(b, block),
+                            (_, Ok((block, waits))) => {
+                                store.ended(b, block);
+                                if let Some(r) = attempt(&mut report, id) {
+                                    r.held_waits = waits;
+                                }
+                            }
                             (_, Err(error)) => earliest(&mut failed, unit, refused(id, b, error)),
                         }
                         id
@@ -1393,7 +1415,9 @@ pub fn prove(
                                 planned: scheduler.graph().memory(s.id),
                                 in_flight,
                                 held: None,
+                                held_waits: 0,
                                 start_ns,
+                                planned_ns: start_ns,
                                 end_ns: 0,
                                 requeued: false,
                             });
@@ -1439,6 +1463,7 @@ pub fn prove(
         record: record.clone(),
         plans: plans.into_iter().map(Option::unwrap_or_default).collect(),
         report,
+        begun,
     })
 }
 
@@ -1602,7 +1627,8 @@ fn spawn<'scope, 's: 'scope>(
                     let on_batch = |ready: BatchReady| inbox.push(Event::Batch(b, Box::new(ready)));
                     let result =
                         prover::prove_block_streaming_planned(setup, io, mif, plan, on_batch, 0);
-                    Event::Block(id, b, result.map(|(block, _)| block))
+                    let result = result.map(|(block, report)| (block, report.held_waits));
+                    Event::Block(id, b, result)
                 })
             });
         }
