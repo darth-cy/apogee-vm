@@ -99,8 +99,9 @@ the 12 bytes of range and length the block adds, and `ms=` its wall clock. `pass
 `batches=`, `held_bytes=`, the most columns and openers held at once, `open_ms=`, every opening's
 wall clock summed, and `tail_ms=`, the openings' wall clock after the last shard was proved, both
 parts of its `ms=`; the archived path's `apogee block openings done` gives `shards=` and
-`batches=`, after `apogee block openings rebuilt held= planned=` where a retry rebuilds another
-cut's openings, its batch count and the cut's ([streaming.md](spec/streaming.md) §6). A shard's
+`batches=`, after `apogee block openings rebuilt held= planned=` where a retry rebuilds openings
+that are not the cut's, their batch count, or `undecoded` for a section that does not decode, and
+the cut's ([streaming.md](spec/streaming.md) §6). A shard's
 `done bytes=` is its proof alone, which carries no opening.
 
 **`self_check`** recomputes every gate on every row before the backward pass, a second forward
