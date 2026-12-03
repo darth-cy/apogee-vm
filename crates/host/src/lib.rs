@@ -216,7 +216,9 @@ pub fn verify(vk: &VerifyingKey, block: &BlockProof) -> Result<(), VerifyError> 
 /// (`tree::Options::machine`), the policy and the worker's limits apart:
 /// each block cut by its config's profiles' shapes, each batch's leaf
 /// started as soon as its inputs exist, joins formed over consecutive
-/// proofs, and `Final`, which holds the top proof to `verify_final` under the
+/// proofs (under the default policy, `tree::Planning::REFERENCE`, in fixed
+/// groups of at most six, the same on every machine), and `Final`, which
+/// holds the top proof to `verify_final` under the
 /// deployment's admitted list: the prover's check of its own tree. The
 /// answer carries the job's record, each block's plan and each job's wall
 /// clock, memory, shards in flight and layer, and no admitted list to verify

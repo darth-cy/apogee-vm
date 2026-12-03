@@ -119,10 +119,11 @@ fn report(what: &str, fin: &FinalProof) {
 /// **A block in four batches closes** (the design's §10, stage E): the
 /// add/sub statement in `N20` with its own profile on the menu, cut a shard
 /// a batch (`ALONE` under the profile's shape) and proved by `tree::prove`
-/// under `with_shape(4)`: one block job, a leaf a batch, each starting as
-/// its batch and the ones before it have opened, and one join of the four,
-/// which opens `ctx1` before the first and closes the block after the last;
-/// its final proof lists the block's claim.
+/// under the deployment's default, pinned planning at six: one block job, a
+/// leaf a batch, each starting as its batch and the ones before it have
+/// opened, and one join of the four, the level's end, which opens `ctx1`
+/// before the first and closes the block after the last; its final proof
+/// lists the block's claim.
 #[test]
 #[ignore = "proves the add/sub statement (3.9 GB), sets up N20's image and proves five N20 nodes, an N20 node is about 1.5 billion cells (orchestration.md §1.4): the dev server, --test-threads=1"]
 fn a_block_in_four_batches_closes() {
@@ -133,7 +134,6 @@ fn a_block_in_four_batches_closes() {
     let nodes = NodeSetup::new(&deployment).unwrap_or_else(|e| panic!("{e}"));
     let options = Options {
         cut: Some(common::ALONE),
-        shape: Some(4),
         ..Options::machine()
     };
     let fin = tree::prove(&nodes, &[(&setup, &io)], &nodes.record(), &options)
@@ -185,9 +185,9 @@ fn a_block_in_four_batches_closes() {
 /// **64 blocks aggregate** (the design's §10, stage E): `guests/public-io`
 /// over 64 distinct advices, each block one batch under its profile, proved
 /// by `host::prove_final` in a deployment of `N20`, their profiles' leaf
-/// class, and `N22`, at this machine's options: the eager tree, each
-/// block's leaf as it ends, joins over consecutive proofs. Its final proof
-/// lists the 64 claims in submission order.
+/// class, and `N22`, at this machine's options and the deployment's
+/// default, pinned planning: a leaf a block, joins of six over consecutive
+/// proofs. Its final proof lists the 64 claims in submission order.
 #[test]
 #[ignore = "proves guests/public-io 64 times (a 2^20 statement each), sets up N20's and N22's images and proves about 70 nodes: the dev server, hours, --test-threads=1"]
 fn sixty_four_blocks_aggregate() {

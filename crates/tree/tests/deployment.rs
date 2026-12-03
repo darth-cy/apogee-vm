@@ -131,9 +131,9 @@ fn each_class_derives_its_config_and_two_classes_two_identities() {
 /// their two identities, `N22`'s not that of `N22` deployed alone, whose menu
 /// differs; the input at any layer that list and its digest; no cost at a
 /// class a deployment does not run, `N20` beside `N22` alone, and a node of
-/// no item refused at `FINISH`. Its new jobs are planned `Eager`, version
-/// 1, until the owner's acceptance runs of `Planning::REFERENCE` pass, and
-/// its record is its list and that policy, or the one it is given.
+/// no item refused at `FINISH`. Its new jobs are planned by
+/// `Planning::REFERENCE`, version 2, the default, and its record is its
+/// list and that policy, or the one it is given: `Eager`, to roll back.
 #[test]
 #[ignore = "heavy: commits every setup column of three node images"]
 fn the_reference_deployment_admits_n20_and_n22() {
@@ -148,17 +148,17 @@ fn the_reference_deployment_admits_n20_and_n22() {
     let admitted = d.admitted();
     assert_eq!(admitted, [d.classes[0].identity, d.classes[1].identity]);
     assert_ne!(admitted[0], admitted[1]);
-    assert_eq!(d.planning, Planning::Eager, "the default until acceptance");
+    assert_eq!(d.planning, Planning::REFERENCE, "the default");
     let record = JobRecord {
         admitted: admitted.clone(),
-        planning: Planning::Eager,
+        planning: Planning::REFERENCE,
     };
     assert_eq!(d.record(), record);
-    let pinned = d.clone().with_planning(Planning::REFERENCE).record();
+    let eager = d.clone().with_planning(Planning::Eager).record();
     assert_eq!(
-        pinned,
+        eager,
         JobRecord {
-            planning: Planning::REFERENCE,
+            planning: Planning::Eager,
             ..record
         }
     );

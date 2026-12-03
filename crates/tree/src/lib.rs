@@ -80,9 +80,8 @@ pub enum Planning {
 }
 
 impl Planning {
-    /// The policy planned for the reference deployment: pinned, joins of six
-    /// (§1). Not yet its default, which stays [`Planning::Eager`] until the
-    /// owner's acceptance runs pass.
+    /// The reference deployment's policy, and every new job's by default:
+    /// pinned, joins of six (§1).
     pub const REFERENCE: Planning = Planning::Pinned { max_children: 6 };
 
     /// Its version: `Eager`'s 1, `Pinned`'s 2.
@@ -91,6 +90,16 @@ impl Planning {
             Planning::Eager => 1,
             Planning::Pinned { .. } => 2,
         }
+    }
+}
+
+/// The policy a deployment's new jobs take unless it sets another
+/// (`docs/spec/orchestration.md` §1.5): [`Planning::REFERENCE`], pinned at
+/// six, version 2. `Eager`, version 1, stays a deployment's to choose,
+/// [`Deployment::with_planning`]: rolling back is choosing it for new jobs.
+impl Default for Planning {
+    fn default() -> Planning {
+        Planning::REFERENCE
     }
 }
 
@@ -115,8 +124,8 @@ pub struct Deployment {
     pub classes: Vec<Deployed>,
     /// In the order the deployment names them.
     pub profiles: Vec<(Profile, Class)>,
-    /// What a new job of it is planned by: [`Planning::Eager`] unless
-    /// [`Deployment::with_planning`] says otherwise.
+    /// What a new job of it is planned by: [`Planning::default`], pinned at
+    /// six, unless [`Deployment::with_planning`] says otherwise.
     pub planning: Planning,
 }
 
@@ -177,8 +186,8 @@ impl Deployment {
     /// leaf class (`docs/spec/orchestration.md` §1.2, §1.5): each class,
     /// once and smallest first, at its menu — its table, its image read and
     /// derived, the derived config held to its R-profile, its identity — and
-    /// [`Planning::Eager`]. Heavy: an identity commits every setup column of
-    /// its class's image.
+    /// [`Planning::default`]. Heavy: an identity commits every setup column
+    /// of its class's image.
     pub fn new(
         classes: &[Class],
         profiles: &[(Profile, Class)],
@@ -203,14 +212,13 @@ impl Deployment {
         Ok(Deployment {
             classes,
             profiles: profiles.to_vec(),
-            planning: Planning::Eager,
+            planning: Planning::default(),
         })
     }
 
     /// The reference deployment (`docs/spec/orchestration.md` §1.2): `N20`
     /// and `N22`, and the reference block's profile, whose leaf class is
-    /// `N20`; [`Planning::Eager`] until the owner's acceptance runs of
-    /// [`Planning::REFERENCE`] pass.
+    /// `N20`; its new jobs planned by [`Planning::REFERENCE`], the default.
     pub fn reference() -> Result<Deployment, DeploymentError> {
         Deployment::new(
             &[Class::N20, Class::N22],

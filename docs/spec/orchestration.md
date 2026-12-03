@@ -284,12 +284,13 @@ and the tree over them. It is versioned, and a job records the one it began unde
 Under `Pinned` a block's batches — their ranges, shapes and masks — and every leaf and join, its
 class, layer, children and closings, are a function of the deployment, the policy and the blocks:
 the same on every worker, at any timing. A worker decides only when each job starts, beside which
-others, and with how many shards in flight (§4). `Deployment::new` sets `Eager`, and
-`Deployment::with_planning(planning)` another; `Planning::version()` is its number.
-`Planning::REFERENCE`, `Pinned { max_children: 6 }`, is the policy planned for the reference
-deployment, its joins of six (§1); `Deployment::reference()` stays `Eager`, every new job's
-default, until the owner's acceptance runs pass. Switching is choosing the policy new jobs take, and
-so is rolling back. Neither policy reaches a table, an identity, the proof format or the verifier.
+others, and with how many shards in flight (§4). `Deployment::new` sets the default,
+`Planning::default()`: `Planning::REFERENCE`, `Pinned { max_children: 6 }`, the reference
+deployment's policy, its joins of six (§1), and every new job's unless its deployment sets another.
+`Deployment::with_planning(planning)` sets another; `Planning::version()` is its number. `Eager`
+stays: rolling back is choosing it for new jobs, as switching was choosing `Pinned`, while a job
+already begun keeps the policy it records. Neither policy reaches a table, an identity, the proof
+format or the verifier.
 
 A deployment is refused where it names no class, where a profile's leaf class is not one of its
 classes, and where a class's table, image or identity fails. Every class joins every class (§1.2),

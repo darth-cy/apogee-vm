@@ -1847,8 +1847,8 @@ mod tests {
     /// `TreeError::Record`, before they look for a block. Their own record,
     /// a new job's, and one of another policy, a retry's, pass that check and
     /// meet the next: no block. A deployment's record is its list and its
-    /// policy, `Eager`, version 1, unless it sets another: `REFERENCE` is
-    /// pinned at six, version 2.
+    /// policy: by default `REFERENCE`, pinned at six, version 2, and `Eager`,
+    /// version 1, where it sets that.
     #[test]
     fn a_record_of_another_deployment_is_refused() {
         let (a, b) = (ProgramIdentity(ZERO_DIGEST), ProgramIdentity([Fp::ONE; 8]));
@@ -1892,5 +1892,6 @@ mod tests {
         let pinned = deployment.with_planning(Planning::REFERENCE).record();
         assert_eq!(pinned.planning, Planning::Pinned { max_children: 6 });
         assert_eq!(pinned.planning.version(), 2);
+        assert_eq!(Planning::default(), Planning::REFERENCE, "the default");
     }
 }
