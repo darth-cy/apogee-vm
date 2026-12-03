@@ -64,6 +64,48 @@ fn ranges(block: &BlockProof) -> Vec<[u32; 2]> {
     block.openings().iter().map(|o| [o.start, o.end]).collect()
 }
 
+/// The block `prove_block_streaming_planned` proves at eight in flight in
+/// both passes under `cut`, pass 2 under its **tightest kept cap**, the held
+/// floor of its statement under that cut (`docs/spec/streaming.md` §2, "The
+/// floor"), and its report and floor. What pass 2 holds for the openings is
+/// at most the floor, which the report names as the cap.
+fn under_the_floor(
+    label: &str,
+    setup: &ProverSetup,
+    io: &GuestIo,
+    cut: BatchCut,
+) -> (BlockProof, StreamingReport, u64) {
+    let mut floor = 0;
+    let (block, report) = prove_block_streaming_planned(
+        setup,
+        io,
+        8,
+        |pass1: &Pass1| {
+            let batches = setup.statement_batches(&pass1.counts, &cut)?;
+            floor = setup.held_floor(pass1, &PlannedBatch::ranges(&batches), 0);
+            Ok(Pass2 {
+                cut: cut.clone(),
+                max_in_flight: 8,
+                held: Some(floor),
+            })
+        },
+        |_| {},
+        0,
+    )
+    .expect("the block proves under its floor");
+    assert_eq!(report.held_cap, Some(floor), "{label}: the plan's cap");
+    assert!(
+        report.held_bytes <= floor,
+        "{label}: {} bytes held over a cap of {floor}",
+        report.held_bytes
+    );
+    println!(
+        "{label}: floor {floor} bytes, held at most {}, {} claims waited",
+        report.held_bytes, report.held_waits
+    );
+    (block, report, floor)
+}
+
 /// The same statement at one shard in flight and at eight is the same block,
 /// under one cut.
 ///
@@ -73,7 +115,10 @@ fn ranges(block: &BlockProof) -> Vec<[u32; 2]> {
 /// proved, so the schedule cannot reach a challenge — the same argument
 /// `docs/spec/streaming.md` §5 makes about the thread count, and the same one
 /// that makes `max_in_flight` safe to tune. At one in flight and at eight a
-/// batch closes at other moments, and the bytes are the same.
+/// batch closes at other moments, and the bytes are the same; and at eight
+/// under the held cap of the statement's floor, which holds claims back
+/// while a batch is closing (`docs/spec/streaming.md` §2, "The held cap"),
+/// they are the same again, the held bytes within the floor.
 /// `tests/block.rs`'s `the_block_does_not_depend_on_the_thread_count` is the
 /// other half: this one varies the worker count, that one the pool.
 fn same_at_one_and_eight(
@@ -90,6 +135,14 @@ fn same_at_one_and_eight(
         one.to_bytes(),
         eight.to_bytes(),
         "{label}: the block depends on max_in_flight"
+    );
+    // And under the tightest cap pass 2 keeps, which holds claims back: the
+    // same bytes.
+    let (capped, _, _) = under_the_floor(label, setup, io, cut.clone());
+    assert_eq!(
+        one.to_bytes(),
+        capped.to_bytes(),
+        "{label}: the block depends on the held cap"
     );
     // And it is a block a verifier accepts, which is a different claim from
     // equality: two runs of a broken prover would agree and neither verify.
@@ -138,7 +191,7 @@ fn same_at_one_and_eight(
 /// batch: `INIT_TEARDOWN`'s, its one leading window shard, alone, then two and
 /// one, the batches each closing on a shard proved at another time.
 #[test]
-#[ignore = "proves the addsub statement four times"]
+#[ignore = "proves the addsub statement six times"]
 fn a1_the_streamed_block_does_not_depend_on_max_in_flight() {
     let (block, r8) = same_at_one_and_eight("addsub", &setup(), &empty_io(), BatchCut::DEFAULT);
     assert_eq!(ranges(&block), [[0, 4]], "addsub: one batch");
@@ -445,12 +498,13 @@ fn e3_whole_is_one_batch() {
 /// eight in flight and pass 2 at one under two shards a batch: the plan is
 /// asked once, with the statement's shard counts and its claim order, every
 /// position once; the report records eight and one, and no cap; the events
-/// are the block's batches; and the block is
-/// `prove_block_streaming_batched`'s under the plan's cut, at eight in both
-/// passes, byte for byte. A plan that refuses, `ProverError::Capacity`,
+/// are the block's batches; and the block is `prove_block_streaming_batched`'s
+/// under the plan's cut, at eight in both passes, byte for byte — and at
+/// eight under the held cap of its floor, at two shards a batch and at one,
+/// each within its floor. A plan that refuses, `ProverError::Capacity`,
 /// refuses the block as it is, after pass 1, and hands no batch over.
 #[test]
-#[ignore = "proves the shards statement twice and runs its pass 1 once more: the dev server"]
+#[ignore = "proves the shards statement five times and runs its pass 1 once more: the dev server"]
 fn e3_a_plan_sets_pass_2_and_moves_no_byte() {
     let setup = common::shards_setup();
     let io = empty_io();
@@ -499,13 +553,26 @@ fn e3_a_plan_sets_pass_2_and_moves_no_byte() {
     assert_eq!(report.cut, two, "the plan's cut");
     assert_eq!(ranges(&block), [[0, 1], [1, 3], [3, 5], [5, 6]]);
     events_are_the_blocks(&setup, &block, &events, 0);
-    let (batched, _) = prove_block_streaming_batched(&setup, &io, 8, two, 0)
+    let (batched, _) = prove_block_streaming_batched(&setup, &io, 8, two.clone(), 0)
         .expect("the block proves under the plan's cut");
     assert!(
         batched.to_bytes() == block.to_bytes(),
         "pass 2's concurrency moved a byte"
     );
     verifier::verify_block(&setup.vk, &block, block.statement(), 0).expect("it verifies");
+    let (capped, _, _) = under_the_floor("shards, two a batch", &setup, &io, two);
+    assert!(
+        capped.to_bytes() == block.to_bytes(),
+        "the held cap moved a byte"
+    );
+    let (alone, report, _) = under_the_floor("shards, one a batch", &setup, &io, common::ALONE);
+    let (batched, _) =
+        prove_block_streaming_batched(&setup, &io, 8, common::ALONE, 0).expect("the block proves");
+    assert!(
+        alone.to_bytes() == batched.to_bytes(),
+        "one a batch: the held cap moved a byte"
+    );
+    assert_eq!(report.batches, alone.shard_proofs().len());
 
     let capacity = ProverError::Capacity {
         required: 1 << 40,
