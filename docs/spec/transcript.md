@@ -114,10 +114,10 @@ need not be framed.
 A **challenge** is one element of the quadratic extension `Fp2`: two independent uniform lanes
 of a fresh permutation, `c0` then `c1` in the order they leave the rate. A protocol draws as many as it needs, each under its own tag absorb. A **digest** is the
 whole rate of one more permutation, 8 lanes. Every digest (program identity and a circuit digest
-([program.md](program.md) §8), `io_digest` ([public-values.md](public-values.md) §5),
-`sumcheck::witness_digest`, and the shard digest, which ends a shard's transcript after its
-challenges ([proof.md](proof.md) §4, §5)) is a fresh sponge of typed messages ended by `digest()`,
-never by a challenge under one of its message tags.
+([program.md](program.md) §8), a string's digest and `io_digest` of two of them
+([proof.md](proof.md) §2), `sumcheck::witness_digest`, and the shard digest, which ends a shard's
+transcript after its challenges ([proof.md](proof.md) §4, §5)) is a fresh sponge of typed messages
+ended by `digest()`, never by a challenge under one of its message tags.
 
 The framing carries no kind, so each tag names exactly one of scalars, bytes or a challenge (§4): a
 tag of two kinds would make `append_bytes(T, b"")` and `append_scalars(T, [])` the same `T, 0`.
@@ -138,27 +138,27 @@ chunks) or
 
 ## 4. Tags
 
-`Tag = u64`: `constants::transcript_tags`, 40 tags numbered from 1 to 42 and named by
-`transcript_tags::NAMES[tag − 1]`; 0 is not a tag, and 13 and 30 are retired, never to be
-reassigned.
+`Tag = u64`: `constants::transcript_tags`, 38 tags numbered from 1 to 43 and named by
+`transcript_tags::NAMES[tag − 1]`; 0 is not a tag, and 13, 17, 30, 37 and 42 are retired, never to
+be reassigned.
 Kinds: **S** scalars, `Fp` or `Fp2` (†† marks `Fp2`, two lanes a value), **B** bytes, **C**
 challenge. Where: G1–G9, the shard transcript and the batch transcript are
 [proof.md](proof.md) §2, §4, §5.2; identity [program.md](program.md) §8; GKR [gkr.md](gkr.md) §5;
-`io_digest` [public-values.md](public-values.md) §5; the opening [pcs.md](pcs.md) §7; the circuit
-check [streaming.md](streaming.md) §7; a recursion node's lists, seals and merges
-[recursion.md](recursion.md) §1, §3, §4.5, the shard records [proof.md](proof.md) §10.1. † marks a
-tag on no proof path.
+the strings' digests and `io_digest` [proof.md](proof.md) §2; the opening [pcs.md](pcs.md) §7; the
+circuit check [streaming.md](streaming.md) §7; a recursion node's lists, seals and merges
+[recursion.md](recursion.md) §1, §3, §4.5; the key root, the cursor and the claims digest
+[proof.md](proof.md) §10.1, §10.4. † marks a tag on no proof path.
 
 | tag | | | where |
 | --- | --- | --- | --- |
 | 1 | `PROTOCOL_SUITE` | S | G1: `[PROTOCOL_VERSION, layer]` |
-| 2 | `PUBLIC_INPUTS` | S | G6: `io_digest`'s 8 lanes |
+| 2 | `PUBLIC_INPUTS` | S | G6: `io_digest`'s 8 lanes; `io_digest`'s sponge: `[d_in, d_out]` |
 | 3 | `SUMCHECK_ROUND` | S †† | a sumcheck round's coefficients |
 | 4 | `SUMCHECK_CHALLENGE` | C | a round's challenge; first, a zerocheck's eq-randomizers |
 | 5 | `WITNESS_DIGEST` | S | `sumcheck::witness_digest`'s sponge, and its result † |
 | 6 | `SUMCHECK_FINAL_EVALS` | S †† | the zerocheck's final evaluations † |
-| 7 | `PUBLIC_INPUT_STREAM` | B | `io_digest`: the input |
-| 8 | `PUBLIC_OUTPUT_STREAM` | B | `io_digest`: the output |
+| 7 | `PUBLIC_INPUT_STREAM` | B | the input's digest, `d_in`: the input |
+| 8 | `PUBLIC_OUTPUT_STREAM` | B | the output's digest, `d_out`: the output |
 | 9 | `PROGRAM_IDENTITY` | S | identity: `[code_version]`; G5: the identity's 8 lanes |
 | 10 | `VM_CONFIG` | S | identity; G2 |
 | 11 | `SHARD_COUNTS` | S | G3 |
@@ -167,7 +167,7 @@ tag on no proof path.
 | 14 | `GKR_BATCH` | C | GKR: a transition's claim batch |
 | 15 | `GKR_LAYER_CLAIMS` | S †† | GKR: a transition's claimed values |
 | 16 | `GKR_CHILD` | C | GKR: a halving transition's line point |
-| 17 | `MEMORY_WINDOWS` | S | G4 |
+| 17 | — | | retired with G4: the window ids are G6a's `SHARD_POSITION` messages |
 | 18 | `MEMORY_BOUNDARY` | S | G7 |
 | 19 | `PROGRAM_ENTRY` | S | identity: `[entry_pc]` |
 | 20 | `LOOKUP_CHALLENGE` | C | shard: `g`, then `β` ([lookup.md](lookup.md) §2) |
@@ -176,7 +176,7 @@ tag on no proof path.
 | 23 | `SHARD_SEED` | S | shard: `[digest.c0, digest.c1, family, index]` |
 | 24 | `SHARD_TS_WINDOW` | S | shard: `[start, end]` |
 | 25 | `SETUP_COMMITMENT` | S | identity: one family's setup commitment, its payloads |
-| 26 | `MEMORY_COMMITMENT` | S | G6a: one statement shard's memory commitment |
+| 26 | `MEMORY_COMMITMENT` | S | G6a: a statement position's memory commitment, after its `SHARD_POSITION` |
 | 27 | `WITNESS_COMMITMENT` | S | shard, S2a: the shard's witness commitment |
 | 28 | `PCS_MESSAGE` | S, S †† | the opening: every prover message |
 | 29 | `PCS_CHALLENGE` | C | the opening: every challenge |
@@ -187,12 +187,13 @@ tag on no proof path.
 | 34 | `SHARD_DIGEST` | S | batch, O2: one shard's digest (S5), 8 lanes |
 | 35 | `CIRCUIT_DIGEST` | S | identity: one family's circuit digest, 8 lanes |
 | 36 | `ADMITTED` | S | a node's admitted digest: `[count, the admitted identities' 128 lanes]` |
-| 37 | `SHARD_RECORD` | S | a shard record's link: `[h_i, the record]` ([proof.md](proof.md) §10.1) |
-| 38 | `BLOCK_CLAIM` | S | a node journal's claims chain: `[b_j, identity, io]` |
+| 37 | — | | retired with the shard records' chain: no message carries it |
+| 38 | `BLOCK_CLAIM` | S | a node's claims digest: `[c_j, identity, io]` for a claim, `[c_j, blocks, nblocks]` for a child ([proof.md](proof.md) §10.4) |
 | 39 | `SEGMENT` | S | a node journal's segments chain: `[g_j, the segment]` |
-| 40 | `NODE_SEAL` | S | a node's seals and chains: `[kind, lanes]` ([recursion.md](recursion.md) §3.2) |
+| 40 | `NODE_SEAL` | S | a node's seals and chains: `[kind, lanes]` ([recursion.md](recursion.md) §3.2); the key root's nodes and the cursor's seal ([proof.md](proof.md) §10.1) |
 | 41 | `CLAIM_MERGE` | S | a node's merge sponge: `[ρ_a, s_a, ρ_b, s_b]` ([recursion.md](recursion.md) §4.5) |
-| 42 | `BATCH_SHAPE` | S | batch, O2a: `[G, the mask's lanes, each position's kind]`, under a batch shape only ([proof.md](proof.md) §5.3) |
+| 42 | — | | retired with the batch shapes: no message carries it |
+| 43 | `SHARD_POSITION` | S | G6a: a statement position's `[family, window]`, before its memory commitment ([proof.md](proof.md) §2) |
 
 ## 5. Security
 
