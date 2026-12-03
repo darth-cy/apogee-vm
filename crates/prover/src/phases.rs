@@ -384,21 +384,27 @@ fn decode_openings(r: &mut Reader) -> Read<Vec<OpeningBatch>> {
 }
 
 /// The first four bytes of a `PostOpening` section that records its cut
-/// (`docs/spec/streaming.md` §6): `u32::MAX`. The layout before recorded
-/// cuts begins with its proofs' count, one a statement shard, and a
-/// statement of at most `MAX_STATEMENT_ROWS` rows at heights of at least the
-/// height menu's least has at most `2^20` shards: no section of it begins
-/// with this.
+/// (`docs/spec/streaming.md` §6): `u32::MAX`. The two layouts before it
+/// begin with their proofs' count, one a statement shard, and with their
+/// cut's `per`, at most `MAX_BATCH_SHARDS`; a statement of at most
+/// `MAX_STATEMENT_ROWS` rows at heights of at least the height menu's least
+/// has at most `2^20` shards: no section of either begins with this.
 const OPENED_MARKER: u32 = u32::MAX;
 
 /// The version of the layout [`OPENED_MARKER`] begins, after it: 1, the cut,
 /// then the proofs and the batches.
 const OPENED_VERSION: u32 = 1;
 
-const _: () = assert!(
-    OPENED_MARKER as u64
-        > verifier_core::MAX_STATEMENT_ROWS / constants::family::HEIGHT_MENU[0] as u64
-);
+/// The most shards a statement has.
+const MOST_SHARDS: u64 =
+    verifier_core::MAX_STATEMENT_ROWS / constants::family::HEIGHT_MENU[0] as u64;
+
+const _: () = assert!(OPENED_MARKER as u64 > MOST_SHARDS && OPENED_MARKER > MAX_BATCH_SHARDS);
+
+// An unmarked section's two readings are told apart by the bytes they
+// share (`docs/spec/streaming.md` §6), an argument that needs a statement's
+// shards below `2^24`.
+const _: () = assert!(MOST_SHARDS < 1 << 24);
 
 /// `PostOpening`: the marker and the layout's version, the cut its batches
 /// were opened under, every shard's proof, then every opening batch.
@@ -412,26 +418,105 @@ fn encode_opened(cut: &BatchCut, proofs: &[ShardProof], openings: &[OpeningBatch
     w.bytes
 }
 
-/// [`encode_opened`]'s inverse, its cut `Some`, and the layout before
-/// recorded cuts': a section that does not begin with [`OPENED_MARKER`] is
-/// its proofs and batches with no cut, `None`. A marked section of another
-/// version is refused.
-fn decode_opened(bytes: &[u8]) -> Read<(Option<BatchCut>, Vec<ShardProof>, Vec<OpeningBatch>)> {
+/// A `PostOpening` section's proofs and batches.
+type Rest = (Vec<ShardProof>, Vec<OpeningBatch>);
+
+/// A `PostOpening` section as read: its recorded cut, `None` in the layout
+/// before recorded cuts, its proofs and its batches.
+type Section = (Option<BatchCut>, Vec<ShardProof>, Vec<OpeningBatch>);
+
+/// [`encode_opened`]'s inverse, which reads the two layouts before it too
+/// (`docs/spec/streaming.md` §6), for a statement whose shards are
+/// `positions`, in statement order, which only an unmarked section's trial
+/// reads. A section that begins with [`OPENED_MARKER`] is the current
+/// layout, its cut `Some`, and one of another version is refused. Any other
+/// is read by trial ([`by_trial`]): as the layout before recorded cuts, its
+/// proofs and batches with no cut, `None`, and as the **unmarked cut**, the
+/// current layout without its marker and version, which one revision wrote,
+/// its cut `Some`.
+fn decode_opened(bytes: &[u8], positions: &[(u32, u32)]) -> Read<Section> {
+    if !bytes.starts_with(&OPENED_MARKER.to_le_bytes()) {
+        return by_trial(bytes, positions);
+    }
     let mut r = Reader::new(bytes);
-    let cut = match bytes.starts_with(&OPENED_MARKER.to_le_bytes()) {
-        true => {
-            r.u32()?;
-            if r.u32()? != OPENED_VERSION {
-                return Err("its layout's version is not 1");
-            }
-            Some(read_cut(&mut r)?)
-        }
-        false => None,
-    };
-    let proofs = decode_proofs(&mut r)?;
-    let openings = decode_openings(&mut r)?;
+    r.u32()?;
+    if r.u32()? != OPENED_VERSION {
+        return Err("its layout's version is not 1");
+    }
+    let cut = read_cut(&mut r)?;
+    let (proofs, openings) = read_rest(&mut r)?;
+    Ok((Some(cut), proofs, openings))
+}
+
+/// The proofs and batches every layout of `PostOpening` ends with, and
+/// nothing after them.
+fn read_rest(r: &mut Reader) -> Read<Rest> {
+    let proofs = decode_proofs(r)?;
+    let openings = decode_openings(r)?;
     r.finish()?;
-    Ok((cut, proofs, openings))
+    Ok((proofs, openings))
+}
+
+/// An unmarked `PostOpening` section read by trial
+/// (`docs/spec/streaming.md` §6): as the layout before recorded cuts, its
+/// proofs and batches, and as the unmarked cut, its cut, which [`read_cut`]
+/// holds to [`BatchCut::check`], then the same. A reading holds where it
+/// consumes the section whole and is the statement's ([`of_statement`]),
+/// and [`one_reading`] takes the one that holds.
+fn by_trial(bytes: &[u8], positions: &[(u32, u32)]) -> Read<Section> {
+    let holds = |(proofs, openings): &Rest| of_statement(positions, proofs, openings);
+    let before = read_rest(&mut Reader::new(bytes)).ok().filter(holds);
+    let mut r = Reader::new(bytes);
+    let unmarked = read_cut(&mut r)
+        .and_then(|cut| Ok((cut, read_rest(&mut r)?)))
+        .ok()
+        .filter(|(_, rest)| holds(rest));
+    one_reading(before, unmarked)
+}
+
+/// Whether `proofs` and `openings` are those of the statement whose shards
+/// are `positions`, in statement order, as a run writes them: one proof a
+/// shard, each of its shard's family and index, and batches consecutive from
+/// position 0 to the last, each nonempty. What an unmarked section's trial
+/// holds each reading to (`docs/spec/streaming.md` §6).
+fn of_statement(
+    positions: &[(u32, u32)],
+    proofs: &[ShardProof],
+    openings: &[OpeningBatch],
+) -> bool {
+    let shards = proofs.len() == positions.len()
+        && proofs
+            .iter()
+            .zip(positions)
+            .all(|(p, &shard)| (p.family, p.shard_index) == shard);
+    let mut next = 0;
+    let consecutive = openings.iter().all(|batch| {
+        let follows = batch.start == next && batch.end > batch.start;
+        next = batch.end;
+        follows
+    });
+    shards && consecutive && next as usize == positions.len()
+}
+
+/// An unmarked section that is the statement's in neither layout before the
+/// marker.
+const NEITHER: &str = "it is unmarked, and the statement's in neither layout before the marker";
+
+/// An unmarked section that is the statement's in both: none is
+/// (`docs/spec/streaming.md` §6), and one would be refused.
+const BOTH: &str = "it is unmarked, and the statement's in both layouts before the marker";
+
+/// What an unmarked section's trial takes (`docs/spec/streaming.md` §6): the
+/// one reading that holds, `before` the layout before recorded cuts', with
+/// no cut, or `unmarked` the unmarked cut's, with its own. A section neither
+/// holds for does not decode, and nor does one both hold for, which none is.
+fn one_reading(before: Option<Rest>, unmarked: Option<(BatchCut, Rest)>) -> Read<Section> {
+    match (before, unmarked) {
+        (Some((proofs, openings)), None) => Ok((None, proofs, openings)),
+        (None, Some((cut, (proofs, openings)))) => Ok((Some(cut), proofs, openings)),
+        (None, None) => Err(NEITHER),
+        (Some(_), Some(_)) => Err(BOTH),
+    }
 }
 
 /// `Final`: the complete statement, then every proof, then every opening
@@ -731,15 +816,16 @@ pub fn advance(
     // PostOpening. Its openings were made in the region above, or, where the
     // archive held `PostGkr`, every batch is closed and they are made now,
     // one batch at a time in batch order, under the streaming path's cut
-    // (`docs/spec/streaming.md` §2, §6). Held, in either layout, they are
-    // what `resume` makes of them, reading only what it needs: kept as
-    // `cut`'s batches or, under `Resume::Archived`, their own recorded
-    // cut's; refused; or dropped with the final section and made again now
-    // under `cut`, a section that does not decode among them.
+    // (`docs/spec/streaming.md` §2, §6). Held, in any layout, they are what
+    // `resume` makes of them, reading only what it needs: kept as `cut`'s
+    // batches or, under `Resume::Archived`, their own recorded cut's;
+    // refused; or dropped with the final section and made again now under
+    // `cut`, a section that does not decode among them. An unmarked section
+    // is read by trial, as the statement's.
     let mut rebuilt = None;
     let held = match archive.content(Phase::PostOpening) {
         Some(bytes) => {
-            let section = decode_opened(bytes).map_err(archive_error(Phase::PostOpening));
+            let section = decode_opened(bytes, &shards).map_err(archive_error(Phase::PostOpening));
             let decoded = section
                 .as_ref()
                 .map(|(own, _, openings)| (own.as_ref(), &openings[..]))
@@ -1251,8 +1337,9 @@ mod tests {
     /// `MAX_BATCH_SHARDS`, a presence byte but 0 or 1, and a shape of more
     /// than `MAX_BATCH_SHARDS` positions. A `PostOpening` section carries it
     /// after the marker and the version, then the bytes of the layout before
-    /// recorded cuts exactly, which still reads, as a section with no cut;
-    /// a marked section of another version does not.
+    /// recorded cuts exactly, which still reads, as a section with no cut,
+    /// of the statement its proofs and batches are; a marked section of
+    /// another version does not.
     #[test]
     fn the_recorded_cut_is_its_encoding_exactly() {
         let wide = Kind {
@@ -1305,13 +1392,15 @@ mod tests {
             Err("a cut's shape has more than MAX_BATCH_SHARDS positions")
         );
 
-        let section = encode_opened(&BatchCut::WHOLE, &[], &batches());
+        let shards = three();
+        let proofs = stand_ins(&shards);
+        let section = encode_opened(&BatchCut::WHOLE, &proofs, &batches());
         assert_eq!(
-            decode_opened(&section),
-            Ok((Some(BatchCut::WHOLE), Vec::new(), batches()))
+            decode_opened(&section, &shards),
+            Ok((Some(BatchCut::WHOLE), proofs.clone(), batches()))
         );
         let mut before = Writer::new();
-        encode_proofs(&mut before, &[]);
+        encode_proofs(&mut before, &proofs);
         encode_openings(&mut before, &batches());
         let marked = [
             &u32::MAX.to_le_bytes()[..],
@@ -1325,23 +1414,55 @@ mod tests {
             "the marker, the version, the cut, the rest"
         );
         assert_eq!(
-            decode_opened(&before.bytes),
-            Ok((None, Vec::new(), batches())),
+            decode_opened(&before.bytes, &shards),
+            Ok((None, proofs, batches())),
             "a section without its cut, the layout before it"
         );
         let mut long = before.bytes.clone();
         long.push(0);
         assert!(
-            decode_opened(&long).is_err(),
+            decode_opened(&long, &shards).is_err(),
             "the layout before: a trailing byte"
         );
         assert!(
-            decode_opened(&before.bytes[..before.bytes.len() - 1]).is_err(),
+            decode_opened(&before.bytes[..before.bytes.len() - 1], &shards).is_err(),
             "the layout before: a byte short"
         );
         let mut later = section.clone();
         later[4] = 2;
-        assert_eq!(decode_opened(&later), Err("its layout's version is not 1"));
+        assert_eq!(
+            decode_opened(&later, &shards),
+            Err("its layout's version is not 1")
+        );
+    }
+
+    /// A statement's three shards, in statement order: `INIT_TEARDOWN`'s and
+    /// two add/sub shards, what [`batches`] partitions.
+    fn three() -> Vec<(u32, u32)> {
+        use constants::family;
+        vec![
+            (family::INIT_TEARDOWN, 0),
+            (family::ADD_SUB_LUI_AUIPC, 0),
+            (family::ADD_SUB_LUI_AUIPC, 1),
+        ]
+    }
+
+    /// A stand-in proof of each shard of `shards`, in order: its family and
+    /// index, which an unmarked section's trial reads, and nothing a proof
+    /// is checked by.
+    fn stand_ins(shards: &[(u32, u32)]) -> Vec<ShardProof> {
+        shards
+            .iter()
+            .map(|&(family, shard_index)| ShardProof {
+                family,
+                shard_index,
+                ts_window: verifier_core::TRIVIAL_TS_WINDOW,
+                global_digest: Fp2::from(Fp::from_u64(5)),
+                witness_commitment: verifier_core::Commitment(vec![vec![Fp::ONE; 2]]),
+                outputs: vec![Fp2::from(Fp::from_u64(7))],
+                gkr: verifier_core::GkrProof { layers: Vec::new() },
+            })
+            .collect()
     }
 
     /// Two opening batches with empty openings: what the sections' encoding of
@@ -1365,15 +1486,17 @@ mod tests {
         assert!(decode_gkrs(&gkrs).unwrap().is_empty());
         gkrs.push(0);
         assert!(decode_gkrs(&gkrs).is_err());
+        // A marked section needs no statement: only an unmarked one's trial
+        // reads its shards.
         let mut opened = encode_opened(&BatchCut::DEFAULT, &[], &batches());
         let (cut, proofs, openings) =
-            decode_opened(&opened).expect("the post-opening section decodes");
+            decode_opened(&opened, &[]).expect("the post-opening section decodes");
         assert_eq!(
             (cut, proofs.len(), openings),
             (Some(BatchCut::DEFAULT), 0, batches())
         );
         opened.push(0);
-        assert!(decode_opened(&opened).is_err());
+        assert!(decode_opened(&opened, &[]).is_err());
         let g = global();
         let mut last = encode_final(&g.statement, &[], &batches());
         let (public, proofs, openings) = decode_final(&last).expect("the final section decodes");
@@ -1613,13 +1736,19 @@ mod tests {
             .collect()
     }
 
-    /// A `PostOpening` section of the layout before recorded cuts: the
-    /// proofs, none here, then `openings`.
-    fn before(openings: &[OpeningBatch]) -> Vec<u8> {
+    /// A `PostOpening` section of the layout before recorded cuts: a
+    /// stand-in proof of each shard of `shards`, then `openings`.
+    fn before(shards: &[(u32, u32)], openings: &[OpeningBatch]) -> Vec<u8> {
         let mut w = Writer::new();
-        encode_proofs(&mut w, &[]);
+        encode_proofs(&mut w, &stand_ins(shards));
         encode_openings(&mut w, openings);
         w.bytes
+    }
+
+    /// The same section in the unmarked cut, recording `cut`: the marked
+    /// section without its marker and version.
+    fn unmarked(cut: &BatchCut, shards: &[(u32, u32)], openings: &[OpeningBatch]) -> Vec<u8> {
+        encode_opened(cut, &stand_ins(shards), openings)[8..].to_vec()
     }
 
     /// An archive of the statement of `counts` under `setup`'s config,
@@ -1651,10 +1780,11 @@ mod tests {
     /// another cut `Refuse` refuses them and `Archived` refuses them as a
     /// section that predates recorded cuts, writing nothing. `Rebuild` never
     /// needs the section to decode: a section that is truncated, one of the
-    /// unmarked layout that put the cut first, and one of other batches are
-    /// each emptied with `Final` and opened again from `PostGkr`, the cut
-    /// recorded — here for a statement of no shard, whose rebuild opens no
-    /// batch — where `Refuse` refuses the first two as not decoding.
+    /// unmarked cut and one of the layout before, the two of the four shards'
+    /// statement, are each emptied with `Final` and opened again from
+    /// `PostGkr`, the cut recorded — here for a statement of no shard, whose
+    /// rebuild opens no batch — where `Refuse` refuses the first two as not
+    /// decoding, the unmarked one the statement's in neither layout.
     #[test]
     fn an_upgrade_resumes_a_checkpoint_of_the_layout_before() {
         let (config, counts) = four();
@@ -1667,7 +1797,8 @@ mod tests {
             .statement_batches(&counts, &cut)
             .expect("the cut plans the statement");
         assert_eq!(PlannedBatch::ranges(&planned), [[0, 1], [1, 3], [3, 4]]);
-        let legacy = before(&opened(&planned));
+        let shards = statement_shards(&setup.vk.config, &counts);
+        let legacy = before(&shards, &opened(&planned));
         for resume in [Resume::Refuse, Resume::Archived, Resume::Rebuild] {
             let mut archive = opened_archive(&setup, &counts, legacy.clone());
             let resumed = advance(
@@ -1707,12 +1838,9 @@ mod tests {
 
         let none = vec![0; counts.len()];
         let truncated = vec![0xff; 7];
-        let unmarked = {
-            let mut w = Writer::new();
-            write_cut(&mut w, &cut);
-            [w.bytes, legacy.clone()].concat()
-        };
-        for section in [truncated.clone(), unmarked.clone()] {
+        let cut_first = unmarked(&cut, &shards, &opened(&planned));
+        let neither = ProverError::Archive(format!("PostOpening: {NEITHER}"));
+        for section in [truncated.clone(), cut_first.clone()] {
             let mut archive = opened_archive(&setup, &none, section.clone());
             let resumed = advance(
                 &setup,
@@ -1723,12 +1851,15 @@ mod tests {
                 0,
             );
             assert!(
-                matches!(resumed, Err(ProverError::Archive(_))),
+                matches!(&resumed, Err(ProverError::Archive(_))),
                 "{resumed:?}: refused as it does not decode"
             );
+            if section == cut_first {
+                assert_eq!(resumed, Err(neither.clone()));
+            }
             assert_eq!(archive.content(Phase::PostOpening), Some(&section[..]));
         }
-        for section in [truncated, unmarked, legacy] {
+        for section in [truncated, cut_first, legacy] {
             let mut archive = opened_archive(&setup, &none, section);
             archive
                 .fill(Phase::Final, vec![1, 2, 3], PhaseTiming { wall_nanos: 1 })
@@ -1804,5 +1935,207 @@ mod tests {
             assert_eq!(resumed, Err(menu.clone()), "{resume:?}");
             assert_eq!(archive.content(Phase::PostOpening), Some(&section[..]));
         }
+    }
+
+    /// The batches of `ranges`, in order, under no shape, each with an empty
+    /// opening.
+    fn ranged(ranges: &[[u32; 2]]) -> Vec<OpeningBatch> {
+        let plan: Vec<PlannedBatch> = ranges
+            .iter()
+            .map(|&range| PlannedBatch { range, shape: None })
+            .collect();
+        opened(&plan)
+    }
+
+    /// **An unmarked section is read by trial** (`docs/spec/streaming.md`
+    /// §6). One section over a statement of four shards, in the three
+    /// layouts — marked; the unmarked cut, the marked one without its marker
+    /// and version; and the layout before recorded cuts, without its cut too
+    /// — reads back as written, its cut recorded in the first two, at two a
+    /// batch, under a node's menu and under `WHOLE`, and a byte too many or
+    /// too few is refused in each. The bytes the argument that no section
+    /// reads both ways reads are what it says. An unmarked section that is
+    /// the statement's in neither older layout does not decode: read for
+    /// another statement, its proofs out of statement order, a batch skipped
+    /// or empty, or, in the unmarked cut, a cut the check refuses.
+    #[test]
+    fn an_unmarked_section_is_read_by_trial() {
+        let (config, counts) = four();
+        let shards = statement_shards(&config, &counts);
+        let proofs = stand_ins(&shards);
+        let batches = ranged(&[[0, 1], [1, 3], [3, 4]]);
+        let two = BatchCut {
+            per: 2,
+            ..BatchCut::DEFAULT
+        };
+        let node = BatchCut::for_node(vec![small(); 4]);
+        let legacy = before(&shards, &batches);
+        assert_eq!(
+            decode_opened(&legacy, &shards),
+            Ok((None, proofs.clone(), batches.clone())),
+            "the layout before"
+        );
+        for cut in [two.clone(), node.clone(), BatchCut::WHOLE] {
+            let marked = encode_opened(&cut, &proofs, &batches);
+            let cut_first = unmarked(&cut, &shards, &batches);
+            assert_eq!(marked[8..], cut_first[..], "{cut:?}");
+            for (section, layout) in [(marked, "marked"), (cut_first, "the unmarked cut")] {
+                assert_eq!(
+                    decode_opened(&section, &shards),
+                    Ok((Some(cut.clone()), proofs.clone(), batches.clone())),
+                    "{layout}, {cut:?}"
+                );
+                let mut long = section.clone();
+                long.push(0);
+                assert!(
+                    decode_opened(&long, &shards).is_err(),
+                    "{layout}, {cut:?}: a trailing byte"
+                );
+                assert!(
+                    decode_opened(&section[..section.len() - 1], &shards).is_err(),
+                    "{layout}, {cut:?}: a byte short"
+                );
+            }
+        }
+        let mut long = legacy.clone();
+        long.push(0);
+        assert_eq!(decode_opened(&long, &shards), Err(NEITHER));
+        assert_eq!(
+            decode_opened(&legacy[..legacy.len() - 1], &shards),
+            Err(NEITHER)
+        );
+
+        // §6's argument: the layout before's first proof is position 0's,
+        // its index 0 at bytes 12–15, so the unmarked cut would read no menu
+        // and a count of a multiple of 2^24 at bytes 13–16; and the unmarked
+        // cut puts its presence byte, then its count's low three bytes,
+        // where the layout before reads that index: 1 at the low byte under
+        // a menu, `2^8·N` without one.
+        let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().expect("4"));
+        assert_eq!(word(&legacy, 12), 0);
+        assert_eq!(word(&legacy, 13) % (1 << 24), 0);
+        assert_eq!(
+            word(&unmarked(&two, &shards, &batches), 12),
+            (shards.len() as u32) << 8
+        );
+        assert_eq!(unmarked(&node, &shards, &batches)[12], 1);
+
+        let mut swapped = shards.clone();
+        swapped.swap(1, 2);
+        let skipped = ranged(&[[0, 1], [3, 4]]);
+        let empty = ranged(&[[0, 1], [1, 1], [1, 3], [3, 4]]);
+        // Each: the shards proved, the batches held, the statement read for.
+        for (proved, held, statement, what) in [
+            (&shards[..], &batches, &shards[..3], "another statement"),
+            (&swapped[..], &batches, &shards[..], "proofs out of order"),
+            (&shards[..], &skipped, &shards[..], "a batch skipped"),
+            (&shards[..], &empty, &shards[..], "a batch empty"),
+        ] {
+            for section in [unmarked(&two, proved, held), before(proved, held)] {
+                assert_eq!(decode_opened(&section, statement), Err(NEITHER), "{what}");
+            }
+        }
+        let shapeless = BatchCut::for_node(Vec::new());
+        assert_eq!(shapeless.check(), Err("a cut's shape has no position"));
+        assert_eq!(
+            decode_opened(&unmarked(&shapeless, &shards, &batches), &shards),
+            Err(NEITHER),
+            "a cut the check refuses"
+        );
+    }
+
+    /// **An unmarked section takes exactly one reading**
+    /// (`docs/spec/streaming.md` §6): the layout before's, with no cut, or
+    /// the unmarked cut's, with its own. A section neither holds for does not
+    /// decode, and nor does one both hold for, which no section is: the
+    /// trial refuses it rather than choose.
+    #[test]
+    fn an_unmarked_section_takes_exactly_one_reading() {
+        let shards = three();
+        let rest = || (stand_ins(&shards), batches());
+        let cut = BatchCut::DEFAULT;
+        assert_eq!(
+            one_reading(Some(rest()), None),
+            Ok((None, stand_ins(&shards), batches()))
+        );
+        assert_eq!(
+            one_reading(None, Some((cut.clone(), rest()))),
+            Ok((Some(cut.clone()), stand_ins(&shards), batches()))
+        );
+        assert_eq!(one_reading(None, None), Err(NEITHER));
+        assert_eq!(one_reading(Some(rest()), Some((cut, rest()))), Err(BOTH));
+    }
+
+    /// **A checkpoint of the unmarked cut resumes as a marked one does**
+    /// (`docs/spec/streaming.md` §6), over a setup of no program, which
+    /// proves nothing. An archive of four shards opened at two a batch, its
+    /// `PostOpening` in the unmarked cut, resumes to `PostOpening` under that
+    /// cut and every policy, keeping its openings. Under `WHOLE`, another
+    /// cut, `Refuse` refuses them and `Archived` keeps them, its recorded
+    /// cut's batches, where the layout before, which records none, is
+    /// refused as predating recorded cuts. One whose recorded cut, at one a
+    /// batch, plans other batches than it holds is refused under `Archived`,
+    /// as a marked one is. Each leaves the section as it was.
+    #[test]
+    fn an_unmarked_cut_resumes_as_a_marked_one() {
+        let (config, counts) = four();
+        let setup = standin(config);
+        let two = BatchCut {
+            per: 2,
+            ..BatchCut::DEFAULT
+        };
+        let planned = setup
+            .statement_batches(&counts, &two)
+            .expect("the cut plans the statement");
+        let shards = statement_shards(&setup.vk.config, &counts);
+        let section = unmarked(&two, &shards, &opened(&planned));
+        let resumed = |section: &[u8], cut: &BatchCut, resume: Resume| {
+            let mut archive = opened_archive(&setup, &counts, section.to_vec());
+            let resumed = advance(
+                &setup,
+                &mut archive,
+                Phase::PostOpening,
+                cut.clone(),
+                resume,
+                0,
+            );
+            assert_eq!(
+                archive.content(Phase::PostOpening),
+                Some(section),
+                "{resume:?}: the section as it was"
+            );
+            resumed
+        };
+        for resume in [Resume::Refuse, Resume::Archived, Resume::Rebuild] {
+            assert_eq!(resumed(&section, &two, resume), Ok(()), "{resume:?}");
+        }
+        let not = |whose: &str| {
+            Err(ProverError::Archive(format!(
+                "PostOpening: its batches are not the ones {whose} plans for the statement"
+            )))
+        };
+        let whole = BatchCut::WHOLE;
+        assert_eq!(resumed(&section, &whole, Resume::Refuse), not("the cut"));
+        assert_eq!(resumed(&section, &whole, Resume::Archived), Ok(()));
+        let legacy = before(&shards, &opened(&planned));
+        assert_eq!(
+            resumed(&legacy, &whole, Resume::Archived),
+            Err(ProverError::Archive(format!("PostOpening: {PREDATES}")))
+        );
+        let one = BatchCut {
+            per: 1,
+            ..BatchCut::DEFAULT
+        };
+        let misrecorded = unmarked(&one, &shards, &opened(&planned));
+        assert_eq!(
+            resumed(&misrecorded, &two, Resume::Archived),
+            not("its own cut")
+        );
+        let marked = encode_opened(&one, &stand_ins(&shards), &opened(&planned));
+        assert_eq!(
+            resumed(&marked, &two, Resume::Archived),
+            not("its own cut"),
+            "a marked one"
+        );
     }
 }
