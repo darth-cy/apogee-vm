@@ -251,27 +251,42 @@ pub fn prove_final(
 /// keeps the planning policy the job began under whatever the deployment
 /// sets for new jobs now, and under `tree::Planning::Pinned` makes the same
 /// plan on this machine as on any other. Refused before any node is set up
-/// where the record's admitted list is not the deployment's: a job is
-/// retried only in the deployment it began in.
+/// where the record does not hold in the deployment
+/// (`tree::JobRecord::check`): its admitted list or its routing not the
+/// deployment's, so a job is retried only in the deployment it began in; or
+/// its planning policy forming no tree, as a record restored from storage
+/// may, refused and never a panic.
 pub fn prove_final_as(
     setups: &[&ProverSetup],
     ios: &[GuestIo],
     deployment: &tree::Deployment,
     record: &tree::JobRecord,
 ) -> Result<FinalProof, FinalError> {
-    if setups.len() != ios.len() {
-        return Err(FinalError::Lengths {
-            setups: setups.len(),
-            ios: ios.len(),
-        });
-    }
-    if record.admitted != deployment.admitted() {
-        let refused = tree::TreeError::Record(tree::RecordError::Admitted);
-        return Err(FinalError::Tree(refused));
-    }
+    preflight(setups.len(), ios.len(), deployment, record)?;
     let nodes = tree::NodeSetup::new(deployment).map_err(FinalError::Nodes)?;
     let blocks: Vec<(&ProverSetup, &GuestIo)> = setups.iter().copied().zip(ios).collect();
     tree::prove(&nodes, &blocks, record, &tree::Options::machine()).map_err(FinalError::Tree)
+}
+
+/// What [`prove_final_as`] refuses before any node is set up, each class's
+/// key a commitment of every setup column of its image
+/// (`docs/spec/orchestration.md` §4, "The job's record"): `setups` setups
+/// for `ios` inputs, not one a block; then a record that does not hold in
+/// `deployment`, `tree::JobRecord::check` over its admitted list and its
+/// profiles, the routing. `tree::prove` refuses such a record too, but only
+/// once the keys are built.
+fn preflight(
+    setups: usize,
+    ios: usize,
+    deployment: &tree::Deployment,
+    record: &tree::JobRecord,
+) -> Result<(), FinalError> {
+    if setups != ios {
+        return Err(FinalError::Lengths { setups, ios });
+    }
+    record
+        .check(&deployment.admitted(), &deployment.profiles)
+        .map_err(|reason| FinalError::Tree(tree::TreeError::Record(reason)))
 }
 
 /// Why [`prove_final`] or [`prove_final_as`] returns no final proof
@@ -430,5 +445,57 @@ mod tests {
             assert_eq!(error.capacity(), None, "{error}");
             assert_eq!(&error.to_string(), words);
         }
+    }
+
+    /// **A record that does not hold in the deployment is refused before any
+    /// node is set up** (`docs/spec/orchestration.md` §4, "The job's
+    /// record"), the review's two cases, in the preflight, which builds no
+    /// key. The deployment gives the reference profile to `N20`, then to
+    /// `N22`, so its blocks route to `N20`: a record of the two in the other
+    /// order, whose blocks route to `N22`, is refused,
+    /// `RecordError::Routing`, though it admits the same list. A record
+    /// restored with `Pinned { max_children: 1 }` beside the deployment's
+    /// own list and routing is refused, `RecordError::Planning`, where it
+    /// once passed, the keys were built, and the scheduler panicked.
+    /// `prove_final_as` refuses each the same; the deployment's own record
+    /// passes the preflight, to the tree's next refusal, no block.
+    #[test]
+    fn a_record_that_does_not_hold_is_refused_before_any_node_is_set_up() {
+        use recursion::class::Class;
+        let profile = verifier_core::Profile::reference();
+        let deployment = tree::Deployment {
+            classes: Vec::new(),
+            profiles: vec![(profile.clone(), Class::N20), (profile.clone(), Class::N22)],
+            planning: tree::Planning::REFERENCE,
+        };
+        let own = deployment.record();
+        let rerouted = tree::JobRecord {
+            routing: vec![(profile.clone(), Class::N22), (profile, Class::N20)],
+            ..own.clone()
+        };
+        let restored = tree::JobRecord {
+            planning: tree::Planning::Pinned { max_children: 1 },
+            ..own.clone()
+        };
+        let refused = |reason| FinalError::Tree(tree::TreeError::Record(reason));
+        for (record, reason) in [
+            (&rerouted, tree::RecordError::Routing),
+            (&restored, tree::RecordError::Planning),
+        ] {
+            assert_eq!(
+                preflight(0, 0, &deployment, record),
+                Err(refused(reason)),
+                "{reason}"
+            );
+            assert_eq!(
+                prove_final_as(&[], &[], &deployment, record).err(),
+                Some(refused(reason))
+            );
+        }
+        assert_eq!(preflight(0, 0, &deployment, &own), Ok(()));
+        assert_eq!(
+            prove_final_as(&[], &[], &deployment, &own).err(),
+            Some(FinalError::Tree(tree::TreeError::NoBlock))
+        );
     }
 }
