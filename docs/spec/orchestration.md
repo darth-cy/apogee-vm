@@ -293,9 +293,13 @@ already begun keeps the policy it records. Neither policy reaches a table, an id
 format or the verifier.
 
 A deployment is refused where it names no class, where a profile's leaf class is not one of its
-classes, and where a class's table, image or identity fails. Every class joins every class (§1.2),
-so a small class beside a large one holds the large one's node shape and its `SHARD`s in its
-table, and a table at or above a height does not derive (§1.3).
+classes, and where a profile has more than `MAX_BATCH_SHARDS` shards ([proof.md](proof.md) §5.1),
+`DeploymentError::ShapeTooLong`: no batch is opened under its shape, the prover refuses a cut
+whose menu holds it ([streaming.md](streaming.md) §2), and so every block of a config it serves
+would be refused. These three are refused before any menu is made or any class derived. Then a
+deployment is refused where a class's table, image or identity fails. Every class joins every
+class (§1.2), so a small class beside a large one holds the large one's node shape and its
+`SHARD`s in its table, and a table at or above a height does not derive (§1.3).
 
 ## 2. Jobs
 
@@ -548,6 +552,17 @@ the job's record carries (§1.5, "The job's record" below):
   bounded by 43.3 GiB, and its plan, one batch at 32 GiB, takes 81.45 GiB at eight. On 64 GiB, a
   budget of 56 GiB, pass 2 runs at two, 54.77 GiB, whether `k_max` is eight or two. On 32 GiB, 28
   GiB, its opening alone exceeds the budget: it is refused before pass 1.
+- **What a block's estimate bounds.** Under either policy a block's estimate, the promise it falls
+  to once pass 1 has fixed its statement, prices one opening, 32 bytes an entry of its class — its
+  tables, and the held columns of the batch being opened and the one filling behind it
+  ([streaming.md](streaming.md) §2) — and the shards in flight, `window_bytes` at its `k`. One
+  opening runs at a time, and a shard proved while it runs is held until its own batch opens, so a
+  block of many batches can hold the completed shards of several while an earlier one opens
+  ([streaming.md](streaming.md) §2, "Eager openings"). That predates the pinned policy. For a block
+  of many batches the estimate is therefore not yet a bound on its peak memory. The measurement is
+  pending: `crates/tree/tests/prove.rs` proves the reference block at a shard a batch, 43 batches,
+  on workers of 64 and 96 GiB, and reports the process's peak resident memory beside the block's
+  promise and estimate, on the dev server.
 - **Capacity and unsupported.** A job this worker cannot run even idle at `k = 1` is refused,
   `TreeError::Capacity { job, required, available }`: the bytes it needs there — before pass 1, its
   smallest opening, the least any plan of it needs — and the budget; a block's comes from its plan
@@ -575,24 +590,40 @@ the job's record carries (§1.5, "The job's record" below):
   submission order, as `TreeError::Stuck` does, where no class holds a join of two of the proofs
   left.
 - **The job's record.** A proving job runs under a record,
-  `tree::JobRecord { admitted, planning }`: its deployment's admitted list (§1.5) and planning
-  policy, made from the deployment as the job begins (`Deployment::record`) and returned with its
-  final proof (`FinalProof::record`). A retry passes the record its job began with, so the job
-  finishes under the policy it began under, whichever the deployment sets for new jobs now; under
-  `Pinned` it makes the same plan on any worker, a larger one included. `tree::prove` refuses a
-  record whose admitted list is not its nodes', `TreeError::Record`, before anything else: a job is
-  retried only in the deployment it began in. No proof is carried from one run to the next: a
-  retry proves every job again.
+  `tree::JobRecord { admitted, routing, planning }`: its deployment's admitted list (§1.5); its
+  **routing**, the deployment's profiles, each with its leaf class, in the order it names them
+  (§1.2); and its planning policy. It is made from the deployment as the job begins
+  (`Deployment::record`) and returned with its final proof (`FinalProof::record`). The routing is
+  recorded because no identity holds it: a class's identity commits to its menu's shapes, not to
+  the order that routes a block's batches among the classes, the first profile naming a shape
+  winning (the cut for recursion, above). Two deployments that give one profile to `N20` and to
+  `N22`, in the two orders, admit one list, yet route its blocks to `N20` in one and to `N22` in
+  the other: other leaves, costs and workers. A retry passes the record its job began with, so the
+  job finishes under the policy it began under, whichever the deployment sets for new jobs now;
+  under `Pinned` it makes the same plan on any worker, a larger one included. `tree::prove` holds
+  the record to its nodes before anything else (`JobRecord::check`) and refuses it,
+  `TreeError::Record`, with its reason, `tree::RecordError`: `Admitted`, its admitted list not
+  the nodes', and `Routing`, its routing not theirs — the job began in another deployment, and is
+  retried only in the one it began in — then `Planning`, a policy that forms no tree, `Pinned` of
+  fewer than two children a join, as a record restored from storage may hold: refused, never a
+  panic. The reasons share one variant because each is a record no worker runs, which a caller
+  tells apart from `Capacity`, a job a larger worker may take. No proof is carried from one run to
+  the next: a retry proves every job again.
 
-`host::prove_final(setups, ios, deployment) -> Result<FinalProof, String>` is the entry point of a
-new job, block `i` being `ios[i]` under `setups[i]`: it proves every block, builds the tree and
-returns the final proof, beside its record, each block's plan and a report of each job's wall
-clock, memory, shards in flight and layer. It is `tree::prove(nodes, blocks, record, options)`
+`host::prove_final(setups, ios, deployment) -> Result<FinalProof, host::FinalError>` is the entry
+point of a new job, block `i` being `ios[i]` under `setups[i]`: it proves every block, builds the
+tree and returns the final proof, beside its record, each block's plan and a report of each job's
+wall clock, memory, shards in flight and layer. It is `tree::prove(nodes, blocks, record, options)`
 over the deployment's `NodeSetup`, the deployment's policy in its record (`Deployment::record`) and
 the worker's limits in its options (`Options::machine`), apart. `host::prove_final_as(setups, ios,
-deployment, record)` is a retry's, under the record it is given, refused where the record's
-admitted list is not the deployment's before any node is set up. A test's options set a worker's
-limits, a cut or, under `Eager`, the tree's shape (§6), which `Pinned` does not read.
+deployment, record)` is a retry's, under the record it is given, held to the deployment
+(`JobRecord::check`, above) before any node is set up. `host::FinalError` is why either returns
+no proof: `Lengths { setups, ios }`, not one setup an input; `Nodes`, the deployment's nodes not
+set up (`tree::NodeSetupError`); `Tree`, the tree's refusal (`tree::TreeError`), a record's among
+them. `FinalError::capacity()` is `Some((required, available))` for `Capacity` alone, so a caller
+tells a job to retry on a larger worker from an unsupported workload or a refused record without
+reading the error's text. A test's options set a worker's limits, a cut or, under `Eager`, the
+tree's shape (§6), which `Pinned` does not read.
 `FinalProof::verify(admitted)` is `verify_final` under `admitted`, the
 caller's trusted identities from a channel the prover does not control, as the `verifier` CLI's
 `<admitted>` is ([proof.md](proof.md) §10.4, [tools.md](../tools.md) §6). A final proof carries no
