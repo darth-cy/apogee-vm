@@ -42,9 +42,9 @@ use prover::ProverSetup;
 use recursion::class::{class_of, Class};
 use tree::{
     Closing, Deployment, FinalProof, Job, JobId, JobRecord, JobReport, Leaf, NodeSetup, Options,
-    Planning, RecordError, RoutedBatch, TreeError, Unit,
+    Planning, RecordError, Route, RoutedBatch, TreeError, Unit,
 };
-use verifier_core::{BlockClaim, Kind, Profile, ProgramIdentity, VerifyError};
+use verifier_core::{BlockClaim, Profile, ProgramIdentity, VerifyError};
 
 const GIB: u64 = 1 << 30;
 
@@ -415,22 +415,23 @@ type Admitted = (u64, usize, usize, u64, [u64; 2]);
 
 /// What the model gives the reference block on a worker of `options` under
 /// `Pinned` (`docs/spec/orchestration.md` §4, "Admission under `Pinned`"),
-/// worked out here from the prover's model alone, its routes' one shape
-/// `shape`. Submitted at its window bound, the shape's opening allowance
-/// (`tree::opening_allowance`) and 16 bytes an entry of its class for the
-/// held shards, it is priced at `k` at the window beside its cap, the
+/// worked out here from the prover's model alone, its routes' one `route`.
+/// Submitted at its window bound, the route's opening allowance
+/// (`tree::opening_allowance`) and a full batch's held bound under its
+/// shape, the held total of the route's counts, the reference statement's
+/// every shard, it is priced at `k` at the window beside its cap, the
 /// opening allowance and the cap: its floor, every shard held, since its one
 /// batch closes at its last claim, in any claim order. That is the
 /// statement's total, past which no cap is kept, so the room for the other
 /// `k − 1` shards in flight adds nothing; one batch behind adds nothing, so
 /// no slack.
-fn admitted(block: &ReferenceBlock, options: &Options, shape: &[Kind]) -> Admitted {
+fn admitted(block: &ReferenceBlock, options: &Options, route: &Route) -> Admitted {
     let setup = &block.setup;
     let bound = |k: usize| vec![k as u32; setup.vk.config.families.len()];
     let k_max = options.max_in_flight;
-    let opening = tree::opening_allowance(shape);
-    let held = 16 * class_of(shape) as u64;
-    let estimate = setup.window_bytes(&bound(k_max), k_max) + opening + held;
+    let opening = tree::opening_allowance(&route.shape);
+    let batch = setup.held_bytes(&route.counts);
+    let estimate = setup.window_bytes(&bound(k_max), k_max) + opening + batch;
     let promise = estimate.min(prover::usable_memory(options.memory));
     let most = |fits: &dyn Fn(usize) -> bool| (1..=k_max).rev().find(|&k| fits(k));
     let first = most(&|k| setup.pass1_window_bytes(&bound(k), k) <= promise).expect("pass 1");
@@ -447,10 +448,11 @@ fn admitted(block: &ReferenceBlock, options: &Options, shape: &[Kind]) -> Admitt
 /// flight, of 64, 8, 18 and 64 cores. Every run makes the same plan, one
 /// batch over the whole statement under the reference shape, its leaf
 /// `N20`'s, and the same tree; the block runs at the shards in flight, the
-/// promise and the held floor and cap the model gives, pass 2 below eight on
-/// 64 GiB at eight (53.06 GiB at four, against 65.96 GiB at eight on 96
-/// GiB), its cap every shard held on each; and each final proof verifies
-/// with the block's claim, its record the job's.
+/// promise and the held floor and cap the model gives: promised the whole
+/// budget at eight, its estimate past it, and the estimate, 54.72 GiB, at
+/// two; pass 2 below eight on 64 GiB at eight (53.06 GiB at four, against
+/// 65.96 GiB at eight on 96 GiB), its cap every shard held on each; and
+/// each final proof verifies with the block's claim, its record the job's.
 #[test]
 #[ignore = "proves the reference block four times (5.4 million cycles, 43 shards), sets up N20's and N22's images and proves four N20 leaves, an N20 node about 1.5 billion cells (orchestration.md §1.4): the dev server, --test-threads=1; needs APOGEE_REFERENCE_RUN"]
 fn the_reference_blocks_pinned_plan_is_one_on_every_worker() {
@@ -461,6 +463,11 @@ fn the_reference_blocks_pinned_plan_is_one_on_every_worker() {
     let shape = Profile::reference().shape().expect("the reference shape");
     let class = class_of(&shape) as u64;
     assert_eq!(class, 1 << 30, "a 2^30 class");
+    let routes = nodes.routes(&block.setup.vk.config, |_| true);
+    let [route] = routes.as_slice() else {
+        panic!("one route: {routes:?}");
+    };
+    assert_eq!(route.shape, shape, "the reference shape");
     let blocks = [(&block.setup, &block.io)];
     let mut runs = Vec::new();
     for (memory, cores, k_max) in [(96, 64, 8), (96, 8, 2), (64, 18, 8), (64, 64, 2)] {
@@ -470,13 +477,13 @@ fn the_reference_blocks_pinned_plan_is_one_on_every_worker() {
             .unwrap_or_else(|e| panic!("{what}: {e}"));
         report(&what, &fin);
         assert_eq!(fin.record, record, "{what}");
-        let (promise, first, second, price, held) = admitted(&block, &options, &shape);
+        let (promise, first, second, price, held) = admitted(&block, &options, route);
         let job = fin
             .report
             .iter()
             .find(|r| r.job == Job::Block(0))
             .expect("the block's job");
-        assert!(!job.requeued, "{what}: alone, the whole budget promised");
+        assert!(!job.requeued, "{what}: not requeued");
         assert_eq!(job.memory, promise, "{what}: its promise");
         assert_eq!(
             job.in_flight,
@@ -689,9 +696,10 @@ fn promised(fin: &FinalProof, t: u64) -> u64 {
 /// floor within the cap and the cap within the estimate; a claim held back
 /// where the cap is below every shard held; and the final proof.
 ///
-/// A held payload past the 16 GiB a submission allows the held shards at
-/// this class, where a floor would pass the allowance and the block's need
-/// its promise, needs a statement larger than the reference block's. No real
+/// A floor past the full batch's held bound a submission allows the held
+/// shards under the reference shape, 8.49 GiB, the reference statement's
+/// every shard, where the block's need would pass its promise, needs a
+/// statement larger than the reference block's. No real
 /// input with the reference config is at hand, and none is invented here:
 /// that case is the light tests' (`tree::prove`'s, "A need above the
 /// promise").
