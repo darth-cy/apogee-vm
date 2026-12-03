@@ -263,7 +263,7 @@ pub fn prove_final_as(
         ));
     }
     if record.admitted != deployment.admitted() {
-        return Err(tree::TreeError::Record.to_string());
+        return Err(tree::TreeError::Record(tree::RecordError::Admitted).to_string());
     }
     let nodes =
         tree::NodeSetup::new(deployment).map_err(|e| format!("the deployment's nodes: {e}"))?;
@@ -279,7 +279,7 @@ mod tests {
     /// node is set up** (`docs/spec/orchestration.md` §4, "The job's
     /// record"). A deployment of no class admits no identity, and has no key
     /// to build: a record admitting one is refused, `tree::TreeError::Record`
-    /// in words, before `tree::NodeSetup::new`, as it would be before a real
+    /// (`RecordError::Admitted`) in words, before `tree::NodeSetup::new`, as it would be before a real
     /// deployment's classes' keys are built; one setup short of the inputs is
     /// refused before that. The deployment's own record, a new job's or a
     /// retry's of another policy, passes and meets the tree's next refusal:
@@ -293,9 +293,10 @@ mod tests {
         };
         let other = tree::JobRecord {
             admitted: vec![verifier_core::ProgramIdentity(verifier_core::ZERO_DIGEST)],
+            routing: Vec::new(),
             planning: tree::Planning::REFERENCE,
         };
-        let record = tree::TreeError::Record.to_string();
+        let record = tree::TreeError::Record(tree::RecordError::Admitted).to_string();
         assert_eq!(
             prove_final_as(&[], &[], &deployment, &other).err(),
             Some(record)

@@ -133,7 +133,8 @@ fn each_class_derives_its_config_and_two_classes_two_identities() {
 /// class a deployment does not run, `N20` beside `N22` alone, and a node of
 /// no item refused at `FINISH`. Its new jobs are planned by
 /// `Planning::REFERENCE`, version 2, the default, and its record is its
-/// list and that policy, or the one it is given: `Eager`, to roll back.
+/// list, its one profile as its routing and that policy, or the one it is
+/// given: `Eager`, to roll back.
 #[test]
 #[ignore = "heavy: commits every setup column of three node images"]
 fn the_reference_deployment_admits_n20_and_n22() {
@@ -151,6 +152,7 @@ fn the_reference_deployment_admits_n20_and_n22() {
     assert_eq!(d.planning, Planning::REFERENCE, "the default");
     let record = JobRecord {
         admitted: admitted.clone(),
+        routing: vec![(Profile::reference(), Class::N20)],
         planning: Planning::REFERENCE,
     };
     assert_eq!(d.record(), record);

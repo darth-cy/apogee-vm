@@ -34,7 +34,7 @@ use verifier_core::{
 use crate::job::{Closing, Job, JobId, Leaf, Unit};
 use crate::node::{fan_in, NodeSetup, Route, BYTES_PER_ENTRY};
 use crate::schedule::{ClassPolicy, Fit, Policy, ScheduleError, Scheduler, Started};
-use crate::{JobRecord, Planning};
+use crate::{JobRecord, Planning, RecordError};
 
 /// The memory a machine whose memory does not read is taken to have: about
 /// what the prover's default cut asks of one, `prover::DEFAULT_BATCH_BUDGET`
@@ -168,14 +168,15 @@ impl FinalProof {
 }
 
 /// Why no final proof (`docs/spec/orchestration.md` §4, "Failure"): a
-/// record of another deployment, the earliest failing job in submission
-/// order, or a tree that cannot form.
+/// record refused, the earliest failing job in submission order, or a tree
+/// that cannot form.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TreeError {
-    /// The job's record admits another list than its nodes' deployment
-    /// (`docs/spec/orchestration.md` §4, "The job's record"): the job began
-    /// in another deployment, and is refused before anything else.
-    Record,
+    /// The job's record does not hold in its nodes' deployment, for the
+    /// reason it names (`docs/spec/orchestration.md` §4, "The job's
+    /// record"): another admitted list or routing, the job begun in another
+    /// deployment. Refused before anything else.
+    Record(RecordError),
     /// No block, or setups and inputs not one a block.
     NoBlock,
     /// The `block`-th block has no route (`docs/spec/orchestration.md` §4):
@@ -230,11 +231,7 @@ pub enum TreeError {
 impl fmt::Display for TreeError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            TreeError::Record => write!(
-                f,
-                "the job's record admits another list than the deployment's nodes: it began in \
-                 another deployment"
-            ),
+            TreeError::Record(reason) => write!(f, "{reason}"),
             TreeError::NoBlock => write!(f, "no block, or not one setup and one input a block"),
             TreeError::NoLeaf { block } => write!(
                 f,
@@ -917,21 +914,23 @@ fn leaf_reserve(classes: &[usize], options: &Options, bound: u64) -> u64 {
 /// `Planning::Pinned` the pinned tree, its batches and nodes the same on
 /// every worker, each job at the most shards in flight its promise holds.
 ///
-/// Refused before anything else where `record`'s admitted list is not the
-/// nodes' (`TreeError::Record`), and before any job where a block has no
-/// route; otherwise the earliest failure in submission order once every
-/// running job has ended — among them a job this worker cannot run even
-/// idle at one shard in flight (`TreeError::Capacity`), whose promise is
-/// released as any job's end releases it — and no partial final proof.
+/// Refused before anything else where `record` does not hold in the nodes'
+/// deployment, its admitted list or its routing not theirs
+/// (`JobRecord::check`, `TreeError::Record`), and before any job where a
+/// block has no route; otherwise the earliest failure in submission order
+/// once every running job has ended — among them a job this worker cannot
+/// run even idle at one shard in flight (`TreeError::Capacity`), whose
+/// promise is released as any job's end releases it — and no partial final
+/// proof.
 pub fn prove(
     nodes: &NodeSetup,
     blocks: &[(&ProverSetup, &GuestIo)],
     record: &JobRecord,
     options: &Options,
 ) -> Result<FinalProof, TreeError> {
-    if record.admitted != nodes.admitted {
-        return Err(TreeError::Record);
-    }
+    record
+        .check(&nodes.admitted, &nodes.profiles)
+        .map_err(TreeError::Record)?;
     if blocks.is_empty() {
         return Err(TreeError::NoBlock);
     }
@@ -1844,11 +1843,11 @@ mod tests {
     /// (`docs/spec/orchestration.md` §1.5, §4, "The job's record"): nodes
     /// whose admitted list is two identities refuse a record of one of them,
     /// of the two in the other order, of three or of none,
-    /// `TreeError::Record`, before they look for a block. Their own record,
-    /// a new job's, and one of another policy, a retry's, pass that check and
-    /// meet the next: no block. A deployment's record is its list and its
-    /// policy: by default `REFERENCE`, pinned at six, version 2, and `Eager`,
-    /// version 1, where it sets that.
+    /// `RecordError::Admitted`, before they look for a block. Their own
+    /// record, a new job's, and one of another policy, a retry's, pass that
+    /// check and meet the next: no block. A deployment's record is its list,
+    /// its profiles as its routing and its policy: by default `REFERENCE`,
+    /// pinned at six, version 2, and `Eager`, version 1, where it sets that.
     #[test]
     fn a_record_of_another_deployment_is_refused() {
         let (a, b) = (ProgramIdentity(ZERO_DIGEST), ProgramIdentity([Fp::ONE; 8]));
@@ -1865,6 +1864,7 @@ mod tests {
             own,
             JobRecord {
                 admitted: vec![a, b],
+                routing: vec![(Profile::reference(), Class::N20)],
                 planning: Planning::Eager
             }
         );
@@ -1877,9 +1877,10 @@ mod tests {
         for admitted in [vec![a], vec![b, a], vec![a, b, a], Vec::new()] {
             let other = JobRecord {
                 admitted,
-                planning: Planning::Eager,
+                ..own.clone()
             };
-            assert_eq!(refusal(&other), Some(TreeError::Record), "{other:?}");
+            let refused = Some(TreeError::Record(RecordError::Admitted));
+            assert_eq!(refusal(&other), refused, "{other:?}");
         }
 
         let deployment = Deployment {
@@ -1889,9 +1890,81 @@ mod tests {
         };
         let eager = deployment.record();
         assert_eq!((eager.admitted.len(), eager.planning.version()), (0, 1));
+        assert!(eager.routing.is_empty(), "its profiles, none");
         let pinned = deployment.with_planning(Planning::REFERENCE).record();
         assert_eq!(pinned.planning, Planning::Pinned { max_children: 6 });
         assert_eq!(pinned.planning.version(), 2);
         assert_eq!(Planning::default(), Planning::REFERENCE, "the default");
+    }
+
+    /// **A record holds its deployment's routing** (`docs/spec/orchestration.md`
+    /// §4, "The cut for recursion", "The job's record"), the review's case:
+    /// one profile, the reference, given to `N20` and to `N22`, in the two
+    /// orders. Each class's menu holds its shape either way, so the two
+    /// deployments' menus, and so their tables, identities and admitted
+    /// lists, are one; yet `routes` sends a block of its config to `N20` in
+    /// one order and to `N22` in the other, the first profile naming the
+    /// shape winning. Their records differ in their routing alone. Each
+    /// deployment's nodes refuse the other's record, `RecordError::Routing`,
+    /// before they look for a block, so a retry cannot change its leaves'
+    /// class; their own pass, to the next refusal, no block. A deployment's
+    /// record holds its profiles in its order, as its nodes' does.
+    #[test]
+    fn a_record_holds_its_deployments_routing() {
+        let (a, b) = (ProgramIdentity(ZERO_DIGEST), ProgramIdentity([Fp::ONE; 8]));
+        let r = Reference::new();
+        let profile = Profile::reference();
+        let first = vec![(profile.clone(), Class::N20), (profile.clone(), Class::N22)];
+        let second = vec![(profile.clone(), Class::N22), (profile, Class::N20)];
+        let classes = [Class::N20, Class::N22];
+        for class in classes {
+            assert_eq!(
+                Deployment::menu(&classes, &first, class),
+                Deployment::menu(&classes, &second, class),
+                "{}: one menu, one table and identity",
+                class.name()
+            );
+        }
+        let routed = |profiles: &[(Profile, Class)]| {
+            let routed = routes(profiles, &r.config, |_| true);
+            assert_eq!(routed.len(), 1, "one shape, one route");
+            assert_eq!(routed[0].shape, r.shape);
+            routed[0].class
+        };
+        assert_eq!(routed(&first), Class::N20);
+        assert_eq!(routed(&second), Class::N22);
+
+        let nodes = |profiles: &[(Profile, Class)]| NodeSetup {
+            classes: Vec::new(),
+            profiles: profiles.to_vec(),
+            admitted: vec![a, b],
+            planning: Planning::REFERENCE,
+        };
+        let (one, two) = (nodes(&first), nodes(&second));
+        assert_ne!(one.record(), two.record(), "two routings, two records");
+        let swapped = JobRecord {
+            routing: first.clone(),
+            ..two.record()
+        };
+        assert_eq!(swapped, one.record(), "they differ in their routing alone");
+        let options = machine(64 * GIB, 8);
+        let refusal =
+            |nodes: &NodeSetup, record: &JobRecord| prove(nodes, &[], record, &options).err();
+        let routing = Some(TreeError::Record(RecordError::Routing));
+        assert_eq!(refusal(&one, &two.record()), routing);
+        assert_eq!(refusal(&two, &one.record()), routing);
+        let mut fewer = one.record();
+        fewer.routing.pop();
+        assert_eq!(refusal(&one, &fewer), routing, "a profile fewer");
+        assert_eq!(refusal(&one, &one.record()), Some(TreeError::NoBlock));
+        assert_eq!(refusal(&two, &two.record()), Some(TreeError::NoBlock));
+
+        let deployment = |profiles: &[(Profile, Class)]| Deployment {
+            classes: Vec::new(),
+            profiles: profiles.to_vec(),
+            planning: Planning::REFERENCE,
+        };
+        assert_eq!(deployment(&first).record().routing, first);
+        assert_ne!(deployment(&first).record(), deployment(&second).record());
     }
 }

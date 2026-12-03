@@ -147,11 +147,12 @@ impl NodeSetup {
     }
 
     /// A new job's record in the deployment (`docs/spec/orchestration.md`
-    /// §4): its admitted list and planning policy, as
-    /// `Deployment::record` makes it.
+    /// §4): its admitted list, its profiles in order as its routing, and its
+    /// planning policy, as `Deployment::record` makes it.
     pub fn record(&self) -> JobRecord {
         JobRecord {
             admitted: self.admitted.clone(),
+            routing: self.profiles.clone(),
             planning: self.planning,
         }
     }

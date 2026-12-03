@@ -33,7 +33,7 @@ use prover::ProverSetup;
 use recursion::class::{class_of, Class};
 use tree::{
     Closing, Deployment, FinalProof, Job, JobId, JobRecord, Leaf, NodeSetup, Options, Planning,
-    RoutedBatch, TreeError, Unit,
+    RecordError, RoutedBatch, TreeError, Unit,
 };
 use verifier_core::{BlockClaim, Profile, ProgramIdentity, VerifyError};
 
@@ -541,5 +541,6 @@ fn a_worker_too_small_refuses_the_job_and_a_larger_one_finishes_it() {
         &deployment,
         &other,
     );
-    assert_eq!(refused.err(), Some(TreeError::Record.to_string()));
+    let record = TreeError::Record(RecordError::Admitted);
+    assert_eq!(refused.err(), Some(record.to_string()));
 }

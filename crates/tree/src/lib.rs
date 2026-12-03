@@ -104,15 +104,78 @@ impl Default for Planning {
 }
 
 /// What a proving job keeps of the deployment it began in
-/// (`docs/spec/orchestration.md` §4, "The job's record"): its admitted list
-/// and its planning policy. A retry passes it back, so the job finishes under
-/// the policy it began under; `tree::prove` refuses one whose admitted list
-/// is not its nodes'.
+/// (`docs/spec/orchestration.md` §4, "The job's record"): its admitted list,
+/// its routing and its planning policy. A retry passes it back, so the job
+/// finishes under the policy it began under; `tree::prove` refuses one that
+/// does not hold in its nodes' deployment ([`JobRecord::check`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobRecord {
     pub admitted: Vec<ProgramIdentity>,
+    /// The deployment's profiles, each with its leaf class, in the order it
+    /// names them: what routes a block's batches to their leaves' class, the
+    /// first profile naming a shape winning ([`routes`]). No identity holds
+    /// it: a class's commits to its menu's shapes, not to this order, so two
+    /// deployments a reordering apart admit one list and may route one block
+    /// to two classes.
+    pub routing: Vec<(Profile, Class)>,
     pub planning: Planning,
 }
+
+impl JobRecord {
+    /// It held to a deployment of `admitted` and `routing`, its profiles in
+    /// order (`docs/spec/orchestration.md` §4, "The job's record"), before
+    /// anything is set up: refused where its admitted list is not the
+    /// deployment's, [`RecordError::Admitted`], or its routing,
+    /// [`RecordError::Routing`], in that order.
+    pub fn check(
+        &self,
+        admitted: &[ProgramIdentity],
+        routing: &[(Profile, Class)],
+    ) -> Result<(), RecordError> {
+        if self.admitted != admitted {
+            return Err(RecordError::Admitted);
+        }
+        if self.routing != routing {
+            return Err(RecordError::Routing);
+        }
+        Ok(())
+    }
+}
+
+/// Why a job's record is refused (`docs/spec/orchestration.md` §4, "The
+/// job's record"): the reason `TreeError::Record` carries. Each is a record
+/// no worker runs, which a caller tells apart from `TreeError::Capacity`, a
+/// job a larger worker may take: one variant of `TreeError` with a reason,
+/// rather than one variant a reason.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordError {
+    /// Its admitted list is not the deployment's: the job began in another
+    /// deployment.
+    Admitted,
+    /// Its routing is not the deployment's — other profiles, other leaf
+    /// classes or another order: the job began in another deployment, whose
+    /// blocks may route to other leaves even where it admits the same list.
+    Routing,
+}
+
+impl fmt::Display for RecordError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            RecordError::Admitted => write!(
+                f,
+                "the job's record admits another list than the deployment's nodes: it began in \
+                 another deployment"
+            ),
+            RecordError::Routing => write!(
+                f,
+                "the job's record routes other profiles, leaf classes or order than the \
+                 deployment's nodes: it began in another deployment"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for RecordError {}
 
 /// A deployment (`docs/spec/orchestration.md` §1.5): its classes, as it
 /// runs them, its profiles, each with its leaf class, and the planning
@@ -122,7 +185,8 @@ pub struct Deployment {
     /// Smallest first, each once: their identities in this order are the
     /// admitted list.
     pub classes: Vec<Deployed>,
-    /// In the order the deployment names them.
+    /// In the order the deployment names them, which routes a block's
+    /// batches ([`routes`]) and a job's record keeps ([`JobRecord::routing`]).
     pub profiles: Vec<(Profile, Class)>,
     /// What a new job of it is planned by: [`Planning::default`], pinned at
     /// six, unless [`Deployment::with_planning`] says otherwise.
@@ -237,10 +301,11 @@ impl Deployment {
     }
 
     /// A new job's record (`docs/spec/orchestration.md` §4): its admitted
-    /// list and its planning policy.
+    /// list, its profiles in order as its routing, and its planning policy.
     pub fn record(&self) -> JobRecord {
         JobRecord {
             admitted: self.admitted(),
+            routing: self.profiles.clone(),
             planning: self.planning,
         }
     }
