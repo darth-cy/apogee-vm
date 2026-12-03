@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BinaryHeap};
 
 use recursion::class::Class;
 use tree::{
-    ClassPolicy, Closing, Edge, Fit, Job, JobId, Leaf, Policy, ScheduleError, Scheduler, Unbounded,
-    Unit,
+    ClassPolicy, Closing, Edge, Fit, Job, JobId, Leaf, Policy, ScheduleError, Scheduler, State,
+    Unbounded, Unit,
 };
 
 /// A stub block: its job's memory, its batch count and leaf class, and,
@@ -523,6 +523,103 @@ fn a_refused_jobs_promise_is_freed() {
     assert_eq!((s.graph().memory(leaf), s.free()), (100, 0), "alone");
     s.done(leaf);
     assert_eq!((s.free(), s.running()), (100, 0), "nothing promised");
+}
+
+/// The ids of the jobs `start` admitted, in order.
+fn ids(started: Vec<tree::Started>) -> Vec<JobId> {
+    started.iter().map(|x| x.id).collect()
+}
+
+/// **A block's promise grows from the memory not yet promised**
+/// (`docs/spec/orchestration.md` §4, "A need above the promise"): under
+/// `pinned(6)` on a budget of 100, blocks of 40 and 30 start together, 30
+/// free, and a block of 150 waits. The first grows to 60, taking 20 of it;
+/// to 75 would take 15 of the 10 left, and changes nothing; to 50, within
+/// its promise already, holds and lowers nothing. A job that does not run
+/// never grows. Its end frees the 60 it grew to. The third, past the
+/// budget, starts alone once nothing runs, all 100 promised it, and grows no
+/// further: what is promised never passes the budget.
+#[test]
+fn a_blocks_promise_grows_from_the_memory_not_yet_promised() {
+    let mut s = Scheduler::pinned(costly_n20(100), 6);
+    let (first, second, third) = (s.submit(40), s.submit(30), s.submit(150));
+    s.close();
+    assert_eq!(
+        ids(s.start(&mut Unbounded).expect("admits")),
+        [first, second]
+    );
+    assert_eq!(s.free(), 30);
+
+    assert!(s.grow(first, 60));
+    assert_eq!((s.graph().memory(first), s.free()), (60, 10));
+    assert!(!s.grow(first, 75), "15 more, past the 10 free");
+    assert_eq!((s.graph().memory(first), s.free()), (60, 10), "unchanged");
+    assert!(s.grow(first, 50), "held already");
+    assert_eq!(s.graph().memory(first), 60, "never lowered");
+    assert!(!s.grow(third, 40), "a job that does not run");
+    assert_eq!(s.graph().memory(third), 150);
+
+    s.done(first);
+    assert_eq!(s.free(), 70, "the 60 it grew to freed");
+    assert!(s.start(&mut Unbounded).expect("admits").is_empty());
+    s.done(second);
+    assert_eq!(ids(s.start(&mut Unbounded).expect("admits")), [third]);
+    assert_eq!((s.graph().memory(third), s.free()), (100, 0), "alone");
+    assert!(!s.grow(third, 101), "never past the budget");
+    assert!(s.grow(third, 100));
+    s.done(third);
+    assert_eq!((s.free(), s.running()), (100, 0), "nothing promised");
+}
+
+/// **A requeued block is admitted again under its new estimate**
+/// (`docs/spec/orchestration.md` §4, "A need above the promise"): under
+/// `pinned(6)` on a budget of 100, blocks of 40 and 30 start, and a third of
+/// 50 waits. The second, its plan needing more than the 30 free beside its
+/// own, is requeued at 65: its 30 freed and itself ready, it is not admitted
+/// beside the first, 65 past the 60 free, and the third, which fits, starts.
+/// Once the first ends, 50 are free, and it still waits; once the third
+/// ends, it starts again, all 65 promised. Requeued again at 150, past the
+/// budget, it starts only when nothing runs, all 100 promised, as any block
+/// does.
+#[test]
+fn a_requeued_block_is_admitted_again_under_its_new_estimate() {
+    let mut s = Scheduler::pinned(costly_n20(100), 6);
+    let (first, second, third) = (s.submit(40), s.submit(30), s.submit(50));
+    s.close();
+    assert_eq!(
+        ids(s.start(&mut Unbounded).expect("admits")),
+        [first, second]
+    );
+
+    s.requeue(second, 65);
+    assert_eq!(s.graph().state(second), State::Ready);
+    assert_eq!(s.graph().memory(second), 65, "its new estimate");
+    assert_eq!((s.free(), s.running()), (60, 1), "its promise freed");
+    let started = s.start(&mut Unbounded).expect("admits");
+    assert_eq!(ids(started), [third], "the third fits, the second does not");
+    s.done(first);
+    assert!(
+        s.start(&mut Unbounded).expect("admits").is_empty(),
+        "65 of 50"
+    );
+    s.done(third);
+    let again = tree::Started {
+        id: second,
+        job: Job::Block(1),
+        memory: 65,
+    };
+    assert_eq!(s.start(&mut Unbounded).expect("admits"), [again]);
+    assert_eq!(s.free(), 35);
+
+    s.requeue(second, 150);
+    let alone = tree::Started {
+        id: second,
+        job: Job::Block(1),
+        memory: 100,
+    };
+    assert_eq!(s.start(&mut Unbounded).expect("admits"), [alone], "alone");
+    s.done(second);
+    assert_eq!((s.free(), s.running()), (100, 0));
 }
 
 /// **Claims keep the submission order** (`docs/spec/orchestration.md`

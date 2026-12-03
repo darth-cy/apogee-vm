@@ -4,9 +4,10 @@
 //! downstream first.
 //!
 //! It runs nothing and keeps no clock: a caller tells it what happened — a
-//! block submitted, a batch opened, a job done — and asks it what to start
-//! ([`Scheduler::start`]), or learns that the tree cannot form
-//! ([`ScheduleError`]). `tree::prove` drives it with threads and proofs;
+//! block submitted, a batch opened, a job done, a promise grown, a block
+//! requeued — and asks it what to start ([`Scheduler::start`]), or learns
+//! that the tree cannot form ([`ScheduleError`]). `tree::prove` drives it
+//! with threads and proofs;
 //! `tests/schedule.rs` drives it on a simulated clock with stub jobs. The
 //! capacity of a class, which only a native run over real items knows, is
 //! asked of a [`Fit`].
@@ -302,15 +303,61 @@ impl Scheduler {
     /// Running job `id` has estimated its memory again, `memory`, knowing
     /// more than at admission: a block once pass 1 has fixed its statement
     /// (`docs/spec/orchestration.md` §4). Its promise is lowered to it, and
-    /// what that frees admits other jobs. Never raised: admission reserved
-    /// the most the estimate can come to (a block's, the most at any window
-    /// up to its bound), so a larger one changes nothing.
+    /// what that frees admits other jobs. Never raised here: admission
+    /// reserved the most the estimate can come to (a block's, the most at any
+    /// window up to its bound, and under `Pinned` with its floor within the
+    /// allowance), so a larger one changes nothing; a pinned block whose plan
+    /// needs more asks [`Scheduler::grow`].
     pub fn planned(&mut self, id: JobId, memory: u64) {
         let promised = self.graph.memory(id);
         if self.graph.state(id) == State::Running && memory < promised {
             self.promised -= promised - memory;
             self.graph.set(id, State::Running, memory);
         }
+    }
+
+    /// Running job `id`'s promise raised to `memory`, where what that adds
+    /// fits the memory not yet promised (`docs/spec/orchestration.md` §4, "A
+    /// need above the promise"): a pinned block whose plan, once pass 1 has
+    /// fixed its statement, prices more than admission reserved. Whether its
+    /// promise now holds `memory`; where it would not fit, or the job does
+    /// not run, `false`, and nothing changes. Never past the budget: what is
+    /// promised stays within `policy.memory`.
+    pub fn grow(&mut self, id: JobId, memory: u64) -> bool {
+        if self.graph.state(id) != State::Running {
+            return false;
+        }
+        let promised = self.graph.memory(id);
+        if memory <= promised {
+            return true;
+        }
+        if memory - promised > self.free() {
+            return false;
+        }
+        self.promised += memory - promised;
+        self.graph.set(id, State::Running, memory);
+        true
+    }
+
+    /// Running block `id`'s attempt has ended without its proof, its plan
+    /// needing more than the loop could promise it
+    /// (`docs/spec/orchestration.md` §4, "A need above the promise"): its
+    /// promise is freed, as an end frees it, and it is ready again, its
+    /// estimate `memory`, its price, admitted as a new block is, its pass 1
+    /// run again. It opened no batch: its plan is made before pass 2. A job
+    /// that is not a running block is the caller's bug, and a panic.
+    pub fn requeue(&mut self, id: JobId, memory: u64) {
+        assert_eq!(self.graph.state(id), State::Running, "a running job");
+        let Job::Block(b) = *self.graph.job(id) else {
+            panic!("only a block is requeued");
+        };
+        assert_eq!(
+            self.graph.batches(b),
+            None,
+            "a requeued block opened no batch"
+        );
+        self.promised -= self.graph.memory(id);
+        self.graph.set(id, State::Ready, memory);
     }
 
     /// Job `id` has ended: a block's proof, a node proof or the final proof
