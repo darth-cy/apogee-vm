@@ -25,20 +25,17 @@ pub const BYTES_PER_ENTRY: u64 = 32;
 /// (`docs/spec/orchestration.md` §4, "The opening allowance"): what its
 /// opening holds at once beside its held shards, the one figure the tree
 /// prices an opening at — a pinned block's before pass 1 and in its plan,
-/// and a node job's own. It is to be `prover::opening_bytes_of(shape)`, the
-/// opening's peak from its simultaneous allocations
-/// (`docs/spec/streaming.md` §2), which the prover does not give yet: until
-/// it does, the tables the cut counts, the half of [`BYTES_PER_ENTRY`] an
-/// entry of the shape's root class that is not the held shards. The switch
-/// is this function's one line.
+/// and a node job's own: `prover::opening_bytes_of(shape)`, the opening's
+/// peak from its simultaneous allocations, its padded positions included
+/// (`docs/spec/streaming.md` §2), 15.09 GiB for the reference shape.
 pub fn opening_allowance(shape: &[Kind]) -> u64 {
-    (BYTES_PER_ENTRY / 2).saturating_mul(class_of(shape) as u64)
+    prover::opening_bytes_of(shape)
 }
 
 /// What a pinned block's admission allows the held shards of a batch opened
 /// under `shape` before pass 1 has fixed its statement
-/// (`docs/spec/orchestration.md` §4, "Admission under `Pinned`"): the other
-/// half of [`BYTES_PER_ENTRY`] an entry of its root class, what the cut
+/// (`docs/spec/orchestration.md` §4, "Admission under `Pinned`"): half of
+/// [`BYTES_PER_ENTRY`] an entry of its root class, what the eager pricing
 /// gives the held shards' columns and openers.
 pub(crate) fn held_allowance(shape: &[Kind]) -> u64 {
     (BYTES_PER_ENTRY / 2).saturating_mul(class_of(shape) as u64)
@@ -221,11 +218,12 @@ impl NodeSetup {
     }
 
     /// A node job's memory estimate (`docs/spec/orchestration.md` §4): its
-    /// class's statement's in-flight window at `max_in_flight`, its one
-    /// batch's [`opening_allowance`] under `𝔫(c)`, and its statement's held
-    /// total, every shard held at its family's bound
-    /// (`ProverSetup::held_bytes`): the statement is one batch, which closes
-    /// at exit, so each shard proved is held until then.
+    /// class's statement's in-flight window beside the held shards at
+    /// `max_in_flight` (`ProverSetup::window_beside_held`), its one batch's
+    /// [`opening_allowance`] under `𝔫(c)`, and its statement's held total,
+    /// every shard held at its family's bound (`ProverSetup::held_bytes`):
+    /// the statement is one batch, which closes at exit, so each shard proved
+    /// is held until then.
     pub fn memory(&self, class: Class, max_in_flight: usize) -> Option<u64> {
         let node = self.get(class)?;
         let counts: Vec<u32> = class.profile().families.iter().map(|f| f.2).collect();
@@ -242,12 +240,15 @@ impl NodeSetup {
 
 /// [`NodeSetup::memory`] of a node statement of `config` and shard counts
 /// `counts`, its families registered as `families` (`prover::register`),
-/// opened under `shape`, at `max_in_flight`: `prover::window_bytes_of`,
-/// [`opening_allowance`] and `prover::held_bytes_of`. It needs no key.
+/// opened under `shape`, at `max_in_flight`:
+/// `prover::window_beside_held_of`, [`opening_allowance`] and
+/// `prover::held_bytes_of`. It needs no key.
 ///
 /// What was [`BYTES_PER_ENTRY`] an entry of the shape's root class splits:
-/// its 16 for the opening's tables is the opening allowance, and its 16 for
-/// the held shards is their own bound, every shard of the one batch held.
+/// its 16 for the opening's tables is the opening allowance, the opening's
+/// own peak; and its 16 for the held shards is their own bound, every shard
+/// of the one batch held. A shard in flight holds its held part within that
+/// total, so the window is the shards in flight beside it.
 fn node_memory_of(
     families: &[FamilyRegistration],
     config: &VmConfig,
@@ -255,7 +256,7 @@ fn node_memory_of(
     shape: &[Kind],
     max_in_flight: usize,
 ) -> u64 {
-    let window = prover::window_bytes_of(families, config, counts, max_in_flight);
+    let window = prover::window_beside_held_of(families, config, counts, max_in_flight);
     let held = prover::held_bytes_of(families, config, counts);
     window
         .saturating_add(opening_allowance(shape))
@@ -356,19 +357,17 @@ mod tests {
     /// class's node statement, its profile's counts at its config's heights:
     /// `BatchCut::for_node` cuts it as one batch, every position, which
     /// closes at exit, so every shard proved is held until then. Its estimate
-    /// at `k` is the window at `k`, the opening allowance of `𝔫(c)` and that
-    /// held total. Where 32 bytes an entry of its root class priced the
-    /// opening's tables and the held shards, 16 each, `N20`'s 14 shards hold
-    /// 5.97 GiB against the 4 GiB its 16 bytes an entry of `2^28` allowed,
-    /// and `N22`'s 24 hold 8.83 GiB against 8 at `2^29`: at eight shards in
-    /// flight `N20`'s estimate is 32.56 GiB, where it was 30.59, and `N22`'s
-    /// 60.89, where it was 60.06.
+    /// at `k` is the window beside the held shards at `k`, a shard in flight
+    /// holding its held part within that total, the opening allowance of
+    /// `𝔫(c)` and the held total. `N20`'s 14 shards hold 5.97 GiB and its
+    /// opening 5.36 GiB, at eight shards in flight an estimate of 28.00 GiB;
+    /// `N22`'s 24 hold 8.83 GiB and its opening 7.67, at eight 51.85 GiB.
     #[test]
     fn a_node_jobs_estimate_holds_every_shard_of_its_one_batch() {
         let gib = |bytes: u64| format!("{:.2}", bytes as f64 / (1u64 << 30) as f64);
         for (class, figures) in [
-            (Class::N20, ["5.97", "32.56", "30.59"]),
-            (Class::N22, ["8.83", "60.89", "60.06"]),
+            (Class::N20, ["5.97", "5.36", "28.00"]),
+            (Class::N22, ["8.83", "7.67", "51.85"]),
         ] {
             let config = VmConfig {
                 families: class.config(),
@@ -391,23 +390,20 @@ mod tests {
             let held = prover::held_bytes_of(&registered, &config, &counts);
             let opening = opening_allowance(&shape);
             for k in 1..=8 {
-                let window = prover::window_bytes_of(&registered, &config, &counts, k);
+                let window = prover::window_beside_held_of(&registered, &config, &counts, k);
                 let estimate = node_memory_of(&registered, &config, &counts, &shape, k);
                 assert_eq!(estimate, window + opening + held, "{}", class.name());
             }
-            let window = prover::window_bytes_of(&registered, &config, &counts, 8);
-            let was = window + BYTES_PER_ENTRY * class_of(&shape) as u64;
             let estimate = node_memory_of(&registered, &config, &counts, &shape, 8);
-            let shown = [held, estimate, was].map(gib);
-            assert_eq!(shown, figures, "{}", class.name());
+            let shown = [held, opening, estimate].map(gib);
             println!(
-                "{}: {shards} shards, held {}, opening allowance {}, at eight {} where it was {}",
+                "{}: {shards} shards, held {}, opening allowance {}, at eight {}",
                 class.name(),
                 shown[0],
-                gib(opening),
                 shown[1],
                 shown[2]
             );
+            assert_eq!(shown, figures, "{}", class.name());
         }
     }
 }

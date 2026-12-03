@@ -1853,14 +1853,14 @@ mod tests {
     /// (`docs/spec/orchestration.md` §4): the reference profile's config,
     /// its shape the block's one route, 43 shards at `2^30` entries, 32 GiB
     /// of opening. On 96 GiB at eight shards in flight, admission's bound,
-    /// about 124.5 GiB, is past the machine: the block runs alone, the
+    /// about 124.6 GiB, is past the machine: the block runs alone, the
     /// machine promised. On 64 GiB at two, the bound, about 31.1 GiB, leaves
     /// 24.9 GiB of the usable 56, short of the opening, but any window up to
     /// 24 GiB would admit the shape: admission reserves 56 GiB, which the
     /// idle machine admits. A cut made at either bound refuses the block.
-    /// Once pass 1 has fixed the statement, its own window, about 49.4 GiB
+    /// Once pass 1 has fixed the statement, its own window, about 49.5 GiB
     /// at eight and 22.8 GiB at two, admits the shape: one batch of all 43
-    /// shards, at an estimate of the window and 32 GiB, 81.4 and 54.8 GiB,
+    /// shards, at an estimate of the window and 32 GiB, 81.5 and 54.8 GiB,
     /// within the promise, which falls to it.
     #[test]
     fn the_reference_block_is_one_batch_on_an_idle_machine_its_model_fits() {
@@ -2039,23 +2039,23 @@ mod tests {
     /// **Pinned admission turns only the shards in flight**
     /// (`docs/spec/orchestration.md` §4, "Admission under `Pinned`"), at the
     /// model's own figures for the reference block. Its estimate, the window
-    /// bound at `k_max`, its route's 16 GiB opening allowance and the 16 GiB
-    /// it allows the held shards, is past each budget here, so a pinned
-    /// scheduler starts it alone, the whole budget promised. Its plan is one
-    /// batch `[0, 43)` each time, its held floor every shard, 8.49 GiB, the
-    /// statement's total and so its cap at every `k`, and no batch behind it;
-    /// its price at `k` is the window beside the cap, the opening allowance
-    /// and the cap. On 96 GiB, 84 usable, at eight, pass 1 runs at eight and
-    /// pass 2 at eight, 66.83 GiB; on 64 GiB, 56 usable, at eight, pass 1 at
-    /// eight and pass 2 at four, 53.95 GiB; at two, both at two, 43.80 GiB;
-    /// on 48 GiB, 42 usable, at eight, pass 1 at seven and pass 2 at one,
-    /// 37.67 GiB. The promise falls to the price. On 32 GiB, 28 usable, the
-    /// allowance fits and pass 1 runs at five, but no price does, and the
-    /// whole budget is promised: refused after pass 1, `Capacity` naming the
-    /// price at one, 37.67 GiB, and 28 GiB. On 16 GiB, 14 usable, the
-    /// allowance alone exceeds the budget: refused before pass 1, naming 16
-    /// and 14 GiB. Each the job's, which a larger worker may take, where a
-    /// menu refusal is its block's, an unsupported workload.
+    /// bound at `k_max`, its route's opening allowance, 15.09 GiB, and the
+    /// 16 GiB it allows the held shards, is past each budget here, so a
+    /// pinned scheduler starts it alone, the whole budget promised. Its plan
+    /// is one batch `[0, 43)` each time, its held floor every shard, 8.49
+    /// GiB, the statement's total and so its cap at every `k`, and no batch
+    /// behind it; its price at `k` is the window beside the cap, the opening
+    /// allowance and the cap. On 96 GiB, 84 usable, at eight, pass 1 runs at
+    /// eight and pass 2 at eight, 65.96 GiB; on 64 GiB, 56 usable, at eight,
+    /// pass 1 at eight and pass 2 at four, 53.06 GiB; at two, both at two,
+    /// 42.91 GiB; on 48 GiB, 42 usable, at eight, pass 1 at seven and pass 2
+    /// at one, 36.77 GiB. The promise falls to the price. On 32 GiB, 28
+    /// usable, the allowance fits and pass 1 runs at five, but no price does,
+    /// and the whole budget is promised: refused after pass 1, `Capacity`
+    /// naming the price at one, 36.77 GiB, and 28 GiB. On 16 GiB, 14 usable,
+    /// the allowance alone exceeds the budget: refused before pass 1, naming
+    /// 15.09 and 14 GiB. Each the job's, which a larger worker may take,
+    /// where a menu refusal is its block's, an unsupported workload.
     #[test]
     fn pinned_admission_turns_only_the_shards_in_flight() {
         let r = Reference::new();
@@ -2063,7 +2063,11 @@ mod tests {
         let classes = route_classes(&routes);
         assert_eq!(classes, [1 << 30]);
         let opening = opening_allowance(&r.shape);
-        assert_eq!(opening, 16 * GIB, "16 bytes an entry of tables");
+        assert_eq!(
+            format!("{:.2}", gib(opening)),
+            "15.09",
+            "the opening's peak"
+        );
         let beside = |k| window_beside_held_of(&r.registered, &r.config, &r.counts, k);
         let room = |k| held_window_of(&r.registered, &r.config, &r.counts, k);
         let pass1 = |k| pass1_window_bytes_of(&r.registered, &r.config, &r.bounds(k), k);
@@ -2073,10 +2077,10 @@ mod tests {
         let floor = prover::held_bytes_of(&r.registered, &r.config, &r.counts);
         assert_eq!(format!("{:.2}", gib(floor)), "8.49");
         for (memory, k_max, first, second, need) in [
-            (96, 8, 8, 8, "66.83"),
-            (64, 8, 8, 4, "53.95"),
-            (64, 2, 2, 2, "43.80"),
-            (48, 8, 7, 1, "37.67"),
+            (96, 8, 8, 8, "65.96"),
+            (64, 8, 8, 4, "53.06"),
+            (64, 2, 2, 2, "42.91"),
+            (48, 8, 7, 1, "36.77"),
         ] {
             let options = machine(memory * GIB, k_max);
             let budget = prover::usable_memory(options.memory);
@@ -2147,7 +2151,7 @@ mod tests {
         let priced = r.priced(&machine(32 * GIB, 8), &r.counts, &r.shape);
         assert_eq!(priced.plan(budget), None, "no price does");
         let at_one = priced.need.prices[0];
-        assert_eq!(format!("{:.2}", gib(at_one)), "37.67");
+        assert_eq!(format!("{:.2}", gib(at_one)), "36.77");
         let after = ProverError::Capacity {
             required: at_one,
             available: 28 * GIB,
@@ -2198,13 +2202,13 @@ mod tests {
     /// shard** (`docs/spec/orchestration.md` §4, "Admission under
     /// `Pinned`"). The reference statement with 64 `2^22` add/sub shards,
     /// 106 shards, which without a cap may hold every shard at once, is 64
-    /// batches under the reference route, each opened under its shape, at a
-    /// 16 GiB opening allowance. Its floor is 10.86 GiB, against 158.62 GiB
-    /// every shard held. On 64 GiB at eight, pass 2 runs at two, its cap the
-    /// floor, room for the other shard in flight and part of the slack one
-    /// batch behind would add, what the promise leaves: 13.64 GiB, the
-    /// estimate the whole promise; on 256 GiB at eight, at eight, all of that
-    /// slack, 29.92 GiB. Each estimate, the window beside the cap, the
+    /// batches under the reference route, each opened under its shape, at
+    /// its 15.09 GiB opening allowance. Its floor is 10.86 GiB, against
+    /// 158.62 GiB every shard held. On 64 GiB at eight, pass 2 runs at two,
+    /// its cap the floor, room for the other shard in flight and part of the
+    /// slack one batch behind would add, what the promise leaves: 14.53 GiB,
+    /// the estimate the whole promise; on 256 GiB at eight, at eight, all of
+    /// that slack, 29.92 GiB. Each estimate, the window beside the cap, the
     /// opening allowance and the cap, is within the promise, and the cap far
     /// below every shard held.
     #[test]
@@ -2214,7 +2218,7 @@ mod tests {
         let model = r.model(&counts);
         let every = prover::held_bytes_of(&r.registered, &r.config, &counts);
         let opening = opening_allowance(&r.shape);
-        for (memory, slack, at, figure) in [(64, false, 2, "13.64"), (256, true, 8, "29.92")] {
+        for (memory, slack, at, figure) in [(64, false, 2, "14.53"), (256, true, 8, "29.92")] {
             let options = machine(memory * GIB, 8);
             let promise = prover::usable_memory(options.memory);
             let plan = r
@@ -2345,14 +2349,14 @@ mod tests {
     /// **A need is decided from the promise, what is free and the budget**
     /// (`docs/spec/orchestration.md` §4, "A need above the promise"), at the
     /// reference block's own prices on a worker at eight shards in flight:
-    /// 37.67 GiB at one to 66.83 at eight, its one batch leaving no slack, so
-    /// the most its plan comes to is 66.83. Promised 56 GiB it fits at four,
-    /// 53.95, whatever is free. Promised 30, as a block submitted below its
-    /// floor would be: beside 26 GiB free it grows to four, 53.95; beside
+    /// 36.77 GiB at one to 65.96 at eight, its one batch leaving no slack, so
+    /// the most its plan comes to is 65.96. Promised 56 GiB it fits at four,
+    /// 53.06, whatever is free. Promised 30, as a block submitted below its
+    /// floor would be: beside 26 GiB free it grows to four, 53.06; beside
     /// 100 free on a budget of 56, to four still, never past the budget;
     /// beside 5 free, 35 holds no price, but the budget, 84, holds the price
-    /// at one: requeued at 66.83. On a budget of 28 GiB, 32 GiB's, the price
-    /// at one exceeds it: refused, `Capacity`, 37.67 and 28 GiB, the one
+    /// at one: requeued at 65.96. On a budget of 28 GiB, 32 GiB's, the price
+    /// at one exceeds it: refused, `Capacity`, 36.77 and 28 GiB, the one
     /// answer that refuses a block. The 106-shard statement's most is its
     /// price at eight and the whole slack, what its floor one batch behind
     /// adds, its cap there far within every shard held. Through `answer`, on
@@ -2369,9 +2373,10 @@ mod tests {
             .iter()
             .map(|&p| format!("{:.2}", gib(p)))
             .collect();
-        assert_eq!(figures[0], "37.67");
-        assert_eq!(figures[3], "53.95");
-        assert_eq!(figures[7], "66.83");
+        assert_eq!(figures[0], "36.77");
+        assert_eq!(figures[3], "53.06");
+        assert_eq!(figures[4], "56.80", "past 56 at five");
+        assert_eq!(figures[7], "65.96");
         assert_eq!(need.most, need.prices[7], "one batch: no slack");
         let (at_one, at_four) = (need.prices[0], need.prices[3]);
         for free in [0, 26 * GIB] {
@@ -2448,15 +2453,15 @@ mod tests {
 
     /// The plan of a block whose floor passes the allowance it was submitted
     /// with, as a model gives it (`docs/spec/orchestration.md` §4, "A need
-    /// above the promise"): the reference route and statement, one batch at
-    /// its `2^30` class, a 16 GiB opening allowance and as much allowed for
-    /// its held shards, but a floor of 40 GiB, 42 one batch behind, 2 GiB a
-    /// shard in flight beside the cap and 1 GiB of room a shard, its shards
-    /// 50 GiB held in all, past every cap here. Its price is 58 GiB at one
-    /// shard in flight and 3 more a shard, 79 at eight; the most its plan
-    /// comes to, 81. Submitted at its window bound, 16 GiB at eight, its
-    /// opening allowance and the held shards' 16 GiB: 48 GiB, below every
-    /// price.
+    /// above the promise"): the reference route and statement, one batch
+    /// under the reference shape, its opening allowance `a`, 15.09 GiB, and
+    /// 16 GiB allowed for its held shards, but a floor of 40 GiB, 42 one batch
+    /// behind, 2 GiB a shard in flight beside the cap and 1 GiB of room a
+    /// shard, its shards 50 GiB held in all, past every cap here. Its price is
+    /// `a` and 42 GiB at one shard in flight, 3 more a shard, `a` and 63 at
+    /// eight; the most its plan comes to, `a` and 65. Submitted at its window
+    /// bound, 16 GiB at eight, `a` and the held shards' 16 GiB: `a` and 32
+    /// GiB, below every price.
     fn past_the_allowance(r: &Reference, options: &Options) -> (Priced, u64) {
         let model = Pass2Model {
             window: |k: usize| 2 * GIB * k as u64,
@@ -2474,30 +2479,35 @@ mod tests {
     /// where the block fits** (`docs/spec/orchestration.md` §4, "A need above
     /// the promise"), the loop's steps on a scheduler as `tree::prove` takes
     /// them, at the figures of [`past_the_allowance`]. On a worker of 96 GiB,
-    /// 84 usable, at eight, the block is submitted at 48 GiB beside a job of
-    /// 0 to 36 GiB, so both start. Once pass 1 has fixed the statement its
+    /// 84 usable, at eight, the block is submitted at 47.09 GiB beside a job
+    /// of 0 to 36 GiB, so both start. Once pass 1 has fixed the statement its
     /// plan fits no `k` in its promise. Beside a job of at most 26 GiB the
     /// loop grows its promise to the largest price the memory not yet
     /// promised holds, and the plan runs at that `k`, its estimate its
     /// promise, every promise within the budget. Beside a larger one it is
     /// requeued: its promise freed, it waits while the other runs, starts as
-    /// that one ends, promised 81 GiB, and its plan fits at eight, 79 GiB and
-    /// 2 of slack, with no second need. On 64 GiB, 56 usable, its price at
-    /// one, 58 GiB, exceeds the budget: refused, `Capacity`, the only
-    /// refusal, on a worker that does not hold it.
+    /// that one ends, promised 80.09 GiB, and its plan fits at eight, 78.09
+    /// GiB and 2 of slack, with no second need. On 64 GiB, 56 usable, its
+    /// price at one, 57.09 GiB, exceeds the budget: refused, `Capacity`, the
+    /// only refusal, on a worker that does not hold it.
     #[test]
     fn a_need_above_the_promise_grows_or_is_requeued_never_refused_where_it_fits() {
         let r = Reference::new();
         let options = machine(96 * GIB, 8);
         let budget = prover::usable_memory(options.memory);
         let (priced, estimate) = past_the_allowance(&r, &options);
-        let prices: Vec<u64> = priced.need.prices.iter().map(|p| p / GIB).collect();
-        assert_eq!(prices, [58, 61, 64, 67, 70, 73, 76, 79]);
-        assert_eq!((estimate, priced.need.most), (48 * GIB, 81 * GIB));
-        assert!(
-            priced.floor > estimate - opening_allowance(&r.shape) - 16 * GIB,
-            "past the allowance"
-        );
+        let a = opening_allowance(&r.shape);
+        assert_eq!(format!("{:.2}", gib(a)), "15.09");
+        let prices: Vec<u64> = priced.need.prices.iter().map(|p| (p - a) / GIB).collect();
+        assert_eq!(prices, [42, 45, 48, 51, 54, 57, 60, 63], "beside `a`");
+        assert!(priced
+            .need
+            .prices
+            .iter()
+            .all(|p| (p - a).is_multiple_of(GIB)));
+        let most = priced.need.most;
+        assert_eq!((estimate - a, most - a), (32 * GIB, 65 * GIB));
+        assert!(priced.floor > estimate - a - 16 * GIB, "past the allowance");
         let mut grown = Vec::new();
         for other in 0..=36 {
             let (mut s, ids) = running(budget, &[other * GIB, estimate]);
@@ -2535,7 +2545,7 @@ mod tests {
                     };
                     assert_eq!(started, [again], "{other} GiB: started again at its price");
                     let plan = priced.plan(memory).expect("its promise holds its price");
-                    assert_eq!((plan.in_flight, plan.memory), (8, 81 * GIB));
+                    assert_eq!((plan.in_flight, plan.memory), (8, most));
                     let answered = answer(&mut s, id, &priced.need, true);
                     assert_eq!(answered, (Ok(memory), None), "{other} GiB: no second need");
                 }
@@ -2545,7 +2555,7 @@ mod tests {
         assert_eq!(
             grown,
             (0..=26).collect::<Vec<u64>>(),
-            "grown while 58 GiB is free"
+            "grown while its price at one, 57.09 GiB, is free"
         );
 
         let small = machine(64 * GIB, 8);
@@ -2553,7 +2563,7 @@ mod tests {
         let budget = prover::usable_memory(small.memory);
         let (mut s, ids) = running(budget, &[estimate]);
         let refusal = ProverError::Capacity {
-            required: 58 * GIB,
+            required: a + 42 * GIB,
             available: budget,
         };
         assert_eq!(
