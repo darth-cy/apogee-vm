@@ -1190,6 +1190,14 @@ fn an_upgrade_resumes_a_checkpoint_of_the_layout_before() {
 /// `Archived` and `Rebuild` keep its openings: the block streamed at two,
 /// byte for byte, which verifies. At one a batch `Refuse` refuses it and
 /// `Archived` finishes it under its recorded cut, to the same block.
+///
+/// Then the third review's: that revision took a menu of a usable shape and
+/// an empty one, and its planner passed over the empty one. The archive's
+/// openings again from `PostGkr` under a menu of the statement's shape, one
+/// batch, and its `PostOpening` rewritten in the unmarked cut with an empty
+/// shape after that one in its menu: `Refuse` and `Archived`, under the menu
+/// without it, keep its opening, the block opened under the menu, which
+/// verifies.
 #[test]
 #[ignore = "proves the addsub statement once and its archive once: the dev server"]
 fn a_checkpoint_of_the_unmarked_cut_resumes() {
@@ -1277,6 +1285,56 @@ fn a_checkpoint_of_the_unmarked_cut_resumes() {
         assert!(
             kept.to_bytes() == at_two.to_bytes(),
             "final {with_final}: Archived, the block is its own cut's"
+        );
+    }
+
+    // The menu of the statement's shape, its openings again from `PostGkr`.
+    let counts: Vec<u32> = plan.shards.iter().map(|&(_, count)| count).collect();
+    let usable = setup.statement_kinds(&counts);
+    let menu = BatchCut::for_leaf(vec![usable.clone()], BatchCut::DEFAULT);
+    let mut under = archive.clone();
+    under.truncate(Phase::PostOpening).expect("emptied");
+    let at_menu = prove_block(&setup, &mut under, &plan, menu.clone(), Resume::Refuse, 0)
+        .expect("opened under the menu");
+    assert_eq!(
+        ranges(&at_menu),
+        [[0, 4]],
+        "one batch, the statement's shape"
+    );
+    // The unmarked cut with an empty shape after the usable one: `per`, the
+    // budget, the presence byte and the menu's count, 1, become 2; the shape,
+    // its count and four `u32`s a kind; then a shape of count 0.
+    let marked = under.content(Phase::PostOpening).expect("opened").to_vec();
+    assert!(marked.starts_with(&head), "the section is marked");
+    let body = &marked[head.len()..];
+    let shape_end = 4 + 8 + 1 + 4 + 4 + 16 * usable.len();
+    assert_eq!(body[12], 1, "a menu");
+    assert_eq!(body[13..17], 1u32.to_le_bytes(), "of one shape");
+    let mut empty = body[..13].to_vec();
+    empty.extend_from_slice(&2u32.to_le_bytes());
+    empty.extend_from_slice(&body[17..shape_end]);
+    empty.extend_from_slice(&0u32.to_le_bytes());
+    empty.extend_from_slice(&body[shape_end..]);
+    for resume in [Resume::Refuse, Resume::Archived] {
+        let mut old = under.clone();
+        old.truncate(Phase::PostOpening).expect("emptied");
+        old.fill(Phase::PostOpening, empty.clone(), timing)
+            .expect("the unmarked cut");
+        let block = prove_block(&setup, &mut old, &plan, menu.clone(), resume, 0)
+            .expect("kept: the empty shape dropped");
+        assert!(
+            block.to_bytes() == at_menu.to_bytes(),
+            "{resume:?}: kept, the block is the menu's"
+        );
+        assert_eq!(
+            verify_block(&setup.vk, &block, block.statement(), 0).map(|_| ()),
+            Ok(()),
+            "{resume:?}: it verifies"
+        );
+        assert_eq!(
+            old.content(Phase::PostOpening),
+            Some(&empty[..]),
+            "{resume:?}: the section as it was"
         );
     }
 }
