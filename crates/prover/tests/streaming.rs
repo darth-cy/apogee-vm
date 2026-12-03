@@ -44,6 +44,11 @@
 //! event a batch in the order they open, and moves no byte of the block
 //! (`docs/spec/orchestration.md` §2).
 //!
+//! `a_lagging_opening_backs_batches_up_within_the_held_cap` makes the backlog
+//! the held cap bounds on purpose, every opening delayed by
+//! `APOGEE_OPEN_DELAY_MS`, a measurement switch (`docs/spec/streaming.md`
+//! §2): the variable is the process's, so the suite runs one test at a time.
+//!
 //! Every test here is `#[ignore]`d and proves real statements: run with
 //! `cargo test --release -p prover --test streaming -- --include-ignored
 //! --test-threads=1`.
@@ -589,4 +594,127 @@ fn e3_a_plan_sets_pass_2_and_moves_no_byte() {
     );
     assert_eq!(refused.map(|_| ()), Err(capacity), "the plan's refusal");
     assert_eq!(handed, 0, "no batch was handed over");
+}
+
+/// `APOGEE_OPEN_DELAY_MS` set to `ms` milliseconds, or unset for `None`, for
+/// as long as this lives, and put back as it was after, a panic among the
+/// ways it ends: the variable is the process's (the suite's header).
+struct OpenDelay(Option<std::ffi::OsString>);
+
+impl OpenDelay {
+    fn set(ms: Option<u64>) -> OpenDelay {
+        let before = std::env::var_os(prover::OPEN_DELAY_VAR);
+        match ms {
+            Some(ms) => std::env::set_var(prover::OPEN_DELAY_VAR, ms.to_string()),
+            None => std::env::remove_var(prover::OPEN_DELAY_VAR),
+        }
+        OpenDelay(before)
+    }
+}
+
+impl Drop for OpenDelay {
+    fn drop(&mut self) {
+        match self.0.take() {
+            Some(before) => std::env::set_var(prover::OPEN_DELAY_VAR, before),
+            None => std::env::remove_var(prover::OPEN_DELAY_VAR),
+        }
+    }
+}
+
+/// What every opening of [`a_lagging_opening_backs_batches_up_within_the_held_cap`]
+/// sleeps, in milliseconds: an opening's own wall clock several times over,
+/// so its shards close batches faster than the openings end.
+const LAG_MS: u64 = 2_000;
+
+/// `guests/fib`'s steps there: about 15 million cycles, 19 shards at `2^20`,
+/// 13 of them full mid-run (`common::fib_params`).
+const FIB_STEPS: u32 = 200_000;
+
+/// **A lagging opening backs batches up, and the held cap holds them**
+/// (`docs/spec/streaming.md` §2, "The opening delay", "The held cap").
+/// `guests/fib`'s run of [`FIB_STEPS`] steps at one shard a batch, eight in
+/// flight in both passes, every opening delayed [`LAG_MS`] by
+/// `APOGEE_OPEN_DELAY_MS`. Uncapped, the shards proved beside an opening
+/// close their batches behind it and are held, so pass 2 holds more than the
+/// floor, at one a batch its costliest family's held bound; under the
+/// floor's cap, claims wait while a batch is closing, and what is held stays
+/// within it. Every opening slept, and both blocks are the one proved
+/// without the delay, byte for byte, which verifies.
+///
+/// A statement of a few shards may not show it: a held shard's columns are
+/// at their backings' widths, a part of the bound's 8 bytes an entry, and
+/// `guests/shards`' three `2^20` shards may hold less together than its
+/// jump/branch family's bound alone, the floor.
+#[test]
+#[ignore = "proves fib's 200,000 steps three times, two of them with every opening delayed: the dev server"]
+fn a_lagging_opening_backs_batches_up_within_the_held_cap() {
+    let setup = common::fib_setup();
+    let io = common::fib_io(FIB_STEPS);
+    let cut = common::ALONE;
+    let plain = {
+        let _unset = OpenDelay::set(None);
+        prove_block_streaming_batched(&setup, &io, 8, cut.clone(), 0)
+            .expect("the block proves")
+            .0
+    };
+    let lag = OpenDelay::set(Some(LAG_MS));
+    let (lagging, open) = prove_block_streaming_batched(&setup, &io, 8, cut.clone(), 0)
+        .expect("the block proves, its openings delayed");
+    let (capped, held, floor) = under_the_floor("fib, openings delayed", &setup, &io, cut);
+    drop(lag);
+
+    assert!(
+        lagging.to_bytes() == plain.to_bytes(),
+        "uncapped: the delay moved a byte"
+    );
+    assert!(
+        capped.to_bytes() == plain.to_bytes(),
+        "capped: the delay moved a byte"
+    );
+    let shards = plain.shard_proofs().len();
+    assert_eq!(open.batches, shards, "one shard a batch");
+    for (r, run) in [(&open, "uncapped"), (&held, "capped")] {
+        assert!(
+            r.open_ns >= shards as u64 * LAG_MS * 1_000_000,
+            "{run}: every opening slept {LAG_MS} ms: {r:?}"
+        );
+    }
+    assert_eq!(
+        (open.held_cap, open.held_waits),
+        (None, 0),
+        "uncapped: no cap"
+    );
+    assert!(
+        held.held_bytes <= floor,
+        "capped: {} bytes held over the cap of {floor}",
+        held.held_bytes
+    );
+    assert!(
+        held.held_waits > 0,
+        "capped: no claim waited on a lagging opening: {held:?}"
+    );
+    assert!(
+        open.held_bytes > floor,
+        "uncapped: {} bytes held, within the cap of {floor}: no backlog formed",
+        open.held_bytes
+    );
+    let gib = |b: u64| b as f64 / (1u64 << 30) as f64;
+    let s = |ns: u64| ns as f64 / 1e9;
+    println!(
+        "fib, {FIB_STEPS} steps, {shards} shards one a batch, openings delayed {LAG_MS} ms: \
+         floor {floor} B ({:.2} GiB); uncapped held {} B ({:.2} GiB), open {:.1} s, tail {:.1} s, \
+         pass 2 {:.1} s; capped held {} B ({:.2} GiB), {} claims waited, open {:.1} s, pass 2 {:.1} s",
+        gib(floor),
+        open.held_bytes,
+        gib(open.held_bytes),
+        s(open.open_ns),
+        s(open.open_tail_ns),
+        s(open.pass2_ns),
+        held.held_bytes,
+        gib(held.held_bytes),
+        held.held_waits,
+        s(held.open_ns),
+        s(held.pass2_ns)
+    );
+    verifier::verify_block(&setup.vk, &plain, plain.statement(), 0).expect("it verifies");
 }

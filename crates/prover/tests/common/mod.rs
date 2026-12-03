@@ -14,6 +14,12 @@
 //!   family runs past `2^20` cycles, so it has **two shards of one family** —
 //!   and it touches no RAM, so it has a family the config carries and no shard
 //!   proves.
+//! - `guests/fib`'s, with the six execution families its dev build runs —
+//!   add/sub, jump/branch/slt, bitwise, mul/div and the two memory-op
+//!   families of its stack traffic — at `2^20`, on a step count of the
+//!   caller's (`fib_io`): a run as long as asked, its add/sub, jump/branch
+//!   and word-access families filling one `2^20` shard about every 44,000,
+//!   62,000 and 31,000 steps.
 //! - **the driver**, a recursion node's driver (`docs/spec/recursion.md` §2.2)
 //!   with `POSEIDON2` in `RX_RUN`'s place: `lui`, `addi` and `ecall` alone,
 //!   with every family at `2^16`, `ADD_SUB_LUI_AUIPC` in its compact form
@@ -127,6 +133,20 @@ pub fn shards_params() -> ProgramParams {
     heights(&[family::ADD_SUB_LUI_AUIPC, family::JUMP_BRANCH_SLT])
 }
 
+/// `fib`'s heights: the six execution families its dev build runs at `2^20`,
+/// a step 24 add/sub rows, 17 jump/branch, 34 word accesses and one bitwise,
+/// and mul/div and the subword accesses a few rows of its setup.
+pub fn fib_params() -> ProgramParams {
+    heights(&[
+        family::ADD_SUB_LUI_AUIPC,
+        family::JUMP_BRANCH_SLT,
+        family::BITWISE,
+        family::MUL_DIV,
+        family::MEM_WORD,
+        family::MEM_SUBWORD,
+    ])
+}
+
 fn program_of(name: &str, params: &ProgramParams) -> Program {
     let image = load_elf(&fixture(name)).unwrap_or_else(|e| panic!("{name} loads: {e:?}"));
     let (tables, config) =
@@ -156,6 +176,10 @@ pub fn mem_program() -> Program {
 
 pub fn shards_program() -> Program {
     program_of("shards", &shards_params())
+}
+
+pub fn fib_program() -> Program {
+    program_of("fib", &fib_params())
 }
 
 /// `guests/public-io`, which reads its public input and its
@@ -342,6 +366,15 @@ pub fn empty_io() -> GuestIo {
     }
 }
 
+/// `guests/fib`'s run of `steps` steps: its public input, the count as a
+/// `u32`, and no advice.
+pub fn fib_io(steps: u32) -> GuestIo {
+    GuestIo {
+        input: steps.to_le_bytes().to_vec(),
+        advice: Vec::new(),
+    }
+}
+
 /// `guests/public-io`'s run over `advice`, with the public input that advice
 /// checks against.
 pub fn public_io_io(advice: &[u8]) -> GuestIo {
@@ -478,6 +511,10 @@ pub fn mem_setup() -> ProverSetup {
 
 pub fn shards_setup() -> ProverSetup {
     ProverSetup::new(shards_program()).expect("shards registers")
+}
+
+pub fn fib_setup() -> ProverSetup {
+    ProverSetup::new(fib_program()).expect("fib registers")
 }
 
 // ---------------------------------------------------------------------------
