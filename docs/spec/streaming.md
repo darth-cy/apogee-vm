@@ -402,15 +402,31 @@ the sections after it.
 before them reads a cut: the global transcript absorbs the statement, the layer and the key, and
 a shard's transcript forks from the digest and ends at S5 over its own columns, so its GKR pass,
 `PostGkr`'s entry, and its proof and digest are the same under every cut. So openings another cut
-made are a retry's choice, `prover::Resume`: `Refuse`, the default, refuses them,
-`ProverError::Archive`; `Archived` keeps them where they are the batches their own cut plans for
-the statement, the block that cut's, and refuses them where not; `Rebuild` empties `PostOpening`
-and `Final` (`TraceArchive::truncate`, the filled phases staying a prefix) and opens every batch
-again under `cut` from `PostGkr`, one at a time in batch order, as a resumed archive does. Openings
-that are `cut`'s batches, ranges, shapes and masks, are kept under each, whatever cut recorded
-them, and an archive holding none opens under `cut` whatever `resume` says. `Final` is written
-from `PostOpening`'s batches, and `prove_block` refuses, as `ProverError::Archive` and not by a
-panic, a final block `BlockProof::shape` refuses. The setup prefix (`pcs::shared_setup`) and
+made are a retry's choice, `prover::Resume`, which reads of `PostOpening` only what it needs:
+
+- `Refuse`, the default, keeps openings that are `cut`'s batches, ranges, shapes and masks,
+  whatever cut recorded them, and refuses any other, `ProverError::Archive`, as it does a section
+  that does not decode;
+- `Archived` finishes under the archive's own cut: it reads the recorded cut first, plans the
+  statement under it alone, and keeps the openings where they are that plan's batches, the block
+  that cut's, refusing them where not. `cut` is not planned, so one the statement does not plan
+  under, a menu none of whose shapes fits it (`ProverError::Menu`, §2), refuses nothing here. A
+  section of the layout before recorded cuts (below) has no cut of its own: its openings are kept
+  where they are `cut`'s batches, as under `Refuse`, and otherwise refused as a section that
+  predates recorded cuts, which `Rebuild` opens again;
+- `Rebuild` keeps openings that decode and are `cut`'s batches, and empties any other section, one
+  that does not decode among them, with `Final` (`TraceArchive::truncate`, the filled phases
+  staying a prefix), then opens every batch again under `cut` from `PostGkr`, one at a time in
+  batch order, as a resumed archive does. It never needs `PostOpening` to decode.
+
+An archive holding no openings opens under `cut` whatever `resume` says. **The layout before
+recorded cuts** begins with its proofs' count, one a statement shard, and a statement of at most
+`2^32` rows ([proof.md](proof.md) §1.1) at heights of at least `2^12` has at most `2^20` shards:
+no section of it begins with the marker `u32::MAX` a section that records its cut begins with. It
+is read as such a section's proofs and batches, with no recorded cut, so an upgrade strands no
+checkpoint; a marked section of a version but 1 does not decode. `Final` is written from
+`PostOpening`'s batches, and `prove_block` refuses, as `ProverError::Archive` and not by a panic,
+a final block `BlockProof::shape` refuses. The setup prefix (`pcs::shared_setup`) and
 `PROTOCOL_VERSION` are the build's. A stopped streaming run starts again. No column is stored: a
 phase rebuilds them from the archive. Its batches open by §2's
 rule: where `advance` makes both the GKR passes and the openings, a batch is opened as soon as its
@@ -426,7 +442,7 @@ byte too many or too few:
 | --- | --- |
 | `PostCommit` | the layer `u32` and the key's identity `Fp[8]` it was begun under, G1's and G5's; the statement's `PublicInputs` bytes, its memory commitments in and its roots not; the global transcript after G9 as its `postcard` snapshot ([transcript.md](transcript.md) §3); the five memory challenges; the digest |
 | `PostGkr` | per shard, in statement order: family `u32`, index `u32`, `ts_start` and `ts_end` `u64`, the witness commitment, the outputs, the GKR proof, the base claims' point, the shard transcript's snapshot after the GKR proof |
-| `PostOpening` | the cut its batches were opened under: `per` `u32`, 1 to `MAX_BATCH_SHARDS`, `budget` `u64`, and its menu's presence byte, then, present, its shapes, each a list of kinds `(v u32, m u32, w u32, s u32)` of at most `MAX_BATCH_SHARDS`, [proof.md](proof.md) §9's batch shape without its mask bytes; each shard's `ShardProof` bytes, then the batches as `BlockProof` encodes its `openings` |
+| `PostOpening` | the marker `u32::MAX` and the layout's version `u32`, 1; the cut its batches were opened under: `per` `u32`, 1 to `MAX_BATCH_SHARDS`, `budget` `u64`, and its menu's presence byte, then, present, its shapes, each a list of kinds `(v u32, m u32, w u32, s u32)` of 1 to `MAX_BATCH_SHARDS`, [proof.md](proof.md) §9's batch shape without its mask bytes, the whole cut held to §2's check; each shard's `ShardProof` bytes, then the batches as `BlockProof` encodes its `openings`. The layout before recorded cuts is the same without the marker, the version and the cut |
 | `Final` | the complete `PublicInputs` bytes, then the proofs, then the batches |
 
 ## 7. The circuit check
