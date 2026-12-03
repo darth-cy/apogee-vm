@@ -467,12 +467,13 @@ the job's record carries (§1.5, "The job's record" below):
   `memory − ⌊memory/8⌋`, the share a machine's cut leaves its jobs ([streaming.md](streaming.md)
   §2), and the cores are not read. Each job has a memory estimate: `Block(b)`'s by the policy (the
   cut for recursion, and admission under `Pinned`, below); a node job's from its class,
-  `NodeSetup::memory(c, k_max)`: its statement's `window_bytes` at `k_max`, the opening allowance
-  of `𝔫(c)` (below) and its statement's held total, `ProverSetup::held_bytes`, every shard held,
-  since a node's statement is one batch, which closes at exit; `Final`'s, none. Under `Eager` a
-  class is **affordable** where its node job's estimate is within the machine's memory: joins run
-  in affordable classes, and so do leaves, a block's routes keeping only its affordable leaf
-  classes (below). `Pinned` asks no class to be affordable (§6).
+  `NodeSetup::memory(c, k_max)`: its statement's window beside the held shards,
+  `ProverSetup::window_beside_held` at `k_max`, the opening allowance of `𝔫(c)` (below) and its
+  statement's held total, `ProverSetup::held_bytes`, every shard held, since a node's statement is
+  one batch, which closes at exit, and a shard in flight holds its held part within that total;
+  `Final`'s, none. Under `Eager` a class is **affordable** where its node job's estimate is within
+  the machine's memory: joins run in affordable classes, and so do leaves, a block's routes keeping
+  only its affordable leaf classes (below). `Pinned` asks no class to be affordable (§6).
 - **Admission.** A ready job starts when its estimate fits the budget not yet promised to running
   jobs. Ready jobs are taken downstream first — `Final`, then joins, then leaves, then a new block —
   and within a kind in submission order; a new block's pass 1 starts only when nothing downstream is
@@ -519,8 +520,8 @@ the job's record carries (§1.5, "The job's record" below):
     still admits some shape (`BatchCut::max_window`). The cut pass 1 allows therefore always fits
     what was reserved, and the promise only falls. The reference block, 43 shards one batch under
     its shape at a `2^30` class, 32 GiB of opening: on 96 GiB at eight shards in flight its bound
-    is about 124.5 GiB, past the machine, so it runs alone, and its window, about 49.4 GiB, gives
-    an estimate of 81.4 GiB; on 64 GiB at two its bound, about 31.1 GiB, leaves no budget for the
+    is about 124.6 GiB, past the machine, so it runs alone, and its window, about 49.5 GiB, gives
+    an estimate of 81.5 GiB; on 64 GiB at two its bound, about 31.1 GiB, leaves no budget for the
     shape, but any window up to 24 GiB would, so admission reserves 56 GiB, the usable memory, and
     its window, about 22.8 GiB, gives 54.8 GiB.
 - **The plan.** Once pass 1 has fixed the statement, the block's plan is made by the hook
@@ -540,10 +541,9 @@ the job's record carries (§1.5, "The job's record" below):
   ([streaming.md](streaming.md) §2). The tree prices an opening at it through one function,
   `tree::opening_allowance`, alike in a pinned block's admission before pass 1, in its plan's
   price after (below), and in a node job's estimate (above); an eager block's estimate keeps the
-  cut's 32 bytes an entry (the cut for recursion, above). Until the prover gives that peak, the
-  function returns the tables the cut counts, 16 bytes an entry of the shape's root class, and the
-  figures of this section are taken at that: 16 GiB for the reference shape, at `2^30`, and at
-  eight shards in flight a node job's estimate of 32.56 GiB for `N20` and 60.89 GiB for `N22`.
+  cut's 32 bytes an entry (the cut for recursion, above). The reference shape's is 15.09 GiB; at
+  eight shards in flight a node job's estimate is 28.00 GiB for `N20`, whose opening is 5.36 GiB,
+  and 51.85 GiB for `N22`, whose opening is 7.67 GiB.
 - **Admission under `Pinned`.** A worker turns one knob, `k`, the shards a job works at once, from
   `k_max` down to 1; no batch, class or byte of a proof moves with it ([streaming.md](streaming.md)
   §5).
@@ -611,22 +611,22 @@ the job's record carries (§1.5, "The job's record" below):
   - A leaf or a join of class `c`, as it starts, runs at the largest `k ≤ k_max` with
     `NodeSetup::memory(c, k)` within its promise, which falls to that, or is refused, `Capacity`.
 
-  The reference block's estimate at eight shards in flight, 124.5 GiB of window bound, 16 GiB of
+  The reference block's estimate at eight shards in flight, 124.6 GiB of window bound, 15.09 GiB of
   opening allowance and 16 GiB for the held shards, is past a worker of 96 GiB, whose budget is 84
   GiB: it runs alone, pass 1 at eight, bounded by 43.3 GiB, and its plan, one batch, its floor every
   shard, 8.49 GiB, the statement's total and so its cap at every `k`, and none behind it, takes
-  66.83 GiB at eight: 42.34 GiB beside the cap, 16 GiB of opening allowance and the cap, where the
-  floor and room for the seven other shards in flight would come to 15.44 GiB. On 64 GiB, a budget
-  of 56 GiB, pass 2 runs at four, 53.95 GiB, where `k_max` is eight, and at two, 43.80 GiB, where it
-  is two; on 48 GiB, 42 GiB, at one, 37.67 GiB; each under the same cap. On 32 GiB, 28 GiB, its
-  opening allowance fits and pass 1 runs, but its price at one, 37.67 GiB, does not: it is refused
-  after pass 1; on 16 GiB, 14 GiB, its 16 GiB of opening allowance alone exceeds the budget: refused
-  before pass 1. The reference statement with 64 `2^22` add/sub shards, 106 shards in 64 batches
-  under its route, which may hold 158.62 GiB without a cap, has a floor of 10.86 GiB: on 64 GiB it
-  runs at two under a cap of 13.64 GiB, the promise's whole 56 GiB, and on 256 GiB at eight under
-  29.92 GiB. Neither needs more than its promise: each floor is within the 16 GiB the submission
-  allows it, and each window beside its cap, with its room, within the window bound; a need above
-  the promise takes a statement larger than these.
+  65.96 GiB at eight: 42.38 GiB beside the cap, 15.09 GiB of opening allowance and the cap, where
+  the floor and room for the seven other shards in flight would come to 15.44 GiB. On 64 GiB, a
+  budget of 56 GiB, pass 2 runs at four, 53.06 GiB, where `k_max` is eight, and at two, 42.91 GiB,
+  where it is two; on 48 GiB, 42 GiB, at one, 36.77 GiB; each under the same cap. On 32 GiB, 28 GiB,
+  its opening allowance fits and pass 1 runs, but its price at one, 36.77 GiB, does not: it is
+  refused after pass 1; on 16 GiB, 14 GiB, its 15.09 GiB of opening allowance alone exceeds the
+  budget: refused before pass 1. The reference statement with 64 `2^22` add/sub shards, 106 shards
+  in 64 batches under its route, which may hold 158.62 GiB without a cap, has a floor of 10.86 GiB:
+  on 64 GiB it runs at two under a cap of 14.53 GiB, the promise's whole 56 GiB, and on 256 GiB at
+  eight under 29.92 GiB. Neither needs more than its promise: each floor is within the 16 GiB the
+  submission allows it, and each window beside its cap, with its room, within the window bound; a
+  need above the promise takes a statement larger than these.
 - **What a block's estimate bounds.** Under `Pinned` a block's estimate, the promise its plan sets
   once pass 1 has fixed its statement, is a bound on what its pass 2 holds for its shards and
   openings: its shards in flight beside its held cap, an opening allowance and the cap, which pass 2
