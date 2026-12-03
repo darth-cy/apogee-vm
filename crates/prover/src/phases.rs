@@ -384,11 +384,12 @@ fn decode_openings(r: &mut Reader) -> Read<Vec<OpeningBatch>> {
 }
 
 /// The first four bytes of a `PostOpening` section that records its cut
-/// (`docs/spec/streaming.md` §6): `u32::MAX`. The two layouts before it
-/// begin with their proofs' count, one a statement shard, and with their
-/// cut's `per`, at most `MAX_BATCH_SHARDS`; a statement of at most
-/// `MAX_STATEMENT_ROWS` rows at heights of at least the height menu's least
-/// has at most `2^20` shards: no section of either begins with this.
+/// (`docs/spec/streaming.md` §6): `u32::MAX`. The layout before recorded
+/// cuts begins with its proofs' count, one a statement shard, and a
+/// statement of at most `MAX_STATEMENT_ROWS` rows at heights of at least the
+/// height menu's least has at most `2^20` shards; the unmarked cut begins
+/// with its `per`, at most `MAX_BATCH_SHARDS`: no section of either begins
+/// with this.
 const OPENED_MARKER: u32 = u32::MAX;
 
 /// The version of the layout [`OPENED_MARKER`] begins, after it: 1, the cut,
