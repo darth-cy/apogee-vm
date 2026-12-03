@@ -190,7 +190,7 @@ the family set, and nothing selects it:
 
 A height is a parameter (`ProgramParams::heights`, defaulting to
 `constants::family::DEFAULT_HEIGHTS`, [circuits.md](circuits.md) §1), except the public families',
-pinned at `2^12` because it places their windows ([public-values.md](public-values.md) §2). Four
+pinned at `2^12` because it places their windows ([public-values.md](public-values.md) §2). Five
 things constrain it:
 
 - the menu, `constants::family::HEIGHT_MENU`: `2^12, 2^16, 2^18, 2^20, 2^22`
@@ -202,7 +202,10 @@ things constrain it:
   can be built: `2^20` for an instruction family, but `ADD_SUB_LUI_AUIPC`, which also has its
   compact form at `2^16`, without its word forms (§5), and nothing at `2^18`
   ([add-sub.md](add-sub.md) §6); `2^16` for every delegation family but `POSEIDON2_ROUNDS`, which
-  reads no lookup ([lookup.md](lookup.md) §3).
+  reads no lookup ([lookup.md](lookup.md) §3);
+- for a block a deployment's recursion verifies, the family's **standard height**, one a family
+  for every guest ([circuits.md](circuits.md) §1.1, proposed): the native prover and verifier take
+  any height the others allow, a deployment's leaves that one alone.
 
 `bytecode_size_words`, `2^20` (4 MiB) by default, is a declared ceiling on the words from
 `RAM_ORIGIN` to the image's last file byte (`ProgramTooLarge`); no circuit reads it.

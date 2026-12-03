@@ -2,8 +2,9 @@
 
 Every shard is proved by its family's circuit, a `constraints::CircuitArtifact` in
 [gkr.md](gkr.md)'s model, fixed by the format, the family and the height. This page lists the
-circuits and their shapes (§1), how one is assembled (§2) and how `crates/checker` checks one
-independently (§3); each family's own page specifies its columns, gates and lookups.
+circuits and their shapes (§1) and the height each family is verified at in recursion (§1.1), how
+one is assembled (§2) and how `crates/checker` checks one independently (§3); each family's own
+page specifies its columns, gates and lookups.
 
 ## 1. The registry
 
@@ -80,6 +81,47 @@ families' on `constraints::delegation`'s builder: `poseidon2::{artifact, rounds_
 `mul_div_u256::artifact`, `falcon::{artifact, split_artifact, product_artifact, sample_artifact}`,
 `falcon_decode::artifact` and `mpt::{artifact, nodes_artifact, rounds_artifact}`, the two rounds
 families on one builder, `poseidon2::rounds`, keyed for a call or a hash op.
+
+### 1.1 The standard heights
+
+**Proposed; to be approved by the owner.** A deployment's recursion verifies each family at one
+height, its **standard height**, the same for every guest program and never chosen by one: a leaf
+holds one shard verifier a family, at that height ([recursion.md](recursion.md) §6.4), and opens
+any sequence of such shards ([proof.md](proof.md) §5.1), so a guest built only from supported
+families at these heights is accepted whatever its mix, and a config with a family at any other
+height has no verifier in the deployment. The native prover and verifier stay generic over the
+menu ([program.md](program.md) §7), and tests use small heights; a deployment's recursion accepts
+only these. Once approved, `constants::family::DEFAULT_HEIGHTS` becomes this table, so
+`ProgramParams::defaults()` builds a guest the deployment accepts.
+
+The table starts from `DEFAULT_HEIGHTS` and departs from it only where the default does not suit
+every guest, with the reason:
+
+| id | family | default | standard | why it departs |
+| --- | --- | --- | --- | --- |
+| 0 | `ADD_SUB_LUI_AUIPC` | `2^22` | `2^20` | the `TIMESTAMP` floor (§1): a block pays a whole shard of each family it runs, so the default pads a family run fewer than `2^22` times by nearly `2^22` rows; the compact `2^16` refuses `addiw`, `addw` and `subw`, which compiled RV64 code uses throughout |
+| 1 | `JUMP_BRANCH_SLT` | `2^22` | `2^20` | as family 0 |
+| 2 | `BITWISE` | `2^22` | `2^20` | as family 0 |
+| 3 | `MUL_DIV` | `2^20` | `2^20` | |
+| 4 | `MEM_WORD` | `2^22` | `2^20` | as family 0 |
+| 5 | `MEM_SUBWORD` | `2^22` | `2^20` | as family 0; at `2^22` the costliest shard of the defaults, its GKR layers alone 16.4 GiB ([streaming.md](streaming.md) §1), which would size every block slot |
+| 6 | `ATOMICS` | `2^20` | `2^20` | |
+| 7 | `INIT_TEARDOWN` | `2^22` | `2^18` | the window height, one for 7, 8 and 11 ([memory.md](memory.md) §3.5): every block proves window 0 and the stack's, two shards of it however small, and one more per `4h` bytes of heap or advice it touches (§3.2 there); `2^18` still holds 960 KiB of an image's file bytes in window 0, where `2^16` would cap them at 192 KiB |
+| 8 | `ZERO_WINDOWS` | `2^22` | `2^18` | the window height (family 7) |
+| 9 | `PUBLIC_INPUT` | `2^12` | `2^12` | |
+| 10 | `PUBLIC_OUTPUT` | `2^12` | `2^12` | |
+| 11 | `ADVICE_WINDOWS` | `2^22` | `2^18` | the window height (family 7) |
+| 12–14, 21–28 | the delegation families | `2^16` | `2^16` | |
+| 29–32 | `RX_IO`, `RX_ARITH`, `RX_CHAL`, `RX_ROUNDS` | `2^16` | none | no app guest is meant to declare `RX_RUN` ([rx.md](rx.md) §1); a node's heights are its circuit's ([orchestration.md](orchestration.md)) |
+
+**What the execution heights trade.** At `2^20` a family run `c` times in a block is `⌈c/2^20⌉`
+shards, its padding below `2^20` rows; at `2^22` a quarter as many shards, its padding below `2^22`.
+A deployment's block slots are sized for its costliest supported shard, its pass-2 peak and its
+held part, and `K` for a batch of the costliest ([streaming.md](streaming.md) §2), so one `2^22`
+execution family sets them at about four times a `2^20` one's, for every guest. Against that, a
+long run's leaves verify four times as many execution shards at `2^20`, a GKR pass each, though no
+more root blocks: the opening's work follows the committed entries, not the shards. To be weighed
+with `K` and the join's fan-in at the frozen-deployment release test.
 
 ## 2. How a family circuit is assembled
 
