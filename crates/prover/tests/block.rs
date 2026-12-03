@@ -939,8 +939,16 @@ fn the_cut_moves_the_openings_and_nothing_else() {
 /// cut's, so it resumes again with nothing to choose. Exported after its
 /// post-GKR phase it holds no openings: under `Archived` it opens under the
 /// cut it is resumed with.
+///
+/// **`Archived` finishes under the archive's own cut, whatever the cut
+/// asked**: opened as one batch under a menu of the statement's own shape
+/// and resumed under that menu at a budget too small for its first shard, a
+/// cut the statement does not plan under (`ProverError::Menu` at position
+/// 0), the archive is finished under `Archived` to the block streamed under
+/// the menu, byte for byte, which verifies; `Refuse` and `Rebuild`, which
+/// plan under the cut asked, are refused by it.
 #[test]
-#[ignore = "proves the shards statement twice and its archive nine times: the dev server"]
+#[ignore = "proves the shards statement three times and its archive ten times: the dev server"]
 fn a_retry_refuses_keeps_or_rebuilds_another_cuts_openings() {
     let setup = common::shards_setup();
     let io = common::empty_io();
@@ -1001,6 +1009,239 @@ fn a_retry_refuses_keeps_or_rebuilds_another_cuts_openings() {
         block.to_bytes() == at_one.to_bytes(),
         "an archive without openings opens under the cut it is resumed with"
     );
+
+    let kinds = setup.statement_kinds(at_one.shard_counts());
+    let menu = BatchCut::for_leaf(vec![kinds.clone()], BatchCut::WHOLE);
+    assert_eq!(
+        planned(&setup, at_one.shard_counts(), &menu),
+        [[0, kinds.len() as u32]]
+    );
+    let tight = BatchCut {
+        budget: 1,
+        ..menu.clone()
+    };
+    let refusal = prover::ProverError::Menu {
+        position: 0,
+        kind: kinds[0],
+    };
+    assert_eq!(
+        setup.statement_batches(at_one.shard_counts(), &tight),
+        Err(refusal.clone())
+    );
+    let under_menu = common::streamed_cut(&setup, &io, menu.clone());
+    let mut first = common::shards_archive(&setup.program);
+    advance(&setup, &mut first, Phase::Final, menu, Resume::Refuse, 0).expect("the phases prove");
+    let mut bytes = Vec::new();
+    first.export(&mut bytes).expect("exporting into memory");
+    let import = || TraceArchive::import(&bytes[..]).expect("the archive imports");
+    let kept = prove_block(
+        &setup,
+        &mut import(),
+        &plan,
+        tight.clone(),
+        Resume::Archived,
+        0,
+    )
+    .expect("finished under its own cut");
+    assert!(
+        kept.to_bytes() == under_menu.to_bytes(),
+        "Archived: the block is its own cut's, whatever the cut asked"
+    );
+    assert_eq!(
+        verify_block(&setup.vk, &kept, kept.statement(), 0).map(|_| ()),
+        Ok(())
+    );
+    for resume in [Resume::Refuse, Resume::Rebuild] {
+        let refused = prove_block(&setup, &mut import(), &plan, tight.clone(), resume, 0);
+        assert_eq!(refused.map(|_| ()), Err(refusal.clone()), "{resume:?}");
+    }
+}
+
+/// **An upgrade resumes a checkpoint of the layout before recorded cuts**
+/// (`docs/spec/streaming.md` §6), the review's reproduction.
+/// `guests/shards`' archive is advanced at two shards a batch, and its
+/// `PostOpening` rewritten in the layout before: the same bytes without the
+/// marker, the version and the cut. With its final section or without it,
+/// it resumes at two a batch under every policy to the block streamed at
+/// two, byte for byte. At one a batch `Refuse` refuses it, `Archived`
+/// refuses it as a section that predates recorded cuts, and `Rebuild` opens
+/// it again from its post-GKR phase to the block streamed at one, its
+/// post-opening phase then the new layout's. A copy emptied from
+/// `PostOpening` on, the manual recovery the review used, finishes to the
+/// block streamed at two.
+#[test]
+#[ignore = "proves the shards statement twice and its archive once, and opens it again four times: the dev server"]
+fn an_upgrade_resumes_a_checkpoint_of_the_layout_before() {
+    let setup = common::shards_setup();
+    let io = common::empty_io();
+    let cut = |per| BatchCut {
+        per,
+        ..BatchCut::DEFAULT
+    };
+    let (two, one) = (cut(2), cut(1));
+    let at_two = common::streamed_cut(&setup, &io, two.clone());
+    let at_one = common::streamed_cut(&setup, &io, one.clone());
+    let mut archive = common::shards_archive(&setup.program);
+    let plan = plan_shards(archive.cycle_profile(), &setup.program.config);
+    advance(
+        &setup,
+        &mut archive,
+        Phase::Final,
+        two.clone(),
+        Resume::Refuse,
+        0,
+    )
+    .expect("the phases prove");
+
+    // The marker and the version, `per`, the budget and no menu, then the
+    // layout before.
+    let marked = archive
+        .content(Phase::PostOpening)
+        .expect("opened")
+        .to_vec();
+    let mut prefix = [
+        u32::MAX.to_le_bytes(),
+        1u32.to_le_bytes(),
+        2u32.to_le_bytes(),
+    ]
+    .concat();
+    prefix.extend_from_slice(&(prover::DEFAULT_BATCH_BUDGET as u64).to_le_bytes());
+    prefix.push(0);
+    assert!(marked.starts_with(&prefix), "the section records its cut");
+    let legacy = marked[prefix.len()..].to_vec();
+    let last = archive.content(Phase::Final).expect("finished").to_vec();
+    let timing = trace::PhaseTiming { wall_nanos: 1 };
+    let exported = |with_final: bool| -> Vec<u8> {
+        let mut old = archive.clone();
+        old.truncate(Phase::PostOpening).expect("emptied");
+        old.fill(Phase::PostOpening, legacy.clone(), timing)
+            .expect("the layout before");
+        if with_final {
+            old.fill(Phase::Final, last.clone(), timing)
+                .expect("its final section");
+        }
+        let mut bytes = Vec::new();
+        old.export(&mut bytes).expect("exporting into memory");
+        bytes
+    };
+    for with_final in [false, true] {
+        let bytes = exported(with_final);
+        let import = || TraceArchive::import(&bytes[..]).expect("the archive imports");
+        for resume in [Resume::Refuse, Resume::Archived, Resume::Rebuild] {
+            let block = prove_block(&setup, &mut import(), &plan, two.clone(), resume, 0)
+                .expect("kept: the cut's batches");
+            assert!(
+                block.to_bytes() == at_two.to_bytes(),
+                "final {with_final}, {resume:?}: kept, the block is the cut's"
+            );
+        }
+        assert_eq!(
+            prove_block(&setup, &mut import(), &plan, one.clone(), Resume::Refuse, 0).map(|_| ()),
+            Err(prover::ProverError::Archive(
+                "PostOpening: its batches are not the ones the cut plans for the statement".into()
+            )),
+            "final {with_final}: refused by default"
+        );
+        let refused = prove_block(
+            &setup,
+            &mut import(),
+            &plan,
+            one.clone(),
+            Resume::Archived,
+            0,
+        );
+        assert!(
+            matches!(&refused, Err(prover::ProverError::Archive(e)) if e.contains("predates recorded cuts")),
+            "final {with_final}: {:?}",
+            refused.map(|_| ())
+        );
+        let mut rebuilt = import();
+        let block = prove_block(&setup, &mut rebuilt, &plan, one.clone(), Resume::Rebuild, 0)
+            .expect("rebuilt under the cut");
+        assert!(
+            block.to_bytes() == at_one.to_bytes(),
+            "final {with_final}: rebuilt, the block is the cut's"
+        );
+        assert!(
+            rebuilt
+                .content(Phase::PostOpening)
+                .is_some_and(|s| s.starts_with(&u32::MAX.to_le_bytes())),
+            "final {with_final}: rebuilt in the new layout"
+        );
+        let mut emptied = import();
+        emptied.truncate(Phase::PostOpening).expect("emptied");
+        let block = prove_block(&setup, &mut emptied, &plan, two.clone(), Resume::Refuse, 0)
+            .expect("opened again from PostGkr");
+        assert!(
+            block.to_bytes() == at_two.to_bytes(),
+            "final {with_final}: the manual recovery"
+        );
+    }
+}
+
+/// **A bad menu is refused before any shard is proved**
+/// (`docs/spec/streaming.md` §2), the review's reproduction over a real key:
+/// a cut of a usable shape, the execution's shards' kinds, and an unused one
+/// of `MAX_BATCH_SHARDS + 1` positions, which the planner passes over, is
+/// refused, `ProverError::Cut`, by `prove_block_streaming_batched`,
+/// `prove_block` and `advance` before any work, the archive keeping no
+/// phase, and by `prove_block_streaming_events` and
+/// `prove_block_streaming_planned` when their plan returns it, after pass 1
+/// and before any shard is proved, no batch handed over.
+#[test]
+#[ignore = "runs pass 1 of the tiny guest twice: the dev server"]
+fn a_bad_menu_is_refused_before_any_shard_is_proved() {
+    let setup = common::setup();
+    let mut archive = common::archive(&setup.program);
+    let plan = plan_shards(archive.cycle_profile(), &setup.program.config);
+    let io = common::empty_io();
+    let counts: Vec<u32> = plan.shards.iter().map(|&(_, count)| count).collect();
+    let usable = setup.statement_kinds(&counts);
+    let long = vec![usable[0]; MAX_BATCH_SHARDS as usize + 1];
+    let bad = BatchCut::for_leaf(vec![usable, long], BatchCut::WHOLE);
+    let refused = || {
+        prover::ProverError::Cut("a cut's shape has more than MAX_BATCH_SHARDS positions".into())
+    };
+    assert_eq!(
+        prover::prove_block_streaming_batched(&setup, &io, common::IN_FLIGHT, bad.clone(), 0)
+            .map(|_| ()),
+        Err(refused())
+    );
+    let block = prove_block(&setup, &mut archive, &plan, bad.clone(), Resume::Refuse, 0);
+    assert_eq!(block.map(|_| ()), Err(refused()));
+    for until in [Phase::PostCommit, Phase::Final] {
+        let advanced = advance(&setup, &mut archive, until, bad.clone(), Resume::Rebuild, 0);
+        assert_eq!(advanced, Err(refused()));
+    }
+    assert!(
+        archive.content(Phase::PostCommit).is_none(),
+        "no global phase was committed"
+    );
+    let mut handed = 0;
+    let events = prover::prove_block_streaming_events(
+        &setup,
+        &io,
+        common::IN_FLIGHT,
+        |_: &[u32]| bad.clone(),
+        |_| handed += 1,
+        0,
+    );
+    assert_eq!(events.map(|_| ()), Err(refused()));
+    let planned = prover::prove_block_streaming_planned(
+        &setup,
+        &io,
+        common::IN_FLIGHT,
+        |_: &[u32]| {
+            Ok(Pass2 {
+                cut: bad.clone(),
+                max_in_flight: 1,
+            })
+        },
+        |_| handed += 1,
+        0,
+    );
+    assert_eq!(planned.map(|_| ()), Err(refused()));
+    assert_eq!(handed, 0, "no batch was handed over");
 }
 
 /// **Eager openings are the openings at the end** (`docs/spec/streaming.md`
