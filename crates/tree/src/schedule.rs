@@ -162,7 +162,7 @@ enum Mode {
     /// `with_shape`: joins by level at this fan-in, in the classes the
     /// machine affords.
     Shape(usize),
-    /// `pinned`: joins by level at most this many children, in the
+    /// `pinned`: joins by level, a group at most this many proofs, in the
     /// deployment's classes, affordable or not.
     Pinned(usize),
 }
@@ -229,14 +229,18 @@ impl Scheduler {
     /// `max_children` proofs a join, each join's class chosen from the
     /// deployment alone: its classes in order, smallest first, each up to
     /// its own fan-in, the class a block's closing needs, and the capacity
-    /// over the join's children ([`Fit`]). Whether the machine affords a
-    /// class is never asked, so the tree is the same on every machine at any
-    /// timing; only admission reads the machine's memory, and a job of a
-    /// class above it starts when nothing runs, all of it promised.
+    /// over the join's children ([`Fit`]). A group is at most the largest
+    /// class's fan-in too, two at least, so it never waits for proofs no
+    /// class joins. Whether the machine affords a class is never asked, so
+    /// the tree is the same on every machine at any timing; only admission
+    /// reads the machine's memory, and a job of a class above it starts
+    /// when nothing runs, all of it promised.
     pub fn pinned(policy: Policy, max_children: usize) -> Scheduler {
         assert!(max_children >= 2, "a join takes two proofs at least");
+        let largest = policy.classes.iter().map(|c| c.fan_in).max();
+        let group = max_children.min(largest.unwrap_or(0)).max(2);
         Scheduler {
-            mode: Mode::Pinned(max_children),
+            mode: Mode::Pinned(group),
             ..Scheduler::new(policy)
         }
     }

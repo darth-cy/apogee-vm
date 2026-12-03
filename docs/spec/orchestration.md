@@ -540,13 +540,13 @@ deployment sets it (six for the reference deployment), forms `with_shape`'s tree
 each join's class from the deployment alone: the smallest of its classes, in its order, whose own
 fan-in (§1.4, from its table) reaches the join's children and whose capacity holds them
 (`Cost::fits`); a join that closes a block is of the class the closing needs (§3.1). No join takes
-more than `F` children, nor more than its class's fan-in, so a class of a smaller fan-in caps its
-own joins. Whether the machine affords a class (§4) is never asked: a node job of a class whose
-estimate exceeds the machine's memory still forms, and starts only when nothing runs, all of the
-memory promised it (§4). The tree, every leaf and each join's class, layer, children in order and
-closings, is then a function of the deployment, the blocks, their cuts and routes (§4), and `F`:
-neither the machine nor the timing reaches it. A machine decides only when each job starts, beside
-which others, and with how many shards in flight (§4); under one cut none of that reaches a proof
-([streaming.md](streaming.md) §2, §5). The tree waits where the eager one would not, each group for
-all its proofs, and shares no leaf across blocks; `NoProgress` and the layer limit hold as under
-`with_shape`.
+more than `F` children or more than its class's fan-in, and a group waits for no more proofs than
+the largest class's fan-in. Whether the machine affords a class (§4) is never asked: a node job of a
+class whose estimate exceeds the machine's memory still forms, and starts only when nothing runs,
+all of the memory promised it (§4). The tree, every leaf and each join's class, layer, children in
+order and closings, is then a function of the deployment, the blocks, their cuts and routes (§4),
+and `F`: neither the machine nor the timing reaches it. A machine decides only when each job starts,
+beside which others, and with how many shards in flight (§4); under one cut none of that reaches a
+proof ([streaming.md](streaming.md) §2, §5). The tree waits where the eager one would not, each
+group for all its proofs, and shares no leaf across blocks; `NoProgress` and the layer limit hold as
+under `with_shape`.

@@ -1410,3 +1410,52 @@ fn a_pinned_join_above_layer_255_is_refused() {
         Some(ScheduleError::Layer { layer: 256 })
     );
 }
+
+/// **A pinned group waits for no more than a class joins**
+/// (`docs/spec/orchestration.md` §6): eight blocks of one batch ending one
+/// by one under `pinned(6)`, every class's fan-in 4. A group is four
+/// proofs, the most a class joins, so the first join, of the first four
+/// leaves, starts as the fourth ends, not once a sixth exists; joins of
+/// four, then the top over two. `with_shape(6)`, whose group is six, starts
+/// the same join as the sixth leaf ends.
+#[test]
+fn a_pinned_group_waits_for_no_more_than_a_class_joins() {
+    let policy = Policy {
+        memory: 1000,
+        classes: vec![
+            ClassPolicy {
+                class: Class::N20,
+                memory: 10,
+                fan_in: 4,
+            },
+            ClassPolicy {
+                class: Class::N22,
+                memory: 10,
+                fan_in: 4,
+            },
+        ],
+    };
+    let blocks: Vec<Stub> = (0..8).map(|b| one(10, 10 * (b + 1))).collect();
+    let first = |t: &Trace| -> (u64, Vec<JobId>, Vec<JobId>) {
+        let leaf = |b| t.leaf(Unit { block: b, batch: 0 });
+        let joins = t.joins();
+        let Job::Join { children, .. } = &joins[0].2 else {
+            unreachable!()
+        };
+        (joins[0].0, children.clone(), (0..8).map(leaf).collect())
+    };
+
+    let t = simulate(Scheduler::pinned(policy.clone(), 6), &blocks, LENGTHS);
+    holds_the_tree(&t, 8);
+    let (at, children, leaves) = first(&t);
+    assert_eq!(children, leaves[..4], "the first four leaves");
+    assert_eq!(at, t.ends[&leaves[3]], "as the fourth leaf ends");
+    assert!(at < t.ends[&leaves[5]], "before the sixth does");
+    let sizes: Vec<usize> = plan_joins(&plan(&t)).iter().map(|j| j.2).collect();
+    assert_eq!(sizes, [4, 2, 4], "[A … D], the top, [E … H]");
+
+    let t = simulate(Scheduler::with_shape(policy, 6), &blocks, LENGTHS);
+    let (at, children, leaves) = first(&t);
+    assert_eq!(children, leaves[..4]);
+    assert_eq!(at, t.ends[&leaves[5]], "with_shape: as the sixth leaf ends");
+}
