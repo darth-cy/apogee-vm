@@ -260,6 +260,40 @@ whose batches all close at exit holds, as before, every committed entry of the b
 `StreamingReport::held_bytes` is the most held at once, measured, and `open_tail_ns` the openings'
 wall clock after the last shard was proved.
 
+**What bounds the held shards** is the statement alone. A worker opens the batch its shard closes,
+one opening at a time, and the other workers go on proving and placing shards beside it (§5), as
+the archived path's tasks do (§6): a shard is held until its own batch's opening ends, however many
+batches close behind the one being opened. So the most pass 2 holds for the openings is every
+shard of the statement at once:
+
+```text
+held ≤ Σ_shards  8·(|M| + |W| + |S|)·2^v + opener(|M|·2^v) + opener(|W|·2^v)
+```
+
+each shard's committed columns at 8 bytes an entry, their widest backing, and its `M` and `W`
+openers, `opener(e)` what `pcs::commit` leaves of `e` entries under the shard's root level: §1's
+`commit_M` without the `A` views and tables, which go with the commitment.
+`prover::held_bytes_of(families, config, counts)`, which needs no key, and
+`ProverSetup::held_bytes(counts)` give it once pass 1 has fixed the statement; a family's term is
+`FamilyRegistration::held_bytes`, and `HeldShard::bytes` is at most its shard's. A schedule under
+which no opening ends before the last shard is placed reaches it, but for the columns' narrower
+backings: any schedule of a cut of one batch, or of batches that all close at exit, and of any
+other cut whose first opening outlasts the rest of pass 2. The reference block, one batch, holds at
+most 8.49 GiB.
+
+The cut's 32 bytes an entry of a batch's class (above), and the admission that prices a block's
+openings by it ([orchestration.md](orchestration.md) §4), are one running opening's tables and the
+held shards of two batches: the one being opened and the one filling behind it, as measured. A
+block of many batches holds more wherever its openings lag its shards. While one batch opens, the
+other workers fill and close the batches after it, which wait beside it, held, with the one filling
+behind them; at exit every batch that closes there, batch 0, each holding a window family's shard
+or a family's last, partial one, and each whose last shard is proved after the execution ends, is
+held at once and released one opening at a time in the tail. The reference statement with 64
+`ADD_SUB_LUI_AUIPC` shards at `2^22` in place of its one is cut by `BatchCut::DEFAULT` into 6
+batches of a class of at most `2^30`, and may hold 158.6 GiB, five times the 32 GiB its largest
+batch is priced at. Neither `max_in_flight` nor the budget bounds the held shards below the
+statement's: only the openings' pace against the shards' does, which nothing before pass 2 knows.
+
 **The opening holds pass 2's columns to pass 1's.** A batch's opening takes each shard's `M`
 commitment from the statement, pass 1's, and its polynomials from pass 2's columns, so columns that
 differed would give an opening the verifier refuses. Pass 2 recommits the `M` columns rather than
