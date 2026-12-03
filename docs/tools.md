@@ -82,35 +82,26 @@ or a `SIGINT` loses it.
 (`FAMILY#index`, `[k/N]` its statement position); a pass-2 `take` without its `proved`, one in
 flight; an `apogee open` `[a, b) begin` without its `done`, the batch being opened. `fill#`
 is fill order, which picks the failure returned, and `in_flight=` below the bound mid-pass means
-the workers wait on the executor. `fill_ms` is the one-thread fill, `ms` a wall clock shared with
-the shards in flight. Every shard forks from the `apogee commit` line's values, so two runs that
-should agree diverge there or inside a shard.
+the workers wait on the executor or, in pass 2, a claim on the pause rule
+([orchestration.md](spec/orchestration.md) §4.1). `fill_ms` is the one-thread fill, `ms` a wall
+clock shared with the shards in flight. Every shard forks from the `apogee commit` line's values,
+so two runs that should agree diverge there or inside a shard.
 
-**The openings.** `apogee stream cut`, after pass 1, gives the cut
-([streaming.md](spec/streaming.md) §2): `per=`, a batch's most shards, `budget=`, the most
-entries of its root successor's class, `batches=`, `in_flight=`, the shards pass 2 works at once,
-a plan's or else pass 1's, `held=`, pass 2's held cap in bytes and its `floor=`, or `none`,
-`delay_ms=` where `APOGEE_OPEN_DELAY_MS` is set (below), and
-`by=`: `given`, a caller's cut; `machine`, one derived
-from the machine, or `default` where its memory does not read, either with `+env` where
-`APOGEE_BATCH_CUT` replaced some of it. A derived cut adds its inputs, `memory=` (`unread` for
-`default`), `cores=` and `window=`, in bytes. `APOGEE_OPEN_DELAY_MS=<milliseconds>` makes every
-pass-2 opening sleep that long before it starts, in the one opening's turn, so closed batches back
-up behind it, held: a measurement switch for the backlog a held cap bounds
-([streaming.md](spec/streaming.md) §2), never for production, changing no proof byte; read once a
-proof, one that does not parse is refused before any work, as `APOGEE_BATCH_CUT`'s is, and the
-sleep counts in `open_ms=` and `tail_ms=`. Pass 2 opens each
-batch as soon as its last shard is proved, mid-run or at exit, between two `apogee open` lines,
+**The openings.** `apogee stream batches`, after pass 1, gives the block's batches
+([streaming.md](spec/streaming.md) §2): `k=`, a batch's most shards, the deployment's `K` under a
+server, `batches=`, and `in_flight=`, the shards pass 2 works at once, a block slot's `s` under a
+server ([orchestration.md](spec/orchestration.md) §4). Pass 2 opens each batch once it is
+complete, in batch order and one at a time, between two `apogee open` lines,
 `[a, b) begin shards=` and `[a, b) done bytes= ms=`: `bytes=` is its `Opening`'s encoding, without
 the 12 bytes of range and length the block adds, and `ms=` its wall clock. `pass 2 done` gives
 `batches=`, `held_bytes=`, the most columns and openers held at once, `waits=`, the claims the
-held cap refused, `open_ms=`, every opening's
-wall clock summed, and `tail_ms=`, the openings' wall clock after the last shard was proved, both
-parts of its `ms=`; the archived path's `apogee block openings done` gives `shards=` and
-`batches=`, after `apogee block openings rebuilt held= planned=` where a retry rebuilds openings
-that are not the cut's, their batch count, or `undecoded` for a section that does not decode, and
-the cut's ([streaming.md](spec/streaming.md) §6). A shard's
-`done bytes=` is its proof alone, which carries no opening.
+pause rule held back, `open_ms=`, every opening's wall clock summed, and `tail_ms=`, the openings'
+wall clock after the last shard was proved, both parts of its `ms=`; the archived path's
+`apogee block openings done` gives `shards=` and `batches=`, after
+`apogee block openings rebuilt held= planned=` where a retry rebuilds openings that are not its
+`K`'s batches, their batch count, or `undecoded` for a section that does not decode, and `K`'s
+([streaming.md](spec/streaming.md) §6). A shard's `done bytes=` is its proof alone, which carries
+no opening.
 
 **`self_check`** recomputes every gate on every row before the backward pass, a second forward
 pass ([gkr.md](spec/gkr.md) §5). `gkr::explain_self_check` turns a failure into the row's first
@@ -195,7 +186,7 @@ verified is not one: its key's identity is not an admitted one (F1), and its arc
 takes it. The `block` form is retired; `verify_block` stays the library's entry point.
 
 `<admitted>` is the verifier's admitted list, from a channel the prover does not control: the
-identities of the deployment's node classes in the deployment's order
+identities of the deployment's two node classes, the leaf's then the join's
 ([orchestration.md](spec/orchestration.md) §1.5). F1 holds the top key's identity to it and F2 the
 top node's public input. The file is 1 to 16 lines (`FAM_MAX`), each an identity's 64 canonical
 bytes in `to_bytes` order as 128 lowercase hex digits, then a newline, and nothing else: no blank
