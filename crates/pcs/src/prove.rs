@@ -807,8 +807,13 @@ fn fold(t: &mut Transcript, setup: &[Fp], s: &Schedule, h: usize, groups: &[Inpu
             }
         }
     }
+    // The witness's table over its layout alone: every entry from
+    // `lay.len` on is padding, zero (`docs/spec/pcs.md` §4), as a table is
+    // outside its window, so every round and the point are the class's. No
+    // table then reaches the padding, so the sumcheck visits no pair of it,
+    // and neither the table nor its bindings hold it (§8.1).
     let mut tables = vec![
-        Table::small(0, w.iter().map(|&x| x as i16).collect()),
+        Table::small(0, w[..lay.len].iter().map(|&x| x as i16).collect()),
         Table::ext(0, m),
         Table::ext(lay.c1.start, bin),
     ];

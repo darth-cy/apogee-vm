@@ -193,7 +193,16 @@ pub fn prove(
             .chain(g[2..].iter().copied())
             .collect();
         let r = absorb_round(t, &round);
-        for tb in tables.iter_mut() {
+        // The extension tables first: binding one halves it, where a small
+        // or a base table's first binding makes an extension table of half
+        // its entries, at least as many bytes. So a round grows a table only
+        // once the tables that shrink have let half of theirs go, and an
+        // opening's tables peak lower (`docs/spec/pcs.md` §8.1). A binding
+        // reads its own table alone, so the order reaches no value.
+        let (ext, rest): (Vec<&mut Table>, Vec<&mut Table>) = tables
+            .iter_mut()
+            .partition(|tb| matches!(tb.vals, Vals::Ext(_)));
+        for tb in ext.into_iter().chain(rest) {
             tb.bind(r);
         }
         if let Some(tj) = tj {
@@ -378,4 +387,156 @@ pub fn prove_packed(
     rounds.extend(more);
     point.extend(at);
     (rounds, point, tables[0].get(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use constants::transcript_tags::PCS_MESSAGE;
+
+    fn fp2(rng: &mut test_support::Rng) -> Fp2 {
+        Fp2 {
+            c0: Fp::from_u64(rng.next_u64()),
+            c1: Fp::from_u64(rng.next_u64()),
+        }
+    }
+
+    fn before() -> Transcript {
+        let mut t = Transcript::new();
+        t.append_ext(PCS_MESSAGE, &[Fp2::ONE]);
+        t
+    }
+
+    /// A fold's fused summand: the witness's digits `v[0]`, the dense
+    /// weights `v[1]` and the binary weights `v[2]`, `e = eq(τ, x)`.
+    fn summand(gamma: Fp2) -> impl Fn(Fp2, &[Fp2]) -> Fp2 + Sync {
+        move |e, v| v[0] * v[1] + (e * gamma + v[2]) * v[0] * (v[0] + Fp2::ONE)
+    }
+
+    /// A fold's fused tables over `2^mu` entries from seed `seed`: digits of
+    /// `b⋆ = 2^3` on `[0, len)`, as `i16`, `small` entries long, every one
+    /// from `len` on zero; dense weights on `[0, len)`; binary weights on
+    /// `[start, len)`.
+    fn fused(seed: u64, len: usize, start: usize, small: usize) -> Vec<Table> {
+        let mut rng = test_support::Rng::new(seed);
+        let digits = (0..small)
+            .map(|i| match i < len {
+                true => (rng.next_u64() % 8) as i16 - 4,
+                false => 0,
+            })
+            .collect();
+        let dense = (0..len).map(|_| fp2(&mut rng)).collect();
+        let binary = (start..len).map(|_| fp2(&mut rng)).collect();
+        vec![
+            Table::small(0, digits),
+            Table::ext(0, dense),
+            Table::ext(start, binary),
+        ]
+    }
+
+    /// **A witness's table cut at its layout's end proves as the whole one**
+    /// (`docs/spec/pcs.md` §8.1): the fused sumcheck over a witness of
+    /// `2^10` entries, its last 324 zero padding, run once with the table
+    /// over all `2^10` and once over the first 700 alone, sends the same
+    /// rounds, draws the same point and binds every table to the same value.
+    #[test]
+    fn a_witness_cut_at_its_layout_end_proves_as_the_whole_one() {
+        let (mu, len, start) = (10, 700, 640);
+        let tau: Vec<Fp2> = {
+            let mut rng = test_support::Rng::new(7);
+            (0..mu).map(|_| fp2(&mut rng)).collect()
+        };
+        let gamma = Fp2::from(Fp::from_u64(11));
+        let run = |small: usize| {
+            let mut tables = fused(3, len, start, small);
+            let mut t = before();
+            let (rounds, point) = prove(
+                &mut t,
+                mu,
+                &mut tables,
+                Some(&tau),
+                3,
+                false,
+                summand(gamma),
+            );
+            let values: Vec<Fp2> = tables.iter().map(|tb| tb.get(0)).collect();
+            (rounds, point, values, t.challenge(PCS_MESSAGE))
+        };
+        assert_eq!(run(len), run(1 << mu));
+    }
+
+    /// The rounds of [`prove`] by their definition, every table bound in the
+    /// order given: round `j`'s value at `x` is the sum over every pair of
+    /// `f` on each table's line through `x`, `eq(τ, ·)` a table of its own,
+    /// bound with the rest.
+    fn by_definition(
+        t: &mut Transcript,
+        mu: usize,
+        tables: &mut [Table],
+        tau: &[Fp2],
+        degree: usize,
+        f: impl Fn(Fp2, &[Fp2]) -> Fp2,
+    ) -> (Vec<Round>, Vec<Fp2>) {
+        let mut eq = Table::ext(0, eq_table(tau));
+        let mut point = Vec::new();
+        let mut rounds = Vec::new();
+        for j in 0..mu {
+            let g: Vec<Fp2> = (0..=degree)
+                .map(|x| {
+                    let x = Fp2::from(fp(x as i64));
+                    let line = |tb: &Table, p: usize| {
+                        let a = tb.get(2 * p);
+                        a + x * (tb.get(2 * p + 1) - a)
+                    };
+                    (0..1usize << (mu - j - 1)).fold(Fp2::ZERO, |acc, p| {
+                        let v: Vec<Fp2> = tables.iter().map(|tb| line(tb, p)).collect();
+                        acc + f(line(&eq, p), &v)
+                    })
+                })
+                .collect();
+            let round: Round = core::iter::once(g[0])
+                .chain(g[2..].iter().copied())
+                .collect();
+            let r = absorb_round(t, &round);
+            for tb in tables.iter_mut().chain([&mut eq]) {
+                tb.bind(r);
+            }
+            rounds.push(round);
+            point.push(r);
+        }
+        (rounds, point)
+    }
+
+    /// **A round's bindings, in any order, reach no value**
+    /// (`docs/spec/pcs.md` §8.1): [`prove`] binds the extension tables
+    /// first, and its rounds, point and bound tables are those of the
+    /// sumcheck by definition, which binds the small table first, as the
+    /// tables are given.
+    #[test]
+    fn the_binding_order_reaches_no_value() {
+        let (mu, len, start) = (8, 200, 130);
+        let tau: Vec<Fp2> = {
+            let mut rng = test_support::Rng::new(9);
+            (0..mu).map(|_| fp2(&mut rng)).collect()
+        };
+        let gamma = Fp2::from(Fp::from_u64(13));
+        let mut tables = fused(5, len, start, len);
+        let mut t = before();
+        let proved = prove(
+            &mut t,
+            mu,
+            &mut tables,
+            Some(&tau),
+            3,
+            false,
+            summand(gamma),
+        );
+        let mut reference = fused(5, len, start, len);
+        let mut u = before();
+        let defined = by_definition(&mut u, mu, &mut reference, &tau, 3, summand(gamma));
+        assert_eq!(proved, defined);
+        let values = |tables: &[Table]| -> Vec<Fp2> { tables.iter().map(|tb| tb.get(0)).collect() };
+        assert_eq!(values(&tables), values(&reference));
+        assert_eq!(t.challenge(PCS_MESSAGE), u.challenge(PCS_MESSAGE));
+    }
 }
