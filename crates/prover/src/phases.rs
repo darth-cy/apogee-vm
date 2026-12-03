@@ -11,8 +11,8 @@ use trace::{plan_shards, Phase, PhaseTiming, ShardPlan, TraceArchive};
 use transcript::{Transcript, TranscriptSnapshot};
 use verifier_core::wire::{Read, Reader, Writer};
 use verifier_core::{
-    read_commitment, read_gkr, statement_shards, write_commitment, write_gkr, BlockProof, Kind,
-    OpeningBatch, ProgramIdentity, PublicInputs, ShardProof, MAX_BATCH_SHARDS,
+    read_commitment, read_gkr, statement_shards, write_commitment, write_gkr, BatchShape,
+    BlockProof, Kind, OpeningBatch, ProgramIdentity, PublicInputs, ShardProof, MAX_BATCH_SHARDS,
 };
 
 #[cfg(feature = "debug-info")]
@@ -122,21 +122,31 @@ fn resume_global(bytes: &[u8], want: Begun) -> Result<GlobalCommitState, ProverE
 /// What [`advance`] makes of an archive whose openings are not the batches
 /// the requested cut plans for its statement (`docs/spec/streaming.md` §6):
 /// its caller's choice, on a retry. The archive's openings are the cut's it
-/// was opened under, which its `PostOpening` records; its shard proofs and
-/// GKR passes read no cut, so every choice keeps them.
+/// was opened under, which its `PostOpening` records, or, in the layout
+/// before recorded cuts, does not; its shard proofs and GKR passes read no
+/// cut, so every choice keeps them. Each reads of `PostOpening` only what it
+/// needs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Resume {
-    /// Refuse it, `ProverError::Archive`, writing nothing: the default.
+    /// Keep openings that are the requested cut's batches, whatever cut
+    /// recorded them, and refuse any other, `ProverError::Archive`, writing
+    /// nothing, as a section that does not decode is refused: the default.
     #[default]
     Refuse,
     /// Finish under the archive's own cut, the one its openings were made
-    /// under: they are kept, and the block is that cut's. Refused where they
-    /// are not the batches that cut plans for the statement, the archive
-    /// disagreeing with itself.
+    /// under: the recorded cut is read first and the statement planned under
+    /// it alone, never under the requested cut, and the openings are kept
+    /// where they are its batches, the block that cut's; refused where not,
+    /// the archive disagreeing with itself. A section of the layout before
+    /// recorded cuts has no cut of its own: its openings are kept where they
+    /// are the requested cut's batches, and otherwise refused as a section
+    /// that predates recorded cuts, which [`Resume::Rebuild`] opens again.
     Archived,
-    /// Drop the archive's openings, and its final section, and open every
-    /// batch again under the requested cut, from `PostGkr`: the block is the
-    /// requested cut's.
+    /// Keep openings that decode and are the requested cut's batches, and
+    /// drop any other section, one that does not decode among them, with the
+    /// final section, every batch opened again under the requested cut from
+    /// `PostGkr`: the block is the requested cut's. It never needs
+    /// `PostOpening` to decode.
     Rebuild,
 }
 
@@ -144,50 +154,90 @@ pub enum Resume {
 #[derive(Debug, PartialEq, Eq)]
 enum Reopen {
     /// Kept: the requested cut's batches, or under [`Resume::Archived`] their
-    /// own cut's.
+    /// own recorded cut's.
     Keep,
-    /// Dropped with the final section, every batch opened again under the
-    /// requested cut: [`Resume::Rebuild`].
-    Rebuild,
+    /// Dropped with the final section, every batch opened again as the
+    /// requested cut plans them, these: [`Resume::Rebuild`].
+    Rebuild(Vec<PlannedBatch>),
 }
 
-/// What `resume` makes of the batches an archive's `PostOpening` holds,
-/// `openings` (`docs/spec/streaming.md` §6). A batch is its range, its shape
-/// and its mask, which its transcript reads: where the batches are the ones
-/// the requested cut plans for the statement, `requested`, in order, they
-/// are kept, whatever `resume` says. Otherwise [`Resume::Refuse`] refuses
-/// them, `ProverError::Archive`; [`Resume::Archived`] keeps them where they
-/// are the ones their own cut plans for the statement, `own()`, and refuses
-/// them where not; and [`Resume::Rebuild`] drops them.
+/// The refusal of a section of the layout before recorded cuts whose
+/// openings are not the requested cut's, under [`Resume::Archived`].
+const PREDATES: &str = "it predates recorded cuts, and its batches are not the ones the cut \
+                        plans for the statement: Resume::Rebuild opens them again from PostGkr";
+
+/// What `resume` makes of an archive's `PostOpening` section, `held` as it
+/// decodes, its recorded cut, `None` in the layout before recorded cuts, and
+/// its batches, or the refusal of a section that does not decode
+/// (`docs/spec/streaming.md` §6). A batch is its range, its shape and its
+/// mask, which its transcript reads, and batches are a plan's where they are
+/// its batches in order. Each policy plans what it needs and no more:
+/// `requested()` the requested cut's batches for the statement, `own(cut)` a
+/// recorded cut's.
+///
+/// - [`Resume::Refuse`] keeps batches that are `requested()`'s and refuses
+///   any other, `ProverError::Archive`, as it refuses a section that does
+///   not decode.
+/// - [`Resume::Archived`] keeps batches that are `own(cut)`'s for their
+///   recorded `cut`, and never plans `requested()` then; it refuses them
+///   where they are not, or where `own` refuses. A section that records no
+///   cut keeps batches that are `requested()`'s and is refused as predating
+///   recorded cuts where they are not; a section that does not decode is
+///   refused.
+/// - [`Resume::Rebuild`] keeps batches that decode and are `requested()`'s,
+///   and rebuilds anything else under `requested()`'s.
+///
+/// `requested()`'s refusal, a menu that does not fit the statement
+/// ([`ProverError::Menu`]), is returned as it is.
 fn resumed_batches(
-    openings: &[OpeningBatch],
-    requested: &[PlannedBatch],
-    own: impl FnOnce() -> Result<Vec<PlannedBatch>, ProverError>,
+    held: Result<(Option<&BatchCut>, &[OpeningBatch]), ProverError>,
+    requested: impl FnOnce() -> Result<Vec<PlannedBatch>, ProverError>,
+    own: impl FnOnce(&BatchCut) -> Result<Vec<PlannedBatch>, ProverError>,
     resume: Resume,
 ) -> Result<Reopen, ProverError> {
-    let planned = |plan: &[PlannedBatch]| {
+    let planned = |openings: &[OpeningBatch], plan: &[PlannedBatch]| {
         openings.len() == plan.len()
             && openings
                 .iter()
                 .zip(plan)
                 .all(|(o, p)| [o.start, o.end] == p.range && o.shape == p.shape)
     };
-    if planned(requested) {
-        return Ok(Reopen::Keep);
-    }
-    let refused = |whose: &str| {
+    let refused = |why: &str| {
         Err(ProverError::Archive(format!(
-            "{:?}: its batches are not the ones {whose} plans for the statement",
+            "{:?}: {why}",
             Phase::PostOpening
         )))
     };
+    let not = |whose: &str| {
+        refused(&format!(
+            "its batches are not the ones {whose} plans for the statement"
+        ))
+    };
     match resume {
-        Resume::Refuse => refused("the cut"),
-        Resume::Archived => match own() {
-            Ok(plan) if planned(&plan) => Ok(Reopen::Keep),
-            _ => refused("its own cut"),
+        Resume::Refuse => {
+            let (_, openings) = held?;
+            match planned(openings, &requested()?) {
+                true => Ok(Reopen::Keep),
+                false => not("the cut"),
+            }
+        }
+        Resume::Archived => match held? {
+            (Some(cut), openings) => match own(cut) {
+                Ok(plan) if planned(openings, &plan) => Ok(Reopen::Keep),
+                _ => not("its own cut"),
+            },
+            (None, openings) => match planned(openings, &requested()?) {
+                true => Ok(Reopen::Keep),
+                false => refused(PREDATES),
+            },
         },
-        Resume::Rebuild => Ok(Reopen::Rebuild),
+        Resume::Rebuild => {
+            let plan = requested()?;
+            match held {
+                Ok((_, openings)) if planned(openings, &plan) => Ok(Reopen::Keep),
+                _ => Ok(Reopen::Rebuild(plan)),
+            }
+        }
     }
 }
 
@@ -333,19 +383,51 @@ fn decode_openings(r: &mut Reader) -> Read<Vec<OpeningBatch>> {
     verifier_core::read_openings(r)
 }
 
-/// `PostOpening`: the cut its batches were opened under, every shard's
-/// proof, then every opening batch.
+/// The first four bytes of a `PostOpening` section that records its cut
+/// (`docs/spec/streaming.md` §6): `u32::MAX`. The layout before recorded
+/// cuts begins with its proofs' count, one a statement shard, and a
+/// statement of at most `MAX_STATEMENT_ROWS` rows at heights of at least the
+/// height menu's least has at most `2^20` shards: no section of it begins
+/// with this.
+const OPENED_MARKER: u32 = u32::MAX;
+
+/// The version of the layout [`OPENED_MARKER`] begins, after it: 1, the cut,
+/// then the proofs and the batches.
+const OPENED_VERSION: u32 = 1;
+
+const _: () = assert!(
+    OPENED_MARKER as u64
+        > verifier_core::MAX_STATEMENT_ROWS / constants::family::HEIGHT_MENU[0] as u64
+);
+
+/// `PostOpening`: the marker and the layout's version, the cut its batches
+/// were opened under, every shard's proof, then every opening batch.
 fn encode_opened(cut: &BatchCut, proofs: &[ShardProof], openings: &[OpeningBatch]) -> Vec<u8> {
     let mut w = Writer::new();
+    w.u32(OPENED_MARKER);
+    w.u32(OPENED_VERSION);
     write_cut(&mut w, cut);
     encode_proofs(&mut w, proofs);
     encode_openings(&mut w, openings);
     w.bytes
 }
 
-fn decode_opened(bytes: &[u8]) -> Read<(BatchCut, Vec<ShardProof>, Vec<OpeningBatch>)> {
+/// [`encode_opened`]'s inverse, its cut `Some`, and the layout before
+/// recorded cuts': a section that does not begin with [`OPENED_MARKER`] is
+/// its proofs and batches with no cut, `None`. A marked section of another
+/// version is refused.
+fn decode_opened(bytes: &[u8]) -> Read<(Option<BatchCut>, Vec<ShardProof>, Vec<OpeningBatch>)> {
     let mut r = Reader::new(bytes);
-    let cut = read_cut(&mut r)?;
+    let cut = match bytes.starts_with(&OPENED_MARKER.to_le_bytes()) {
+        true => {
+            r.u32()?;
+            if r.u32()? != OPENED_VERSION {
+                return Err("its layout's version is not 1");
+            }
+            Some(read_cut(&mut r)?)
+        }
+        false => None,
+    };
     let proofs = decode_proofs(&mut r)?;
     let openings = decode_openings(&mut r)?;
     r.finish()?;
@@ -400,6 +482,14 @@ fn archive_error(phase: Phase) -> impl Fn(&'static str) -> ProverError {
     move |e| ProverError::Archive(format!("{phase:?}: {e}"))
 }
 
+/// The shape batch `start` of `planned` is opened under, if it has one.
+fn shape_at(planned: &[PlannedBatch], start: u32) -> Option<BatchShape> {
+    planned
+        .iter()
+        .find(|b| b.range[0] == start)
+        .and_then(|b| b.shape.clone())
+}
+
 fn fill(
     archive: &mut TraceArchive,
     phase: Phase,
@@ -445,14 +535,17 @@ fn fill(
 /// refused, `ProverError::Archive`, before any later section is read.
 ///
 /// **Its openings resume as `resume` says.** Its `PostOpening` holds the
-/// batches the batch transcripts read and the cut they were opened under.
-/// Where they are the batches `cut` plans for the statement they are kept;
-/// where not, [`Resume::Refuse`] refuses them, `ProverError::Archive`,
-/// [`Resume::Archived`] keeps them, the block its own cut's, and
-/// [`Resume::Rebuild`] empties `PostOpening` and `Final` and opens every
-/// batch again under `cut` from `PostGkr`, which reads no cut. An archive
-/// that holds no openings opens under `cut` whatever `resume` says. So the
-/// same `cut` and `layer` finish to the same bytes.
+/// batches the batch transcripts read and the cut they were opened under,
+/// or, in the layout before recorded cuts, no cut. [`Resume::Refuse`] keeps
+/// them where they are the batches `cut` plans for the statement and
+/// refuses them where not, `ProverError::Archive`; [`Resume::Archived`]
+/// plans the statement under their recorded cut alone, never under `cut`,
+/// and keeps them where they are its batches, the block that cut's; and
+/// [`Resume::Rebuild`] keeps them where they decode and are `cut`'s, and
+/// otherwise empties `PostOpening` and `Final` and opens every batch again
+/// under `cut` from `PostGkr`, which reads no cut. An archive that holds no
+/// openings opens under `cut` whatever `resume` says. So the same `cut` and
+/// `layer` finish to the same bytes.
 pub fn advance(
     setup: &ProverSetup,
     archive: &mut TraceArchive,
@@ -512,20 +605,23 @@ pub fn advance(
     let eagerly = until >= Phase::PostOpening
         && archive.content(Phase::PostGkr).is_none()
         && archive.content(Phase::PostOpening).is_none();
-    // The cut, planned once the statement is known and before any shard is
-    // proved: under a menu no shape fits, refused here.
-    let planned = setup.statement_batches(&ctx.global.statement.shard_counts, &cut)?;
-    let shape_at = |start: u32| {
-        planned
-            .iter()
-            .find(|b| b.range[0] == start)
-            .and_then(|b| b.shape.clone())
-    };
-    // A batch's opening over shards whose GKR passes are done: each shard's
-    // columns rebuilt from the archive and its `M` and `W` commitments'
-    // openers recomputed from them, in parallel; its proof its GKR pass's;
-    // then the batch opened, its columns dropped with it.
-    let open = |archive: &TraceArchive, start: u32, gkrs: Vec<ShardGkr>| -> Opened {
+    // The batches `cut` plans for the statement, planned where they are
+    // needed: before any shard is proved where this call proves them, a menu
+    // no shape fits refused there, and where it opens under `cut`. An
+    // archive's openings kept under `Resume::Archived` are their own cut's,
+    // and `cut` is never planned for them (`docs/spec/streaming.md` §6).
+    let counts = &ctx.global.statement.shard_counts;
+    let requested = || setup.statement_batches(counts, &cut);
+    // A batch's opening over shards whose GKR passes are done, under the
+    // shape it was planned under, if any: each shard's columns rebuilt from
+    // the archive and its `M` and `W` commitments' openers recomputed from
+    // them, in parallel; its proof its GKR pass's; then the batch opened, its
+    // columns dropped with it.
+    let open = |archive: &TraceArchive,
+                start: u32,
+                shape: Option<BatchShape>,
+                gkrs: Vec<ShardGkr>|
+     -> Opened {
         let proved = first_error(
             gkrs.into_par_iter()
                 .map(|gkr| {
@@ -537,12 +633,15 @@ pub fn advance(
                 .collect(),
         )?;
         let (proofs, held): (Vec<ShardProof>, Vec<_>) = proved.into_iter().unzip();
-        Ok((proofs, open_batch(&ctx, start, shape_at(start), held).0))
+        Ok((proofs, open_batch(&ctx, start, shape, held).0))
     };
     let mut opened_early: Option<(Vec<ShardProof>, Vec<OpeningBatch>, Instant)> = None;
     let gkrs = match archive.content(Phase::PostGkr) {
         Some(bytes) => decode_gkrs(bytes).map_err(archive_error(Phase::PostGkr))?,
         None => {
+            // The cut, planned once the statement is known and before any
+            // shard is proved: under a menu no shape fits, refused here.
+            let planned = requested()?;
             let since = Instant::now();
             let read_only: &TraceArchive = archive;
             // **The peak-setting moment of a whole block.** Every shard rayon
@@ -569,7 +668,9 @@ pub fn advance(
                 // pass's output: the opening rebuilds the columns.
                 let batches: Eager<ShardGkr, Opened> =
                     Eager::new(PlannedBatch::ranges(&planned), shards.len());
-                let open_here = |start: u32, gkrs: Vec<ShardGkr>| open(read_only, start, gkrs);
+                let open_here = |start: u32, gkrs: Vec<ShardGkr>| {
+                    open(read_only, start, shape_at(&planned, start), gkrs)
+                };
                 let entries = first_error(
                     shards
                         .par_iter()
@@ -630,27 +731,38 @@ pub fn advance(
     // PostOpening. Its openings were made in the region above, or, where the
     // archive held `PostGkr`, every batch is closed and they are made now,
     // one batch at a time in batch order, under the streaming path's cut
-    // (`docs/spec/streaming.md` §2, §6). Held, they are `cut`'s batches, or
-    // what `resume` makes of another cut's: refused, kept under their own,
-    // or dropped with the final section and made again now under `cut`.
+    // (`docs/spec/streaming.md` §2, §6). Held, in either layout, they are
+    // what `resume` makes of them, reading only what it needs: kept as
+    // `cut`'s batches or, under `Resume::Archived`, their own recorded
+    // cut's; refused; or dropped with the final section and made again now
+    // under `cut`, a section that does not decode among them.
+    let mut rebuilt = None;
     let held = match archive.content(Phase::PostOpening) {
         Some(bytes) => {
-            let (own, proofs, openings) =
-                decode_opened(bytes).map_err(archive_error(Phase::PostOpening))?;
-            let counts = &ctx.global.statement.shard_counts;
-            let own = || setup.statement_batches(counts, &own);
-            match resumed_batches(&openings, &planned, own, resume)? {
-                Reopen::Keep => Some((proofs, openings)),
-                Reopen::Rebuild => {
+            let section = decode_opened(bytes).map_err(archive_error(Phase::PostOpening));
+            let decoded = section
+                .as_ref()
+                .map(|(own, _, openings)| (own.as_ref(), &openings[..]))
+                .map_err(Clone::clone);
+            let own = |own: &BatchCut| setup.statement_batches(counts, own);
+            match resumed_batches(decoded, requested, own, resume)? {
+                Reopen::Keep => {
+                    let (_, proofs, openings) = section?;
+                    Some((proofs, openings))
+                }
+                Reopen::Rebuild(planned) => {
                     dlog!(
                         Phase,
                         "apogee block    openings rebuilt held={} planned={}",
-                        openings.len(),
+                        section
+                            .as_ref()
+                            .map_or("undecoded".to_string(), |(.., o)| o.len().to_string()),
                         planned.len()
                     );
                     archive
                         .truncate(Phase::PostOpening)
                         .map_err(ProverError::Archive)?;
+                    rebuilt = Some(planned);
                     None
                 }
             }
@@ -663,15 +775,20 @@ pub fn advance(
             let (proofs, openings, since) = match opened_early {
                 Some(made) => made,
                 None => {
+                    let planned = match rebuilt {
+                        Some(planned) => planned,
+                        None => requested()?,
+                    };
                     let since = Instant::now();
                     let read_only: &TraceArchive = archive;
                     let mut gkrs = gkrs.into_iter();
                     let mut proofs = Vec::with_capacity(shards.len());
                     let mut openings = Vec::new();
-                    for &[start, end] in &PlannedBatch::ranges(&planned) {
-                        let batch: Vec<ShardGkr> =
+                    for batch in planned {
+                        let [start, end] = batch.range;
+                        let shards: Vec<ShardGkr> =
                             gkrs.by_ref().take((end - start) as usize).collect();
-                        let (batch_proofs, opening) = open(read_only, start, batch)?;
+                        let (batch_proofs, opening) = open(read_only, start, batch.shape, shards)?;
                         proofs.extend(batch_proofs);
                         openings.push(opening);
                     }
@@ -907,35 +1024,62 @@ mod tests {
         )))
     }
 
-    /// The decision under `resume` where the archive's own cut plans `own`.
+    fn predates() -> Result<Reopen, ProverError> {
+        Err(ProverError::Archive(format!("PostOpening: {PREDATES}")))
+    }
+
+    /// The decision under `resume` over batches `held` that decode, recorded
+    /// under a cut whose plan for the statement is `own`, or under none,
+    /// `None`, the layout before recorded cuts; the requested cut plans
+    /// `requested`.
     fn decided(
         held: &[OpeningBatch],
         requested: &[PlannedBatch],
-        own: &[PlannedBatch],
+        own: Option<&[PlannedBatch]>,
         resume: Resume,
     ) -> Result<Reopen, ProverError> {
-        resumed_batches(held, requested, || Ok(own.to_vec()), resume)
+        let recorded = own.map(|_| BatchCut::DEFAULT);
+        resumed_batches(
+            Ok((recorded.as_ref(), held)),
+            || Ok(requested.to_vec()),
+            |_| Ok(own.expect("a recorded cut is planned").to_vec()),
+            resume,
+        )
+    }
+
+    /// A plan no policy may make: the decision reads no more than it needs.
+    fn unplanned() -> Result<Vec<PlannedBatch>, ProverError> {
+        unreachable!("this policy plans no such cut here")
     }
 
     /// **A post-opening section's batches are the requested cut's or another
     /// cut's** (`docs/spec/streaming.md` §6): the same ranges in order, each
     /// under the same shape and mask, or not: another range, a batch fewer
     /// or more, a shape where the plan has none or none where it has one,
-    /// another mask. The requested cut's are kept under every policy, and
-    /// the default refuses another's, `ProverError::Archive`, as `advance`
-    /// always did.
+    /// another mask. The requested cut's are kept under `Refuse` and
+    /// `Rebuild` without a look at their own, and under `Archived` where the
+    /// section records no cut; the default refuses another's,
+    /// `ProverError::Archive`, as `advance` always did.
     #[test]
     fn a_post_opening_section_is_its_cuts_or_another_cuts() {
         let held = batches();
-        for resume in [Resume::Refuse, Resume::Archived, Resume::Rebuild] {
-            let own = || -> Result<Vec<PlannedBatch>, ProverError> {
-                unreachable!("the requested cut's batches are kept without a look at their own")
-            };
-            assert_eq!(
-                resumed_batches(&held, &plan(&held), own, resume),
-                Ok(Reopen::Keep)
-            );
+        for resume in [Resume::Refuse, Resume::Rebuild] {
+            let cut = BatchCut::DEFAULT;
+            for recorded in [Some(&cut), None] {
+                let requested = || Ok(plan(&held));
+                let kept =
+                    resumed_batches(Ok((recorded, &held)), requested, |_| unplanned(), resume);
+                assert_eq!(kept, Ok(Reopen::Keep), "{resume:?}, {recorded:?}");
+            }
         }
+        let requested = || Ok(plan(&held));
+        let kept = resumed_batches(
+            Ok((None, &held)),
+            requested,
+            |_| unplanned(),
+            Resume::Archived,
+        );
+        assert_eq!(kept, Ok(Reopen::Keep), "Archived, no recorded cut");
         assert_eq!(Resume::default(), Resume::Refuse);
         let mut moved = plan(&held);
         moved[0].range = [0, 2];
@@ -953,30 +1097,32 @@ mod tests {
         let mut under = plan(&held);
         under[1].shape = shaped(vec![true, true]);
         for cut in [moved, one, more, under] {
-            let resumed = decided(&held, &cut, &plan(&held), Resume::Refuse);
+            let resumed = decided(&held, &cut, Some(&plan(&held)), Resume::Refuse);
             assert_eq!(resumed, refused("the cut"), "{cut:?}");
         }
 
         let mut padded = batches();
         padded[1].shape = shaped(vec![true, true, false]);
-        let resumed = decided(&padded, &plan(&padded), &[], Resume::Refuse);
+        let resumed = decided(&padded, &plan(&padded), Some(&[]), Resume::Refuse);
         assert_eq!(resumed, Ok(Reopen::Keep));
         let mut remasked = plan(&padded);
         remasked[1].shape = shaped(vec![true, false, true]);
         let mut bare = plan(&padded);
         bare[1].shape = None;
         for cut in [remasked, bare] {
-            let resumed = decided(&padded, &cut, &plan(&padded), Resume::Refuse);
+            let resumed = decided(&padded, &cut, Some(&plan(&padded)), Resume::Refuse);
             assert_eq!(resumed, refused("the cut"), "{cut:?}");
         }
     }
 
     /// **A retry chooses what another cut's openings come to**
     /// (`docs/spec/streaming.md` §6): an archive opened at two batches,
-    /// resumed under a cut of one, is refused by default, kept under
-    /// `Archived` where its batches are its own cut's plan and refused where
-    /// they are not, or where its own cut plans nothing for the statement,
-    /// and rebuilt under `Rebuild` whatever its own cut says.
+    /// resumed under a cut of one, is refused by default; kept under
+    /// `Archived` where its batches are its own cut's plan, and refused where
+    /// they are not, its own cut's batches being the ones it holds whatever
+    /// the cut asked, or where its own cut plans nothing for the statement;
+    /// and rebuilt under `Rebuild`, under the cut's batches, whatever its own
+    /// cut says.
     #[test]
     fn a_retry_refuses_keeps_or_rebuilds_another_cuts_openings() {
         let held = batches();
@@ -986,32 +1132,115 @@ mod tests {
         }];
         let own = plan(&held);
         assert_eq!(
-            decided(&held, &one, &own, Resume::Refuse),
+            decided(&held, &one, Some(&own), Resume::Refuse),
             refused("the cut")
         );
         assert_eq!(
-            decided(&held, &one, &own, Resume::Archived),
+            decided(&held, &one, Some(&own), Resume::Archived),
             Ok(Reopen::Keep)
         );
+        for requested in [&one, &own] {
+            assert_eq!(
+                decided(&held, requested, Some(&one), Resume::Archived),
+                refused("its own cut"),
+                "an archive whose openings are not its own cut's"
+            );
+        }
+        let menu = || {
+            Err(ProverError::Menu {
+                position: 0,
+                kind: small(),
+            })
+        };
+        let cut = BatchCut::DEFAULT;
         assert_eq!(
-            decided(&held, &one, &one, Resume::Archived),
-            refused("its own cut"),
-            "an archive whose openings are not its own cut's"
-        );
-        let menu = Err(ProverError::Menu {
-            position: 0,
-            kind: small(),
-        });
-        assert_eq!(
-            resumed_batches(&held, &one, || menu, Resume::Archived),
+            resumed_batches(
+                Ok((Some(&cut), &held)),
+                unplanned,
+                |_| menu(),
+                Resume::Archived
+            ),
             refused("its own cut"),
             "an archive whose own cut plans no batches for the statement"
         );
         for own in [own, one.clone()] {
             assert_eq!(
-                decided(&held, &one, &own, Resume::Rebuild),
-                Ok(Reopen::Rebuild)
+                decided(&held, &one, Some(&own), Resume::Rebuild),
+                Ok(Reopen::Rebuild(one.clone()))
             );
+        }
+    }
+
+    /// **An upgrade strands no checkpoint** (`docs/spec/streaming.md` §6). A
+    /// section of the layout before recorded cuts has batches and no cut:
+    /// each policy keeps them where they are the requested cut's batches;
+    /// where not, `Refuse` refuses them, `Archived` refuses them as a section
+    /// that predates recorded cuts, and `Rebuild` opens the requested cut's
+    /// again. A section that does not decode is refused under `Refuse` and
+    /// `Archived` as it was, and under `Rebuild` is opened again too, which
+    /// never needed it: no policy looks at a cut it has no use for.
+    #[test]
+    fn a_section_before_recorded_cuts_is_kept_refused_or_rebuilt() {
+        let held = batches();
+        let one = vec![PlannedBatch {
+            range: [0, 3],
+            shape: None,
+        }];
+        for resume in [Resume::Refuse, Resume::Archived, Resume::Rebuild] {
+            let requested = || Ok(plan(&held));
+            let kept = resumed_batches(Ok((None, &held)), requested, |_| unplanned(), resume);
+            assert_eq!(kept, Ok(Reopen::Keep), "{resume:?}");
+        }
+        let at = |resume| decided(&held, &one, None, resume);
+        assert_eq!(at(Resume::Refuse), refused("the cut"));
+        assert_eq!(at(Resume::Archived), predates());
+        assert_eq!(at(Resume::Rebuild), Ok(Reopen::Rebuild(one.clone())));
+
+        let truncated = ProverError::Archive("PostOpening: truncated".into());
+        let undecoded = || Err(truncated.clone());
+        for resume in [Resume::Refuse, Resume::Archived] {
+            let resumed = resumed_batches(undecoded(), unplanned, |_| unplanned(), resume);
+            assert_eq!(resumed, Err(truncated.clone()), "{resume:?}");
+        }
+        let requested = || Ok(one.clone());
+        let resumed = resumed_batches(undecoded(), requested, |_| unplanned(), Resume::Rebuild);
+        assert_eq!(resumed, Ok(Reopen::Rebuild(one.clone())));
+    }
+
+    /// **`Archived` plans under the archive's own cut alone**
+    /// (`docs/spec/streaming.md` §6): where the section records a cut, the
+    /// requested cut is never planned, so a requested cut the statement does
+    /// not plan under — a budget too small for its first shard, which the
+    /// planner refuses as `ProverError::Menu` at position 0 — refuses
+    /// nothing, and the archive's batches are kept where they are its own
+    /// cut's. `Refuse` and `Rebuild`, which plan under the requested cut,
+    /// return its refusal as it is.
+    #[test]
+    fn archived_plans_under_its_own_cut_alone() {
+        let held = batches();
+        let own = BatchCut::DEFAULT;
+        let menu = ProverError::Menu {
+            position: 0,
+            kind: small(),
+        };
+        let kept = resumed_batches(
+            Ok((Some(&own), &held)),
+            unplanned,
+            |cut| {
+                assert_eq!(*cut, own, "the recorded cut");
+                Ok(plan(&held))
+            },
+            Resume::Archived,
+        );
+        assert_eq!(kept, Ok(Reopen::Keep));
+        for resume in [Resume::Refuse, Resume::Rebuild] {
+            let resumed = resumed_batches(
+                Ok((Some(&own), &held)),
+                || Err(menu.clone()),
+                |_| unplanned(),
+                resume,
+            );
+            assert_eq!(resumed, Err(menu.clone()), "{resume:?}");
         }
     }
 
@@ -1021,7 +1250,9 @@ mod tests {
     /// a byte too many or too few is refused; so is a `per` of 0 or past
     /// `MAX_BATCH_SHARDS`, a presence byte but 0 or 1, and a shape of more
     /// than `MAX_BATCH_SHARDS` positions. A `PostOpening` section carries it
-    /// first, and the section as it was before, with no cut, is refused.
+    /// after the marker and the version, then the bytes of the layout before
+    /// recorded cuts exactly, which still reads, as a section with no cut;
+    /// a marked section of another version does not.
     #[test]
     fn the_recorded_cut_is_its_encoding_exactly() {
         let wide = Kind {
@@ -1077,15 +1308,40 @@ mod tests {
         let section = encode_opened(&BatchCut::WHOLE, &[], &batches());
         assert_eq!(
             decode_opened(&section),
-            Ok((BatchCut::WHOLE, Vec::new(), batches()))
+            Ok((Some(BatchCut::WHOLE), Vec::new(), batches()))
         );
         let mut before = Writer::new();
         encode_proofs(&mut before, &[]);
         encode_openings(&mut before, &batches());
-        assert!(
-            decode_opened(&before.bytes).is_err(),
-            "a section without its cut, the format before it"
+        let marked = [
+            &u32::MAX.to_le_bytes()[..],
+            &1u32.to_le_bytes(),
+            &encoded(&BatchCut::WHOLE),
+            &before.bytes,
+        ]
+        .concat();
+        assert_eq!(
+            section, marked,
+            "the marker, the version, the cut, the rest"
         );
+        assert_eq!(
+            decode_opened(&before.bytes),
+            Ok((None, Vec::new(), batches())),
+            "a section without its cut, the layout before it"
+        );
+        let mut long = before.bytes.clone();
+        long.push(0);
+        assert!(
+            decode_opened(&long).is_err(),
+            "the layout before: a trailing byte"
+        );
+        assert!(
+            decode_opened(&before.bytes[..before.bytes.len() - 1]).is_err(),
+            "the layout before: a byte short"
+        );
+        let mut later = section.clone();
+        later[4] = 2;
+        assert_eq!(decode_opened(&later), Err("its layout's version is not 1"));
     }
 
     /// Two opening batches with empty openings: what the sections' encoding of
@@ -1114,7 +1370,7 @@ mod tests {
             decode_opened(&opened).expect("the post-opening section decodes");
         assert_eq!(
             (cut, proofs.len(), openings),
-            (BatchCut::DEFAULT, 0, batches())
+            (Some(BatchCut::DEFAULT), 0, batches())
         );
         opened.push(0);
         assert!(decode_opened(&opened).is_err());
@@ -1343,5 +1599,210 @@ mod tests {
         };
         let streamed = crate::prove_block_streaming_batched(&setup, &io, 1, bad, 0);
         assert_eq!(streamed.map(|_| ()), refused());
+    }
+
+    /// `plan`'s batches as an archive holds them, each with an empty opening.
+    fn opened(plan: &[PlannedBatch]) -> Vec<OpeningBatch> {
+        plan.iter()
+            .map(|b| OpeningBatch {
+                start: b.range[0],
+                end: b.range[1],
+                shape: b.shape.clone(),
+                opening: verifier_core::Opening::default(),
+            })
+            .collect()
+    }
+
+    /// A `PostOpening` section of the layout before recorded cuts: the
+    /// proofs, none here, then `openings`.
+    fn before(openings: &[OpeningBatch]) -> Vec<u8> {
+        let mut w = Writer::new();
+        encode_proofs(&mut w, &[]);
+        encode_openings(&mut w, openings);
+        w.bytes
+    }
+
+    /// An archive of the statement of `counts` under `setup`'s config,
+    /// resumed after its openings: its `PostCommit` begun at layer 0 under
+    /// `setup`'s key, a `PostGkr` of no entry, which an archive that keeps
+    /// its openings never reads, and `section` as its `PostOpening`.
+    fn opened_archive(setup: &ProverSetup, counts: &[u32], section: Vec<u8>) -> TraceArchive {
+        let mut g = global();
+        g.statement.shard_counts = counts.to_vec();
+        let begun = Begun {
+            layer: 0,
+            identity: setup.vk.identity,
+        };
+        let at = PhaseTiming { wall_nanos: 1 };
+        let mut archive = empty_archive();
+        archive
+            .fill(Phase::PostCommit, encode_global(begun, &g), at)
+            .and_then(|()| archive.fill(Phase::PostGkr, encode_gkrs(&[]), at))
+            .and_then(|()| archive.fill(Phase::PostOpening, section, at))
+            .expect("the sections fill in order");
+        archive
+    }
+
+    /// **An upgrade resumes a checkpoint of the layout before recorded cuts**
+    /// (`docs/spec/streaming.md` §6), over a setup of no program, which
+    /// proves nothing. An archive of four shards whose `PostOpening` is that
+    /// layout's, its batches the requested cut's, resumes to `PostOpening`
+    /// under every policy and keeps them, the section as it was; under
+    /// another cut `Refuse` refuses them and `Archived` refuses them as a
+    /// section that predates recorded cuts, writing nothing. `Rebuild` never
+    /// needs the section to decode: a section that is truncated, one of the
+    /// unmarked layout that put the cut first, and one of other batches are
+    /// each emptied with `Final` and opened again from `PostGkr`, the cut
+    /// recorded — here for a statement of no shard, whose rebuild opens no
+    /// batch — where `Refuse` refuses the first two as not decoding.
+    #[test]
+    fn an_upgrade_resumes_a_checkpoint_of_the_layout_before() {
+        let (config, counts) = four();
+        let setup = standin(config);
+        let cut = BatchCut {
+            per: 2,
+            ..BatchCut::DEFAULT
+        };
+        let planned = setup
+            .statement_batches(&counts, &cut)
+            .expect("the cut plans the statement");
+        assert_eq!(PlannedBatch::ranges(&planned), [[0, 1], [1, 3], [3, 4]]);
+        let legacy = before(&opened(&planned));
+        for resume in [Resume::Refuse, Resume::Archived, Resume::Rebuild] {
+            let mut archive = opened_archive(&setup, &counts, legacy.clone());
+            let resumed = advance(
+                &setup,
+                &mut archive,
+                Phase::PostOpening,
+                cut.clone(),
+                resume,
+                0,
+            );
+            assert_eq!(resumed, Ok(()), "{resume:?}");
+            assert_eq!(
+                archive.content(Phase::PostOpening),
+                Some(&legacy[..]),
+                "{resume:?}: kept as it was"
+            );
+        }
+        let not = "its batches are not the ones the cut plans for the statement";
+        for (resume, why) in [(Resume::Refuse, not), (Resume::Archived, PREDATES)] {
+            let mut archive = opened_archive(&setup, &counts, legacy.clone());
+            let resumed = advance(
+                &setup,
+                &mut archive,
+                Phase::PostOpening,
+                BatchCut::WHOLE,
+                resume,
+                0,
+            );
+            let refusal = ProverError::Archive(format!("PostOpening: {why}"));
+            assert_eq!(resumed, Err(refusal), "{resume:?}");
+            assert_eq!(
+                archive.content(Phase::PostOpening),
+                Some(&legacy[..]),
+                "{resume:?}: nothing written"
+            );
+        }
+
+        let none = vec![0; counts.len()];
+        let truncated = vec![0xff; 7];
+        let unmarked = {
+            let mut w = Writer::new();
+            write_cut(&mut w, &cut);
+            [w.bytes, legacy.clone()].concat()
+        };
+        for section in [truncated.clone(), unmarked.clone()] {
+            let mut archive = opened_archive(&setup, &none, section.clone());
+            let resumed = advance(
+                &setup,
+                &mut archive,
+                Phase::PostOpening,
+                cut.clone(),
+                Resume::Refuse,
+                0,
+            );
+            assert!(
+                matches!(resumed, Err(ProverError::Archive(_))),
+                "{resumed:?}: refused as it does not decode"
+            );
+            assert_eq!(archive.content(Phase::PostOpening), Some(&section[..]));
+        }
+        for section in [truncated, unmarked, legacy] {
+            let mut archive = opened_archive(&setup, &none, section);
+            archive
+                .fill(Phase::Final, vec![1, 2, 3], PhaseTiming { wall_nanos: 1 })
+                .expect("a final section");
+            let resumed = advance(
+                &setup,
+                &mut archive,
+                Phase::PostOpening,
+                cut.clone(),
+                Resume::Rebuild,
+                0,
+            );
+            assert_eq!(resumed, Ok(()));
+            let rebuilt = encode_opened(&cut, &[], &[]);
+            assert_eq!(archive.content(Phase::PostOpening), Some(&rebuilt[..]));
+            assert_eq!(
+                archive.content(Phase::Final),
+                None,
+                "the final section emptied"
+            );
+        }
+    }
+
+    /// **`Archived` finishes under the archive's own cut, whatever the cut
+    /// asked** (`docs/spec/streaming.md` §6), over a setup of no program. An
+    /// archive of four shards opened as one batch under a menu, resumed to
+    /// `PostOpening` under the same menu at a budget too small for any of its
+    /// shapes — a cut the statement does not plan under, `ProverError::Menu`
+    /// at its first shard — keeps its openings under `Archived`, which plans
+    /// under the recorded cut alone; `Refuse` and `Rebuild`, which plan under
+    /// the cut asked, return its refusal, writing nothing.
+    #[test]
+    fn archived_finishes_under_its_own_cut_whatever_the_cut_asked() {
+        let (config, counts) = four();
+        let setup = standin(config);
+        let kinds = setup.statement_kinds(&counts);
+        let own = BatchCut::for_leaf(vec![kinds.clone()], BatchCut::WHOLE);
+        let planned = setup
+            .statement_batches(&counts, &own)
+            .expect("the menu plans the statement");
+        assert_eq!(PlannedBatch::ranges(&planned), [[0, 4]]);
+        let tight = BatchCut {
+            budget: 1,
+            ..own.clone()
+        };
+        let menu = ProverError::Menu {
+            position: 0,
+            kind: kinds[0],
+        };
+        assert_eq!(setup.statement_batches(&counts, &tight), Err(menu.clone()));
+        let section = encode_opened(&own, &[], &opened(&planned));
+        let mut archive = opened_archive(&setup, &counts, section.clone());
+        let resumed = advance(
+            &setup,
+            &mut archive,
+            Phase::PostOpening,
+            tight.clone(),
+            Resume::Archived,
+            0,
+        );
+        assert_eq!(resumed, Ok(()));
+        assert_eq!(archive.content(Phase::PostOpening), Some(&section[..]));
+        for resume in [Resume::Refuse, Resume::Rebuild] {
+            let mut archive = opened_archive(&setup, &counts, section.clone());
+            let resumed = advance(
+                &setup,
+                &mut archive,
+                Phase::PostOpening,
+                tight.clone(),
+                resume,
+                0,
+            );
+            assert_eq!(resumed, Err(menu.clone()), "{resume:?}");
+            assert_eq!(archive.content(Phase::PostOpening), Some(&section[..]));
+        }
     }
 }
