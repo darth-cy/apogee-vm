@@ -13,7 +13,7 @@ use recursion::native::Item;
 use recursion::{NodeProof, ProveError, Table};
 use verifier_core::{Kind, NodeInput, Profile, ProgramIdentity, VmConfig};
 
-use crate::Deployment;
+use crate::{Deployment, JobRecord, Planning};
 
 /// The bytes an entry of a batch's root successor class costs while it is
 /// held and opened (`docs/spec/streaming.md` §2): 16 for the opening's
@@ -44,7 +44,9 @@ pub struct Route {
 /// once, with the class of the first profile that names it. None where no
 /// profile serves the config, or none of an affordable class: the block is
 /// refused before any job. A profile whose class is not affordable drops
-/// out and refuses no block another serves.
+/// out and refuses no block another serves. Under `Planning::Eager` a class
+/// is affordable where the machine affords it; `Planning::Pinned` asks no
+/// class to be, `|_| true`, so its routes are the deployment's alone.
 ///
 /// A batch's class is its block's route for the shape it was cut under,
 /// never a class looked up by shape among every profile: two profiles may
@@ -75,12 +77,16 @@ pub fn routes(
 /// A deployment's nodes as they are proved (`docs/spec/orchestration.md`
 /// §2.1 step 2): each class's table, its image derived and its prover
 /// setup, whose key's identity is the deployment's for the class; the
-/// deployment's profiles, which cut its blocks; and its admitted list.
+/// deployment's profiles, which cut its blocks; its admitted list; and the
+/// planning policy its new jobs take.
 pub struct NodeSetup {
     /// Smallest first, as the deployment runs them.
     pub classes: Vec<recursion::NodeSetup>,
     pub profiles: Vec<(Profile, Class)>,
     pub admitted: Vec<ProgramIdentity>,
+    /// The deployment's, for a new job ([`NodeSetup::record`]); a retry runs
+    /// under its own record's.
+    pub planning: Planning,
 }
 
 /// Why a deployment's nodes cannot be set up.
@@ -136,7 +142,18 @@ impl NodeSetup {
             classes,
             profiles: deployment.profiles.clone(),
             admitted: deployment.admitted(),
+            planning: deployment.planning,
         })
+    }
+
+    /// A new job's record in the deployment (`docs/spec/orchestration.md`
+    /// §4): its admitted list and planning policy, as
+    /// `Deployment::record` makes it.
+    pub fn record(&self) -> JobRecord {
+        JobRecord {
+            admitted: self.admitted.clone(),
+            planning: self.planning,
+        }
     }
 
     /// `class`'s, or `None` for one the deployment does not run.

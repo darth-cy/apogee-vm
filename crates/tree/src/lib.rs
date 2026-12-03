@@ -3,8 +3,9 @@
 //!
 //! - The [`Deployment`] (§1.5): the classes it runs, each [`Deployed`] with
 //!   its menu, its table, the program its image derives and its identity;
-//!   the admitted list those identities make, and the `NodeInput` every
-//!   node of the deployment takes.
+//!   the admitted list those identities make, the `NodeInput` every node of
+//!   the deployment takes, and its [`Planning`] policy; the [`JobRecord`] a
+//!   job keeps of it (§4).
 //! - Its nodes as they are proved, [`NodeSetup`] (§2.1, [`node`]).
 //! - The jobs and the order they keep ([`job`], §2, §3.1), the
 //!   [`JobGraph`] (§3, [`graph`]) and the [`Scheduler`] (§3.1, §4, §6,
@@ -60,8 +61,53 @@ impl Deployed {
     }
 }
 
+/// A deployment's planning policy (`docs/spec/orchestration.md` §1.5): what
+/// decides a block's batches and the tree over them, versioned so that a job
+/// records the one it began under ([`JobRecord`]). Neither reaches a table,
+/// an identity, the proof format or the verifier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Planning {
+    /// Version 1: a block cut by the machine's cut, from the worker's memory,
+    /// cores and the statement's in-flight window; the eager joins, in the
+    /// classes the worker affords (§3.1, §4).
+    Eager,
+    /// Version 2: a block cut by its routes' shapes alone, under
+    /// `BatchCut::WHOLE`, and the tree `Scheduler::pinned`'s at
+    /// `max_children`, at least 2, in the deployment's classes (§4, §6):
+    /// every batch and node the same on every worker, which decides only
+    /// when each job starts and with how many shards in flight.
+    Pinned { max_children: usize },
+}
+
+impl Planning {
+    /// The policy planned for the reference deployment: pinned, joins of six
+    /// (§1). Not yet its default, which stays [`Planning::Eager`] until the
+    /// owner's acceptance runs pass.
+    pub const REFERENCE: Planning = Planning::Pinned { max_children: 6 };
+
+    /// Its version: `Eager`'s 1, `Pinned`'s 2.
+    pub fn version(&self) -> u32 {
+        match self {
+            Planning::Eager => 1,
+            Planning::Pinned { .. } => 2,
+        }
+    }
+}
+
+/// What a proving job keeps of the deployment it began in
+/// (`docs/spec/orchestration.md` §4, "The job's record"): its admitted list
+/// and its planning policy. A retry passes it back, so the job finishes under
+/// the policy it began under; `tree::prove` refuses one whose admitted list
+/// is not its nodes'.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobRecord {
+    pub admitted: Vec<ProgramIdentity>,
+    pub planning: Planning,
+}
+
 /// A deployment (`docs/spec/orchestration.md` §1.5): its classes, as it
-/// runs them, and its profiles, each with its leaf class.
+/// runs them, its profiles, each with its leaf class, and the planning
+/// policy its new jobs take.
 #[derive(Clone, Debug)]
 pub struct Deployment {
     /// Smallest first, each once: their identities in this order are the
@@ -69,6 +115,9 @@ pub struct Deployment {
     pub classes: Vec<Deployed>,
     /// In the order the deployment names them.
     pub profiles: Vec<(Profile, Class)>,
+    /// What a new job of it is planned by: [`Planning::Eager`] unless
+    /// [`Deployment::with_planning`] says otherwise.
+    pub planning: Planning,
 }
 
 /// Why a deployment cannot be built.
@@ -127,8 +176,9 @@ impl Deployment {
     /// The deployment of `classes` and `profiles`, each profile with its
     /// leaf class (`docs/spec/orchestration.md` §1.2, §1.5): each class,
     /// once and smallest first, at its menu — its table, its image read and
-    /// derived, the derived config held to its R-profile, its identity. Heavy:
-    /// an identity commits every setup column of its class's image.
+    /// derived, the derived config held to its R-profile, its identity — and
+    /// [`Planning::Eager`]. Heavy: an identity commits every setup column of
+    /// its class's image.
     pub fn new(
         classes: &[Class],
         profiles: &[(Profile, Class)],
@@ -153,17 +203,38 @@ impl Deployment {
         Ok(Deployment {
             classes,
             profiles: profiles.to_vec(),
+            planning: Planning::Eager,
         })
     }
 
     /// The reference deployment (`docs/spec/orchestration.md` §1.2): `N20`
     /// and `N22`, and the reference block's profile, whose leaf class is
-    /// `N20`.
+    /// `N20`; [`Planning::Eager`] until the owner's acceptance runs of
+    /// [`Planning::REFERENCE`] pass.
     pub fn reference() -> Result<Deployment, DeploymentError> {
         Deployment::new(
             &[Class::N20, Class::N22],
             &[(Profile::reference(), Class::N20)],
         )
+    }
+
+    /// It, its new jobs planned by `planning` (`docs/spec/orchestration.md`
+    /// §1.5). Panics for a pinned tree of fewer than two children a join,
+    /// which no join forms.
+    pub fn with_planning(self, planning: Planning) -> Deployment {
+        if let Planning::Pinned { max_children } = planning {
+            assert!(max_children >= 2, "a join takes two proofs at least");
+        }
+        Deployment { planning, ..self }
+    }
+
+    /// A new job's record (`docs/spec/orchestration.md` §4): its admitted
+    /// list and its planning policy.
+    pub fn record(&self) -> JobRecord {
+        JobRecord {
+            admitted: self.admitted(),
+            planning: self.planning,
+        }
     }
 
     /// The menu of `class` in a deployment of `classes` and `profiles`
