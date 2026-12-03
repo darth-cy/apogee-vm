@@ -18,7 +18,9 @@ ecall, the family ids 29 to 32, the address spaces 11 and 12, the channels 5 and
 binomial table (§3.2, §4.3) and lays out the masks and the carries (§5, §7). The executor runs a
 call, `Machine::rx_run` (§2, §4.1), drawing each challenge's member as a native verifier does
 (§2.4, §9), and records its entries (§7). All four families have their circuits and fills
-(§5.2–§5.5), `RX_CHAL`'s at `2^16` to `2^20` alone (§4.3). The guest SDK's `rx` module encodes
+(§5.2–§5.5), `RX_CHAL`'s at `2^16` to `2^20` alone (§4.3); `RX_CHAL`'s data mode (§5.4), a
+`CHECK` whose coordinate a port carries, which the recursion's generic opening draws with
+([recursion.md](recursion.md) §5.1), is not yet built. The guest SDK's `rx` module encodes
 records at compile time, writes the section (§3.1) and makes the call (§4.1), for the test guests
 `guests/rx-chain`, a hash chain of one `RX_IO` op and one permutation a link (§8), and
 `guests/rx-ops`, every `RX_ARITH` op, a challenge of each family and a duplex, whose blocks prove
@@ -62,8 +64,9 @@ only `RX_CHAL` ops read. The two stores are the call's: a key is `(stamp, call)`
 
 A **lane** is a base value as the transcript absorbs it and RAM holds it, two little-endian words
 below `p`. Lanes cross between the families only through **ports**, tuples `(RX, call, t, lane, 0)`
-of §4.2 written once and read once: an `RX_IO` op's eight lane slots and eight squeeze slots and a
-`TABLE` or `CHECK` op's two are ports, and `RX_ARITH`'s `IN` and `OUT` ops address them. Everything a call takes from
+of §4.2 written once and read once: an `RX_IO` op's eight lane slots and eight squeeze slots, a
+`TABLE` or `CHECK` op's two and a data `CHECK`'s third (§5.4) are ports, and `RX_ARITH`'s `IN`
+and `OUT` ops address them. Everything a call takes from
 outside it is RAM, which `RX_IO` reads at the call's one timestamp, so a call touches each word at
 most once, its frame's included; that is why a verifier's values, read many times, live in the
 stores and not in RAM.
@@ -129,19 +132,22 @@ Its ops:
 ```text
 TABLE    v ← the lanes at ports s + 8, s + 9 (an OUT2), one entry of the call's challenge store
 PICK     seven positions of one challenge, k = kb + q + 1 for each used slot q < 7
-CHECK    ends a challenge: its stream's permutation, the index's division, c(α) to ports s + 8, s + 9
+CHECK    ends a challenge: its stream's permutation, the index's division, c(α) to ports s + 8, s + 9;
+         its coordinate the op's i or, in the data mode, the lane at port s + 10 (an OUT1)
 ```
 
 A challenge is consecutive ops: five `PICK`s and a `CHECK` for `FAMILY_128`, six and a `CHECK` for
 `FAMILY_64`. Its `PICK`s read `α^c` from a block of `TABLE` entries `α^0 … α^{dim−1}`, one block a
 base, which every challenge evaluated there shares; its `CHECK` reads the fold's `root` and `nonce`,
-two consecutive `TABLE` entries. The member the `CHECK` holds the positions to is **the paper's
-unranking of a uniform index into the whole shell** (Akita, p. 86), the index drawn from three
-lanes (R8):
+two consecutive `TABLE` entries, and its **coordinate**: a constant of the op, or in the **data
+mode** a lane the program computed, which an `OUT1` writes to the `CHECK`'s port (§5.4). The
+member the `CHECK` holds the positions to is **the paper's unranking of a uniform index into the
+whole shell** (Akita, p. 86), the index drawn from three lanes (R8):
 
 ```text
 L0, L1, L2    lanes 0, 1 and 2 of block 0 of the coordinate's stream: the permutation of
-              [root.c0, root.c1, nonce, i, 0, 2, 0, …], pcs.md §2, as integers below p
+              [root.c0, root.c1, nonce, i, 0, 2, 0, …], i the coordinate (pcs.md §2), as
+              integers below p
 N             L0 + p·L1 + p²·L2, uniform below p³;   s = 31 positions for FAMILY_128, 41 for FAMILY_64
 |C_0|         2^s·B, the whole shell:  B = C(128, 31) = 2^98.6, |C_0| = 2^129.6       FAMILY_128
                                        B = C(64, 41)·C(41, 10) = 2^87.1, |C_0| = 2^128.1  FAMILY_64
@@ -249,9 +255,10 @@ block its own `d` names; the compiler emits no such program ([recursion.md](recu
 
 Within a program op `t` is at stamp `K·t`, and a distance `d` from op `t` names the op at `K·t − d`
 in `Fp` where that is an earlier op's stamp, and none elsewhere. The ports are §4.2's: an `RX_IO`
-op's lane slots and squeeze slots, and a `TABLE`'s or `CHECK`'s lane slots 0 and 1. An `OUT`
-writes a lane slot and an `IN` reads a lane or a squeeze slot, so one whose field reaches any other
-timestamp writes a port no op reads, or reads one no op writes. The op an `rd` names is an `RX_IO`
+op's lane slots and squeeze slots, a `TABLE`'s or `CHECK`'s lane slots 0 and 1, and a data
+`CHECK`'s slot 2, which rule 2 asks exactly one earlier op to write. An `OUT` writes a lane slot
+and an `IN` reads a lane or a squeeze slot, so one whose field reaches any other timestamp writes a
+port no op reads, or reads one no op writes. The op an `rd` names is an `RX_IO`
 op under `perm` or `keep`: a `CHECK`'s state is its own to read. A `PICK`'s block is its family's
 powers, 128 or 64 entries, and a `CHECK`'s its root and nonce, two; a challenge's `PICK`s read one
 power block where each names the stamp its first's starts at. Derivation runs `rx_check` on
@@ -287,7 +294,9 @@ outputs or two sources for one lane, it refuses as `DelegationFrame` too, and th
 forms (§3.3) are derivation's. A challenge's `PICK`s run before its `CHECK`, so its first `PICK`
 draws the member: the first op after that `PICK` which is not one of the challenge's later `PICK`s
 is the `CHECK` ending it, and `pcs_verify::sample::Shell` draws from that `CHECK`'s root, nonce
-and coordinate as a native verifier does (§9). Each `PICK` takes its slots' positions, signs and
+and coordinate as a native verifier does (§9): its `i`, or in the data mode the lane at its slot 2,
+which an `OUT1` wrote before the challenge's first `PICK`, its ops being consecutive (§2.4, §5.4).
+Each `PICK` takes its slots' positions, signs and
 twos from the member, and the `CHECK`, permuting for itself, draws it again from the lanes it reads
 and holds its sums to it.
 The frame lies below `ADVICE_ORIGIN` ([precompiles.md](precompiles.md) §1); the lanes an op names
@@ -304,7 +313,7 @@ from `K·i`:
 | --- | --- | --- | --- |
 | `K·i`, in `RX_CONTROL` | the control entering op `i`: `(rpc, dp)` | op `i − 1`'s row, the frame row for `i = 0` | op `i`'s row, the frame row for `i = n` |
 | `K·i + q`, `1 ≤ q ≤ 4` | a challenge's sums entering op `i` (§5.4) | the `PICK` op `i − 1` | the `PICK` op `i` but a first, the `CHECK` op `i` |
-| `K·i + 8 + j`, `j < 8` | lane slot `j`: `(lane, 0)` | op `i` (`pout`, `CHECK`) or an `OUT` op | op `i` (`pin`, `TABLE`) or an `IN` op |
+| `K·i + 8 + j`, `j < 8` | lane slot `j`: `(lane, 0)` | op `i` (`pout`, `CHECK`) or an `OUT` op | op `i` (`pin`, `TABLE`, a data `CHECK`'s slot 2) or an `IN` op |
 | `K·i + 16 + m`, `m < 8` | boundary 1: the permutation input `u = M_E·Y`, pair `m` | op `i` (`perm`, `CHECK`) | `RX_ROUNDS` row 0 of op `i` |
 | `K·i + 16b + m`, `2 ≤ b ≤ 15` | boundary `b`: a round state | `RX_ROUNDS` row `b − 2` | `RX_ROUNDS` row `b − 1` |
 | `K·i + 256 + m` | op `i`'s output state, pair `m` | `RX_ROUNDS` row 14, or op `i` (`keep`) | the op whose `prev` names op `i`, or the `CHECK` op `i` (pairs 0 and 1) |
@@ -362,8 +371,9 @@ soundness figure needs it now, and nothing else in the circuit depends on its he
 because it costs nothing and keeps a margin:
 
 - a call runs fewer than `2^20` ops (§2.1), so its `RX_CHAL` rows, which fill one shard (§7),
-  always fit one at the cap, and a node's are far fewer, six or seven a challenge; `N22`, the
-  largest class, is at it ([orchestration.md](orchestration.md) §1);
+  always fit one at the cap, and a node's are far fewer, six or seven a challenge; a class whose
+  batches' challenges need it is at it ([orchestration.md](orchestration.md) §1,
+  [recursion.md](recursion.md) §6.4);
 - under the pairs count, the fallback should [lookup.md](lookup.md) §12.1's argument not survive
   its review, it keeps `RX_CHAL` at `2^−82.4` a shard, within that count's `2^−79`.
 
@@ -502,14 +512,14 @@ beside it as the copower rule asks, [lookup.md](lookup.md) §11), and `READ` put
 ```text
 M   live call stamp rpc dp v0 v1
     ai.acc0 ai.acc1 ai.s0 ai.s1 ai.s2 ai.sb ai.last ai.j      ao.* the same eight
-    u_k (k < 16)   l0 l1 l2 l3   table pick check rdacc
+    u_k (k < 16)   l0 l1 l2 l3   ic   table pick check rdacc dyn
 W   mask d kb w i   first fam64 k128 k64 bin_q (q < 7)
     c_q sg_q t_q tj_q P_q0 P_q1 m_q b0_q b1_q b2_q (q < 7)
     x_0 … x_28   inv_j top_j (j < 3)   inv_k
     mult_range16 mult_decoder mult_rx_value mult_rx_binomial
 S   the program table (6), the binomial table (4)
 
-mask = table + 2·pick + 4·k128 + 8·k64 + 16·first + 32·fam64 + Σ_q 2^{6+q}·bin_q
+mask = table + 2·pick + 4·k128 + 8·k64 + 16·first + 32·fam64 + Σ_q 2^{6+q}·bin_q + 2^13·dyn
 kinds      check − k128 − k64      rdacc − pick + first − check                each boolean
 store      entry (stamp, call, v0, v1);   reads (stamp − d + K·c_q, call, P_q0, P_q1), q < 7, under live
 TABLE      read (RX, call, stamp + 8, v0, 0), (RX, call, stamp + 9, v1, 0) under table
@@ -528,7 +538,8 @@ write      (RX, call, stamp + K + 1, ao.acc0, ao.acc1), … the same four under 
 
 CHECK:
   seed       check·c_0, check·(c_1 − 1)                 slot 0 reads root, slot 1 (nonce, 0)
-             check·(u_k − M_E[k][0]·P_00 − M_E[k][1]·P_01 − M_E[k][2]·P_10 − M_E[k][3]·i − 2·M_E[k][5])
+             check·(u_k − M_E[k][0]·P_00 − M_E[k][1]·P_01 − M_E[k][2]·P_10 − M_E[k][3]·(i + ic) − 2·M_E[k][5])
+  coordinate ic − ic·dyn;   read (RX, call, stamp + 10, ic, 0) under dyn          the data mode's, 0 else
   send       (RX, call, stamp + 16 + m, u_2m, u_2m+1), m < 8, under check
   receive    (RX, call, stamp + 256, l0, l1), (RX, call, stamp + 257, l2, l3) under check
   halves     check·(l_j − h_{2j} − 2^32·h_{2j+1}), j < 3:   h_{2j} = x_{4j} + 2^16·x_{4j+1},  h_{2j+1} = x_{4j+2} + 2^16·x_{4j+3}
@@ -549,9 +560,10 @@ lookup     DECODER (rpc, mask, d, kb, w, i);   RANGE16 x_0 … x_28
 ```
 
 **Forms**: one of `table`, `pick`, `k128` and `k64`; `first`, `fam64` and the `bin_q` only with
-`pick`, the used slots `0 … u − 1`; a `TABLE`'s `d`, `kb`, `w` and `i` 0; a `PICK`'s `kb = 7r`,
-`w = 2^kb`, `d` its power block's distance and `i` 0; a `CHECK`'s `d` its root's distance, `i` the
-coordinate, `kb = w = 0`.
+`pick`, the used slots `0 … u − 1`; `dyn` only with `k128` or `k64`; a `TABLE`'s `d`, `kb`, `w`
+and `i` 0; a `PICK`'s `kb = 7r`, `w = 2^kb`, `d` its power block's distance and `i` 0; a `CHECK`'s
+`d` its root's distance and `kb = w = 0`, and either `i` the coordinate, the **constant mode**, or
+`dyn` and `i = 0`, the **data mode**.
 
 The 29 obligations are shared: a `PICK` row's `x_q`, `q < 7`, are its positions' gaps, a `CHECK`
 row's `x_0 … x_11` the halfwords of `l0`, `l1` and `l2`, `x_12 … x_14` their canonical bounds,
@@ -562,8 +574,19 @@ for `FAMILY_64`, the factor `check + k128`: then `2^δ·|C_0|` is `2^32·G`, so 
 `Σ_u 2^{32u}·π_u = k·G` enters at digit 1, as the rank's pieces do (§4.3). `l3`, lane 3, is
 received only to balance its pair. The store's reads are on every row, so no live row looks up the
 neutral tuple: a `TABLE` row reads its own entry (`d = 0`, `c_q = 0`), an unused slot any entry,
-and `m_q = 0` keeps it out of the sum. 183 committed columns (47 `M`, 126 `W`, 10 `S`), 29
-obligations, 7 `RX_VALUE` and 7 `RX_BINOMIAL` lookups, 9 and 15 leaves.
+and `m_q = 0` keeps it out of the sum.
+
+**The data mode.** A `CHECK` under `dyn` takes its coordinate from its lane slot 2, the port
+`stamp + 10`, which exactly one earlier op of its program writes (§3.3, rule 2): an `OUT1` of the
+coordinate the program computed, before the challenge's first `PICK`, the challenge's ops being
+consecutive (§2.4). The seed's lane 3 is `i + ic`. Under `dyn` the form makes `i` 0 and the read
+makes `ic` the port's lane; in the constant mode the gate `ic − ic·dyn` makes `ic` 0 and the lane
+is `i`, so a program that writes no port draws at its constants alone. `ic` is a lane in the
+field, as `i` is, and the stream permutes it as it lies: it owes no bound. `dyn` masks a tuple and
+`ic` is one's value, so both are `M` columns, `dyn` a leaf's mask with its own `m − m·m` gate as
+`table`, `pick`, `check` and `rdacc` are ([memory.md](memory.md) §8). 185 committed columns (49
+`M`, 126 `W`, 10 `S`), 29 obligations, 7 `RX_VALUE` and 7 `RX_BINOMIAL` lookups, 10 and 15
+leaves: 25 tuples a row.
 
 ### 5.5 `RX_ROUNDS`
 
@@ -680,9 +703,14 @@ two's index `e_j = k − 1` is below 41 and increases with `k`. So `rank`, the e
 `Σ_k C(c_k, k)` for `FAMILY_128` and `C(41,10)·Σ_k C(c_k, k) + Σ_j C(e_j, j)` with exactly ten twos
 for `FAMILY_64`, below `B` by the combinatorial number system's `Σ_{k≤s} C(c_k, k) < C(c_s + 1, s)`
 and `Σ_j C(e_j, j) < C(41, 10)`; and `sb = Σ_k sign_k·2^{k−1}` is below `2^s`, each `sign_k` a
-boolean at its own power of two. The `CHECK` receives the stream's lanes 0, 1 and 2 (§6.3) and
-splits each into canonical halfwords, so no lane `v < 59` reads as `v + p`: the `ν_t` are the
-digits of `N − sb`, `N = l0 + p·l1 + p²·l2 < p³`. Each digit gate holds over the integers: its terms
+boolean at its own power of two. The stream is the one the seed gate keys: the `CHECK`'s root and
+nonce from its store, and its coordinate `i + ic`, the op's `i` in the constant mode, `ic` held to
+0 there, and in the data mode `i` 0 by its form and `ic` the lane its port holds, the one write its
+program's `OUT1` made (§6.2's ports). So the circuit proves the challenge at the coordinate the
+program computed, whatever it is; that the program computes the right one is its compiler's, which
+[recursion.md](recursion.md) §6.6's differential tests hold. The `CHECK` receives the stream's
+lanes 0, 1 and 2 (§6.3) and splits each into canonical halfwords, so no lane `v < 59` reads as
+`v + p`: the `ν_t` are the digits of `N − sb`, `N = l0 + p·l1 + p²·l2 < p³`. Each digit gate holds over the integers: its terms
 but `2^32·y_t` are below `2^51` and that one below `2^63`. The six telescope to
 `2^δ·(N − sb) = 2^32·(k·G + Σ_r 2^{32r}·s_r) = 2^δ·(k·|C_0| + 2^s·rank)`, so
 `N = k·|C_0| + 2^s·rank + sb` with `2^s·rank + sb < |C_0|`: `k = ⌊N/|C_0|⌋`, at most `K` as
@@ -707,8 +735,8 @@ carries what its row starts from that none of its words gives, as an `MPT_NODES`
 ```text
 RX_IO      28   i rpc dp op   X_0 … X_15   p_0 … p_7
 RX_ARITH   11   i rpc dp   a0 a1 b0 b1 c0 c1   o0 o1
-RX_CHAL    51   i rpc dp   ai.acc0 ai.acc1 ai.s0 ai.s1 ai.s2 ai.sb ai.last ai.j
-                P_q0 P_q1 (q < 7)   c_q sg_q t_q (q < 7)   l0 l1 l2 l3   k
+RX_CHAL    52   i rpc dp   ai.acc0 ai.acc1 ai.s0 ai.s1 ai.s2 ai.sb ai.last ai.j
+                P_q0 P_q1 (q < 7)   c_q sg_q t_q (q < 7)   l0 l1 l2 l3   k   ic
 RX_ROUNDS  18   i narrow   u_0 … u_15
 ```
 
@@ -720,8 +748,10 @@ value (`IN`) or its `a` (`OUT`), so it carries its operands and its value alone.
 carries its sums in as its row holds them (a first `PICK`'s the start, `ai.last` −1, a `TABLE`'s
 zeros), its reads (a `TABLE`'s each its own value), its slots' positions, signs and twos (a
 `CHECK`'s slots 0 and 1 at positions 0 and 1, and all 0 in a slot a `PICK` leaves unused and in a
-`CHECK`'s slots 2 to 6, each of which reads its block's entry 0), and its lanes and quotient, a
-`CHECK`'s and zeros elsewhere. An `RX_ROUNDS` entry carries its permuting
+`CHECK`'s slots 2 to 6, each of which reads its block's entry 0), its lanes and quotient, a
+`CHECK`'s and zeros elsewhere, and `ic`, the lane a data `CHECK` reads at its port and 0 elsewhere,
+which the port's write gives the executor and none of the entry's words does. An `RX_ROUNDS` entry
+carries its permuting
 op's index, `narrow` (1 for a `CHECK`'s permutation, whose output the `CHECK` reads, pairs 0 and 1
 only) and the permutation's input `u`.
 
@@ -751,19 +781,21 @@ their measured counts within 1%:
 | --- | --- | --- | --- | --- | --- |
 | `RX_IO` | 293 | 516 | 254 | about 1,070 | 900 |
 | `RX_ARITH` | 54 | 34 | 14 | about 110 | 120 |
-| `RX_CHAL` | 183 | 192 | 62 | about 445 | 150 |
+| `RX_CHAL` | 185 | 192 | 62 | about 447 | 150 |
 | `RX_ROUNDS` | 104 | 14 | 30 | about 155 | 132 |
 
 | unit of verifier work | rows | cells | the design's |
 | --- | --- | --- | --- |
 | a permutation | 16 `RX_ROUNDS` and at most one `RX_IO` | about 3,570 | 3,000 |
 | an `Fp2` operation, or a value through a port | one `RX_ARITH` | about 110 | 120 |
-| a `FAMILY_128` challenge | six `RX_CHAL` and 16 `RX_ROUNDS` | about 5,150 | 3,300 |
-| a `FAMILY_64` challenge | seven `RX_CHAL` and 16 `RX_ROUNDS` | about 5,600 | |
+| a `FAMILY_128` challenge | six `RX_CHAL` and 16 `RX_ROUNDS` | about 5,160 | 3,300 |
+| a `FAMILY_64` challenge | seven `RX_CHAL` and 16 `RX_ROUNDS` | about 5,610 | |
 
 `RX_IO` is its 109 obligations' tree of 128 leaves and 85 tuples padded to 64 a side; `RX_CHAL`
 pays seven slots and a `CHECK`'s 192-bit division on every row, its 29 obligations a tree of 32
-leaves, in six rows a challenge where the recursion design had eight of four positions. At that
+leaves, in six rows a challenge where the recursion design had eight of four positions, and its
+10 and 15 tuples padded to 16 a side, the data mode's read among them. A data-mode challenge adds
+the `RX_ARITH` ops that compute its coordinate and its `OUT1`. At the recursion
 design's estimates for a reference leaf (about 33,400 permutations, 360,000 arithmetic rows and
 6,000 challenges) these move the leaf by about 27 million cells, `+8%` of its 0.35 billion. The check of the stage that builds RX is a
 hash-chain guest, one `RX_IO` op and one permutation a link: about 3,570 cells against 3,000.
