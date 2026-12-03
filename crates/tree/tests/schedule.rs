@@ -829,3 +829,480 @@ fn a_join_above_layer_255_is_refused() {
         Some(ScheduleError::Layer { layer: 256 })
     );
 }
+
+// ---------------------------------------------------------------------------
+// The pinned tree (`docs/spec/orchestration.md` §6)
+// ---------------------------------------------------------------------------
+
+/// A node job as a plan names it, which a `JobId`, made in the order a
+/// run's timing gives, cannot: a leaf's class and what it verifies, or a
+/// join's class, layer, its children's spans in order and its closings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Planned {
+    Leaf(Class, Leaf),
+    Join {
+        class: Class,
+        layer: u32,
+        children: Vec<(Unit, Unit)>,
+        closes: Vec<Closing>,
+    },
+}
+
+/// The tree a run made, each node job at its span, in order: what `pinned`
+/// fixes. A span names one node job of a tree, a join's covering two units
+/// or more.
+fn plan(t: &Trace) -> Vec<((Unit, Unit), Planned)> {
+    let g = t.s.graph();
+    let span = |id: JobId| g.node(id).expect("a node").span;
+    let mut out: Vec<_> = g
+        .jobs()
+        .filter_map(|(id, job)| {
+            let planned = match job {
+                Job::Leaf { class, leaf } => Planned::Leaf(*class, leaf.clone()),
+                Job::Join {
+                    class,
+                    layer,
+                    children,
+                    closes,
+                } => Planned::Join {
+                    class: *class,
+                    layer: *layer,
+                    children: children.iter().map(|&c| span(c)).collect(),
+                    closes: closes.clone(),
+                },
+                Job::Block(_) | Job::Final(_) => return None,
+            };
+            Some((span(id), planned))
+        })
+        .collect();
+    out.sort_by_key(|(span, _)| *span);
+    out
+}
+
+/// A plan's joins, in order: each one's class, layer, number of children
+/// and closings.
+fn plan_joins(plan: &[((Unit, Unit), Planned)]) -> Vec<(Class, u32, usize, Vec<Closing>)> {
+    plan.iter()
+        .filter_map(|(_, p)| match p {
+            Planned::Join {
+                class,
+                layer,
+                children,
+                closes,
+            } => Some((*class, *layer, children.len(), closes.clone())),
+            Planned::Leaf(..) => None,
+        })
+        .collect()
+}
+
+/// When a block's batches open, from its start: in batch order, batch 0
+/// last as a statement of several batches opens it, or all at its end.
+#[derive(Clone, Copy, Debug)]
+enum Opens {
+    InOrder,
+    ZeroLast,
+    Together,
+}
+
+/// The mixed workload's blocks, each its batch count: blocks of one batch,
+/// and blocks of two or three, each closed by a join.
+const MIXED: [usize; 12] = [3, 1, 1, 1, 1, 1, 1, 2, 1, 3, 1, 2];
+
+/// The mixed workload: block `b` of [`MIXED`]`[b]` batches, at 10 a block
+/// job, ending `ends[b]` after it starts, its batches opening by `opens`;
+/// block 7's leaves `N22`'s, which it closes in, every other's `N20`'s.
+fn mixed(ends: &[u64], opens: Opens) -> Vec<Stub> {
+    MIXED
+        .iter()
+        .zip(ends)
+        .enumerate()
+        .map(|(b, (&n, &end))| {
+            let n64 = n as u64;
+            let opens = (0..n)
+                .map(|k| {
+                    let k64 = k as u64;
+                    let at = match opens {
+                        Opens::InOrder => end * (k64 + 1) / n64,
+                        Opens::ZeroLast if k == 0 => end,
+                        Opens::ZeroLast => end * k64 / n64,
+                        Opens::Together => end,
+                    };
+                    (at, k)
+                })
+                .collect();
+            Stub {
+                memory: 10,
+                batches: n,
+                class: if b == 7 { Class::N22 } else { Class::N20 },
+                opens,
+                end,
+            }
+        })
+        .collect()
+}
+
+/// `N20` at 40 a node job and fan-in 4, `N22` at 60 and fan-in 6, on a
+/// machine of `machine`.
+fn two_classes(machine: u64) -> Policy {
+    Policy {
+        memory: machine,
+        classes: vec![
+            ClassPolicy {
+                class: Class::N20,
+                memory: 40,
+                fan_in: 4,
+            },
+            ClassPolicy {
+                class: Class::N22,
+                memory: 60,
+                fan_in: 6,
+            },
+        ],
+    }
+}
+
+/// **A pinned tree is the same at any timing, on any machine**
+/// (`docs/spec/orchestration.md` §6): the mixed workload, twelve blocks of
+/// which four are closed by joins, under `pinned(6)`, `N20`'s fan-in 4 and
+/// `N22`'s 6. Its blocks ending in order, reversed, shuffled or all at
+/// once, their batches opening in order, batch 0 last or together, on
+/// machines of 1000, 100, 50 (below `N22`'s node job) and 30 (below every
+/// class's), at five pairs of node job lengths: one plan, a leaf a unit and
+/// five joins. `N20` closes block 0 in a join of four, its own fan-in; the
+/// six proofs after it, which close no block, are `N22`'s, `N20`'s fan-in
+/// short of them; block 7's last segment, cut from the claims after
+/// it, is passed up and closed with the rest in `N22`, its leaves' class,
+/// at the top. The eager scheduler on the same inputs, where the machine
+/// affords both classes, makes a tree of its own at each timing, sharing a
+/// leaf where blocks end together.
+#[test]
+fn a_pinned_tree_is_the_same_at_any_timing_on_any_machine() {
+    let forward: Vec<u64> = (1..=12).map(|b| 10 * b).collect();
+    let reversed: Vec<u64> = forward.iter().rev().copied().collect();
+    let together = vec![10; 12];
+    let shuffled = vec![70, 20, 110, 40, 10, 90, 30, 120, 60, 100, 50, 80];
+    let runs: [(&[u64], Opens, u64, Lengths); 7] = [
+        (&forward, Opens::InOrder, 1000, LENGTHS),
+        (&reversed, Opens::ZeroLast, 1000, LENGTHS),
+        (&together, Opens::Together, 1000, LENGTHS),
+        (
+            &shuffled,
+            Opens::ZeroLast,
+            100,
+            Lengths { leaf: 3, join: 25 },
+        ),
+        (
+            &reversed,
+            Opens::Together,
+            1000,
+            Lengths { leaf: 40, join: 1 },
+        ),
+        (&shuffled, Opens::InOrder, 50, Lengths { leaf: 17, join: 2 }),
+        (&forward, Opens::ZeroLast, 30, Lengths { leaf: 1, join: 40 }),
+    ];
+    let plans: Vec<_> = runs
+        .iter()
+        .map(|&(ends, opens, machine, lengths)| {
+            let s = Scheduler::pinned(two_classes(machine), 6);
+            let t = simulate(s, &mixed(ends, opens), lengths);
+            holds_the_tree(&t, 12);
+            plan(&t)
+        })
+        .collect();
+    for (i, p) in plans.iter().enumerate() {
+        assert_eq!(*p, plans[0], "run {i}: the plan of run 0");
+    }
+
+    let u = |block, batch| Unit { block, batch };
+    let at = |block, batch| (u(block, batch), u(block, batch));
+    let leaves: Vec<_> = MIXED
+        .iter()
+        .enumerate()
+        .flat_map(|(b, &n)| {
+            (0..n).map(move |k| {
+                let class = if b == 7 { Class::N22 } else { Class::N20 };
+                let leaf = match n {
+                    1 => Leaf::Blocks(vec![b]),
+                    _ => Leaf::Batch(u(b, k)),
+                };
+                (at(b, k), Planned::Leaf(class, leaf))
+            })
+        })
+        .collect();
+    let (found, joins): (Vec<_>, Vec<_>) = plans[0]
+        .iter()
+        .cloned()
+        .partition(|(_, p)| matches!(p, Planned::Leaf(..)));
+    assert_eq!(
+        found, leaves,
+        "a leaf a unit, of its route's class, never shared"
+    );
+    let join = |class, layer, children, closes| Planned::Join {
+        class,
+        layer,
+        children,
+        closes,
+    };
+    let closing = |block, first, last| vec![Closing { block, first, last }];
+    let (n20, n22) = (Class::N20, Class::N22);
+    assert_eq!(
+        joins,
+        [
+            (
+                (u(0, 0), u(1, 0)),
+                join(
+                    n20,
+                    2,
+                    vec![at(0, 0), at(0, 1), at(0, 2), at(1, 0)],
+                    closing(0, 0, 2)
+                ),
+            ),
+            (
+                (u(0, 0), u(11, 1)),
+                join(
+                    n22,
+                    3,
+                    vec![
+                        (u(0, 0), u(1, 0)),
+                        (u(2, 0), u(7, 0)),
+                        at(7, 1),
+                        (u(8, 0), u(9, 2)),
+                        (u(10, 0), u(11, 1)),
+                    ],
+                    closing(7, 1, 2),
+                ),
+            ),
+            (
+                (u(2, 0), u(7, 0)),
+                join(n22, 2, (2..=7).map(|b| at(b, 0)).collect(), Vec::new()),
+            ),
+            (
+                (u(8, 0), u(9, 2)),
+                join(
+                    n20,
+                    2,
+                    vec![at(8, 0), at(9, 0), at(9, 1), at(9, 2)],
+                    closing(9, 1, 3)
+                ),
+            ),
+            (
+                (u(10, 0), u(11, 1)),
+                join(
+                    n20,
+                    2,
+                    vec![at(10, 0), at(11, 0), at(11, 1)],
+                    closing(11, 1, 2)
+                ),
+            ),
+        ],
+        "the joins, the top among them"
+    );
+
+    // The eager scheduler where the machine affords both classes: its tree
+    // follows the timing, and blocks ending together share a leaf.
+    let eager: Vec<_> = runs
+        .iter()
+        .filter(|r| r.2 >= 60)
+        .map(|&(ends, opens, machine, lengths)| {
+            let t = simulate(
+                Scheduler::new(two_classes(machine)),
+                &mixed(ends, opens),
+                lengths,
+            );
+            holds_the_tree(&t, 12);
+            plan(&t)
+        })
+        .collect();
+    assert_eq!(eager.len(), 5);
+    for (i, p) in eager.iter().enumerate() {
+        assert_ne!(*p, plans[0], "eager run {i}: not the pinned plan");
+        for q in &eager[..i] {
+            assert_ne!(p, q, "eager run {i}: a tree of its own");
+        }
+    }
+    assert!(
+        eager[2]
+            .iter()
+            .any(|(_, p)| matches!(p, Planned::Leaf(_, Leaf::Blocks(bs)) if bs.len() > 1)),
+        "a leaf shared by blocks ending together"
+    );
+}
+
+/// A capacity of at most `n20` children an `N20` join, and of every other
+/// join and every leaf.
+struct N20Most {
+    n20: usize,
+}
+
+impl Fit for N20Most {
+    fn leaf(&mut self, _: Class, _: &Leaf) -> bool {
+        true
+    }
+
+    fn join(&mut self, class: Class, _: u32, children: &[JobId], _: &[Closing]) -> bool {
+        class != Class::N20 || children.len() <= self.n20
+    }
+}
+
+/// `N20` at 150 a node job and `N22` at 50, each of fan-in 6, on a machine
+/// of `machine`.
+fn costly_n20(machine: u64) -> Policy {
+    Policy {
+        memory: machine,
+        classes: vec![
+            ClassPolicy {
+                class: Class::N20,
+                memory: 150,
+                fan_in: 6,
+            },
+            ClassPolicy {
+                class: Class::N22,
+                memory: 50,
+                fan_in: 6,
+            },
+        ],
+    }
+}
+
+/// Whether job `id` ran alone: no other job ran while it did.
+fn ran_alone(t: &Trace, id: JobId) -> bool {
+    let (start, end) = (t.start(id), t.ends[&id]);
+    t.starts
+        .iter()
+        .all(|s| s.1 == id || t.ends[&s.1] <= start || end <= s.0)
+}
+
+/// **`pinned` asks no class to be affordable** (`docs/spec/orchestration.md`
+/// §3.1, §6): `N20`'s node job at 150 on a machine of 100, `N22`'s at 50,
+/// each of fan-in 6; blocks `A`, `X` in three batches and six of one batch.
+/// Under `pinned(6)` every join is `N20`'s, the smallest class, `X`'s
+/// closing among them, and every `N20` job starts when nothing runs, all
+/// 100 promised it; where `N20`'s capacity holds four children, `X` closes
+/// in an `N20` join of four and the six proofs after it, which `N20` does
+/// not hold, are `N22`'s. `with_shape(6)`, whose classes are the ones the
+/// machine affords, makes `pinned`'s tree on a machine of 1000, and on this
+/// one cannot close `X`: it refuses, `NoProgress`.
+#[test]
+fn pinned_asks_no_class_to_be_affordable() {
+    let x = Stub {
+        memory: 10,
+        batches: 3,
+        class: Class::N20,
+        opens: vec![(3, 0), (6, 1), (9, 2)],
+        end: 10,
+    };
+    let mut blocks = vec![one(10, 10), x];
+    blocks.extend((0..6).map(|_| one(10, 10)));
+    let closing = |block, first, last| vec![Closing { block, first, last }];
+
+    let t = simulate(Scheduler::pinned(costly_n20(100), 6), &blocks, LENGTHS);
+    holds_the_tree(&t, 8);
+    let pinned = plan(&t);
+    assert_eq!(
+        plan_joins(&pinned),
+        [
+            (Class::N20, 2, 6, closing(1, 1, 3)),
+            (Class::N20, 3, 2, Vec::new()),
+            (Class::N20, 2, 4, Vec::new()),
+        ],
+        "[A, X, B, C], the top and [D … G], all N20's"
+    );
+    let g = t.s.graph();
+    for (_, id, job) in &t.starts {
+        if job.class() == Some(Class::N20) {
+            assert!(ran_alone(&t, *id), "{job:?} alone");
+            assert_eq!(g.memory(*id), 100, "{job:?}: all of it promised");
+        }
+    }
+
+    let t = simulate_with(
+        Scheduler::pinned(costly_n20(100), 6),
+        &blocks,
+        LENGTHS,
+        &mut N20Most { n20: 4 },
+    );
+    holds_the_tree(&t, 8);
+    assert_eq!(
+        plan_joins(&plan(&t)),
+        [
+            (Class::N20, 2, 4, closing(1, 1, 3)),
+            (Class::N20, 3, 2, Vec::new()),
+            (Class::N22, 2, 6, Vec::new()),
+        ],
+        "[A, X] and the top in N20, [B … G] in N22"
+    );
+
+    let t = simulate(Scheduler::with_shape(costly_n20(1000), 6), &blocks, LENGTHS);
+    assert_eq!(plan(&t), pinned, "with_shape where the machine affords N20");
+    let refused = run(
+        Scheduler::with_shape(costly_n20(100), 6),
+        &blocks,
+        LENGTHS,
+        &mut Unbounded,
+    )
+    .err();
+    assert!(
+        matches!(refused, Some((_, ScheduleError::NoProgress { .. }))),
+        "with_shape where it does not: {refused:?}"
+    );
+}
+
+/// **No join above `max_children`, nor above its class's fan-in**
+/// (`docs/spec/orchestration.md` §6): sixteen blocks of one batch and one
+/// class of fan-in 9 under `pinned(4)`: four joins of four and the top over
+/// them, at layer 3. `N20` of fan-in 3 beside `N22` of 9 under `pinned(6)`,
+/// a block `X` in four batches, then thirteen of one batch: `N22`'s joins
+/// take six, its fan-in past `max_children`, and `N20`'s three at most. `X`
+/// closes in `N20`, so its first three segments are joined there, the
+/// fourth, cut from the claims after it, is passed up, and `N20` closes `X`
+/// over those two and the next six blocks' join.
+#[test]
+fn no_join_above_max_children_nor_its_class_fan_in() {
+    let blocks: Vec<Stub> = (0..16).map(|b| one(10, 10 * (b + 1))).collect();
+    let t = simulate(Scheduler::pinned(policy(1000, 10, 9), 4), &blocks, LENGTHS);
+    holds_the_tree(&t, 16);
+    let joins = plan_joins(&plan(&t));
+    assert_eq!(joins.len(), 5);
+    assert!(joins.iter().all(|j| j.2 == 4), "four children each");
+    assert_eq!(t.s.graph().node(t.top()).expect("the top").layer, 3);
+
+    let x = Stub {
+        memory: 10,
+        batches: 4,
+        class: Class::N20,
+        opens: vec![(2, 0), (4, 1), (6, 2), (8, 3)],
+        end: 10,
+    };
+    let mut blocks = vec![x];
+    blocks.extend((0..13).map(|b| one(10, 10 + b)));
+    let policy = Policy {
+        memory: 1000,
+        classes: vec![
+            ClassPolicy {
+                class: Class::N20,
+                memory: 10,
+                fan_in: 3,
+            },
+            ClassPolicy {
+                class: Class::N22,
+                memory: 10,
+                fan_in: 9,
+            },
+        ],
+    };
+    let t = simulate(Scheduler::pinned(policy, 6), &blocks, LENGTHS);
+    holds_the_tree(&t, 14);
+    let closing = |block, first, last| vec![Closing { block, first, last }];
+    assert_eq!(
+        plan_joins(&plan(&t)),
+        [
+            (Class::N20, 2, 3, Vec::new()),
+            (Class::N20, 3, 3, closing(0, 0, 1)),
+            (Class::N20, 4, 2, Vec::new()),
+            (Class::N22, 2, 6, Vec::new()),
+            (Class::N22, 2, 6, Vec::new()),
+            (Class::N20, 3, 2, Vec::new()),
+        ],
+        "[X0 … X2], [X, B … G], the top, [B … G], [H … M], [H … N]"
+    );
+}
