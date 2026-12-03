@@ -610,20 +610,23 @@ fn sampled<T>(run: impl FnOnce() -> T) -> (T, Vec<(u64, u64)>) {
 /// reference block under `Planning::REFERENCE` cut a shard a batch
 /// (`Options::cut`, `ALONE`, under the reference shape), so 43 batches, each
 /// opened under the reference shape at its `2^30` class, on workers of 64
-/// and 96 GiB at eight shards in flight. Its estimate prices one opening and
-/// the shards in flight; one opening runs at a time, and the shards proved
-/// while it runs are held until their own batches open, so a block of 43
-/// batches may hold the completed shards of several at once.
+/// and 96 GiB at eight shards in flight. Its estimate prices one opening's
+/// tables, the shards in flight beside its held cap, and the cap: its held
+/// floor, a shard here, with room for the other shards in flight
+/// (`docs/spec/streaming.md` §2, "The held cap"). One opening runs at a
+/// time, and pass 2 claims no shard the cap does not hold while a batch is
+/// closing, so the shards proved while an opening runs are held within it.
 ///
 /// On Linux it lowers the process's peak resident memory, `VmHWM`, to its
 /// resident memory before each run, samples the resident memory, `VmRSS`,
 /// every 100 ms while the run goes, and prints the resident memory at the
 /// start, the most sampled while the block's job ran and the run's peak,
-/// beside the budget, the block's promise and estimate (`FinalProof::report`)
-/// and the jobs that ran beside it. It **reports the comparison and asserts
-/// none of it**: the estimate is not yet a bound for such a block, and this
-/// is its measurement. Asserted are the plan, a batch a shard under the
-/// reference shape, each leaf `N20`'s, and the final proof.
+/// beside the budget, the block's promise and estimate, and its held floor
+/// and cap (`FinalProof::report`), and the jobs that ran beside it. It
+/// **reports the comparison and asserts none of it**: the estimate is a
+/// bound by the model, and this is its measurement. Asserted are the plan,
+/// a batch a shard under the reference shape, each leaf `N20`'s, the floor
+/// within the cap and the cap within the estimate, and the final proof.
 #[test]
 #[ignore = "proves the reference block twice at a shard a batch (5.4 million cycles, 43 openings of a 2^30 class each), sets up N20's and N22's images and proves 43 N20 leaves and their joins a run, an N20 node about 1.5 billion cells (orchestration.md §1.4): the dev server, hours, --test-threads=1; needs APOGEE_REFERENCE_RUN, Linux for the memory, and more memory than the 96 GiB it budgets, which its peak may pass"]
 fn a_block_of_many_batches_reports_its_peak_memory() {
@@ -673,16 +676,23 @@ fn a_block_of_many_batches_reports_its_peak_memory() {
             .filter(|&&(at, _)| (job.start_ns..=job.end_ns).contains(&at))
             .map(|&(_, rss)| rss)
             .max();
+        // The estimate prices pass 2's held shards at its cap, which pass 2
+        // keeps: the floor, and room for the shards in flight.
+        let [floor, cap] = job.held.expect("a pinned block's plan caps it");
+        assert!(floor <= cap && cap <= job.planned, "{what}: {floor} {cap}");
         println!(
             "{what}: {} batches; budget {:.2} GiB; the block promised {:.2}, its estimate {:.2} \
-             GiB, pass 1 at {}, pass 2 at {}, {beside} jobs beside it; resident {} GiB at the \
-             start, {} at most while the block ran, {} at the run's peak{}",
+             GiB, pass 1 at {}, pass 2 at {}, its held cap {:.2} GiB of a floor of {:.2}, \
+             {beside} jobs beside it; resident {} GiB at the start, {} at most while the block \
+             ran, {} at the run's peak{}",
             plan.len(),
             gib(prover::usable_memory(options.memory)),
             gib(job.memory),
             gib(job.planned),
             job.in_flight[0],
             job.in_flight[1],
+            gib(cap),
+            gib(floor),
             read(start),
             read(during),
             read(peak),
