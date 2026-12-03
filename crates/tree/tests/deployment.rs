@@ -1,16 +1,17 @@
 //! A deployment (`docs/spec/orchestration.md` §1.2, §1.5): each class's menu
 //! its classes' node shapes, then its own profiles'; what it refuses before
-//! it builds anything; and, heavy, each class's image deriving its config,
+//! it builds anything, a profile longer than a batch among it; and, heavy, each class's image deriving its config,
 //! two classes two identities, the reference deployment's admitted list and
 //! the input every node takes, and its cost at a class it runs.
 
+use constants::family;
 use loader::load_elf;
 use recursion::class::{Class, Menu};
 use recursion::native::Refusal;
 use recursion::node::NOTHING;
-use recursion::PlanError;
+use recursion::{PlanError, TableError};
 use tree::{Deployment, DeploymentError, JobRecord, Planning};
-use verifier_core::{fam_digest, NodeInput, Profile};
+use verifier_core::{fam_digest, NodeInput, Profile, MAX_BATCH_SHARDS};
 
 /// **A class's menu is every class's node shape, then its own profiles'**
 /// (`docs/spec/orchestration.md` §1.2): the reference deployment's are
@@ -81,6 +82,57 @@ fn a_deployment_refuses_no_class_and_a_leaf_class_it_does_not_run() {
             class: Class::N22
         })
     );
+}
+
+/// The reference profile with `family`'s `(family, height, count)` made
+/// what `change` makes it.
+fn reference_with(family: u32, change: impl Fn(&mut (u32, u32, u32))) -> Profile {
+    let mut profile = Profile::reference();
+    profile
+        .families
+        .iter_mut()
+        .filter(|f| f.0 == family)
+        .for_each(change);
+    profile
+}
+
+/// **A deployment refuses a profile longer than a batch before it derives a
+/// class** (`docs/spec/orchestration.md` §1.5): the reference profile with
+/// 223 `POSEIDON2_ROUNDS` shards, 257 positions, one past
+/// `MAX_BATCH_SHARDS`, can open no batch, and the prover refuses a cut
+/// whose menu holds its shape: `ShapeTooLong`, naming it and its
+/// positions. Beside it, first, a canary: the reference profile with
+/// `MPT_ROUNDS` at a height no circuit has, which nothing but `N20`'s table
+/// refuses. The refusal names the long profile and not the canary's table,
+/// so it came before any table was emitted or image derived. At 256
+/// positions the profile passes, and the deployment goes on to emit `N20`'s
+/// table, which the canary stops, `Table`, before any image: emitting it
+/// takes a second or two, and nothing heavier runs.
+#[test]
+fn a_deployment_refuses_a_profile_longer_than_a_batch_before_it_derives_a_class() {
+    let canary = reference_with(family::MPT_ROUNDS, |f| f.1 = (1 << 16) + 1);
+    let rounds = |count: u32| reference_with(family::POSEIDON2_ROUNDS, move |f| f.2 = count);
+    let (long, edge) = (rounds(223), rounds(222));
+    assert_eq!(edge.shards(), u64::from(MAX_BATCH_SHARDS));
+    assert_eq!(long.shards(), u64::from(MAX_BATCH_SHARDS) + 1);
+    let deploy = |profile: Profile| {
+        let profiles = [(canary.clone(), Class::N20), (profile, Class::N20)];
+        Deployment::new(&[Class::N20], &profiles).err()
+    };
+    assert_eq!(
+        deploy(long),
+        Some(DeploymentError::ShapeTooLong {
+            profile: 1,
+            positions: 257
+        })
+    );
+    match deploy(edge) {
+        Some(DeploymentError::Table {
+            class: Class::N20,
+            error: TableError::NoCircuit { family: f, .. },
+        }) => assert_eq!(f, family::MPT_ROUNDS),
+        other => panic!("256 positions pass, to N20's table and the canary: {other:?}"),
+    }
 }
 
 /// **Each class's image derives its config, and two classes have two

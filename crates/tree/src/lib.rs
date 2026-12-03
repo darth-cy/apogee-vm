@@ -33,7 +33,7 @@ use prover::Program;
 use recursion::class::{Class, Menu};
 use recursion::native::Item;
 use recursion::{Cost, PlanError, Table, TableError};
-use verifier_core::{NodeInput, Profile, ProgramIdentity};
+use verifier_core::{NodeInput, Profile, ProgramIdentity, MAX_BATCH_SHARDS};
 
 /// A class as a deployment runs it (`docs/spec/orchestration.md` §1.5).
 #[derive(Clone, Debug)]
@@ -228,6 +228,12 @@ pub enum DeploymentError {
     NoClass,
     /// The leaf class of its `profile`-th profile is not one of its classes.
     LeafNotDeployed { profile: usize, class: Class },
+    /// Its `profile`-th profile has `positions` shards, more than
+    /// `MAX_BATCH_SHARDS` (`docs/spec/proof.md` §5.1): no batch is opened
+    /// under its shape, the prover refuses a cut whose menu holds it, and so
+    /// every block of a config it serves would be refused. Refused before
+    /// any menu is made, so a shape that long is never built.
+    ShapeTooLong { profile: usize, positions: u64 },
     /// A class's table could not be emitted.
     Table { class: Class, error: TableError },
     /// A class's image does not load.
@@ -249,6 +255,11 @@ impl fmt::Display for DeploymentError {
                 f,
                 "profile {profile}'s leaf class {} is not deployed",
                 class.name()
+            ),
+            DeploymentError::ShapeTooLong { profile, positions } => write!(
+                f,
+                "profile {profile}'s shape has {positions} positions, more than \
+                 MAX_BATCH_SHARDS, {MAX_BATCH_SHARDS}: no batch opens under it"
             ),
             DeploymentError::Table { class, error } => {
                 write!(f, "{}'s table: {error}", class.name())
@@ -279,7 +290,10 @@ impl Deployment {
     /// once and smallest first, at its menu — its table, its image read and
     /// derived, the derived config held to its R-profile, its identity — and
     /// [`Planning::default`]. Heavy: an identity commits every setup column
-    /// of its class's image.
+    /// of its class's image. What it refuses of `classes` and `profiles`
+    /// alone — no class, a leaf class it does not run, a profile of more
+    /// than `MAX_BATCH_SHARDS` shards — it refuses before any menu is made
+    /// or any class derived.
     pub fn new(
         classes: &[Class],
         profiles: &[(Profile, Class)],
@@ -296,6 +310,15 @@ impl Deployment {
             .find(|(_, (_, c))| !named.contains(c))
         {
             return Err(DeploymentError::LeafNotDeployed { profile, class });
+        }
+        // Its shard count, the length of its shape, which is not built.
+        if let Some((profile, positions)) = profiles
+            .iter()
+            .map(|(p, _)| p.shards())
+            .enumerate()
+            .find(|&(_, n)| n > u64::from(MAX_BATCH_SHARDS))
+        {
+            return Err(DeploymentError::ShapeTooLong { profile, positions });
         }
         let classes = named
             .iter()
