@@ -6,8 +6,9 @@
 //! ProverSetup::new        register every family of the program's VmConfig, build its key
 //! prove_block_streaming   one execution as a block, in two passes: how every block is proved
 //! prove_block_streaming_events  the same under the caller's cut, made after pass 1, each batch handed over as it opens
-//! prove_block_streaming_planned the same under the caller's plan for pass 2, its cut and its shards in flight
+//! prove_block_streaming_planned the same under the caller's plan for pass 2, its cut, its shards in flight and its held cap
 //! pass1_window_bytes      what pass 1 holds at once, beside window_bytes, pass 2's
+//! held_floor              the least held cap pass 2 keeps, from pass 1's fill order and the batches
 //! statement_inputs        an archive's shard counts, windows and boundary
 //! global_commit_phase     run the global transcript over the statement, at a layer
 //! prove_shard             one shard: lookup challenges, GKR, the shard digest
@@ -1791,6 +1792,168 @@ pub fn held_bytes_of(families: &[FamilyRegistration], config: &VmConfig, counts:
         })
 }
 
+/// The `max_in_flight` largest held bounds among the shards of a statement
+/// of `config` and shard counts `counts`, its families registered as
+/// `families` ([`register`]): the most that many claims reserve under a held
+/// cap while their shards are in flight, each at its family's
+/// [`FamilyRegistration::held_bytes`] (`docs/spec/streaming.md` §2, "What a
+/// capped pass 2 holds"). [`ProverSetup::held_window`] over a setup's own; it
+/// needs no key.
+pub fn held_window_of(
+    families: &[FamilyRegistration],
+    config: &VmConfig,
+    counts: &[u32],
+    max_in_flight: usize,
+) -> u64 {
+    statement_window(
+        families,
+        config,
+        counts,
+        max_in_flight,
+        FamilyRegistration::held_bytes,
+    )
+}
+
+/// Pass 2's in-flight window **beside a held cap**, of a statement of
+/// `config` and shard counts `counts` at `max_in_flight`, its families
+/// registered as `families` ([`register`]): its `max_in_flight` costliest
+/// shards' [`FamilyRegistration::shard_bytes`] less their held bounds, which
+/// the cap reserves for each from its claim (`docs/spec/streaming.md` §2,
+/// "What a capped pass 2 holds"). The cap, this and one opening's tables are
+/// what a capped pass 2 holds at most. [`ProverSetup::window_beside_held`]
+/// over a setup's own; it needs no key.
+pub fn window_beside_held_of(
+    families: &[FamilyRegistration],
+    config: &VmConfig,
+    counts: &[u32],
+    max_in_flight: usize,
+) -> u64 {
+    statement_window(families, config, counts, max_in_flight, |f| {
+        f.shard_bytes().saturating_sub(f.held_bytes())
+    })
+}
+
+/// Each position of a statement of `config` and shard counts `counts`, in
+/// statement order, at its family's [`FamilyRegistration::held_bytes`], its
+/// families registered as `families`: what pass 2 reserves for it under a
+/// held cap (`docs/spec/streaming.md` §2, "The held cap").
+pub(crate) fn held_bounds(
+    families: &[FamilyRegistration],
+    config: &VmConfig,
+    counts: &[u32],
+) -> Vec<u64> {
+    let bound: Vec<(FamilyId, u64)> = families
+        .iter()
+        .map(|f| (f.family, f.held_bytes()))
+        .collect();
+    statement_shards(config, counts)
+        .iter()
+        .map(|&(family, _)| {
+            bound
+                .iter()
+                .find(|(f, _)| *f == family)
+                .unwrap_or_else(|| panic!("family {family} is not registered for this config"))
+                .1
+        })
+        .collect()
+}
+
+/// The **floor** of pass 2's held cap (`docs/spec/streaming.md` §2, "The
+/// floor"), of a statement of `config` and shard counts `counts`, its
+/// families registered as `families` ([`register`]), its positions claimed in
+/// `order` ([`Pass1::order`]) and opened in the batches `batches`, their
+/// ranges in batch order.
+///
+/// With `behind` 0 it is the floor: the most pass 2 reserves as it claims a
+/// shard, each shard at its family's [`FamilyRegistration::held_bytes`] from
+/// its claim to the end of its batch's opening, if every shard is proved as
+/// it is claimed and every batch opened as its last shard is. Under a cap at
+/// least this the reservations, and so what pass 2 holds for the openings,
+/// never pass the cap, and no claim waits forever; at one shard in flight
+/// they reach it, so no smaller cap is kept. It does not depend on
+/// `max_in_flight`, nor on the order shards finish in.
+///
+/// With `behind` `b`, the same with the last `b` batches to close held
+/// beside the claims, as if their openings had not ended: a cap at which the
+/// claims go on while `b` batches are opened, at least the floor.
+///
+/// Known once pass 1 has fixed the statement and the plan its batches;
+/// [`ProverSetup::held_floor`] over a setup's own; it needs no key. `order`
+/// must name every position once and `batches` partition them: either a
+/// caller's bug, and a panic.
+pub fn held_floor_of(
+    families: &[FamilyRegistration],
+    config: &VmConfig,
+    counts: &[u32],
+    order: &[u32],
+    batches: &[[u32; 2]],
+    behind: usize,
+) -> u64 {
+    floor_of(
+        &held_bounds(families, config, counts),
+        order,
+        batches,
+        behind,
+    )
+}
+
+/// [`held_floor_of`] over positions of `held` bytes each: for each claim in
+/// `order`, what the claims before it reserve in batches not yet wholly
+/// claimed, the `behind` batches last wholly claimed, and its own.
+fn floor_of(held: &[u64], order: &[u32], batches: &[[u32; 2]], behind: usize) -> u64 {
+    let n = held.len();
+    let mut batch_of = vec![0; n];
+    let mut next = 0;
+    for (b, &[start, end]) in batches.iter().enumerate() {
+        assert!(
+            start == next && start < end && end as usize <= n,
+            "held_floor_of: the batches do not partition the statement at [{start}, {end})"
+        );
+        batch_of[start as usize..end as usize].fill(b);
+        next = end;
+    }
+    assert_eq!(
+        next as usize, n,
+        "held_floor_of: the batches do not end at the statement's last position"
+    );
+    assert_eq!(
+        order.len(),
+        n,
+        "held_floor_of: the order does not name every position once"
+    );
+    let whole: Vec<u64> = batches
+        .iter()
+        .map(|&[start, end]| held[start as usize..end as usize].iter().sum())
+        .collect();
+    let mut unclaimed: Vec<u32> = batches.iter().map(|[start, end]| end - start).collect();
+    let mut claimed = vec![false; n];
+    // Reserved in batches with a position still to claim; the last
+    // `behind` batches wholly claimed.
+    let mut open = 0u64;
+    let mut closed: std::collections::VecDeque<u64> = std::collections::VecDeque::new();
+    let mut floor = 0u64;
+    for &at in order {
+        let at = at as usize;
+        assert!(
+            at < n && !claimed[at],
+            "held_floor_of: the order does not name position {at} once"
+        );
+        claimed[at] = true;
+        floor = floor.max(open + held[at] + closed.iter().sum::<u64>());
+        open += held[at];
+        let b = batch_of[at];
+        unclaimed[b] -= 1;
+        if unclaimed[b] == 0 {
+            open -= whole[b];
+            closed.push_back(whole[b]);
+            if closed.len() > behind {
+                closed.pop_front();
+            }
+        }
+    }
+    floor
+}
+
 impl ProverSetup {
     /// What a worker holds while it proves one shard of `family`
     /// ([`FamilyRegistration::shard_bytes`]).
@@ -1815,6 +1978,18 @@ impl ProverSetup {
     /// counts `counts` at once ([`held_bytes_of`]): every shard of it held.
     pub fn held_bytes(&self, counts: &[u32]) -> u64 {
         held_bytes_of(&self.families, &self.vk.config, counts)
+    }
+
+    /// The `max_in_flight` largest held bounds of a statement of shard
+    /// counts `counts` ([`held_window_of`]).
+    pub fn held_window(&self, counts: &[u32], max_in_flight: usize) -> u64 {
+        held_window_of(&self.families, &self.vk.config, counts, max_in_flight)
+    }
+
+    /// Pass 2's in-flight window beside a held cap, of a statement of shard
+    /// counts `counts` at `max_in_flight` ([`window_beside_held_of`]).
+    pub fn window_beside_held(&self, counts: &[u32], max_in_flight: usize) -> u64 {
+        window_beside_held_of(&self.families, &self.vk.config, counts, max_in_flight)
     }
 
     /// The in-flight window of a statement of shard counts `counts` at
@@ -3415,6 +3590,180 @@ mod tests {
             largest.ilog2(),
             gib(CUT_BYTES_PER_ENTRY * largest)
         );
+    }
+
+    /// **The floor is the most reserved at a claim**
+    /// (`docs/spec/streaming.md` §2, "The floor"), by hand. Four shards of a
+    /// byte each in two batches, `[0, 2)` and `[2, 4)`: claimed in statement
+    /// order, at most one batch is being claimed at once, and the floor is a
+    /// batch, 2; claimed `0, 2, 1, 3`, the first batch's last claim finds the
+    /// second's first reserved, 3. One batch behind, the batch last claimed
+    /// whole is held beside the claims: 4 and 4. One batch is every shard at
+    /// any order, and a shard a batch the largest shard; the floor never
+    /// falls with `behind`.
+    #[test]
+    fn the_floor_is_the_most_reserved_at_a_claim() {
+        let ones = [1u64; 4];
+        let two = [[0, 2], [2, 4]];
+        assert_eq!(floor_of(&ones, &[0, 1, 2, 3], &two, 0), 2);
+        assert_eq!(floor_of(&ones, &[0, 2, 1, 3], &two, 0), 3);
+        assert_eq!(floor_of(&ones, &[0, 1, 2, 3], &two, 1), 4);
+        assert_eq!(floor_of(&ones, &[0, 2, 1, 3], &two, 1), 4);
+        let held = [5u64, 1, 7, 2, 3];
+        for order in [[0, 1, 2, 3, 4], [4, 3, 2, 1, 0], [2, 0, 4, 1, 3]] {
+            assert_eq!(floor_of(&held, &order, &[[0, 5]], 0), 18, "{order:?}");
+            let alone = [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5]];
+            assert_eq!(floor_of(&held, &order, &alone, 0), 7, "{order:?}");
+            for behind in 0..4 {
+                assert!(
+                    floor_of(&held, &order, &alone, behind)
+                        <= floor_of(&held, &order, &alone, behind + 1)
+                );
+            }
+        }
+    }
+
+    /// An order that misses a position, or names one twice, is the caller's
+    /// bug.
+    #[test]
+    #[should_panic(expected = "the order does not name position 1 once")]
+    fn an_order_that_names_a_position_twice_panics() {
+        floor_of(&[1, 1, 1], &[0, 1, 1], &[[0, 3]], 0);
+    }
+
+    /// Batches that do not partition the statement are the caller's bug.
+    #[test]
+    #[should_panic(expected = "the batches do not partition the statement")]
+    fn batches_that_do_not_partition_the_statement_panic() {
+        floor_of(&[1, 1, 1], &[0, 1, 2], &[[0, 1], [2, 3]], 0);
+    }
+
+    /// A claim order for a statement of `config` and shard counts `counts`,
+    /// as an execution that runs every family evenly fills it: each
+    /// execution family's full shards spread through the run, the `i`-th of
+    /// `c` at `(i + 1)/c` of it, ties in config order; its last, partial, at
+    /// exit, in config order; then the window shards in statement order.
+    fn even_fill(config: &VmConfig, counts: &[u32]) -> Vec<u32> {
+        let rank = |f: FamilyId| {
+            config
+                .families
+                .iter()
+                .position(|&(g, _)| g == f)
+                .expect("a config family")
+        };
+        let (mut mid, mut exit, mut windows) = (Vec::new(), Vec::new(), Vec::new());
+        for (at, &(f, i)) in (0u32..).zip(&statement_shards(config, counts)) {
+            match f {
+                family::INIT_TEARDOWN
+                | family::ZERO_WINDOWS
+                | family::PUBLIC_INPUT
+                | family::PUBLIC_OUTPUT
+                | family::ADVICE_WINDOWS => windows.push(at),
+                _ if i + 1 == counts[rank(f)] => exit.push((rank(f), at)),
+                _ => mid.push((u64::from(i) + 1, u64::from(counts[rank(f)]), rank(f), at)),
+            }
+        }
+        mid.sort_by(|a, b| (a.0 * b.1).cmp(&(b.0 * a.1)).then(a.2.cmp(&b.2)));
+        exit.sort_unstable();
+        let mid = mid.into_iter().map(|m| m.3);
+        mid.chain(exit.into_iter().map(|e| e.1))
+            .chain(windows)
+            .collect()
+    }
+
+    /// **The page's floors** (`docs/spec/streaming.md` §2, "The floor"). The
+    /// reference block, one batch, closes at its last claim: its floor is
+    /// every shard held, at any order, and so is the floor one batch behind.
+    /// The reference statement with 64 `2^22` add/sub shards, 106 shards,
+    /// which may hold every shard at once without a cap: claimed as an
+    /// execution that runs every family evenly fills it, its floor under
+    /// `BatchCut::DEFAULT`'s batches and under the reference deployment's
+    /// pinned cut, its shape the menu over `WHOLE`, is far below that, and
+    /// at least its largest batch. The figures are printed.
+    #[test]
+    fn the_pages_floors() {
+        let (config, registered, counts) = reference_config();
+        let kinds = |counts: &[u32]| -> Vec<Kind> {
+            statement_shards(&config, counts)
+                .iter()
+                .map(|&(f, _)| {
+                    let r = registered
+                        .iter()
+                        .find(|r| r.family == f)
+                        .expect("registered");
+                    Kind::of(&r.circuit.artifact)
+                })
+                .collect()
+        };
+        let lead = |counts: &[u32]| {
+            statement_shards(&config, counts)
+                .iter()
+                .take_while(|&&(f, _)| f == family::INIT_TEARDOWN || f == family::ZERO_WINDOWS)
+                .count()
+        };
+        let gib = |b: u64| b as f64 / GIB as f64;
+        let shape = verifier_core::Profile::reference()
+            .shape()
+            .expect("the reference shape");
+        let pinned = BatchCut::for_leaf(vec![shape], BatchCut::WHOLE);
+        let floor = |counts: &[u32], order: &[u32], cut: &BatchCut, behind: usize| {
+            let batches = opening_batches(&kinds(counts), lead(counts), cut).expect("it plans");
+            let ranges = PlannedBatch::ranges(&batches);
+            let f = held_floor_of(&registered, &config, counts, order, &ranges, behind);
+            (f, ranges)
+        };
+
+        let held = held_bytes_of(&registered, &config, &counts);
+        let order = even_fill(&config, &counts);
+        let reversed: Vec<u32> = order.iter().rev().copied().collect();
+        for order in [&order, &reversed] {
+            for behind in [0, 1] {
+                let (f, ranges) = floor(&counts, order, &pinned, behind);
+                assert_eq!(ranges, [[0, 43]]);
+                assert_eq!(f, held, "one batch holds every shard at its last claim");
+            }
+        }
+        println!(
+            "reference: 43 shards, one batch: floor {:.2} GiB",
+            gib(held)
+        );
+
+        let add = config
+            .families
+            .iter()
+            .position(|&(f, _)| f == family::ADD_SUB_LUI_AUIPC)
+            .expect("the reference config runs add/sub");
+        let mut long = counts.clone();
+        long[add] = 64;
+        let order = even_fill(&config, &long);
+        let all = held_bytes_of(&registered, &config, &long);
+        for (name, cut) in [("DEFAULT", BatchCut::DEFAULT), ("pinned", pinned.clone())] {
+            let (least, ranges) = floor(&long, &order, &cut, 0);
+            let (behind, _) = floor(&long, &order, &cut, 1);
+            let bounds = held_bounds(&registered, &config, &long);
+            let largest = ranges
+                .iter()
+                .map(|&[a, z]| bounds[a as usize..z as usize].iter().sum::<u64>())
+                .max()
+                .expect("a batch");
+            assert!(ranges.len() > 2 && largest <= least && least <= behind && behind < all);
+            if name == "pinned" {
+                // The reference shape holds one add/sub shard: the lead and
+                // the first, each later one alone, the last and the rest.
+                let ones = &ranges[1..ranges.len() - 1];
+                assert_eq!((ranges[0], ranges[63]), ([0, 8], [70, 106]));
+                assert!(ones.iter().all(|&[a, z]| z == a + 1));
+            }
+            println!(
+                "long, {name}: 106 shards in {} batches, every shard {:.2} GiB, the largest \
+                 batch {:.2} GiB; floor {:.2} GiB, one batch behind {:.2} GiB",
+                ranges.len(),
+                gib(all),
+                gib(largest),
+                gib(least),
+                gib(behind)
+            );
+        }
     }
 
     /// **Pass 1 holds less than pass 2** (`docs/spec/streaming.md` §1). Over
