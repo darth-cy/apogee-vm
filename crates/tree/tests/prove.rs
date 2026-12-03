@@ -448,7 +448,7 @@ fn admitted(block: &ReferenceBlock, options: &Options, shape: &[Kind]) -> Admitt
 /// batch over the whole statement under the reference shape, its leaf
 /// `N20`'s, and the same tree; the block runs at the shards in flight, the
 /// promise and the held floor and cap the model gives, pass 2 below eight on
-/// 64 GiB at eight (53.95 GiB at four, against 66.83 GiB at eight on 96
+/// 64 GiB at eight (53.06 GiB at four, against 65.96 GiB at eight on 96
 /// GiB), its cap every shard held on each; and each final proof verifies
 /// with the block's claim, its record the job's.
 #[test]
@@ -519,16 +519,16 @@ fn the_reference_blocks_pinned_plan_is_one_on_every_worker() {
 /// **A worker too small refuses the job, and a larger one finishes it**
 /// (`docs/spec/orchestration.md` §4, "Capacity and unsupported", "A need
 /// above the promise", "The job's record"): the reference block under
-/// `Planning::REFERENCE`. On 16 GiB, 14 usable, its 16 GiB opening allowance
-/// alone exceeds the budget: `Capacity` before pass 1, naming both. On 32
-/// GiB, 28 usable, the allowance fits and pass 1 runs, and its plan at one
-/// shard in flight, the window beside its cap, the allowance and its floor,
-/// every shard held, about 37.67 GiB, does not fit the whole budget it was
-/// promised: `Capacity` after pass 1, naming that price and the budget.
-/// Each is the block job's. The same record on 64 GiB finishes the job, its
-/// final proof verified and its record the one the job began with; and
-/// `host::prove_final_as` refuses a record of another admitted list before
-/// it sets up a node.
+/// `Planning::REFERENCE`. On 16 GiB, 14 usable, its opening allowance, 15.09
+/// GiB, alone exceeds the budget: `Capacity` before pass 1, naming both. On
+/// 32 GiB, 28 usable, the allowance fits and pass 1 runs, and its plan at
+/// one shard in flight, the window beside its cap, the allowance and its
+/// floor, every shard held, about 36.77 GiB, does not fit the whole budget
+/// it was promised: `Capacity` after pass 1, naming that price and the
+/// budget. Each is the block job's. The same record on 64 GiB finishes the
+/// job, its final proof verified and its record the one the job began with;
+/// and `host::prove_final_as` refuses a record of another admitted list
+/// before it sets up a node.
 #[test]
 #[ignore = "runs the reference block's pass 1 (5.4 million cycles, 43 shards) and proves it once, sets up N20's and N22's images and proves an N20 leaf: the dev server, --test-threads=1; needs APOGEE_REFERENCE_RUN"]
 fn a_worker_too_small_refuses_the_job_and_a_larger_one_finishes_it() {
@@ -669,7 +669,7 @@ fn promised(fin: &FinalProof, t: u64) -> u64 {
 /// shard would be held at once, 8.49 GiB; the held cap bounds them, its
 /// floor a shard here, 2.38 GiB, with room for the shards in flight and the
 /// slack one batch behind adds, and claims wait (`JobReport::held_waits`).
-/// On 64 GiB at eight, pass 2 runs at four under about 7.37 GiB, and on 96
+/// On 64 GiB at eight, pass 2 runs at five under about 7.69 GiB, and on 96
 /// GiB at two, at two under about 5.47 GiB: below every shard held, so the
 /// cap binds. On 96 GiB at eight it would be every shard held, 8.49 GiB, the
 /// statement's total, past which no cap is kept, and hold nothing back.
