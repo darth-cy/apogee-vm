@@ -7,7 +7,9 @@
 //! on every one; and a worker too small, refused with `Capacity` before and
 //! after pass 1, the job then finished on a larger one under its record.
 //! Each a final proof that `verify_final` accepts with every block's claim,
-//! in submission order.
+//! in submission order. And a measurement (§4, "What a block's estimate
+//! bounds"): the reference block cut a shard a batch, 43 batches, its
+//! process's peak resident memory beside its promise and estimate.
 //!
 //! **The reference block** is `guests/amazon`'s measured run of 2026-11-22,
 //! as `crates/recursion/tests/leaf.rs` proves it: the guest built at the
@@ -18,6 +20,8 @@
 //! APOGEE_REFERENCE_RUN=<the run's raw/> cargo test --release -p tree --test prove \
 //!   -- --ignored --test-threads=1 --nocapture worker
 //! ```
+//!
+//! and the measurement, on Linux, by `many_batches` in place of `worker`.
 
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;
@@ -25,6 +29,8 @@ mod common;
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use constants::family;
 use emulator::GuestIo;
@@ -543,4 +549,149 @@ fn a_worker_too_small_refuses_the_job_and_a_larger_one_finishes_it() {
     );
     let record = TreeError::Record(RecordError::Admitted);
     assert_eq!(refused.err(), Some(host::FinalError::Tree(record)));
+}
+
+/// The process's resident memory and its peak, `VmRSS` and `VmHWM` in
+/// `/proc/self/status`, in bytes: Linux's; `None` elsewhere.
+fn resident() -> Option<(u64, u64)> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let field = |name: &str| -> Option<u64> {
+        let value = status.lines().find_map(|line| line.strip_prefix(name))?;
+        let kib: u64 = value.trim().strip_suffix("kB")?.trim().parse().ok()?;
+        Some(kib << 10)
+    };
+    Some((field("VmRSS:")?, field("VmHWM:")?))
+}
+
+/// Lowers the process's peak resident memory, `VmHWM`, to its resident
+/// memory now, `5` written to `/proc/self/clear_refs` (Linux 4.0 and
+/// later), so that the peak read after a run is the run's: whether it did.
+fn reset_peak() -> bool {
+    std::fs::write("/proc/self/clear_refs", "5").is_ok()
+}
+
+/// Sets its flag as it drops: the sampler's stop, even where the run
+/// panics, so that the scope it runs in ends.
+struct Stop<'a>(&'a AtomicBool);
+
+impl Drop for Stop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// `run`'s answer, and the process's resident memory sampled every 100 ms
+/// while it ran, each `(nanoseconds since it began, bytes)`: none where the
+/// memory does not read ([`resident`]).
+fn sampled<T>(run: impl FnOnce() -> T) -> (T, Vec<(u64, u64)>) {
+    let begun = Instant::now();
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let sampler = scope.spawn(|| {
+            let mut samples = Vec::new();
+            while !stop.load(Ordering::Relaxed) {
+                if let Some((rss, _)) = resident() {
+                    samples.push((begun.elapsed().as_nanos() as u64, rss));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            samples
+        });
+        let answer = {
+            let _stop = Stop(&stop);
+            run()
+        };
+        (answer, sampler.join().expect("the sampler"))
+    })
+}
+
+/// **A block of many batches: its memory, measured**
+/// (`docs/spec/orchestration.md` §4, "What a block's estimate bounds"): the
+/// reference block under `Planning::REFERENCE` cut a shard a batch
+/// (`Options::cut`, `ALONE`, under the reference shape), so 43 batches, each
+/// opened under the reference shape at its `2^30` class, on workers of 64
+/// and 96 GiB at eight shards in flight. Its estimate prices one opening and
+/// the shards in flight; one opening runs at a time, and the shards proved
+/// while it runs are held until their own batches open, so a block of 43
+/// batches may hold the completed shards of several at once.
+///
+/// On Linux it lowers the process's peak resident memory, `VmHWM`, to its
+/// resident memory before each run, samples the resident memory, `VmRSS`,
+/// every 100 ms while the run goes, and prints the resident memory at the
+/// start, the most sampled while the block's job ran and the run's peak,
+/// beside the budget, the block's promise and estimate (`FinalProof::report`)
+/// and the jobs that ran beside it. It **reports the comparison and asserts
+/// none of it**: the estimate is not yet a bound for such a block, and this
+/// is its measurement. Asserted are the plan, a batch a shard under the
+/// reference shape, each leaf `N20`'s, and the final proof.
+#[test]
+#[ignore = "proves the reference block twice at a shard a batch (5.4 million cycles, 43 openings of a 2^30 class each), sets up N20's and N22's images and proves 43 N20 leaves and their joins a run, an N20 node about 1.5 billion cells (orchestration.md §1.4): the dev server, hours, --test-threads=1; needs APOGEE_REFERENCE_RUN, Linux for the memory, and more memory than the 96 GiB it budgets, which its peak may pass"]
+fn a_block_of_many_batches_reports_its_peak_memory() {
+    let block = reference_block();
+    let (deployment, nodes) = pinned_reference();
+    let record = deployment.record();
+    let blocks = [(&block.setup, &block.io)];
+    let shape = Profile::reference().shape().expect("the reference shape");
+    let shards: u32 = block.counts.iter().sum();
+    let gib = |bytes: u64| bytes as f64 / GIB as f64;
+    let read =
+        |bytes: Option<u64>| bytes.map_or("unread".to_string(), |b| format!("{:.2}", gib(b)));
+    for memory in [64, 96] {
+        let what = format!("{memory} GiB, a shard a batch");
+        let options = Options {
+            cut: Some(common::ALONE),
+            ..worker(memory, 18, 8)
+        };
+        let reset = reset_peak();
+        let start = resident().map(|(rss, _)| rss);
+        let (fin, samples) = sampled(|| tree::prove(&nodes, &blocks, &record, &options));
+        let peak = resident().map(|(_, hwm)| hwm);
+        let fin = fin.unwrap_or_else(|e| panic!("{what}: {e}"));
+        report(&what, &fin);
+
+        let plan = &fin.plans[0];
+        assert_eq!(plan.len(), shards as usize, "{what}: a batch a shard");
+        for (p, batch) in (0..).zip(plan) {
+            assert_eq!(batch.range, [p, p + 1], "{what}");
+            let opened = batch.shape.as_ref().expect("under a shape");
+            assert_eq!(opened.kinds, shape, "{what}: the reference shape");
+            assert_eq!(opened.mask.iter().filter(|&&m| m).count(), 1, "{what}");
+            assert_eq!(batch.class, Some(Class::N20), "{what}");
+        }
+        let job = fin
+            .report
+            .iter()
+            .find(|r| r.job == Job::Block(0))
+            .expect("the block's job");
+        let beside = fin
+            .report
+            .iter()
+            .filter(|r| r.job != Job::Block(0) && r.start_ns < job.end_ns)
+            .count();
+        let during = samples
+            .iter()
+            .filter(|&&(at, _)| (job.start_ns..=job.end_ns).contains(&at))
+            .map(|&(_, rss)| rss)
+            .max();
+        println!(
+            "{what}: {} batches; budget {:.2} GiB; the block promised {:.2}, its estimate {:.2} \
+             GiB, pass 1 at {}, pass 2 at {}, {beside} jobs beside it; resident {} GiB at the \
+             start, {} at most while the block ran, {} at the run's peak{}",
+            plan.len(),
+            gib(prover::usable_memory(options.memory)),
+            gib(job.memory),
+            gib(job.planned),
+            job.in_flight[0],
+            job.in_flight[1],
+            read(start),
+            read(during),
+            read(peak),
+            if reset {
+                ""
+            } else {
+                " (the process's: its peak was not reset)"
+            },
+        );
+        holds_the_final_proof(&fin, &deployment.admitted(), &[block.claim], "many-batches");
+    }
 }
