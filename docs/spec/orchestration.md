@@ -547,19 +547,22 @@ the job's record carries (§1.5, "The job's record" below):
 - **Admission under `Pinned`.** A worker turns one knob, `k`, the shards a job works at once, from
   `k_max` down to 1; no batch, class or byte of a proof moves with it ([streaming.md](streaming.md)
   §5).
-  - A `Block(b)` is submitted at `window_bound(k_max) + a_max + 16·c_max`, `window_bound(k)` the
+  - A `Block(b)` is submitted at `window_bound(k_max) + a_max + h_max`, `window_bound(k)` the
     `window_bytes` of `k` shards of each of its program's families, `a_max` the largest opening
-    allowance among its routes' shapes and `c_max` the largest root class among them: before pass 1
-    no statement is known, and this is the most its plan can come to at any `k ≤ k_max` where its
-    held cap is within the 16 bytes an entry of `c_max` that the eager pricing allows the held
-    shards. The floor, known only once pass 1 has fixed the statement, may pass that allowance ("A
-    need above the promise", below). As it starts, it is refused, `Capacity`, where the least
-    opening allowance among its routes' shapes exceeds its promise, which is then the budget, the
-    estimate being more: every plan of it prices at least that allowance and a floor beside it
-    (below), so none fits the worker. Otherwise pass 1 runs at the largest `k ≤ k_max` whose pass-1
-    bound, `ProverSetup::pass1_window_bytes` of `k` shards of each family
-    ([streaming.md](streaming.md) §1), fits the promise — `k_max` wherever the whole estimate was
-    promised — or the block is refused, `Capacity`.
+    allowance among its routes' shapes and `h_max` the largest held bound of a full batch under one
+    of them, the held total of the shard counts of the profile that names the shape, every position
+    held (`ProverSetup::held_bytes`): before pass 1 no statement is known, and this is the most its
+    plan can come to at any `k ≤ k_max` where its held cap is within `h_max`, as a block of one
+    batch's is, capped at its statement's total. The floor, known only once pass 1 has fixed the
+    statement, may pass that allowance, as a block of several batches' may: the loop then grows the
+    promise or requeues the block ("A need above the promise", below), so the estimate need not
+    bound every plan. As it starts, it is refused, `Capacity`, where the least opening allowance
+    among its routes' shapes exceeds its promise, which is then the budget, the estimate being more:
+    every plan of it prices at least that allowance and a floor beside it (below), so none fits the
+    worker. Otherwise pass 1 runs at the largest `k ≤ k_max` whose pass-1 bound,
+    `ProverSetup::pass1_window_bytes` of `k` shards of each family ([streaming.md](streaming.md)
+    §1), fits the promise — `k_max` wherever the whole estimate was promised — or the block is
+    refused, `Capacity`.
   - Once pass 1 has fixed the statement, the plan is priced at `k` at the most a capped pass 2
     holds ([streaming.md](streaming.md) §2, "What a capped pass 2 holds"): the statement's window
     beside the cap, `ProverSetup::window_beside_held` at `k`; the largest opening allowance among
@@ -612,21 +615,24 @@ the job's record carries (§1.5, "The job's record" below):
     `NodeSetup::memory(c, k)` within its promise, which falls to that, or is refused, `Capacity`.
 
   The reference block's estimate at eight shards in flight, 124.6 GiB of window bound, 15.09 GiB of
-  opening allowance and 16 GiB for the held shards, is past a worker of 96 GiB, whose budget is 84
-  GiB: it runs alone, pass 1 at eight, bounded by 43.3 GiB, and its plan, one batch, its floor every
-  shard, 8.49 GiB, the statement's total and so its cap at every `k`, and none behind it, takes
-  65.96 GiB at eight: 42.38 GiB beside the cap, 15.09 GiB of opening allowance and the cap, where
-  the floor and room for the seven other shards in flight would come to 15.44 GiB. On 64 GiB, a
-  budget of 56 GiB, pass 2 runs at four, 53.06 GiB, where `k_max` is eight, and at two, 42.91 GiB,
-  where it is two; on 48 GiB, 42 GiB, at one, 36.77 GiB; each under the same cap. On 32 GiB, 28 GiB,
-  its opening allowance fits and pass 1 runs, but its price at one, 36.77 GiB, does not: it is
-  refused after pass 1; on 16 GiB, 14 GiB, its 15.09 GiB of opening allowance alone exceeds the
-  budget: refused before pass 1. The reference statement with 64 `2^22` add/sub shards, 106 shards
-  in 64 batches under its route, which may hold 158.62 GiB without a cap, has a floor of 10.86 GiB:
-  on 64 GiB it runs at two under a cap of 14.53 GiB, the promise's whole 56 GiB, and on 256 GiB at
-  eight under 29.92 GiB. Neither needs more than its promise: each floor is within the 16 GiB the
-  submission allows it, and each window beside its cap, with its room, within the window bound; a
-  need above the promise takes a statement larger than these.
+  opening allowance and a full batch's held bound under its shape, 8.49 GiB, 148.15 GiB in all, is
+  past a worker of 96 GiB, whose budget is 84 GiB: it runs alone, pass 1 at eight, bounded by 43.3
+  GiB, and its plan, one batch, its floor every shard, 8.49 GiB, the statement's total and so its
+  cap at every `k`, and none behind it, takes 65.96 GiB at eight: 42.38 GiB beside the cap, 15.09
+  GiB of opening allowance and the cap, where the floor and room for the seven other shards in
+  flight would come to 15.44 GiB. On 64 GiB, a budget of 56 GiB, where `k_max` is eight it runs
+  alone and pass 2 at four, 53.06 GiB; where it is two its estimate, 54.72 GiB, fits the budget and
+  is promised, and both passes run at two, 42.91 GiB. On 48 GiB, 42 GiB, pass 2 runs at one, 36.77
+  GiB; each under the same cap. On 32 GiB, 28 GiB, its opening allowance fits and pass 1 runs, but
+  its price at one, 36.77 GiB, does not: it is refused after pass 1; on 16 GiB, 14 GiB, its 15.09
+  GiB of opening allowance alone exceeds the budget: refused before pass 1. The reference statement
+  with 64 `2^22` add/sub shards, 106 shards in 64 batches under its route, which may hold 158.62 GiB
+  without a cap, has a floor of 10.86 GiB, past the full batch its submission allows: on 64 GiB it
+  runs at two under a cap of 14.53 GiB, the promise's whole 56 GiB, and on 256 GiB, promised its
+  estimate, 148.15 GiB, at eight under 27.55 GiB, its price about 10 MiB within the promise. Neither
+  needs more than its promise, the larger statement's floor past the allowance held within the
+  window bound's margin over its window beside the cap; a need above the promise takes a statement
+  larger than these.
 - **What a block's estimate bounds.** Under `Pinned` a block's estimate, the promise its plan sets
   once pass 1 has fixed its statement, is a bound on what its pass 2 holds for its shards and
   openings: its shards in flight beside its held cap, an opening allowance and the cap, which pass 2
