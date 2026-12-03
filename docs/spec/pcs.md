@@ -571,3 +571,59 @@ entries with each column's witness weight from `eq(r₂, ·)`'s half tables, and
 `2^22`, and the merge's over `S` and `W̃_ζ`, `J` eq tables summed: about 0.1 s a proof (design
 §4.4). The terminal's quotients are the high halves of exact products, as a fold's are, and its
 response is packed or Rice-coded from one vector of coefficients.
+
+### 8.1 The prover's memory
+
+`pcs::open_bytes(s)` is the most `open` holds at once for a batch of schedule `s`: the largest of
+`pcs::open_moments(s)`, every moment that can be its peak, each the allocations alive together
+then, read from the code. The batch's columns and its commitments' openers are the caller's and are
+not in it ([streaming.md](streaming.md) §2 charges them). Over a fold whose successor is of class
+`c = 2^μ`, layout end `L` and binary run `B`, from `c1`'s start to `L` (§4), alive together are:
+
+- **its input**: after the root, the witness the fold before committed, a byte an entry of its
+  class, and that commitment's opener (`pcs::commit::opener_bytes`: its inner images, `n_A·d_A`
+  field elements a block, and each outer slice's image, quotient, chain and payload), held through
+  the fold; at the root none, its inputs being the caller's;
+- **from step 1 to the fold's end**: its partials, `d_op` field elements a block, and their digits,
+  `δ` bytes a coordinate; the witness, `c` bytes; the response, an `i64` a coefficient of every
+  group's; from step 5 the successor's opener, or at the final fold the terminal's inner images;
+  and on the Euclidean route the response again, flattened;
+- and one step's own tables:
+  - **step 0**, a trace level's tensor reduction: `eq`, `a` and `f̄`, each half the input's class
+    of extension entries, and `a`'s first binding, 28 bytes an entry of the input's class;
+  - **step 2**, every group's response digits, a byte each, at once;
+  - **step 5**, the successor's commitment: its `A` views as NTT spectra beside the opener it forms
+    (`pcs::commit::views_bytes`);
+  - **step 6**, the range tree: a one-stage tree's packed letters, `c/4`, the table built after
+    round 3, `c`, and its first binding, `c/2`; or per stage its children's tables over the class,
+    16 bytes an entry each, and one's binding, 8; at the leaves `s` as `i16`, `2·c`, and the
+    response's table, each bound;
+  - **step 7**, the fused sumcheck: the witness's table over the layout as `i16`, `2·L`, the dense
+    weights, `16·L`, the binary weights, `16·B`, and the dense weights' first binding, `8·L`:
+    `26·L + 16·B` beside the witness;
+  - **step 8**, the setup scan: the prefix copied, `ω` and its first binding, at most `32·2^22`.
+
+The terminal holds the final fold's input and witness and its inner images, and adds its tensor
+reduction, 28 bytes an entry of its input, then its partials, its response and its scan, which
+outlasts the merge's tables, of the same size. Left out is what a fold holds at a few hundred
+bytes a block or a few kilobytes a group, a slice or a row — the challenges, the opening slices,
+the quotients' copies, the payloads, the patterns, the rows' `eq` table and the proof so far — a
+few megabytes at the reference block's root, and a rayon task's accumulators, which the pool
+bounds.
+
+Two choices keep step 7 at `c + 26·L + 16·B`, neither reaching a value, since a table's binding
+reads only itself. The witness's table spans the layout, not the class: every entry from `L` is
+padding, zero (§4), as a table is outside its window, so the rounds and the point are the class's,
+and no pair of the padding is visited or bound. And a round binds its extension tables before its
+small and base ones, whose first binding makes an extension table of half the entries and at least
+as many bytes: the tables that shrink have let half their bytes go before one grows.
+
+The root's fused sumcheck is the peak under every shape the reference deployment opens. At the
+reference block's, 43 shards in one batch, `c = 2^30`, `L = 570,657,792` and `B = 2,944,000`:
+15.03 GiB, the witness and the three tables 14.86 of them, and the root's partials, response and
+successor opener the rest; at the node shapes `𝔫(N20)` and `𝔫(N22)`, 5.34 and 7.64 GiB. Before the two choices, a witness table over the class
+bound first, the same moment held 21.80 GiB in those four buffers: `c`, the witness table's first
+binding over the class, `8·c`, the dense weights and their binding, `24·L`, and `16·B`. The same
+block padded to 67 positions under a shape of 25 `ADD_SUB_LUI_AUIPC` shards at `2^22`, of class
+`2^31` and `L = 2,109,775,360`, holds 53.88 GiB, from 65.30; 256 `POSEIDON2` shards at `2^22`, of
+class `2^35`, 847 GiB.
