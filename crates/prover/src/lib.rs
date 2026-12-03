@@ -7,6 +7,7 @@
 //! prove_block_streaming   one execution as a block, in two passes: how every block is proved
 //! prove_block_streaming_events  the same under the caller's cut, made after pass 1, each batch handed over as it opens
 //! prove_block_streaming_planned the same under the caller's plan for pass 2, its cut and its shards in flight
+//! pass1_window_bytes      what pass 1 holds at once, beside window_bytes, pass 2's
 //! statement_inputs        an archive's shard counts, windows and boundary
 //! global_commit_phase     run the global transcript over the statement, at a layer
 //! prove_shard             one shard: lookup challenges, GKR, the shard digest
@@ -1129,28 +1130,32 @@ impl HeldShard {
                 PolyBacking::Fp2(v) => 16 * v.len(),
             })
             .sum();
-        let fp = |v: &[field::Fp]| 8 * v.len();
         let openers: usize = [&self.memory, &self.witness]
             .into_iter()
             .flatten()
-            .map(|o| {
-                let slices: usize = o
-                    .slices
-                    .iter()
-                    .map(|s| {
-                        let chain = s.chain.as_ref().map_or(0, |c| {
-                            c.bits1.len() + fp(&c.q1) + c.bits2.len() + fp(&c.q2) + fp(&c.payload)
-                        });
-                        fp(&s.image) + fp(&s.quotient) + chain
-                    })
-                    .sum();
-                let inner: usize = o.inner.iter().map(|v| fp(v)).sum();
-                let commitment: usize = o.commitment.0.iter().map(|p| fp(p)).sum();
-                slices + inner + commitment
-            })
+            .map(opener_bytes)
             .sum();
         columns + openers
     }
+}
+
+/// What an opener holds, in bytes: its outer slices' images, quotients and
+/// chains, its inner images and its commitment's payloads.
+fn opener_bytes(o: &Opener) -> usize {
+    let fp = |v: &[field::Fp]| 8 * v.len();
+    let slices: usize = o
+        .slices
+        .iter()
+        .map(|s| {
+            let chain = s.chain.as_ref().map_or(0, |c| {
+                c.bits1.len() + fp(&c.q1) + c.bits2.len() + fp(&c.q2) + fp(&c.payload)
+            });
+            fp(&s.image) + fp(&s.quotient) + chain
+        })
+        .sum();
+    let inner: usize = o.inner.iter().map(|v| fp(v)).sum();
+    let commitment: usize = o.commitment.0.iter().map(|p| fp(p)).sum();
+    slices + inner + commitment
 }
 
 /// The entries of a batch's root successor class [`BatchCut::DEFAULT`]
@@ -1498,6 +1503,67 @@ fn heaviest(mut shards: Vec<u64>, max_in_flight: usize) -> u64 {
     shards.into_iter().take(max_in_flight).sum()
 }
 
+/// A row of an execution family's buffer, `trace::FamilyTrace`'s columns:
+/// `cycle` 8 bytes, `pc` and `next_pc` 4 each, `present` 1, and each of the
+/// eight roles' query, its `addr` 4 and its `read_ts`, `read_value` and
+/// `write_value` 8 each. A buffer grows a row at a time and is handed over at
+/// its height, a power of two, so it holds no more than its rows.
+const FAMILY_ROW_BYTES: u64 = 8 + 4 + 4 + 1 + 8 * (4 + 8 + 8 + 8);
+
+/// An entry of a delegation family's buffer of `words` words and `carry`
+/// values carried, `trace::DelegationTrace`'s columns: `cycle` 8 bytes,
+/// `base` 4, a query's 28 a word and 8 a value. An entry is pushed at a time
+/// and a buffer handed over before it passes a shard's entries, a power of
+/// two, so it holds no more than those.
+fn entry_bytes(words: usize, carry: usize) -> u64 {
+    12 + 28 * words as u64 + 8 * carry as u64
+}
+
+/// What an execution family's fill holds a row beside its columns
+/// (`docs/spec/streaming.md` §1): its decoded row (`fill`'s `prelude`), kept
+/// until the family has written its columns, and, while a memory column
+/// builder runs, its frame's events (`trace::build_memory_columns`, then
+/// `trace::build_frame_witness`), a vector a row of one `Option<MemoryEvent>`
+/// a query of the frame, its block rounded to 16 bytes and charged 16 more
+/// for the allocator's header.
+fn record_bytes(family: FamilyId) -> u64 {
+    let slot = std::mem::size_of::<Option<trace::MemoryEvent>>();
+    let events =
+        (constraints::memory::frame_queries(family).len() * slot).next_multiple_of(16) + 16;
+    (fill::DECODED_BYTES + std::mem::size_of::<Vec<Option<trace::MemoryEvent>>>() + events) as u64
+}
+
+/// What committing `entries` entries of a shard's columns under its root
+/// level `root` holds (`pcs::commit`; `docs/spec/streaming.md` §1): the
+/// `A` views it reads, as NTT spectra, a `u64` a coefficient under each of
+/// two primes, and the two primes' tables, four vectors of `d_A` each; the
+/// inner images, `n_A·d_A` field elements a block; and each outer slice's
+/// image and quotient, `n_B·64` field elements each, with, compressed, its
+/// chain (the image's bits, a byte each of its 64 a coefficient, the first
+/// map's quotient and image bits, the second's quotient and payload) and its
+/// payload again in the commitment. A slice's image digits and a block's
+/// accumulators are its rayon tasks', bounded by the pool and not counted
+/// here.
+fn commit_bytes(root: &Level, entries: u64) -> u64 {
+    if entries == 0 {
+        return 0;
+    }
+    let (d, n_a, n_b) = (root.d_a as u64, root.n_a as u64, root.n_b as u64);
+    let blocks = entries.div_ceil(root.block_len() as u64);
+    let slices = blocks.div_ceil(root.slice_blocks as u64);
+    let views = 16 * d * n_a * (root.m * root.src_digits) as u64 + 2 * 4 * 8 * d;
+    let inner = 8 * n_a * d * blocks;
+    let image = 8 * n_b * D_C as u64;
+    let slice = 2 * image
+        + match root.compress {
+            true => {
+                (n_b * (D_C * Q_BITS) as u64) + (8 * D_F1 + D_F1 * Q_BITS + 3 * 8 * D_F2) as u64
+            }
+            false => image,
+        };
+    views + inner + slices * slice
+}
+
 impl FamilyRegistration {
     /// The most a worker holds while it proves one shard of the family, in
     /// bytes (`docs/spec/streaming.md` §1): the committed columns at 8 bytes
@@ -1510,6 +1576,64 @@ impl FamilyRegistration {
         let widest = (1..=a.depth()).map(cells).max().unwrap_or(0);
         8 * cells(0) + 16 * (inner + widest + (1u64 << a.trace_vars))
     }
+
+    /// The most a pass-1 worker holds for one shard of the family, in bytes
+    /// (`docs/spec/streaming.md` §1): the shard's rows, which its worker
+    /// holds until it claims the next, none for a window family, whose fill
+    /// reads the final state every window shard shares; an execution
+    /// family's fill's records a row; the fill's columns, every committed
+    /// column at 8 bytes an entry, as a builder writes it (`u64` or `Fp`)
+    /// or at its compacted backing's width, and two more, the one being
+    /// compacted in both forms (`trace::column`) and one whole-height
+    /// vector a builder holds beside it; and the `M` group's commitment
+    /// under the shard's root level. Pass 1 proves nothing, so no inner
+    /// layer is ever built.
+    pub fn pass1_shard_bytes(&self) -> u64 {
+        let a = &self.circuit.artifact;
+        let rows = 1u64 << a.trace_vars;
+        let chunk = if program::owns_cycles(self.family) {
+            FAMILY_ROW_BYTES * rows
+        } else if let Some(words) = program::delegation_frame_words(self.family) {
+            let entries = rows / u64::from(program::delegation_rows(self.family));
+            entry_bytes(words, program::delegation_carry(self.family)) * entries
+        } else {
+            0
+        };
+        let records = match program::owns_cycles(self.family) {
+            true => record_bytes(self.family) * rows,
+            false => 0,
+        };
+        let columns = 8 * (u64::from(a.layer_width(0)) + 2) * rows;
+        let memory = committed_groups(a)[0] as u64 * rows;
+        let commit = opening_shape(a)
+            .root()
+            .map_or(0, |root| commit_bytes(&root, memory));
+        chunk + records + columns + commit
+    }
+}
+
+/// The `max_in_flight` costliest of a statement's shards at `cost` a shard
+/// of its family: the statement of `config` and shard counts `counts`, its
+/// families registered as `families`.
+fn statement_window(
+    families: &[FamilyRegistration],
+    config: &VmConfig,
+    counts: &[u32],
+    max_in_flight: usize,
+    cost: fn(&FamilyRegistration) -> u64,
+) -> u64 {
+    let shards = statement_shards(config, counts)
+        .iter()
+        .map(|&(family, _)| {
+            cost(
+                families
+                    .iter()
+                    .find(|f| f.family == family)
+                    .unwrap_or_else(|| panic!("family {family} is not registered for this config")),
+            )
+        })
+        .collect();
+    heaviest(shards, max_in_flight)
 }
 
 /// The in-flight window of a statement of `config` and shard counts
@@ -1523,17 +1647,34 @@ pub fn window_bytes_of(
     counts: &[u32],
     max_in_flight: usize,
 ) -> u64 {
-    let shards = statement_shards(config, counts)
-        .iter()
-        .map(|&(family, _)| {
-            families
-                .iter()
-                .find(|f| f.family == family)
-                .unwrap_or_else(|| panic!("family {family} is not registered for this config"))
-                .shard_bytes()
-        })
-        .collect();
-    heaviest(shards, max_in_flight)
+    statement_window(
+        families,
+        config,
+        counts,
+        max_in_flight,
+        FamilyRegistration::shard_bytes,
+    )
+}
+
+/// Pass 1's in-flight window of a statement of `config` and shard counts
+/// `counts` at `max_in_flight`, its families registered as `families`
+/// ([`register`]): its `max_in_flight` costliest shards'
+/// [`FamilyRegistration::pass1_shard_bytes`], the most pass 1's workers, or
+/// a window round, can hold at once (`docs/spec/streaming.md` §1).
+/// [`ProverSetup::pass1_window_bytes`] over a setup's own; it needs no key.
+pub fn pass1_window_bytes_of(
+    families: &[FamilyRegistration],
+    config: &VmConfig,
+    counts: &[u32],
+    max_in_flight: usize,
+) -> u64 {
+    statement_window(
+        families,
+        config,
+        counts,
+        max_in_flight,
+        FamilyRegistration::pass1_shard_bytes,
+    )
 }
 
 impl ProverSetup {
@@ -1541,6 +1682,19 @@ impl ProverSetup {
     /// ([`FamilyRegistration::shard_bytes`]).
     pub fn shard_bytes(&self, family: FamilyId) -> u64 {
         self.registration(family).shard_bytes()
+    }
+
+    /// What a pass-1 worker holds for one shard of `family`
+    /// ([`FamilyRegistration::pass1_shard_bytes`]).
+    pub fn pass1_shard_bytes(&self, family: FamilyId) -> u64 {
+        self.registration(family).pass1_shard_bytes()
+    }
+
+    /// Pass 1's in-flight window of a statement of shard counts `counts` at
+    /// `max_in_flight` ([`pass1_window_bytes_of`]): its `max_in_flight`
+    /// costliest shards' [`ProverSetup::pass1_shard_bytes`].
+    pub fn pass1_window_bytes(&self, counts: &[u32], max_in_flight: usize) -> u64 {
+        pass1_window_bytes_of(&self.families, &self.vk.config, counts, max_in_flight)
     }
 
     /// The in-flight window of a statement of shard counts `counts` at
@@ -2962,5 +3116,129 @@ mod tests {
             "the job needs 42949672960 bytes (40.00 GiB) at one shard in flight and the worker \
              has 30064771072 (28.00 GiB): it runs only on a larger worker"
         );
+    }
+
+    /// The reference profile's config, its families registered without a
+    /// key, and its shard counts in config order.
+    fn reference_config() -> (VmConfig, Vec<FamilyRegistration>, Vec<u32>) {
+        let profile = verifier_core::Profile::reference();
+        let mut families: Vec<(u32, u32)> =
+            profile.families.iter().map(|&(f, h, _)| (f, h)).collect();
+        families.sort_unstable();
+        let config = VmConfig {
+            families,
+            bytecode_size_words: 0,
+        };
+        let registered = register(&config).expect("every family registers");
+        let count = |f: FamilyId| {
+            let at = profile.families.iter().find(|p| p.0 == f);
+            at.map_or(0, |p| p.2)
+        };
+        let counts = config.families.iter().map(|&(f, _)| count(f)).collect();
+        (config, registered, counts)
+    }
+
+    /// **Pass 1's rows and records are the page's** (`docs/spec/streaming.md`
+    /// §1): 241 bytes a row of an execution family's buffer; a decoded row of
+    /// 312 bytes and a vector of 24 a row of 40-byte `Option<MemoryEvent>`s,
+    /// so 512 bytes of records a row at a frame of four queries and 592 at
+    /// six; a `POSEIDON2_ROUNDS` entry of 32 words, 908 bytes.
+    #[test]
+    fn pass_1s_rows_and_records_are_the_pages() {
+        assert_eq!(FAMILY_ROW_BYTES, 241);
+        assert_eq!(fill::DECODED_BYTES, 312);
+        assert_eq!(std::mem::size_of::<Option<trace::MemoryEvent>>(), 40);
+        assert_eq!(std::mem::size_of::<Vec<Option<trace::MemoryEvent>>>(), 24);
+        assert_eq!(record_bytes(family::ADD_SUB_LUI_AUIPC), 512);
+        assert_eq!(record_bytes(family::MEM_WORD), 592);
+        let rounds = family::POSEIDON2_ROUNDS;
+        let words = program::delegation_frame_words(rounds).expect("a delegation family");
+        assert_eq!(entry_bytes(words, program::delegation_carry(rounds)), 908);
+    }
+
+    /// **A commitment's model is what `pcs::commit` holds**
+    /// (`docs/spec/streaming.md` §1): for every group of every family of the
+    /// reference profile, `commit_bytes` is the opener `pcs::commit` leaves,
+    /// its inner images, slices and payloads as `zero_opener` forms them
+    /// (`a_zero_opener_is_the_commitment_of_zero_columns` holds the two
+    /// alike), and beside it the `A` views and the two primes' NTT tables
+    /// `pcs::commit::inner_images` builds.
+    #[test]
+    fn a_commitments_model_is_its_opener_and_its_views() {
+        let (_, registered, _) = reference_config();
+        for f in &registered {
+            let a = &f.circuit.artifact;
+            let root = opening_shape(a)
+                .root()
+                .expect("a registered shape's root level");
+            let views = 16 * root.d_a * root.n_a * root.m * root.src_digits + 2 * 4 * 8 * root.d_a;
+            for columns in committed_groups(a).into_iter().filter(|&c| c > 0) {
+                let opener = zero_opener(&root, a.trace_vars, columns);
+                assert_eq!(
+                    commit_bytes(&root, (columns as u64) << a.trace_vars),
+                    (opener_bytes(&opener) + views) as u64,
+                    "{}, {columns} columns",
+                    program::family_name(f.family)
+                );
+            }
+        }
+    }
+
+    /// **Pass 1 holds less than pass 2** (`docs/spec/streaming.md` §1). Over
+    /// the reference profile's config every family's pass-1 shard is at most
+    /// its `shard_bytes` but the two public windows', of `2^12` rows, whose
+    /// `M` commitment's fixed tables are more than `shard_bytes` counts, no
+    /// commitment at all: without it, each is within. And the reference
+    /// statement's pass-1 window is within its window at every count in
+    /// flight up to its 43 shards. The page's figures are printed.
+    #[test]
+    fn pass_1_holds_less_than_pass_2() {
+        let (config, registered, counts) = reference_config();
+        let mut figures: Vec<(u64, u64, FamilyId)> = Vec::new();
+        for f in &registered {
+            let (pass1, pass2) = (f.pass1_shard_bytes(), f.shard_bytes());
+            let a = &f.circuit.artifact;
+            let memory = (committed_groups(a)[0] as u64) << a.trace_vars;
+            let root = opening_shape(a)
+                .root()
+                .expect("a registered shape's root level");
+            let commit = commit_bytes(&root, memory);
+            let name = program::family_name(f.family);
+            match f.family {
+                family::PUBLIC_INPUT | family::PUBLIC_OUTPUT => assert!(
+                    pass1 > pass2 && pass1 - commit <= pass2,
+                    "{name}: pass 1 {pass1}, its commitment {commit}, pass 2 {pass2}"
+                ),
+                _ => assert!(pass1 <= pass2, "{name}: pass 1 {pass1}, pass 2 {pass2}"),
+            }
+            figures.push((pass1, pass2, f.family));
+        }
+        let mib = |b: u64| b as f64 / (1u64 << 20) as f64;
+        figures.sort_unstable_by(|a, b| b.cmp(a));
+        for (pass1, pass2, f) in figures.iter().take(6) {
+            println!(
+                "{:<18} pass 1 {:>8.1} MiB, shard_bytes {:>8.1} MiB",
+                program::family_name(*f),
+                mib(*pass1),
+                mib(*pass2)
+            );
+        }
+        let shards = statement_shards(&config, &counts).len();
+        assert_eq!(shards, 43, "the reference statement");
+        for k in 1..=shards {
+            let pass1 = pass1_window_bytes_of(&registered, &config, &counts, k);
+            let pass2 = window_bytes_of(&registered, &config, &counts, k);
+            assert!(
+                pass1 <= pass2,
+                "{k} in flight: pass 1 {pass1}, pass 2 {pass2}"
+            );
+            if [1, 2, 8].contains(&k) {
+                println!(
+                    "{k} in flight: pass 1's window {:.2} GiB, pass 2's {:.2} GiB",
+                    pass1 as f64 / GIB as f64,
+                    pass2 as f64 / GIB as f64
+                );
+            }
+        }
     }
 }

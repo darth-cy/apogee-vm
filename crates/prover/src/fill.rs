@@ -1638,6 +1638,11 @@ struct Decoded {
     rs2: u64,
 }
 
+/// What an execution family's fill holds a row in its decoded rows, which
+/// [`prelude`] returns and the family reads until it has written its
+/// columns: pass 1's model counts it (`docs/spec/streaming.md` §1).
+pub(crate) const DECODED_BYTES: usize = std::mem::size_of::<Decoded>();
+
 impl Decoded {
     /// The immediate sign-extended to 64 bits.
     fn imm64(&self) -> u64 {
