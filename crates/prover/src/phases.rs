@@ -273,6 +273,29 @@ fn write_cut(w: &mut Writer, cut: &BatchCut) {
 /// cannot hold, and a `per` or a shape's count the check refuses, are
 /// refused before anything is reserved.
 fn read_cut(r: &mut Reader) -> Read<BatchCut> {
+    let cut = read_cut_fields(r)?;
+    cut.check()?;
+    Ok(cut)
+}
+
+/// The unmarked cut's reading of its cut (`docs/spec/streaming.md` §6):
+/// [`read_cut`] with the menu's shapes of no position dropped before the
+/// check. The revision that wrote the unmarked cut took a menu holding one
+/// beside shapes it planned, and its planner passed over it, as over any
+/// shape it did not plan, so the cut it opened its batches under is the menu
+/// without it.
+fn read_unmarked_cut(r: &mut Reader) -> Read<BatchCut> {
+    let mut cut = read_cut_fields(r)?;
+    if let Some(menu) = &mut cut.menu {
+        menu.retain(|shape| !shape.is_empty());
+    }
+    cut.check()?;
+    Ok(cut)
+}
+
+/// A cut as [`write_cut`] writes it, unchecked but for what is refused
+/// before anything is reserved ([`read_cut`]).
+fn read_cut_fields(r: &mut Reader) -> Read<BatchCut> {
     let per = r.u32()?;
     if !(1..=MAX_BATCH_SHARDS).contains(&per) {
         return Err("a cut's per is not 1 to MAX_BATCH_SHARDS");
@@ -299,9 +322,7 @@ fn read_cut(r: &mut Reader) -> Read<BatchCut> {
                 .collect::<Read<_>>()?,
         ),
     };
-    let cut = BatchCut { per, budget, menu };
-    cut.check()?;
-    Ok(cut)
+    Ok(BatchCut { per, budget, menu })
 }
 
 /// `PostGkr`: one entry per statement shard, in statement order.
@@ -460,15 +481,16 @@ fn read_rest(r: &mut Reader) -> Read<Rest> {
 
 /// An unmarked `PostOpening` section read by trial
 /// (`docs/spec/streaming.md` §6): as the layout before recorded cuts, its
-/// proofs and batches, and as the unmarked cut, its cut, which [`read_cut`]
-/// holds to [`BatchCut::check`], then the same. A reading holds where it
-/// consumes the section whole and is the statement's ([`of_statement`]),
-/// and [`one_reading`] takes the one that holds.
+/// proofs and batches, and as the unmarked cut, its cut, which
+/// [`read_unmarked_cut`] holds to [`BatchCut::check`] once its menu's empty
+/// shapes are dropped, then the same. A reading holds where it consumes the
+/// section whole and is the statement's ([`of_statement`]), and
+/// [`one_reading`] takes the one that holds.
 fn by_trial(bytes: &[u8], positions: &[(u32, u32)]) -> Read<Section> {
     let holds = |(proofs, openings): &Rest| of_statement(positions, proofs, openings);
     let before = read_rest(&mut Reader::new(bytes)).ok().filter(holds);
     let mut r = Reader::new(bytes);
-    let unmarked = read_cut(&mut r)
+    let unmarked = read_unmarked_cut(&mut r)
         .and_then(|cut| Ok((cut, read_rest(&mut r)?)))
         .ok()
         .filter(|(_, rest)| holds(rest));
@@ -2036,13 +2058,80 @@ mod tests {
                 assert_eq!(decode_opened(&section, statement), Err(NEITHER), "{what}");
             }
         }
-        let shapeless = BatchCut::for_node(Vec::new());
-        assert_eq!(shapeless.check(), Err("a cut's shape has no position"));
+        let unbounded = BatchCut::for_node(vec![Kind {
+            num_vars: 11,
+            columns: [1, 0, 0],
+        }]);
         assert_eq!(
-            decode_opened(&unmarked(&shapeless, &shards, &batches), &shards),
+            unbounded.check(),
+            Err("a batch shape's kind has fewer rows than 2^12 or more than 2^22")
+        );
+        assert_eq!(
+            decode_opened(&unmarked(&unbounded, &shards, &batches), &shards),
             Err(NEITHER),
             "a cut the check refuses"
         );
+    }
+
+    /// **The unmarked cut drops its menu's empty shapes**
+    /// (`docs/spec/streaming.md` §6), the review's checkpoint over a setup of
+    /// no program, which proves nothing. The revision that wrote the unmarked
+    /// cut took a menu of a usable shape and an empty one, and its planner
+    /// passed over the empty one. An archive of four shards opened as one
+    /// batch under the usable shape, the statement's kinds, its `PostOpening`
+    /// in the unmarked cut recording the menu with the empty shape after the
+    /// usable one or before it, reads back its cut without the empty shape,
+    /// and resumes to `PostOpening` under the menu without it, every policy
+    /// keeping its openings, the section as it was. A marked section that
+    /// records an empty shape, which no cut the check holds writes, is
+    /// refused still.
+    #[test]
+    fn the_unmarked_cut_drops_its_menus_empty_shapes() {
+        let (config, counts) = four();
+        let setup = standin(config);
+        let shards = statement_shards(&setup.vk.config, &counts);
+        let usable = setup.statement_kinds(&counts);
+        let cut = BatchCut::for_leaf(vec![usable.clone()], BatchCut::DEFAULT);
+        let planned = setup
+            .statement_batches(&counts, &cut)
+            .expect("the shape plans the statement");
+        assert_eq!(PlannedBatch::ranges(&planned), [[0, 4]]);
+        for menu in [vec![usable.clone(), Vec::new()], vec![Vec::new(), usable]] {
+            let recorded = BatchCut {
+                menu: Some(menu),
+                ..cut.clone()
+            };
+            assert_eq!(recorded.check(), Err("a cut's shape has no position"));
+            let section = unmarked(&recorded, &shards, &opened(&planned));
+            assert_eq!(
+                decode_opened(&section, &shards),
+                Ok((Some(cut.clone()), stand_ins(&shards), opened(&planned))),
+                "{recorded:?}: read back without its empty shape"
+            );
+            for resume in [Resume::Refuse, Resume::Archived, Resume::Rebuild] {
+                let mut archive = opened_archive(&setup, &counts, section.clone());
+                let resumed = advance(
+                    &setup,
+                    &mut archive,
+                    Phase::PostOpening,
+                    cut.clone(),
+                    resume,
+                    0,
+                );
+                assert_eq!(resumed, Ok(()), "{recorded:?}, {resume:?}");
+                assert_eq!(
+                    archive.content(Phase::PostOpening),
+                    Some(&section[..]),
+                    "{recorded:?}, {resume:?}: the section as it was"
+                );
+            }
+            let marked = encode_opened(&recorded, &stand_ins(&shards), &opened(&planned));
+            assert_eq!(
+                decode_opened(&marked, &shards),
+                Err("a cut's shape has no position"),
+                "{recorded:?}: a marked section"
+            );
+        }
     }
 
     /// **An unmarked section takes exactly one reading**
