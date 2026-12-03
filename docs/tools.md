@@ -89,14 +89,16 @@ should agree diverge there or inside a shard.
 **The openings.** `apogee stream cut`, after pass 1, gives the cut
 ([streaming.md](spec/streaming.md) §2): `per=`, a batch's most shards, `budget=`, the most
 entries of its root successor's class, `batches=`, `in_flight=`, the shards pass 2 works at once,
-a plan's or else pass 1's, and `by=`: `given`, a caller's cut; `machine`, one derived
+a plan's or else pass 1's, `held=`, pass 2's held cap in bytes and its `floor=`, or `none`, and
+`by=`: `given`, a caller's cut; `machine`, one derived
 from the machine, or `default` where its memory does not read, either with `+env` where
 `APOGEE_BATCH_CUT` replaced some of it. A derived cut adds its inputs, `memory=` (`unread` for
 `default`), `cores=` and `window=`, in bytes. Pass 2 opens each
 batch as soon as its last shard is proved, mid-run or at exit, between two `apogee open` lines,
 `[a, b) begin shards=` and `[a, b) done bytes= ms=`: `bytes=` is its `Opening`'s encoding, without
 the 12 bytes of range and length the block adds, and `ms=` its wall clock. `pass 2 done` gives
-`batches=`, `held_bytes=`, the most columns and openers held at once, `open_ms=`, every opening's
+`batches=`, `held_bytes=`, the most columns and openers held at once, `waits=`, the claims the
+held cap refused, `open_ms=`, every opening's
 wall clock summed, and `tail_ms=`, the openings' wall clock after the last shard was proved, both
 parts of its `ms=`; the archived path's `apogee block openings done` gives `shards=` and
 `batches=`, after `apogee block openings rebuilt held= planned=` where a retry rebuilds openings

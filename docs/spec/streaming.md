@@ -13,15 +13,17 @@ any work: `host::prove` wraps it at layer 0, an app's, over the `ProverSetup` th
 builds from an ELF. Beside the block it returns a `StreamingReport`: each pass's wall clock and
 the executor's time inside it, the cycle and shard counts, each pass's bound on the shards in
 flight and the most held at once, the cut (§2), and the opening batches' count, the most bytes
-held for them at once, their wall clock and the part of it after the last shard was proved.
+held for them at once, their wall clock and the part of it after the last shard was proved, and
+pass 2's held cap, if any, and the claims it held back (§2).
 
 Its working memory follows the shards in flight, not the shard or cycle count: a partial buffer
 per family (§4), the last-access tables (§3), at most `max_in_flight` shards being worked and one
 filled shard's rows per family waiting (§5), and the output, the `ShardProof`s. Beside it, pass 2
 holds each proved shard's committed columns until its opening batch is opened, as soon as the
-batch's last shard is proved (§2), and one opening at a time works over its batch's root
-successor, which the cut bounds (§2). The executor's whole output, `emulator::trace_run`'s buffers
-and event log at about 300 bytes a cycle, never exists; executing twice (§2) costs time instead.
+batch's last shard is proved (§2), within its held cap where its plan sets one (§2), and one
+opening at a time works over its batch's root successor, which the cut bounds (§2). The executor's
+whole output, `emulator::trace_run`'s buffers and event log at about 300 bytes a cycle, never
+exists; executing twice (§2) costs time instead.
 
 A shard costs its height times its circuit's width ([circuits.md](circuits.md) §1), however few
 of its rows are live. `gkr::forward` holds every inner layer as `Fp2` elements,
@@ -231,19 +233,21 @@ opening begins, so the calls come one at a time, in the order the batches open. 
 what the block holds anyway, and changes no byte of it.
 
 **The plan for pass 2.** `prover::prove_block_streaming_planned(setup, io, pass1_in_flight, plan,
-on_batch, layer)` is `prove_block_streaming_events` with pass 2's concurrency the caller's too:
-pass 1 runs at `pass1_in_flight`, then `plan` is called once, with the statement's shard counts,
-and returns a `Pass2 { cut, max_in_flight }`, the cut the shards are opened in and the shards pass
-2 works at once, at least 1 (0 is the caller's bug and panics, as `max_in_flight` 0 does at every
-entry point). An `Err` from `plan` refuses the block there, as it is, after pass 1 and before any
-shard is proved: `ProverError::Capacity` where the block does not fit its worker even at one shard
-in flight (§1). Only the cut moves bytes (§5): the block is `prove_block_streaming_batched`'s under
-the plan's cut at any two concurrencies, and each batch is handed to `on_batch` as above. It is
-where a scheduler admits pass 2, whose window and batches' openings are known only then; pass 1,
-which holds less (§1), may run at more shards in flight. `prove_block_streaming_events` is it with
-pass 2 at its `max_in_flight` under the cut its `cut` returns, `prove_block_streaming_batched`
-under a fixed cut and no hook, and `prove_block_streaming` under the machine's cut at its
-`max_in_flight`.
+on_batch, layer)` is `prove_block_streaming_events` with pass 2's concurrency and held cap the
+caller's too: pass 1 runs at `pass1_in_flight`, then `plan` is called once, with what pass 1
+fixed, a `Pass1 { counts, order }` of the statement's shard counts and its positions in the order
+pass 2 claims them (the floor, below), and returns a `Pass2 { cut, max_in_flight, held }`: the cut
+the shards are opened in, the shards pass 2 works at once, at least 1 (0 is the caller's bug and
+panics, as `max_in_flight` 0 does at every entry point), and its held cap, `None` for none (below).
+An `Err` from `plan` refuses the block there, as it is, after pass 1 and before any shard is proved:
+`ProverError::Capacity` where the block does not fit its worker even at one shard in flight (§1).
+Only the cut moves bytes (§5): the block is `prove_block_streaming_batched`'s under the plan's cut
+at any two concurrencies and caps, and each batch is handed to `on_batch` as above. It is where a
+scheduler admits pass 2, whose window, batches' openings and held floor are known only then; pass
+1, which holds less (§1), may run at more shards in flight. `prove_block_streaming_events` is it
+with pass 2 at its `max_in_flight` under the cut its `cut` returns and no cap,
+`prove_block_streaming_batched` under a fixed cut and no hook, and `prove_block_streaming` under the
+machine's cut at its `max_in_flight`.
 
 **What pass 2 holds.** From its GKR pass to its batch's opening a shard keeps its committed
 columns in their compact backing, at most 8 bytes an entry, its `M` and `W` openers, and its
@@ -260,11 +264,11 @@ whose batches all close at exit holds, as before, every committed entry of the b
 `StreamingReport::held_bytes` is the most held at once, measured, and `open_tail_ns` the openings'
 wall clock after the last shard was proved.
 
-**What bounds the held shards** is the statement alone. A worker opens the batch its shard closes,
-one opening at a time, and the other workers go on proving and placing shards beside it (§5), as
-the archived path's tasks do (§6): a shard is held until its own batch's opening ends, however many
-batches close behind the one being opened. So the most pass 2 holds for the openings is every
-shard of the statement at once:
+**What bounds the held shards**, without a cap, is the statement alone. A worker opens the batch
+its shard closes, one opening at a time, and the other workers go on proving and placing shards
+beside it (§5), as the archived path's tasks do (§6): a shard is held until its own batch's opening
+ends, however many batches close behind the one being opened. So the most pass 2 holds for the
+openings is every shard of the statement at once:
 
 ```text
 held ≤ Σ_shards  8·(|M| + |W| + |S|)·2^v + opener(|M|·2^v) + opener(|W|·2^v)
@@ -281,18 +285,95 @@ backings: any schedule of a cut of one batch, or of batches that all close at ex
 other cut whose first opening outlasts the rest of pass 2. The reference block, one batch, holds at
 most 8.49 GiB.
 
-The cut's 32 bytes an entry of a batch's class (above), and the admission that prices a block's
-openings by it ([orchestration.md](orchestration.md) §4), are one running opening's tables and the
-held shards of two batches: the one being opened and the one filling behind it, as measured. A
-block of many batches holds more wherever its openings lag its shards. While one batch opens, the
-other workers fill and close the batches after it, which wait beside it, held, with the one filling
-behind them; at exit every batch that closes there, batch 0, each holding a window family's shard
-or a family's last, partial one, and each whose last shard is proved after the execution ends, is
-held at once and released one opening at a time in the tail. The reference statement with 64
-`ADD_SUB_LUI_AUIPC` shards at `2^22` in place of its one is cut by `BatchCut::DEFAULT` into 6
-batches of a class of at most `2^30`, and may hold 158.6 GiB, five times the 32 GiB its largest
-batch is priced at. Neither `max_in_flight` nor the budget bounds the held shards below the
-statement's: only the openings' pace against the shards' does, which nothing before pass 2 knows.
+The cut's 32 bytes an entry of a batch's class (above), and the eager policy's admission that
+prices a block's openings by it ([orchestration.md](orchestration.md) §4), are one running
+opening's tables and the held shards of two batches: the one being opened and the one filling
+behind it, as measured. Without a cap a block of many batches holds more wherever its openings lag
+its shards. While one batch opens, the other workers fill and close the batches after it, which
+wait beside it, held, with the one filling behind them; at exit every batch that closes there,
+batch 0, each holding a window family's shard or a family's last, partial one, and each whose last
+shard is proved after the execution ends, is held at once and released one opening at a time in
+the tail. The reference statement with 64 `ADD_SUB_LUI_AUIPC` shards at `2^22` in place of its
+one, 106 shards, is cut by `BatchCut::DEFAULT` into 6 batches of a class of at most `2^30`, and may
+hold 158.6 GiB, five times the 32 GiB its largest batch is priced at. Neither `max_in_flight` nor
+the budget bounds the held shards below the statement's; a held cap does.
+
+**The held cap.** A plan's `held`, in bytes, bounds them by backpressure on the claims. Pass 2
+**reserves** each shard at its family's `FamilyRegistration::held_bytes`, `h`, from its claim to
+the end of its batch's opening, and a batch is **closing** from the claim of its last shard to the
+end of its opening. A worker claims the next shard in fill order only where the reservations with
+its `h` are within the cap, or no batch is closing; otherwise the shard is left waiting, the
+executor unstepped (§5), and the worker waits until an opening ends and tries again. A window
+round takes the next shards while the same holds, at most `max_in_flight` and at least one: every
+opening has ended when a round begins, so no batch is closing then, and no round's task waits, as
+a task on rayon's pool that did might hold the opening it waits for. A wait needs a closing batch,
+and a closing batch is released without another claim: its shards are all claimed, each proved by
+a worker that claims nothing first, its last closes it, and its opening waits for no claim. With
+no batch closing every reserved shard's batch still needs a claim, and a wait would never end: that
+claim is made, and the floor, below, is what it can reach. A failure or a panic stops the pipeline
+and ends every wait (§5). `HeldShard::bytes` is at most its shard's `h`, so pass 2 holds at most
+what it reserves. `None` is pass 2 without a cap, and so is a cap no reservation reaches: the same
+claims at the same moments. `StreamingReport::held_cap` is the cap and `held_waits` the claims it
+refused.
+
+**The floor.** With `σ_1 … σ_N` the statement's positions in the order pass 2 claims them,
+`Pass1::order` — the shards the execution fills, in fill order, pass 1's, which pass 2's execution
+repeats (§4), then the window shards in statement order — and `h(p)` position `p`'s held bound:
+
+```text
+open_j  =  Σ h(σ_i) over the i < j whose batch holds a position among σ_j … σ_N
+floor   =  max_j ( open_j + h(σ_j) )
+```
+
+`open_j` is what the claims before `σ_j` reserve in batches not wholly claimed: the floor is the
+most reserved at a claim if each shard were proved as it is claimed and each batch opened as it
+closes. `prover::held_floor_of(families, config, counts, order, batches, 0)`, which needs no key,
+and `ProverSetup::held_floor(pass1, batches, 0)` give it once pass 1 has fixed the statement and a
+cut its batches.
+
+**Theorem.** Under a cap `C ≥ floor` the reservations never exceed `C`, so neither does what pass 2
+holds for the openings, and every wait ends. *Proof.* Reservations rise only at a claim, and the
+claims come in the order `σ`: a worker's under the pipeline's lock, at the head of fill order, and
+a round's in statement order, after every claim of the pipeline. A claim made while a batch is
+closing is admitted only within `C`. One made while none is finds every batch wholly claimed
+released, so every reserved shard is a `σ_i`, `i < j`, whose batch holds an unclaimed position:
+the reservations are at most `open_j`, and with `σ_j`'s at most the floor. A wait ends as above. ∎
+The floor is exact: at one shard in flight a worker opens what its shard closes before it claims
+again, so no batch is closing at a claim, and the reservations reach `open_j + h(σ_j)` at every
+`j`. It depends on neither `max_in_flight` nor the order shards finish in: a shard is reserved from
+its claim, proved or not, and a batch is closing from its last claim, so shards in flight that
+finish out of fill order add nothing. Under a cap below it, a claim no closing batch can make room
+for passes the cap.
+
+**Batches behind.** `held_floor_of(…, b)` is the floor with the last `b` batches wholly claimed
+still reserved beside each claim, as if their openings had not ended: a cap at which the claims go
+on while `b` batches open, as the eager openings intend, where the floor holds them back while one
+does. A cap between the two waits less than the floor.
+
+The reference block, one batch, closes at its last claim: its floor, and one batch behind, is every
+shard held, 8.49 GiB, at any order. The 106-shard statement above, claimed as an execution that runs
+every family evenly fills it, its full shards spread through the run and its partial ones at exit,
+has a floor of 40.15 GiB under `BatchCut::DEFAULT`'s 6 batches, the largest 38.83 GiB, and 78.28 GiB
+one batch behind; under the reference deployment's pinned cut ([orchestration.md](orchestration.md)
+§4), 64 batches, every one but the first and the last a single add/sub shard, 10.86 GiB, and 13.24
+GiB one batch behind; against 158.62 GiB without a cap.
+
+**What a capped pass 2 holds.** A shard in flight holds at most its `shard_bytes` (§1), of which its
+reservation covers `h`; a placed one at most its `h`, within the reservations; and one opening's
+tables, about 16 bytes an entry of its batch's class, are beside them. So under a cap `C` at least
+the floor, at `k` shards in flight pass 2 holds at most
+
+```text
+window_beside_held(k) + C + 16·class
+```
+
+for its shards and openings, `window_beside_held(k)` the `k` costliest shards' `shard_bytes − h`:
+`prover::window_beside_held_of(families, config, counts, k)`, which needs no key, and
+`ProverSetup::window_beside_held`. The claims in flight are reserved too, so under the floor alone
+all but one may wait while a batch is closing; `prover::held_window_of(…, k − 1)` and
+`ProverSetup::held_window`, the `k − 1` largest `h`, is the room beside the floor at which `k` run
+while the closing batches are the floor's, the room a scheduler that sizes a cap for `k` adds
+([orchestration.md](orchestration.md) §4).
 
 **The opening holds pass 2's columns to pass 1's.** A batch's opening takes each shard's `M`
 commitment from the statement, pass 1's, and its polynomials from pass 2's columns, so columns that
@@ -361,27 +442,29 @@ pass 1 asserts that each family's count is the plan's.
 `std::thread::scope` and one `std::sync::Mutex` around a `Source`, which holds the executor, the
 filled shards no worker has claimed, and the counts. Under the lock a worker gives back its shard
 and claims the next: a waiting one, or else it steps the executor itself until a buffer fills
-(`Source::claim`, the only place the guest runs). Outside the lock it builds the shard's columns,
+(`Source::next`, the only place the guest runs). Outside the lock it builds the shard's columns,
 works it and drops all of it but what its batch's opening reads (§2), and opens the batch its
 shard closes before it gives the shard back. These are the prover's only threads. Beside the
 pipeline's lock, pass 2 places a proved shard and takes a closed batch under one more,
-`prover::eager`'s, which is never held while a shard is worked or a batch opened, nor together
-with the pipeline's. Within a shard, parallelism is rayon over data.
+`prover::eager`'s, which is never held while a shard is worked or a batch opened, nor while another
+lock is taken: under a held cap a claim takes it inside the pipeline's to reserve, and nothing takes
+the two the other way (§2). Within a shard, parallelism is rayon over data.
 
 | held | bound | by |
 | --- | --- | --- |
 | claimed shards, and all built from them | `max_in_flight` | one a worker; asserted in `Source::claim` |
-| filled, unclaimed shards | rows only, one per family but an RX call's | the executor steps only for a claim with nothing waiting, a step fills at most one buffer a family but an RX call's families (§4) and the exit one; asserted in `Source::admit` |
-| proved shards' committed columns and openers | the block's committed entries | held from a shard's GKR pass to its batch's opening, as soon as the batch closes (§2) |
+| filled, unclaimed shards | rows only, one per family but an RX call's | the executor steps only for a claim with nothing waiting, a step fills at most one buffer a family but an RX call's families (§4) and the exit one; asserted in `Source::admit`. A claim a held cap refuses leaves its shard waiting, so the executor waits with it |
+| proved shards' committed columns and openers | the block's committed entries; under a held cap at least its floor, the cap | held from a shard's GKR pass to its batch's opening, as soon as the batch closes; under a cap, reserved from the shard's claim, a claim the cap does not hold waiting while a batch is closing (§2) |
 | openings running | one, its root successor's class within `budget` | `prover::eager`: a batch that closes while another is opened waits for it (§2) |
 
 The executor never runs ahead of demand, and no worker waits for another: a slow shard holds one
 worker, and an opening the worker that runs it, its place in the window held until the opening
-ends. The workers are not rayon threads. A shard's forward pass and sumchecks run on rayon's
-global pool, so `RAYON_NUM_THREADS` sets the cores the shards share, and a worker blocked in that
-work cannot take a second shard as a rayon thread waiting in a nested join would. Fills run on the
-workers' own threads, one each, so up to `RAYON_NUM_THREADS + max_in_flight` threads are runnable.
-Fork-join cannot express this: below one shard per core, a round waits for its slowest shard.
+ends; only a claim a held cap refuses waits, for an opening (§2). The workers are not rayon
+threads. A shard's forward pass and sumchecks run on rayon's global pool, so `RAYON_NUM_THREADS`
+sets the cores the shards share, and a worker blocked in that work cannot take a second shard as a
+rayon thread waiting in a nested join would. Fills run on the workers' own threads, one each, so up
+to `RAYON_NUM_THREADS + max_in_flight` threads are runnable. Fork-join cannot express this: below
+one shard per core, a round waits for its slowest shard.
 
 - **The block is independent of the schedule.** A shard's proof is a function of the global state
   and its own columns, its transcript a fresh sponge seeded with the digest ([proof.md](proof.md)
@@ -394,7 +477,9 @@ Fork-join cannot express this: below one shard per core, a round waits for its s
   order, a claimed shard is worked to its end, a failure stops later claims (`Source::fail`), and
   an executor failure ranks after every shard it filled.
 - **No deadlock**: the lock is never held while a shard is worked or taken twice by one worker,
-  and nothing waits under it but the executor's step.
+  and nothing waits under it but the executor's step. A claim a held cap refuses waits outside it,
+  for a closing batch's opening to end, which needs no claim; a failure or a panic ends the wait
+  (§2).
 - **A panic** stops the claims, through a drop guard (`StopOnPanic`) or, inside the executor, the
   poisoned lock; the shards in flight finish, and the panic is re-raised as itself.
 
