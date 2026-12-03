@@ -50,10 +50,15 @@
 //! are proved in fill order (`docs/spec/streaming.md` §2). The worker that
 //! proves it opens the batch then, one opening at a time ([`crate::eager`]),
 //! and under [`prove_block_streaming_events`] hands it to the caller, a
-//! [`BatchReady`], before the next opening begins.
-//! And no worker waits on another: there is no fork-join round, so no barrier
-//! for the slowest shard of one to hold the rest behind, and a batch closed
-//! while another is opened is left to the worker opening that one.
+//! [`BatchReady`], before the next opening begins. Under a plan's **held
+//! cap** ([`Pass2::held`]) each claimed shard is reserved until its batch's
+//! opening ends, and a claim the cap does not hold waits while a batch is
+//! closing, so what pass 2 holds stays within a cap at least its floor
+//! ([`ProverSetup::held_floor`]; `docs/spec/streaming.md` §2).
+//! And no worker waits on another, but for a claim a held cap refuses: there
+//! is no fork-join round, so no barrier for the slowest shard of one to hold
+//! the rest behind, and a batch closed while another is opened is left to the
+//! worker opening that one.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -130,8 +135,19 @@ pub struct StreamingReport {
     /// from its GKR pass to the end of its batch's opening, which begins as
     /// soon as the batch's last shard is proved (`docs/spec/streaming.md` §2).
     /// It depends on the schedule, as the moments batches close do: a cut of
-    /// one batch holds every shard at its peak at any schedule.
+    /// one batch holds every shard at its peak at any schedule. Under a held
+    /// cap at least its floor it is at most the cap
+    /// (`docs/spec/streaming.md` §2, "The held cap").
     pub held_bytes: u64,
+    /// The held cap pass 2 ran under, its plan's ([`Pass2::held`]): what it
+    /// reserves for the openings at once, each claimed shard at its family's
+    /// held bound until its batch's opening ends; `None` for none, at every
+    /// entry point but [`prove_block_streaming_planned`].
+    pub held_cap: Option<u64>,
+    /// How many claims the held cap refused: a worker's, which waited for an
+    /// opening to end, or a window round's next shard, which went to the
+    /// round after. 0 without a cap.
+    pub held_waits: u64,
     /// The openings' wall clock, every batch's summed: they run one at a time,
     /// beside the shards in flight. A part of `pass2_ns`.
     pub open_ns: u64,
@@ -189,9 +205,27 @@ pub struct BatchReady {
     pub layer: u32,
 }
 
+/// What pass 1 fixed that a plan for pass 2 is made of
+/// ([`prove_block_streaming_planned`]): the statement's shard counts, and the
+/// order pass 2 claims its shards in, from which the held cap's floor is
+/// computed ([`ProverSetup::held_floor`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pass1 {
+    /// The statement's shard counts, one a family of its config, in the
+    /// config's order (`docs/spec/proof.md` §1).
+    pub counts: Vec<u32>,
+    /// Every statement position once, in the order pass 2 claims its shard
+    /// (`docs/spec/streaming.md` §2, "The floor"): the shards the execution
+    /// fills, in the order it fills them, which pass 1 recorded and pass 2's
+    /// execution repeats, then the window families' shards, in statement
+    /// order.
+    pub order: Vec<u32>,
+}
+
 /// What pass 2 runs under, as a plan made once pass 1 has fixed the
 /// statement gives it ([`prove_block_streaming_planned`]): the cut the
-/// statement's shards are opened in, and the shards pass 2 works at once.
+/// statement's shards are opened in, the shards pass 2 works at once, and
+/// its held cap.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pass2 {
     /// The cut the statement's shards are opened in
@@ -201,6 +235,16 @@ pub struct Pass2 {
     /// bound, at least 1. Pass 1's need not be it: what a worker holds in
     /// pass 1 is less (`docs/spec/streaming.md` §1).
     pub max_in_flight: usize,
+    /// Its **held cap**, in bytes, or `None` for none
+    /// (`docs/spec/streaming.md` §2, "The held cap"): each claimed shard is
+    /// reserved at its family's held bound until its batch's opening ends,
+    /// and a claim the cap does not hold waits while a batch is closing. At
+    /// least the floor ([`ProverSetup::held_floor`]), what pass 2 holds for
+    /// the openings never passes it, and no claim waits forever; below it a
+    /// claim no opening can make room for passes it. `None` holds every
+    /// shard until its batch's opening, however many batches close behind
+    /// it, as every other entry point does. It moves no byte of the block.
+    pub held: Option<u64>,
 }
 
 /// The hook a proof hands its batches to: called one batch at a time, so a
@@ -339,7 +383,13 @@ pub fn prove_block_streaming_batched(
 ) -> Result<(BlockProof, StreamingReport), ProverError> {
     crate::check_layer(layer)?;
     crate::check_cut(&cut)?;
-    let fixed = move |_: &[u32]| Ok(Pass2 { cut, max_in_flight });
+    let fixed = move |_: &Pass1| {
+        Ok(Pass2 {
+            cut,
+            max_in_flight,
+            held: None,
+        })
+    };
     stream(setup, io, max_in_flight, Some(Box::new(fixed)), None, layer)
 }
 
@@ -370,7 +420,7 @@ pub fn prove_block_streaming_batched(
 /// block and puts nothing in. At `layer`, the caller's
 /// (`docs/spec/proof.md` §2), last as at every entry point: 0 for an app's
 /// block. [`prove_block_streaming_planned`] with pass 2 at `max_in_flight`
-/// too, under the cut `cut` returns.
+/// too, under the cut `cut` returns and no held cap.
 pub fn prove_block_streaming_events<C, F>(
     setup: &ProverSetup,
     io: &GuestIo,
@@ -383,42 +433,50 @@ where
     C: FnOnce(&[u32]) -> BatchCut,
     F: FnMut(BatchReady) + Send,
 {
-    let plan = move |counts: &[u32]| {
+    let plan = move |pass1: &Pass1| {
         Ok(Pass2 {
-            cut: cut(counts),
+            cut: cut(&pass1.counts),
             max_in_flight,
+            held: None,
         })
     };
     prove_block_streaming_planned(setup, io, max_in_flight, plan, on_batch, layer)
 }
 
 /// [`prove_block_streaming_events`], pass 2 run under the caller's plan: the
-/// cut the statement's shards are opened in and the shards pass 2 works at
-/// once, both made once pass 1 has fixed the statement
+/// cut the statement's shards are opened in, the shards pass 2 works at
+/// once and its held cap, all made once pass 1 has fixed the statement
 /// (`docs/spec/streaming.md` §2). The hook a scheduler admits a block's
-/// pass 2 through: what pass 2 holds, its in-flight window and its batches'
-/// openings, is known only then, and pass 1 holds less (§1).
+/// pass 2 through: what pass 2 holds, its in-flight window, its batches'
+/// openings and the floor of its held shards, is known only then, and pass
+/// 1 holds less (§1).
 ///
 /// Pass 1 runs at `pass1_in_flight`, at least 1. `plan` is then called once,
-/// with the statement's shard counts, after pass 1 and before pass 2:
+/// with what pass 1 fixed, a [`Pass1`] of the statement's shard counts and
+/// the order pass 2 claims its shards in, after pass 1 and before pass 2:
 ///
-/// - `Ok(Pass2 { cut, max_in_flight })`: pass 2 works `max_in_flight` shards
-///   at once and opens them in the batches `cut` makes. A `max_in_flight` of
-///   0 is the caller's bug and panics there, as `max_in_flight` 0 does at
-///   every entry point; a `cut` no batch is opened under,
-///   [`BatchCut::check`]'s refusal, is [`ProverError::Cut`] there, before
-///   any shard is proved.
+/// - `Ok(Pass2 { cut, max_in_flight, held })`: pass 2 works `max_in_flight`
+///   shards at once, opens them in the batches `cut` makes, and keeps what
+///   it reserves for the openings within `held`, if it is `Some`
+///   ([`Pass2::held`]; [`ProverSetup::held_floor`] is the least it keeps).
+///   A `max_in_flight` of 0 is the caller's bug and panics there, as
+///   `max_in_flight` 0 does at every entry point; a `cut` no batch is opened
+///   under, [`BatchCut::check`]'s refusal, is [`ProverError::Cut`] there,
+///   before any shard is proved.
 /// - `Err(e)`: the block is refused there, `e` as it is, pass 1's work spent
 ///   and no shard proved. [`ProverError::Capacity`] is how a plan says the
 ///   block does not fit its worker even at one shard in flight.
 ///
-/// Neither pass's concurrency reaches a byte (`docs/spec/streaming.md` §5):
-/// the block is [`prove_block_streaming_batched`]'s under the cut the plan
-/// returns, at any `pass1_in_flight` and `max_in_flight`, and `on_batch`
-/// gets its batches as [`prove_block_streaming_events`] hands them over. The
-/// report records both bounds ([`StreamingReport::pass1_max_in_flight`],
-/// [`StreamingReport::pass2_max_in_flight`]). At `layer`, the caller's, last
-/// as at every entry point.
+/// Neither pass's concurrency nor the cap reaches a byte
+/// (`docs/spec/streaming.md` §5): the block is
+/// [`prove_block_streaming_batched`]'s under the cut the plan returns, at
+/// any `pass1_in_flight`, `max_in_flight` and `held`, and `on_batch` gets its
+/// batches as [`prove_block_streaming_events`] hands them over. The report
+/// records both bounds ([`StreamingReport::pass1_max_in_flight`],
+/// [`StreamingReport::pass2_max_in_flight`]), the cap and how often it held
+/// a claim back ([`StreamingReport::held_cap`],
+/// [`StreamingReport::held_waits`]). At `layer`, the caller's, last as at
+/// every entry point.
 pub fn prove_block_streaming_planned<P, F>(
     setup: &ProverSetup,
     io: &GuestIo,
@@ -428,7 +486,7 @@ pub fn prove_block_streaming_planned<P, F>(
     layer: u32,
 ) -> Result<(BlockProof, StreamingReport), ProverError>
 where
-    P: FnOnce(&[u32]) -> Result<Pass2, ProverError>,
+    P: FnOnce(&Pass1) -> Result<Pass2, ProverError>,
     F: FnMut(BatchReady) + Send,
 {
     crate::check_layer(layer)?;
@@ -443,13 +501,12 @@ where
     )
 }
 
-/// The caller's plan for pass 2, made from the statement's shard counts once
-/// pass 1 has fixed them.
-type PlanOf<'p> = Box<dyn FnOnce(&[u32]) -> Result<Pass2, ProverError> + 'p>;
+/// The caller's plan for pass 2, made from what pass 1 fixed.
+type PlanOf<'p> = Box<dyn FnOnce(&Pass1) -> Result<Pass2, ProverError> + 'p>;
 
 /// Both passes, pass 1 at `pass1_in_flight` and pass 2 under the plan `given`
-/// makes of the statement's shard counts or, for `None`, under the machine's
-/// cut at `pass1_in_flight`, either made once pass 1 has fixed the
+/// makes of what pass 1 fixed or, for `None`, under the machine's cut at
+/// `pass1_in_flight` and no held cap, either made once pass 1 has fixed the
 /// statement, handing each batch to `on_batch` as it is opened if there is
 /// one, at `layer`, which the caller has checked.
 fn stream<'h>(
@@ -472,8 +529,12 @@ fn stream<'h>(
         pass1_max_in_flight: pass1_in_flight,
         ..StreamingReport::default()
     };
-    let (global, done) = pass1(setup, io, pass1_in_flight, layer, &mut report)?;
+    let (global, done, order) = pass1(setup, io, pass1_in_flight, layer, &mut report)?;
     let counts = &global.statement.shard_counts;
+    let fixed = Pass1 {
+        counts: counts.clone(),
+        order,
+    };
     // Pass 2's plan, now that pass 1 has fixed the statement: the caller's,
     // whose refusal refuses the block here, or the machine's cut at pass 1's
     // bound.
@@ -481,8 +542,12 @@ fn stream<'h>(
         .is_none()
         .then(|| setup.derive_cut(counts, pass1_in_flight))
         .transpose()?;
-    let Pass2 { cut, max_in_flight } = match given {
-        Some(plan_of) => plan_of(counts)?,
+    let Pass2 {
+        cut,
+        max_in_flight,
+        held,
+    } = match given {
+        Some(plan_of) => plan_of(&fixed)?,
         None => Pass2 {
             cut: derived
                 .as_ref()
@@ -490,6 +555,7 @@ fn stream<'h>(
                 .cut
                 .clone(),
             max_in_flight: pass1_in_flight,
+            held: None,
         },
     };
     assert!(
@@ -498,17 +564,22 @@ fn stream<'h>(
     );
     report.pass2_max_in_flight = max_in_flight;
     report.cut = cut.clone();
+    report.held_cap = held;
     // A cut no batch is opened under, and under a menu no shape fits,
     // refused here: after pass 1, before pass 2.
     crate::check_cut(&cut)?;
     let batches = setup.statement_batches(counts, &cut)?;
     dlog!(
         Phase,
-        "apogee stream   cut per={} budget={} batches={} in_flight={} by={}",
+        "apogee stream   cut per={} budget={} batches={} in_flight={} held={} by={}",
         cut.per,
         cut.budget,
         batches.len(),
         max_in_flight,
+        held.map_or("none".to_string(), |cap| {
+            let floor = setup.held_floor(&fixed, &PlannedBatch::ranges(&batches), 0);
+            format!("{cap} floor={floor}")
+        }),
         match &derived {
             None => "given".to_string(),
             Some(d) => format!(
@@ -545,6 +616,7 @@ fn stream<'h>(
         &done,
         max_in_flight,
         batches,
+        held,
         events.as_ref(),
         &mut report,
     )?;
@@ -570,13 +642,17 @@ type ShardId = (FamilyId, u32);
 /// and the window families' after the pipeline, over the final state, in
 /// batches under the same bound; the commitments are placed in statement order
 /// for the global transcript to absorb, at `layer` (`docs/spec/proof.md` §2).
+/// Beside them, every statement position in the order pass 2 claims its
+/// shard ([`Pass1::order`]): the fill order, which pass 2's execution
+/// repeats, then the window shards in statement order, as both passes take
+/// them.
 fn pass1(
     setup: &ProverSetup,
     io: &GuestIo,
     max_in_flight: usize,
     layer: u32,
     report: &mut StreamingReport,
-) -> Result<(GlobalCommitState, StreamedExecution), ProverError> {
+) -> Result<(GlobalCommitState, StreamedExecution, Vec<u32>), ProverError> {
     let started = Instant::now();
     let config = &setup.program.config;
     // A config with no window height is refused before the guest runs.
@@ -584,7 +660,7 @@ fn pass1(
 
     let run = StreamingRun::new(&setup.program.image, io, &setup.program.tables, config)
         .map_err(|e| ProverError::Trace(e.to_string()))?;
-    let piped = pipeline(1, run, max_in_flight, |chunk| {
+    let piped = pipeline(1, run, max_in_flight, &Open, |chunk| {
         let height = setup.registration(chunk.family).height;
         memory_commitment(setup, chunk.family, &chunk_source(setup, io, chunk, height))
     })?;
@@ -592,6 +668,7 @@ fn pass1(
     let mut peak = piped.peak_in_flight;
     let done = piped.done;
     let filled = piped.results;
+    let fill_order = piped.order;
     report.cycles = done.execution.cycle_count;
     let ids: Vec<ShardId> = filled.iter().map(|(id, _)| *id).collect();
     let Record {
@@ -612,6 +689,11 @@ fn pass1(
         .zip(&commitments)
         .filter(|(_, c)| c.is_none())
         .map(|(id, _)| *id)
+        .collect();
+    let claims: Vec<u32> = fill_order
+        .iter()
+        .chain(&pending)
+        .map(|&(family, index)| position(&order, family, index) as u32)
         .collect();
     for batch in pending.chunks(max_in_flight) {
         peak = peak.max(batch.len());
@@ -656,7 +738,7 @@ fn pass1(
         peak,
         max_in_flight
     );
-    Ok((global, done))
+    Ok((global, done, claims))
 }
 
 /// The statement's variable-length record of a finished execution, and its
@@ -765,6 +847,12 @@ fn chunk_source<'a>(
 /// a batch opens it at once, one opening at a time ([`Eager`]), and the
 /// batch's shards go with its opening. The proofs and the batches come back
 /// in statement order.
+///
+/// Under the held cap `held`, each shard is reserved at its family's held
+/// bound as it is claimed, a worker's claim waits while the cap does not
+/// hold it and a batch is closing, and a window round takes the shards the
+/// cap admits (`docs/spec/streaming.md` §2, "The held cap"). `None` is the
+/// pass without it.
 #[allow(clippy::too_many_arguments)]
 fn pass2(
     setup: &ProverSetup,
@@ -773,6 +861,7 @@ fn pass2(
     pass1: &StreamedExecution,
     max_in_flight: usize,
     batches: Vec<PlannedBatch>,
+    held: Option<u64>,
     events: Option<&Events<'_>>,
     report: &mut StreamingReport,
 ) -> Result<(Vec<ShardProof>, Vec<OpeningBatch>), ProverError> {
@@ -792,7 +881,18 @@ fn pass2(
     // through, handing the batch to the caller's hook, if there is one,
     // before the next opening may begin.
     let eager: Eager<(ShardProof, HeldShard), (Vec<ShardProof>, OpeningBatch)> =
-        Eager::new(PlannedBatch::ranges(&batches), order.len());
+        Eager::capped(PlannedBatch::ranges(&batches), order.len(), held);
+    // Under a cap, what admits a claim: its shard reserved in `eager` at its
+    // family's held bound.
+    let capped = held.map(|_| Capped {
+        eager: &eager,
+        order: &order,
+        bounds: crate::held_bounds(&setup.families, config, &global.statement.shard_counts),
+    });
+    let gate: &dyn Gate = match &capped {
+        Some(capped) => capped,
+        None => &Open,
+    };
     let open = |start: u32, shards: Vec<(ShardProof, HeldShard)>| {
         let (proofs, held): (Vec<ShardProof>, Vec<HeldShard>) = shards.into_iter().unzip();
         // The shape the cut planned the batch under, if any.
@@ -813,7 +913,7 @@ fn pass2(
 
     let run = StreamingRun::new(&setup.program.image, io, &setup.program.tables, config)
         .map_err(|e| ProverError::Trace(e.to_string()))?;
-    let piped = pipeline(2, run, max_in_flight, |chunk| {
+    let piped = pipeline(2, run, max_in_flight, gate, |chunk| {
         let height = setup.registration(chunk.family).height;
         let source = chunk_source(setup, io, chunk, height);
         let (proof, held) = prove_source(&ctx, chunk.family, chunk.index, &source)?;
@@ -869,7 +969,30 @@ fn pass2(
         .filter(|(_, filled)| !**filled)
         .map(|(id, _)| *id)
         .collect();
-    for round in pending.chunks(max_in_flight) {
+    let mut rest: &[ShardId] = &pending;
+    while !rest.is_empty() {
+        let most = rest.len().min(max_in_flight);
+        // Under a cap a round takes its next shards while the cap admits
+        // them, in statement order, and the first always: every opening has
+        // ended when a round begins, so no batch is closing then
+        // (`docs/spec/streaming.md` §2, "The held cap"). No task waits on
+        // the cap: a rayon task that did could hold the opening it waits for.
+        let take = match &capped {
+            None => most,
+            Some(capped) => {
+                let admitted = rest[..most]
+                    .iter()
+                    .take_while(|&&id| capped.reserve(id).is_ok())
+                    .count();
+                assert!(
+                    admitted > 0,
+                    "streaming: the held cap refused a window round's first shard"
+                );
+                admitted
+            }
+        };
+        let (round, after) = rest.split_at(take);
+        rest = after;
         peak = peak.max(round.len());
         first_error(
             round
@@ -902,16 +1025,18 @@ fn pass2(
         openings.push(opening);
     }
     report.held_bytes = measured.held_peak;
+    report.held_waits = measured.waits;
     report.open_ns = measured.open_ns;
     report.open_tail_ns = measured.tail_ns;
     report.pass2_ns = started.elapsed().as_nanos() as u64;
     dlog!(
         Phase,
-        "apogee stream   pass 2 done shards={} batches={} held_bytes={} open_ms={:.1} \
+        "apogee stream   pass 2 done shards={} batches={} held_bytes={} waits={} open_ms={:.1} \
          tail_ms={:.1} ms={:.1} execute_ms={:.1} peak_in_flight={}/{}",
         proofs.len(),
         openings.len(),
         report.held_bytes,
+        report.held_waits,
         report.open_ns as f64 / 1e6,
         report.open_tail_ns as f64 / 1e6,
         report.pass2_ns as f64 / 1e6,
@@ -1093,6 +1218,7 @@ pub fn witness_block_streaming<T: Send, E: Send>(
         1,
         run,
         max_in_flight,
+        &Open,
         |chunk| {
             let height = setup.registration(chunk.family).height;
             let source = chunk_source(setup, io, chunk, height);
@@ -1170,14 +1296,62 @@ pub fn witness_block_streaming<T: Send, E: Send>(
 // ---------------------------------------------------------------------------
 
 /// What [`pipeline`] hands back: every filled shard's result, in no particular
-/// order, and what the execution left behind.
+/// order, the order the execution filled them in, and what it left behind.
 struct Piped<T> {
     results: Vec<(ShardId, T)>,
+    /// Every shard the execution filled, in the order it filled them, which
+    /// is the order they were claimed in.
+    order: Vec<ShardId>,
     done: StreamedExecution,
     /// The executor's time, summed over every step any worker took.
     execute_ns: u64,
     /// The most shards claimed and not yet given back at once.
     peak_in_flight: usize,
+}
+
+/// What admits a claim (`docs/spec/streaming.md` §2, "The held cap"): pass
+/// 2's held cap, [`Capped`], or nothing, [`Open`].
+trait Gate: Sync {
+    /// Admit shard `id`, the next in fill order, to be claimed, reserving
+    /// what it holds; or refuse it, `Err` the ticket [`Gate::wait`] takes.
+    fn reserve(&self, id: ShardId) -> Result<(), u64>;
+    /// Wait until what refused `ticket` may have changed.
+    fn wait(&self, ticket: u64);
+    /// The pipeline has stopped: end every wait, and refuse nothing.
+    fn stop(&self);
+}
+
+/// No gate: every claim at once, as without a cap.
+struct Open;
+
+impl Gate for Open {
+    fn reserve(&self, _: ShardId) -> Result<(), u64> {
+        Ok(())
+    }
+    fn wait(&self, _: u64) {}
+    fn stop(&self) {}
+}
+
+/// Pass 2's held cap: each shard claimed reserved in the openings' counts,
+/// [`Eager::reserve`], at its family's held bound, `bounds` by statement
+/// position, `order` the statement's shards.
+struct Capped<'a, T, R> {
+    eager: &'a Eager<T, R>,
+    order: &'a [ShardId],
+    bounds: Vec<u64>,
+}
+
+impl<T: Send, R: Send> Gate for Capped<'_, T, R> {
+    fn reserve(&self, (family, index): ShardId) -> Result<(), u64> {
+        let at = position(self.order, family, index);
+        self.eager.reserve(at, self.bounds[at])
+    }
+    fn wait(&self, ticket: u64) {
+        self.eager.wait(ticket);
+    }
+    fn stop(&self) {
+        self.eager.stop();
+    }
 }
 
 /// **The pipeline**: `workers` threads over one executor, each claiming the
@@ -1199,19 +1373,26 @@ struct Piped<T> {
 ///   each shard, and a worker blocked on it cannot take a second shard the way
 ///   a rayon thread parked in a nested join steals a second task, so a thread
 ///   count would bound nothing.
-/// - **Demand.** The executor runs only inside [`Source::claim`], for the
+/// - **Demand.** The executor runs only inside [`Source::next`], for the
 ///   worker claiming, and only when no shard it filled is waiting; so it never
 ///   runs ahead of the workers, and what waits is at most one shard of rows per
 ///   family ([`Source::admit`] asserts it).
 /// - **No barrier.** A worker claims its next shard when its own is done, not
 ///   when its neighbours' are.
 /// - **No deadlock and no lost failure.** There is one lock, never held while
-///   a shard is worked or a batch opened, never taken twice, and never held
-///   together with the openings', which is held only to count. A failure stops
+///   a shard is worked or a batch opened, never taken twice, and held with the
+///   openings' only as a claim's reservation takes that inside it, the
+///   openings' never held while another is taken. A failure stops
 ///   every claim after it, and the one returned is the earliest in fill order,
 ///   which is the same one at any worker count ([`Source::fail`]). A panic
 ///   stops the claims too, and is re-raised as itself once every worker has
 ///   stopped.
+///
+/// `gate` admits each claim, the next shard in fill order: pass 2's held cap
+/// may refuse one, and its worker waits outside the lock, the shard left
+/// waiting and the executor unstepped, until an opening ends, and claims
+/// again (`docs/spec/streaming.md` §2, "The held cap"). A stop ends every
+/// wait, so a failure or a panic still ends the pipeline.
 ///
 /// What it does not decide is anything a proof reads: the block is assembled by
 /// statement position afterwards, so the order shards finish in reaches
@@ -1220,9 +1401,10 @@ fn pipeline<T: Send>(
     pass: u8,
     run: StreamingRun<'_>,
     workers: usize,
+    gate: &dyn Gate,
     work: impl Fn(&ShardChunk) -> Result<T, ProverError> + Sync,
 ) -> Result<Piped<T>, ProverError> {
-    pipeline_with(pass, run, workers, work, |e| {
+    pipeline_with(pass, run, workers, gate, work, |e| {
         ProverError::Trace(e.to_string())
     })
 }
@@ -1234,13 +1416,14 @@ fn pipeline_with<T: Send, E: Send>(
     pass: u8,
     run: StreamingRun<'_>,
     workers: usize,
+    gate: &dyn Gate,
     work: impl Fn(&ShardChunk) -> Result<T, E> + Sync,
     stopped: fn(EmuError) -> E,
 ) -> Result<Piped<T>, E> {
     let source = Mutex::new(Source::new(pass, workers, run, stopped));
     let joined: Vec<_> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..workers)
-            .map(|_| scope.spawn(|| worker(&source, &work)))
+            .map(|_| scope.spawn(|| worker(&source, gate, &work)))
             .collect();
         handles.into_iter().map(|h| h.join()).collect()
     });
@@ -1261,6 +1444,7 @@ fn pipeline_with<T: Send, E: Send>(
     }
     Ok(Piped {
         results,
+        order: source.order,
         done: source
             .done
             .expect("a pipeline that did not fail ran the guest to its exit"),
@@ -1269,32 +1453,58 @@ fn pipeline_with<T: Send, E: Send>(
     })
 }
 
+/// Why a worker's turn at the lock gives it no shard ([`Source::turn`]).
+#[derive(Debug, PartialEq, Eq)]
+enum NoShard {
+    /// The gate refused the next shard: wait on the ticket, and try again.
+    Refused(u64),
+    /// Nothing is left to claim, or the pipeline has stopped.
+    Done { stopped: bool },
+}
+
 /// One worker: claim a shard, work it, give it back, claim the next — until
-/// nothing is left to claim or the pipeline has stopped.
+/// nothing is left to claim or the pipeline has stopped. A claim `gate`
+/// refuses waits outside the lock and is tried again.
 fn worker<T, E>(
     source: &Mutex<Source<'_, E>>,
+    gate: &dyn Gate,
     work: &impl Fn(&ShardChunk) -> Result<T, E>,
 ) -> Vec<(ShardId, T)> {
-    let _stop = StopOnPanic(source);
+    let _stop = StopOnPanic(source, gate);
     let mut mine = Vec::new();
     // The shard this worker last held, and whether its work failed: given back
     // in the same critical section that claims the next, so the count of shards
     // in flight never holds one twice or drops one.
     let mut held: Option<(u64, Option<E>)> = None;
     loop {
-        let claimed = {
+        let turn = {
             // A poisoned lock is a worker that panicked inside the executor,
-            // and that panic is what the pipeline re-raises.
+            // and that panic is what the pipeline re-raises; a wait on the
+            // gate would never see it.
             let Ok(mut shared) = source.lock() else {
+                gate.stop();
                 return mine;
             };
             if let Some((seq, failed)) = held.take() {
                 shared.give_back(failed.map(|error| (seq, error)));
             }
-            shared.claim()
+            shared.turn(gate)
         };
-        let Some((seq, chunk)) = claimed else {
-            return mine;
+        let (seq, chunk) = match turn {
+            Ok(claimed) => claimed,
+            Err(NoShard::Refused(ticket)) => {
+                gate.wait(ticket);
+                continue;
+            }
+            // A stop ends every claim's wait on the gate: a shard that failed
+            // is never placed, and its batch, which a wait may be waiting
+            // for, never opens.
+            Err(NoShard::Done { stopped }) => {
+                if stopped {
+                    gate.stop();
+                }
+                return mine;
+            }
         };
         match work(&chunk) {
             Ok(result) => {
@@ -1309,8 +1519,10 @@ fn worker<T, E>(
 }
 
 /// Stops the pipeline when the worker holding it unwinds, so that one shard's
-/// panic costs the shards already in flight and not the rest of the block.
-struct StopOnPanic<'s, 'a, E>(&'s Mutex<Source<'a, E>>);
+/// panic costs the shards already in flight and not the rest of the block,
+/// and ends every wait on its gate, which the panic's shard may never let
+/// end.
+struct StopOnPanic<'s, 'a, E>(&'s Mutex<Source<'a, E>>, &'s dyn Gate);
 
 impl<E> Drop for StopOnPanic<'_, '_, E> {
     fn drop(&mut self) {
@@ -1320,6 +1532,7 @@ impl<E> Drop for StopOnPanic<'_, '_, E> {
             if let Ok(mut shared) = self.0.lock() {
                 shared.stop = true;
             }
+            self.1.stop();
         }
     }
 }
@@ -1340,6 +1553,8 @@ struct Source<'a, E> {
     waiting: VecDeque<(u64, ShardChunk)>,
     /// How many shards the executor has filled: the next one's place.
     filled: u64,
+    /// Every shard it filled, in fill order.
+    order: Vec<ShardId>,
     /// Shards claimed and not yet given back, and the most there have been.
     working: usize,
     peak: usize,
@@ -1367,6 +1582,7 @@ impl<'a, E> Source<'a, E> {
             done: None,
             waiting: VecDeque::new(),
             filled: 0,
+            order: Vec::new(),
             working: 0,
             peak: 0,
             execute_ns: 0,
@@ -1376,14 +1592,56 @@ impl<'a, E> Source<'a, E> {
         }
     }
 
+    /// A worker's turn: the next shard, with its place in fill order,
+    /// claimed if `gate` admits it ([`Source::claim`]); refused if not, the
+    /// shard left waiting; or none.
+    fn turn(&mut self, gate: &dyn Gate) -> Result<(u64, ShardChunk), NoShard> {
+        let Some(id) = self.next() else {
+            return Err(NoShard::Done { stopped: self.stop });
+        };
+        gate.reserve(id).map_err(NoShard::Refused)?;
+        Ok(self.claim().expect("the next shard waits"))
+    }
+
     /// The next shard, with its place in fill order, for a worker that holds
-    /// none; `None` once the execution is over and every shard it filled has
-    /// been claimed, or once the pipeline has stopped.
+    /// none: [`Source::next`]'s, taken; `None` once the execution is over and
+    /// every shard it filled has been claimed, or once the pipeline has
+    /// stopped.
+    fn claim(&mut self) -> Option<(u64, ShardChunk)> {
+        self.next()?;
+        let (seq, chunk) = self.waiting.pop_front()?;
+        self.working += 1;
+        assert!(
+            self.working <= self.workers,
+            "streaming: pass {}: {} shards claimed by {} workers",
+            self.pass,
+            self.working,
+            self.workers
+        );
+        self.peak = self.peak.max(self.working);
+        dlog!(
+            Phase,
+            family = chunk.family,
+            "apogee stream   pass {} take {:<22} fill#{} in_flight={}/{} waiting={}",
+            self.pass,
+            debug::shard(chunk.family, chunk.index),
+            seq,
+            self.working,
+            self.workers,
+            self.waiting.len()
+        );
+        Some((seq, chunk))
+    }
+
+    /// The next shard in fill order, not claimed: one waiting, or else the
+    /// one the guest fills next; `None` once the execution is over and every
+    /// shard it filled has been claimed, or once the pipeline has stopped.
     ///
     /// **This is the only place the guest is stepped**, for the worker that is
     /// claiming, and only when no filled shard is waiting: demand, and not a
-    /// producer, is what moves the execution forward.
-    fn claim(&mut self) -> Option<(u64, ShardChunk)> {
+    /// producer, is what moves the execution forward. A shard a gate refuses
+    /// waits, so the guest is not stepped again until it is claimed.
+    fn next(&mut self) -> Option<ShardId> {
         if self.stop {
             return None;
         }
@@ -1417,28 +1675,9 @@ impl<'a, E> Source<'a, E> {
                 }
             }
         }
-        let (seq, chunk) = self.waiting.pop_front()?;
-        self.working += 1;
-        assert!(
-            self.working <= self.workers,
-            "streaming: pass {}: {} shards claimed by {} workers",
-            self.pass,
-            self.working,
-            self.workers
-        );
-        self.peak = self.peak.max(self.working);
-        dlog!(
-            Phase,
-            family = chunk.family,
-            "apogee stream   pass {} take {:<22} fill#{} in_flight={}/{} waiting={}",
-            self.pass,
-            debug::shard(chunk.family, chunk.index),
-            seq,
-            self.working,
-            self.workers,
-            self.waiting.len()
-        );
-        Some((seq, chunk))
+        self.waiting
+            .front()
+            .map(|(_, chunk)| (chunk.family, chunk.index))
     }
 
     /// Shards the executor has just filled, in the order it filled them.
@@ -1465,6 +1704,7 @@ impl<'a, E> Source<'a, E> {
                 self.pass,
                 program::family_name(chunk.family)
             );
+            self.order.push((chunk.family, chunk.index));
             self.waiting.push_back((self.filled, chunk));
             self.filled += 1;
         }
@@ -1587,7 +1827,7 @@ mod tests {
         sorted.sort();
 
         for workers in [1, 3, 8] {
-            let piped = pipeline(1, run(&guest), workers, |chunk| {
+            let piped = pipeline(1, run(&guest), workers, &Open, |chunk| {
                 let start = Instant::now();
                 std::thread::sleep(Duration::from_millis(2));
                 Ok((rows(chunk), start, Instant::now()))
@@ -1694,7 +1934,7 @@ mod tests {
             .find(|id| fails(*id))
             .expect("shards fills a fifth add/sub shard");
         for workers in [1, 4] {
-            let error = pipeline(2, run(&guest), workers, |chunk| {
+            let error = pipeline(2, run(&guest), workers, &Open, |chunk| {
                 let id = (chunk.family, chunk.index);
                 if fails(id) {
                     Err(ProverError::Trace(format!("{id:?}")))
@@ -1718,7 +1958,7 @@ mod tests {
     fn a_panic_in_one_shard_reaches_the_caller_as_itself() {
         let guest = shards();
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            pipeline(1, run(&guest), 4, |chunk| {
+            pipeline(1, run(&guest), 4, &Open, |chunk| {
                 if (chunk.family, chunk.index) == (family::ADD_SUB_LUI_AUIPC, 2) {
                     panic!("add/sub shard two");
                 }
@@ -1731,5 +1971,178 @@ mod tests {
             Some(&"add/sub shard two"),
             "the worker's own payload, not a wrapper's"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // A gate on the claims (`docs/spec/streaming.md` §2, "The held cap")
+    // -----------------------------------------------------------------------
+
+    /// A gate that refuses every claim, with the ticket 7.
+    struct Refuse;
+
+    impl Gate for Refuse {
+        fn reserve(&self, _: ShardId) -> Result<(), u64> {
+            Err(7)
+        }
+        fn wait(&self, _: u64) {}
+        fn stop(&self) {}
+    }
+
+    /// **A refused claim leaves its shard waiting and the guest
+    /// unstepped**: pausing the claims pauses the executor. The first turn
+    /// steps the guest until a buffer fills, and the gate refuses that
+    /// shard; turns after it, refused too, step nothing and claim nothing;
+    /// a turn the gate admits claims that same shard, the first in fill
+    /// order, without a step.
+    #[test]
+    fn a_refused_claim_leaves_its_shard_waiting_and_the_guest_unstepped() {
+        let guest = shards();
+        let (want, _) = reference(&guest);
+        let mut source = Source::new(2, 2, run(&guest), |e| ProverError::Trace(e.to_string()));
+        assert_eq!(source.turn(&Refuse).err(), Some(NoShard::Refused(7)));
+        let filled = source.filled;
+        assert!(filled >= 1 && source.waiting.len() as u64 == filled);
+        for _ in 0..3 {
+            assert_eq!(source.turn(&Refuse).err(), Some(NoShard::Refused(7)));
+        }
+        assert_eq!(source.filled, filled, "no step while the shard waits");
+        assert_eq!(source.working, 0, "nothing claimed");
+        let (seq, chunk) = source
+            .turn(&Open)
+            .expect("an admitted turn claims the shard waiting");
+        assert_eq!((seq, (chunk.family, chunk.index)), (0, want[0].0));
+        assert_eq!(source.filled, filled, "and steps nothing");
+    }
+
+    /// A gate that admits one claim at a time: a claim waits while another
+    /// is reserved, until that one's work releases it — a held cap of one
+    /// shard, the work standing in for its opening. A stop ends its waits
+    /// and admits everything.
+    #[derive(Default)]
+    struct OneAtATime {
+        /// Whether a claim is reserved, how many were released, and the
+        /// stop.
+        state: Mutex<(bool, u64, bool)>,
+        released: std::sync::Condvar,
+        refused: std::sync::atomic::AtomicU64,
+    }
+
+    impl OneAtATime {
+        fn release(&self) {
+            let mut state = self.state.lock().unwrap();
+            state.0 = false;
+            state.1 += 1;
+            self.released.notify_all();
+        }
+    }
+
+    impl Gate for OneAtATime {
+        fn reserve(&self, _: ShardId) -> Result<(), u64> {
+            let mut state = self.state.lock().unwrap();
+            if state.0 && !state.2 {
+                self.refused
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                return Err(state.1);
+            }
+            state.0 = true;
+            Ok(())
+        }
+        fn wait(&self, ticket: u64) {
+            let mut state = self.state.lock().unwrap();
+            while state.1 == ticket && !state.2 {
+                state = self.released.wait(state).unwrap();
+            }
+        }
+        fn stop(&self) {
+            self.state.lock().unwrap().2 = true;
+            self.released.notify_all();
+        }
+    }
+
+    /// `run` on a thread of its own, its result within a minute, or a hang
+    /// named: a pipeline whose waits never end must fail, not hang.
+    fn within_a_minute<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> T {
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+            let _ = send.send(outcome);
+        });
+        match receive.recv_timeout(Duration::from_secs(60)) {
+            Ok(Ok(value)) => value,
+            Ok(Err(panic)) => std::panic::resume_unwind(panic),
+            Err(_) => panic!("the pipeline hung on its gate's waits"),
+        }
+    }
+
+    /// **The gate holds claims back, and every shard is still worked
+    /// once.** Four workers under a gate of one claim at a time: claims
+    /// are refused and wait, no two shards are reserved at once, and every
+    /// shard the execution fills is worked once, in fill order, the order
+    /// the pipeline reports.
+    #[test]
+    fn a_gate_holds_claims_back_and_every_shard_is_still_worked_once() {
+        let (claims, refused, want) = within_a_minute(|| {
+            let guest = shards();
+            let (want, _) = reference(&guest);
+            let gate = OneAtATime::default();
+            let worked = Mutex::new(Vec::new());
+            let piped = pipeline(2, run(&guest), 4, &gate, |chunk| {
+                std::thread::sleep(Duration::from_millis(1));
+                worked.lock().unwrap().push((chunk.family, chunk.index));
+                gate.release();
+                Ok(())
+            })
+            .expect("nothing here fails");
+            let order: Vec<ShardId> = want.iter().map(|(id, _)| *id).collect();
+            assert_eq!(piped.order, order, "the fill order");
+            let refused = gate.refused.load(std::sync::atomic::Ordering::SeqCst);
+            (worked.into_inner().unwrap(), refused, order)
+        });
+        assert_eq!(
+            claims, want,
+            "every shard once, one at a time, in fill order"
+        );
+        assert!(refused > 0, "claims were held back");
+    }
+
+    /// **A failure or a panic ends the waits on the gate.** Under a gate of
+    /// one claim at a time, the fifth add/sub shard's work fails, or
+    /// panics, without releasing its reservation, while other workers wait
+    /// for it: the stop ends their waits, and the failure is the one
+    /// returned, the panic the one re-raised.
+    #[test]
+    fn a_failure_or_a_panic_ends_the_waits_on_the_gate() {
+        let fifth = (family::ADD_SUB_LUI_AUIPC, 4);
+        let error = within_a_minute(move || {
+            let guest = shards();
+            let gate = OneAtATime::default();
+            pipeline(2, run(&guest), 4, &gate, |chunk| {
+                std::thread::sleep(Duration::from_millis(1));
+                if (chunk.family, chunk.index) == fifth {
+                    return Err(ProverError::Trace("the fifth".into()));
+                }
+                gate.release();
+                Ok(())
+            })
+            .err()
+        });
+        assert_eq!(error, Some(ProverError::Trace("the fifth".into())));
+        let outcome = within_a_minute(move || {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let guest = shards();
+                let gate = OneAtATime::default();
+                pipeline(2, run(&guest), 4, &gate, |chunk| {
+                    std::thread::sleep(Duration::from_millis(1));
+                    if (chunk.family, chunk.index) == fifth {
+                        panic!("the fifth");
+                    }
+                    gate.release();
+                    Ok(())
+                })
+                .map(|_| ())
+            }))
+            .map_err(|panic| panic.downcast_ref::<&str>().copied())
+        });
+        assert_eq!(outcome, Err(Some("the fifth")), "the panic, as itself");
     }
 }

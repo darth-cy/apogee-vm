@@ -121,7 +121,7 @@ pub use fill::{family_fill, Fill, ShardRows, ShardSource};
 pub use phases::{advance, finish, prove_block, Resume};
 pub use streaming::{
     prove_block_streaming, prove_block_streaming_batched, prove_block_streaming_events,
-    prove_block_streaming_planned, witness_block_streaming, BatchReady, Pass2, ShardWitness,
+    prove_block_streaming_planned, witness_block_streaming, BatchReady, Pass1, Pass2, ShardWitness,
     StreamingReport, WitnessError, WitnessedBlock, DEFAULT_MAX_IN_FLIGHT,
 };
 
@@ -1990,6 +1990,20 @@ impl ProverSetup {
     /// counts `counts` at `max_in_flight` ([`window_beside_held_of`]).
     pub fn window_beside_held(&self, counts: &[u32], max_in_flight: usize) -> u64 {
         window_beside_held_of(&self.families, &self.vk.config, counts, max_in_flight)
+    }
+
+    /// The floor of pass 2's held cap for the statement pass 1 fixed,
+    /// `pass1`, opened in the batches `batches`, their ranges in batch order,
+    /// `behind` batches held beside the claims ([`held_floor_of`]).
+    pub fn held_floor(&self, pass1: &Pass1, batches: &[[u32; 2]], behind: usize) -> u64 {
+        held_floor_of(
+            &self.families,
+            &self.vk.config,
+            &pass1.counts,
+            &pass1.order,
+            batches,
+            behind,
+        )
     }
 
     /// The in-flight window of a statement of shard counts `counts` at

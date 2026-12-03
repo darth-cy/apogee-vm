@@ -19,7 +19,7 @@ use std::time::Instant;
 use constants::memory::{READ_ROOT, WRITE_ROOT};
 use emulator::GuestIo;
 use field::Fp2;
-use prover::{BatchCut, BatchReady, Pass2, PlannedBatch, ProverError, ProverSetup};
+use prover::{BatchCut, BatchReady, Pass1, Pass2, PlannedBatch, ProverError, ProverSetup};
 use recursion::class::{class_of, Class};
 use recursion::native::Item;
 use recursion::node::Sink;
@@ -1253,7 +1253,8 @@ fn spawn<'scope, 's: 'scope>(
                     // (§4, "The plan"): handed to the loop before pass 2
                     // opens any batch, its estimate within the promise and
                     // lowering it; a `Capacity` refuses the block here.
-                    let plan = |counts: &[u32]| {
+                    let plan = |pass1: &Pass1| {
+                        let counts = &pass1.counts;
                         let batches = |cut: &BatchCut| setup.statement_batches(counts, cut);
                         let plan = match planning {
                             Planning::Eager => {
@@ -1268,6 +1269,7 @@ fn spawn<'scope, 's: 'scope>(
                         let pass2 = Pass2 {
                             cut: plan.cut.clone(),
                             max_in_flight: plan.in_flight,
+                            held: None,
                         };
                         inbox.push(Event::Planned(id, b, plan));
                         Ok(pass2)

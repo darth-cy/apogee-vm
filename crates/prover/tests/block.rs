@@ -24,8 +24,8 @@ use constants::family;
 use field::{Fp, Fp2};
 use prover::{
     advance, global_commit_phase, open_batch, prove_block, prove_shard_columns, public_inputs,
-    shard_columns, statement_inputs, BatchCut, Pass2, PlannedBatch, ProverSetup, ProvingContext,
-    Resume,
+    shard_columns, statement_inputs, BatchCut, Pass1, Pass2, PlannedBatch, ProverSetup,
+    ProvingContext, Resume,
 };
 use trace::{plan_shards, Phase, TraceArchive};
 use verifier::{verify_block, verify_shard};
@@ -561,11 +561,12 @@ fn a_layer_above_256_is_refused_before_any_work() {
                 &setup,
                 &io,
                 common::IN_FLIGHT,
-                |_: &[u32]| {
+                |_: &Pass1| {
                     planned = true;
                     Ok(Pass2 {
                         cut: BatchCut::WHOLE,
                         max_in_flight: 1,
+                        held: None,
                     })
                 },
                 |_| handed += 1,
@@ -1231,10 +1232,11 @@ fn a_bad_menu_is_refused_before_any_shard_is_proved() {
         &setup,
         &io,
         common::IN_FLIGHT,
-        |_: &[u32]| {
+        |_: &Pass1| {
             Ok(Pass2 {
                 cut: bad.clone(),
                 max_in_flight: 1,
+                held: None,
             })
         },
         |_| handed += 1,

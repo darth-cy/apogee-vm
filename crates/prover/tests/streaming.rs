@@ -54,8 +54,8 @@ use common::{empty_io, setup};
 use emulator::GuestIo;
 use prover::{
     prove_block_streaming, prove_block_streaming_batched, prove_block_streaming_events,
-    prove_block_streaming_planned, root_successor, BatchCut, BatchReady, Pass2, PlannedBatch,
-    ProverError, ProverSetup, StreamingReport,
+    prove_block_streaming_planned, root_successor, BatchCut, BatchReady, Pass1, Pass2,
+    PlannedBatch, ProverError, ProverSetup, StreamingReport,
 };
 use verifier_core::{BlockProof, MAX_BATCH_SHARDS};
 
@@ -443,8 +443,9 @@ fn e3_whole_is_one_batch() {
 /// **A plan sets pass 2 and moves no byte but its cut's**
 /// (`docs/spec/streaming.md` §2, §5). `guests/shards`' statement, pass 1 at
 /// eight in flight and pass 2 at one under two shards a batch: the plan is
-/// asked once, with the statement's shard counts; the report records eight
-/// and one; the events are the block's batches; and the block is
+/// asked once, with the statement's shard counts and its claim order, every
+/// position once; the report records eight and one, and no cap; the events
+/// are the block's batches; and the block is
 /// `prove_block_streaming_batched`'s under the plan's cut, at eight in both
 /// passes, byte for byte. A plan that refuses, `ProverError::Capacity`,
 /// refuses the block as it is, after pass 1, and hands no batch over.
@@ -457,28 +458,38 @@ fn e3_a_plan_sets_pass_2_and_moves_no_byte() {
         per: 2,
         ..BatchCut::DEFAULT
     };
-    let mut asked: Vec<Vec<u32>> = Vec::new();
+    let mut asked: Vec<Pass1> = Vec::new();
     let mut events = Vec::new();
     let (block, report) = prove_block_streaming_planned(
         &setup,
         &io,
         8,
-        |counts: &[u32]| {
-            asked.push(counts.to_vec());
+        |pass1: &Pass1| {
+            asked.push(pass1.clone());
             Ok(Pass2 {
                 cut: two.clone(),
                 max_in_flight: 1,
+                held: None,
             })
         },
         |ready| events.push(ready),
         0,
     )
     .expect("the block proves");
+    assert_eq!(asked.len(), 1, "the plan is made once");
     assert_eq!(
-        asked,
-        [block.statement().shard_counts.clone()],
-        "the plan is made once, of the statement's shard counts"
+        asked[0].counts,
+        block.statement().shard_counts,
+        "of the statement's shard counts"
     );
+    let mut order = asked[0].order.clone();
+    order.sort_unstable();
+    assert_eq!(
+        order,
+        (0..block.shard_proofs().len() as u32).collect::<Vec<_>>(),
+        "and its claim order, every position once"
+    );
+    assert_eq!((report.held_cap, report.held_waits), (None, 0), "no cap");
     assert_eq!(
         (report.pass1_max_in_flight, report.pass2_max_in_flight),
         (8, 1),
@@ -505,7 +516,7 @@ fn e3_a_plan_sets_pass_2_and_moves_no_byte() {
         &setup,
         &io,
         8,
-        |_: &[u32]| Err(capacity.clone()),
+        |_: &Pass1| Err(capacity.clone()),
         |_| handed += 1,
         0,
     );
