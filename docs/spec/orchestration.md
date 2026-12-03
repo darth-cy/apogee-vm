@@ -305,7 +305,7 @@ class (§1.2), so a small class beside a large one holds the large one's node sh
 
 | job | input | output | runs |
 | --- | --- | --- | --- |
-| `Block(b)` | block `b`'s setup and I/O; its routes, its plan made from them once pass 1 has fixed the statement (§4) | after pass 1, its plan — its cut, its batches each with its leaf's class, pass 2's shards in flight — and its estimate there, and the statement's memory part and `glob`; as each batch opens, its `BatchReady`; at the end, the `BlockProof` | the streaming prover, at layer 0 |
+| `Block(b)` | block `b`'s setup and I/O; its routes, its plan made from them once pass 1 has fixed the statement (§4) | after pass 1, its plan — its cut, its batches each with its leaf's class, pass 2's shards in flight and held cap — and its estimate there, and the statement's memory part and `glob`; as each batch opens, its `BatchReady`; at the end, the `BlockProof` | the streaming prover, at layer 0 |
 | `Leaf(items)` | batches (`BatchReady`) or whole blocks | a `NodeProof` | §2.1 |
 | `Join(children, closing)` | node proofs; for each block it closes, the block's statement and key | a `NodeProof` | §2.1 |
 | `Final` | the top `NodeProof` | the final proof ([proof.md](proof.md) §10.4) | `verify_final` once, then the archive |
@@ -315,8 +315,10 @@ class (§1.2), so a small class beside a large one holds the large one's node sh
 public window, and the key. The prover makes it at the batch's eager opening ([streaming.md](streaming.md)
 §2): `prover::prove_block_streaming_planned(setup, io, pass1_in_flight, plan, on_batch, layer)`, the
 layer last as at every entry point, runs pass 1 at `pass1_in_flight` shards in flight, calls `plan`
-once pass 1 has fixed the statement, with its shard counts, and runs pass 2 under the
-`Pass2 { cut, max_in_flight }` it returns: the batches that cut makes, that many shards in flight.
+once pass 1 has fixed the statement, with its shard counts and the order pass 2 claims its shards
+in (`Pass1`), and runs pass 2 under the `Pass2 { cut, max_in_flight, held }` it returns: the batches
+that cut makes, that many shards in flight, and what it holds for its openings within its held cap
+`held`, if any ([streaming.md](streaming.md) §2).
 An `Err` from `plan` refuses the block there, before any shard is proved. It calls `on_batch` with
 each batch as it is opened, in the order they open, and returns the block as
 `prove_block_streaming_batched` does under that cut. `prove_block_streaming_events(setup, io,
@@ -519,10 +521,11 @@ the job's record carries (§1.5, "The job's record" below):
     shape, but any window up to 24 GiB would, so admission reserves 56 GiB, the usable memory, and
     its window, about 22.8 GiB, gives 54.8 GiB.
 - **The plan.** Once pass 1 has fixed the statement, the block's plan is made by the hook
-  `prove_block_streaming_planned` calls with its shard counts (§2): its cut; its batches,
-  `ProverSetup::statement_batches` under that cut, each with its range `[a, b)`, its shape and
-  mask, and its leaf's class, its shape's route's (`tree::RoutedBatch`); pass 2's shards in
-  flight; and its estimate there, to which its promise falls. The hook hands the plan to the loop
+  `prove_block_streaming_planned` calls with its shard counts and claim order (§2): its cut; its
+  batches, `ProverSetup::statement_batches` under that cut, each with its range `[a, b)`, its shape
+  and mask, and its leaf's class, its shape's route's (`tree::RoutedBatch`); pass 2's shards in
+  flight; under `Pinned` its held floor and cap (`JobReport::held`); and its estimate there, to
+  which its promise falls. The hook hands the plan to the loop
   before pass 2 begins, so the loop has recorded it before any of the block's batch events, and
   matches each to it by the batch's index: the batch count must be the plan's and the batch's
   range and shape the recorded ones, and its leaf is of the recorded class. A batch other than its
@@ -539,30 +542,48 @@ the job's record carries (§1.5, "The job's record" below):
     `k ≤ k_max` whose pass-1 bound, `ProverSetup::pass1_window_bytes` of `k` shards of each family
     ([streaming.md](streaming.md) §1), fits the promise — `k_max` wherever the whole estimate was
     promised — or the block is refused, `Capacity`.
-  - Once pass 1 has fixed the statement, the plan is priced at its largest batch's opening, 32
-    bytes an entry of its root class, and the statement's `window_bytes` at `k`. Pass 2 runs at the
-    largest `k ≤ k_max` whose price fits the promise, which falls to that price; where none does,
-    the hook returns `ProverError::Capacity`, the price at `k = 1`, and the block is refused there,
-    before any shard is proved.
+  - Once pass 1 has fixed the statement, the plan is priced at `k` at the most a capped pass 2
+    holds ([streaming.md](streaming.md) §2, "What a capped pass 2 holds"): the statement's window
+    beside the cap, `ProverSetup::window_beside_held` at `k`; its largest batch's opening's tables,
+    16 bytes an entry of its root class; and its **held cap**, the held floor of its batches in pass
+    1's claim order (`ProverSetup::held_floor`) with room for the other `k − 1` shards in flight,
+    whose claims reserve them, the `k − 1` largest held bounds (`ProverSetup::held_window`). Pass 2
+    runs at the largest `k ≤ k_max` whose price fits the promise; where none does, the hook returns
+    `ProverError::Capacity`, the price at `k = 1`, the window of one, the tables and the floor, and
+    the block is refused there, before any shard is proved. Of what the promise leaves at that `k`
+    the cap takes, as **slack**, up to what the floor one batch behind adds (`held_floor(…, 1)`), so
+    that a batch can fill and close while the one before it opens, as the eager openings intend,
+    where the floor alone holds the claims back. The promise falls to the price and the slack, and
+    pass 2 runs under that cap (`Pass2::held`). The floor is the statement's and its batches': no
+    worker moves it, only the room and the slack above it.
   - A leaf or a join of class `c`, as it starts, runs at the largest `k ≤ k_max` with
     `NodeSetup::memory(c, k)` within its promise, which falls to that, or is refused, `Capacity`.
 
   The reference block's estimate at eight shards in flight, 124.5 GiB of window bound and 32 GiB of
   opening, is past a worker of 96 GiB, whose budget is 84 GiB: it runs alone, pass 1 at eight,
-  bounded by 43.3 GiB, and its plan, one batch at 32 GiB, takes 81.45 GiB at eight. On 64 GiB, a
-  budget of 56 GiB, pass 2 runs at two, 54.77 GiB, whether `k_max` is eight or two. On 32 GiB, 28
-  GiB, its opening alone exceeds the budget: it is refused before pass 1.
-- **What a block's estimate bounds.** Under either policy a block's estimate, the promise it falls
-  to once pass 1 has fixed its statement, prices one opening, 32 bytes an entry of its class — its
-  tables, and the held columns of the batch being opened and the one filling behind it
-  ([streaming.md](streaming.md) §2) — and the shards in flight, `window_bytes` at its `k`. One
-  opening runs at a time, and a shard proved while it runs is held until its own batch opens, so a
-  block of many batches can hold the completed shards of several while an earlier one opens
-  ([streaming.md](streaming.md) §2, "Eager openings"). That predates the pinned policy. For a block
-  of many batches the estimate is therefore not yet a bound on its peak memory. The measurement is
-  pending: `crates/tree/tests/prove.rs` proves the reference block at a shard a batch, 43 batches,
-  on workers of 64 and 96 GiB, and reports the process's peak resident memory beside the block's
-  promise and estimate, on the dev server.
+  bounded by 43.3 GiB, and its plan, one batch, its floor every shard, 8.49 GiB, and none behind it,
+  takes 73.78 GiB at eight: 42.34 GiB beside the cap, 16 GiB of tables and a cap of 15.44 GiB, the
+  floor and 6.96 GiB of room. On 64 GiB, a budget of 56 GiB, pass 2 runs at three, 53.23 GiB under
+  a cap of 11.94 GiB, where `k_max` is eight, and at two, 46.19 GiB under 10.87 GiB, where it is
+  two. On 32 GiB, 28 GiB, its opening alone exceeds the budget: it is refused before pass 1. The
+  reference statement with 64 `2^22` add/sub shards, 106 shards in 64 batches under its route,
+  which may hold 158.62 GiB without a cap, has a floor of 10.86 GiB: on 64 GiB it runs at two under
+  a cap of 13.64 GiB, the promise's whole 56 GiB, and on 256 GiB at eight under 29.92 GiB.
+- **What a block's estimate bounds.** Under `Pinned` a block's estimate, the promise it falls to
+  once pass 1 has fixed its statement, is a bound on what its pass 2 holds for its shards and
+  openings: its shards in flight beside its held cap, one opening's tables and the cap, which pass 2
+  keeps, the cap being at least the floor, by the held cap's theorem ([streaming.md](streaming.md)
+  §2, "The floor"); each term the prover's model of what it holds, `shard_bytes`, `held_bytes` and
+  16 bytes an entry ([streaming.md](streaming.md) §1, §2), and beside it the share of the machine
+  left to the system. Under `Eager` it prices one opening, 32 bytes an entry of its class — its
+  tables, and the held columns of the batch being opened and the one filling behind it — and the
+  shards in flight, `window_bytes` at `k_max`, and caps nothing: one opening runs at a time, and a
+  shard proved while it runs is held until its own batch opens, so a block of many batches can hold
+  the completed shards of several while an earlier one opens ([streaming.md](streaming.md) §2,
+  "Eager openings"), and for such a block the eager estimate is not a bound. The measurement:
+  `crates/tree/tests/prove.rs` proves the reference block at a shard a batch, 43 batches, on
+  workers of 64 and 96 GiB, and reports the process's peak resident memory beside the block's
+  promise, estimate, held floor and cap, on the dev server.
 - **Capacity and unsupported.** A job this worker cannot run even idle at `k = 1` is refused,
   `TreeError::Capacity { job, required, available }`: the bytes it needs there — before pass 1, its
   smallest opening, the least any plan of it needs — and the budget; a block's comes from its plan
