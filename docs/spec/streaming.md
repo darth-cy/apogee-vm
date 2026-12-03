@@ -125,10 +125,11 @@ its `INIT_TEARDOWN` and `ZERO_WINDOWS` counts. The **class** is the root success
 ([pcs.md](pcs.md) §4): the witness the root fold commits, its layout's end padded to a power of
 two, which is what the prover allocates (`prover::root_successor`). It grows with a batch's shards
 in steps and never falls: the first shard that carries it past the budget ends the batch, and a
-shard that leaves it in its class is taken, so a shard more need not cost more. The class's
-tables, about 16 bytes an entry, are an opening's working memory: 256 `POSEIDON2` shards at `2^22`
-lay out about 2.6·10^10 entries before alignment, a class of at least `2^35`, 550 GB of tables,
-and the reference block's 43 shards about 4.4·10^8, a class of at most `2^30`. The cut is a
+shard that leaves it in its class is taken, so a shard more need not cost more. An opening's
+working memory follows its class and its layout (below, "An opening's memory"): 256 `POSEIDON2`
+shards at `2^22` lay out about 2.6·10^10 entries before alignment, a class of at least `2^35` and
+an opening of 847 GiB, and the reference block's 43 shards about 4.4·10^8, a class of at most
+`2^30` and 15.09 GiB. The cut is a
 function of the shards' shapes alone, their families' heights and column groups, which pass 1
 fixed, and of `cut`, so the block stays independent of the schedule (§5), and no shard's proof
 depends on its batch.
@@ -152,10 +153,13 @@ budget   = max(2^26, ⌊(memory − ⌊memory/8⌋ − window) / 32⌋)  entries
 
 An eighth of the memory is left to the system, the executor's tables and the allocator: the rest,
 `memory − ⌊memory/8⌋`, is `prover::usable_memory(memory)`, what a worker gives its jobs. What the
-window leaves goes to one running opening's tables, 16 bytes an entry of its root successor's
-class, and as much again to the held shards' columns and openers: about 7.5 bytes an entry of a
-batch's successor before alignment (measured: 1.99 GB held for 2.84·10^8 entries, 3.36 GB for
-4.40·10^8), for the batch being opened and the one filling behind it. `per` follows the cores because a batch that closes
+window leaves, the budget shares at 32 bytes an entry of a batch's root successor class between
+one running opening and the held shards: the opening about 14 at the reference block's class
+(below, "An opening's memory") and about 27 where a batch's layout fills its class; the held
+shards' columns and openers about 7.5 bytes an entry of a batch's successor before alignment
+(measured: 1.99 GB held for 2.84·10^8 entries, 3.36 GB for 4.40·10^8), for the batch being opened
+and the one filling behind it. The 32 is a budget over classes alone; what one batch's opening
+holds is its model's, `prover::opening_bytes_of`. `per` follows the cores because a batch that closes
 only at exit is opened after the last shard is proved, on every core: at 0.36 CPU-µs an entry of
 its root successor (stage A), about 9 CPU-s a `2^20` execution shard, four shards a core hold
 that tail to about one wall clock on any machine; 64, the ceiling until 2026-11-30, is the floor.
@@ -230,7 +234,7 @@ of every claim of its shards and of its padding shards, which are zero and need 
 ([pcs.md](pcs.md) §7; [proof.md](proof.md) §5.3). No batch waits for another: each opens in its own
 transcript ([proof.md](proof.md) §5.2), and the block places the openings in batch order, which is
 all the wire asks ([proof.md](proof.md) §9). One opening runs at a time, so the memory is the
-window, the held shards and one batch's tables; a batch that closes while another is opened waits,
+window, the held shards and one batch's opening (below); a batch that closes while another is opened waits,
 and batches waiting together open in batch order. The opening is the last use of a batch's columns,
 which are dropped with it. `prover::prove_block_streaming_events(setup, io, max_in_flight, cut,
 on_batch, layer)` is `prove_block_streaming_batched` under the cut `cut` returns, called once pass
@@ -240,6 +244,19 @@ pass 1's statement and the
 key ([orchestration.md](orchestration.md) §2), on the thread that opened it and before the next
 opening begins, so the calls come one at a time, in the order the batches open. The hook reads
 what the block holds anyway, and changes no byte of it.
+
+**An opening's memory.** `prover::opening_bytes_of(kinds)`, which needs no key, is the most
+`open_batch` holds at once for a batch of shards of `kinds`, or one opened under a shape of them,
+its padded positions included: `pcs::open_bytes` of the batch's schedule, the peak of the opening's
+simultaneous allocations ([pcs.md](pcs.md) §8.1), and the padding shards' zero openers and columns,
+at most one set of each distinct kind of the shape, whatever its mask. Under every shape the
+reference deployment opens, the peak is the root's fused sumcheck: the root successor, a byte an
+entry of its class `c`, and 26 bytes an entry of its layout's end `L` and 16 of its binary run `B`
+for its tables, beside what the root fold holds of its partials, response and successor. The held
+shards' columns and `M` and `W` openers are not in it: they are `held_bytes` (below), as the key's
+`S` openers are the key's. The reference block's opening is 15.09 GiB, its padding at most 0.06 of
+them; the reference block padded to 67 positions under a shape of 25 `ADD_SUB_LUI_AUIPC` shards at
+`2^22`, of class `2^31`, 53.94 GiB. A batch the planner refuses is `u64::MAX`: nothing opens it.
 
 **The plan for pass 2.** `prover::prove_block_streaming_planned(setup, io, pass1_in_flight, plan,
 on_batch, layer)` is `prove_block_streaming_events` with pass 2's concurrency and held cap the
@@ -294,10 +311,8 @@ backings: any schedule of a cut of one batch, or of batches that all close at ex
 other cut whose first opening outlasts the rest of pass 2. The reference block, one batch, holds at
 most 8.49 GiB.
 
-The cut's 32 bytes an entry of a batch's class (above), and the eager policy's admission that
-prices a block's openings by it ([orchestration.md](orchestration.md) §4), are one running
-opening's tables and the held shards of two batches: the one being opened and the one filling
-behind it, as measured. Without a cap a block of many batches holds more wherever its openings lag
+The cut's 32 bytes an entry of a batch's class (above) are one running opening and the held
+shards of two batches: the one being opened and the one filling behind it, as measured. Without a cap a block of many batches holds more wherever its openings lag
 its shards. While one batch opens, the other workers fill and close the batches after it, which
 wait beside it, held, with the one filling behind them; at exit every batch that closes there,
 batch 0, each holding a window family's shard or a family's last, partial one, and each whose last
@@ -368,12 +383,12 @@ one batch behind; under the reference deployment's pinned cut ([orchestration.md
 GiB one batch behind; against 158.62 GiB without a cap.
 
 **What a capped pass 2 holds.** A shard in flight holds at most its `shard_bytes` (§1), of which its
-reservation covers `h`; a placed one at most its `h`, within the reservations; and one opening's
-tables, about 16 bytes an entry of its batch's class, are beside them. So under a cap `C` at least
-the floor, at `k` shards in flight pass 2 holds at most
+reservation covers `h`; a placed one at most its `h`, within the reservations; and one opening,
+at most the largest `opening_bytes_of` of the block's batches, `open`, is beside them. So under a
+cap `C` at least the floor, at `k` shards in flight pass 2 holds at most
 
 ```text
-window_beside_held(k) + C + 16·class
+window_beside_held(k) + C + open
 ```
 
 for its shards and openings, `window_beside_held(k)` the `k` costliest shards' `shard_bytes − h`:
