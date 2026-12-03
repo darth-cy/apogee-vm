@@ -55,8 +55,10 @@
 //!
 //! [`prove_final`] proves a list of blocks for recursion and joins them to
 //! one final proof (`docs/spec/orchestration.md` §4): `tree::prove` over the
-//! deployment's nodes at this machine's options, every block's job, every
-//! leaf and join, and `Final`, scheduled by `tree::Scheduler`.
+//! deployment's nodes, under a new job's record of its planning policy, at
+//! this machine's options, every block's job, every leaf and join, and
+//! `Final`, scheduled by `tree::Scheduler`. [`prove_final_as`] is a retry's,
+//! under the record the job began with.
 //!
 //! # The proof archive
 //!
@@ -204,28 +206,52 @@ pub fn verify(vk: &VerifyingKey, block: &BlockProof) -> Result<(), VerifyError> 
     verifier::verify_block(vk, block, block.statement(), 0).map(|_| ())
 }
 
-/// Prove every block for recursion and join them to one final proof
-/// (`docs/spec/orchestration.md` §4): block `i` is `ios[i]` under
-/// `setups[i]`, and the blocks are submitted in that order, which the final
-/// proof's claims keep. The deployment's nodes are set up once
-/// (`tree::NodeSetup`: each class's key, heavy), then `tree::prove` runs the
-/// tree at this machine's options (`tree::Options::machine`): each block cut
-/// by its config's profiles' shapes, each batch's leaf started as soon as its
-/// inputs exist, joins formed over consecutive proofs, and `Final`, which
-/// holds the top proof to `verify_final` under the deployment's admitted
-/// list: the prover's check of its own tree. The answer carries each job's
-/// wall clock, memory and layer, and no admitted list: whoever accepts the
-/// proof verifies it under its own trusted identities, from a channel the
-/// prover does not control, [`FinalProof::verify`]`(admitted)`, as the
-/// `verifier` CLI takes `<admitted>` (`docs/tools.md` §6).
+/// Prove every block for recursion and join them to one final proof, a new
+/// job of `deployment` (`docs/spec/orchestration.md` §4): block `i` is
+/// `ios[i]` under `setups[i]`, and the blocks are submitted in that order,
+/// which the final proof's claims keep. The deployment's nodes are set up
+/// once (`tree::NodeSetup`: each class's key, heavy), then `tree::prove`
+/// runs the tree under the deployment's record (`tree::Deployment::record`:
+/// its admitted list and planning policy) at this machine's options
+/// (`tree::Options::machine`), the policy and the worker's limits apart:
+/// each block cut by its config's profiles' shapes, each batch's leaf
+/// started as soon as its inputs exist, joins formed over consecutive
+/// proofs, and `Final`, which holds the top proof to `verify_final` under the
+/// deployment's admitted list: the prover's check of its own tree. The
+/// answer carries the job's record, each block's plan and each job's wall
+/// clock, memory, shards in flight and layer, and no admitted list to verify
+/// under: whoever accepts the proof verifies it under its own trusted
+/// identities, from a channel the prover does not control,
+/// [`FinalProof::verify`]`(admitted)`, as the `verifier` CLI takes
+/// `<admitted>` (`docs/tools.md` §6).
 ///
 /// Refused, naming why, where the lengths differ, a block's config has no
 /// profile, or a job fails: the earliest in submission order, once every
-/// running job has ended. No partial final proof is returned.
+/// running job has ended. No partial final proof is returned. A job this
+/// machine cannot run even idle at one shard in flight is refused with the
+/// bytes it needs and the bytes there are (`tree::TreeError::Capacity`): the
+/// caller may retry it on a larger machine, under the record it began with,
+/// by [`prove_final_as`].
 pub fn prove_final(
     setups: &[&ProverSetup],
     ios: &[GuestIo],
     deployment: &tree::Deployment,
+) -> Result<FinalProof, String> {
+    prove_final_as(setups, ios, deployment, &deployment.record())
+}
+
+/// [`prove_final`] under `record`, the record a job of `deployment` began
+/// with (`docs/spec/orchestration.md` §4, "The job's record"): a retry, which
+/// keeps the planning policy the job began under whatever the deployment
+/// sets for new jobs now, and under `tree::Planning::Pinned` makes the same
+/// plan on this machine as on any other. Refused before any node is set up
+/// where the record's admitted list is not the deployment's: a job is
+/// retried only in the deployment it began in.
+pub fn prove_final_as(
+    setups: &[&ProverSetup],
+    ios: &[GuestIo],
+    deployment: &tree::Deployment,
+    record: &tree::JobRecord,
 ) -> Result<FinalProof, String> {
     if setups.len() != ios.len() {
         return Err(format!(
@@ -234,9 +260,64 @@ pub fn prove_final(
             ios.len()
         ));
     }
+    if record.admitted != deployment.admitted() {
+        return Err(tree::TreeError::Record.to_string());
+    }
     let nodes =
         tree::NodeSetup::new(deployment).map_err(|e| format!("the deployment's nodes: {e}"))?;
     let blocks: Vec<(&ProverSetup, &GuestIo)> = setups.iter().copied().zip(ios).collect();
-    let record = deployment.record();
-    tree::prove(&nodes, &blocks, &record, &tree::Options::machine()).map_err(|e| e.to_string())
+    tree::prove(&nodes, &blocks, record, &tree::Options::machine()).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **A retry under another deployment's record is refused before any
+    /// node is set up** (`docs/spec/orchestration.md` §4, "The job's
+    /// record"). A deployment of no class admits no identity, and has no key
+    /// to build: a record admitting one is refused, `tree::TreeError::Record`
+    /// in words, before `tree::NodeSetup::new`, as it would be before a real
+    /// deployment's classes' keys are built; one setup short of the inputs is
+    /// refused before that. The deployment's own record, a new job's or a
+    /// retry's of another policy, passes and meets the tree's next refusal:
+    /// no block.
+    #[test]
+    fn a_retry_under_another_deployments_record_is_refused() {
+        let deployment = tree::Deployment {
+            classes: Vec::new(),
+            profiles: Vec::new(),
+            planning: tree::Planning::Eager,
+        };
+        let other = tree::JobRecord {
+            admitted: vec![verifier_core::ProgramIdentity(verifier_core::ZERO_DIGEST)],
+            planning: tree::Planning::REFERENCE,
+        };
+        let record = tree::TreeError::Record.to_string();
+        assert_eq!(
+            prove_final_as(&[], &[], &deployment, &other).err(),
+            Some(record)
+        );
+        let io = GuestIo {
+            input: Vec::new(),
+            advice: Vec::new(),
+        };
+        assert_eq!(
+            prove_final_as(&[], &[io], &deployment, &other).err(),
+            Some("0 setups for 1 inputs: one a block".to_string())
+        );
+        let no_block = tree::TreeError::NoBlock.to_string();
+        assert_eq!(
+            prove_final(&[], &[], &deployment).err(),
+            Some(no_block.clone())
+        );
+        let retry = tree::JobRecord {
+            planning: tree::Planning::REFERENCE,
+            ..deployment.record()
+        };
+        assert_eq!(
+            prove_final_as(&[], &[], &deployment, &retry).err(),
+            Some(no_block)
+        );
+    }
 }
