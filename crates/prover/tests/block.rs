@@ -1180,6 +1180,107 @@ fn an_upgrade_resumes_a_checkpoint_of_the_layout_before() {
     }
 }
 
+/// **A checkpoint of the unmarked cut resumes** (`docs/spec/streaming.md`
+/// §6), the review's reproduction: a genuine four-shard checkpoint in the
+/// layout the revision before the marker wrote. `guests/addsub`'s archive is
+/// advanced at two shards a batch, three batches, and its `PostOpening`
+/// rewritten without the marker and the version: its cut, `per`, the budget
+/// and no menu, then the layout before recorded cuts. With its final section
+/// or without it, resumed under the original key and cut, `Refuse`,
+/// `Archived` and `Rebuild` keep its openings: the block streamed at two,
+/// byte for byte, which verifies. At one a batch `Refuse` refuses it and
+/// `Archived` finishes it under its recorded cut, to the same block.
+#[test]
+#[ignore = "proves the addsub statement once and its archive once: the dev server"]
+fn a_checkpoint_of_the_unmarked_cut_resumes() {
+    let setup = common::setup();
+    let io = common::empty_io();
+    let cut = |per| BatchCut {
+        per,
+        ..BatchCut::DEFAULT
+    };
+    let (two, one) = (cut(2), cut(1));
+    let at_two = common::streamed_cut(&setup, &io, two.clone());
+    assert_eq!(ranges(&at_two), [[0, 1], [1, 3], [3, 4]], "four shards");
+    let mut archive = common::archive(&setup.program);
+    let plan = plan_shards(archive.cycle_profile(), &setup.program.config);
+    advance(
+        &setup,
+        &mut archive,
+        Phase::Final,
+        two.clone(),
+        Resume::Refuse,
+        0,
+    )
+    .expect("the phases prove");
+
+    // The marker and the version dropped: `per`, the budget and no menu,
+    // then the layout before, as the revision before the marker wrote it.
+    let marked = archive
+        .content(Phase::PostOpening)
+        .expect("opened")
+        .to_vec();
+    let head = [u32::MAX.to_le_bytes(), 1u32.to_le_bytes()].concat();
+    assert!(marked.starts_with(&head), "the section is marked");
+    let unmarked = marked[head.len()..].to_vec();
+    let mut recorded = 2u32.to_le_bytes().to_vec();
+    recorded.extend_from_slice(&(prover::DEFAULT_BATCH_BUDGET as u64).to_le_bytes());
+    recorded.push(0);
+    assert!(unmarked.starts_with(&recorded), "it begins with its cut");
+    let last = archive.content(Phase::Final).expect("finished").to_vec();
+    let timing = trace::PhaseTiming { wall_nanos: 1 };
+    let exported = |with_final: bool| -> Vec<u8> {
+        let mut old = archive.clone();
+        old.truncate(Phase::PostOpening).expect("emptied");
+        old.fill(Phase::PostOpening, unmarked.clone(), timing)
+            .expect("the unmarked cut");
+        if with_final {
+            old.fill(Phase::Final, last.clone(), timing)
+                .expect("its final section");
+        }
+        let mut bytes = Vec::new();
+        old.export(&mut bytes).expect("exporting into memory");
+        bytes
+    };
+    for with_final in [false, true] {
+        let bytes = exported(with_final);
+        let import = || TraceArchive::import(&bytes[..]).expect("the archive imports");
+        for resume in [Resume::Refuse, Resume::Archived, Resume::Rebuild] {
+            let block = prove_block(&setup, &mut import(), &plan, two.clone(), resume, 0)
+                .expect("kept: the cut's batches");
+            assert!(
+                block.to_bytes() == at_two.to_bytes(),
+                "final {with_final}, {resume:?}: kept, the block is the cut's"
+            );
+            assert_eq!(
+                verify_block(&setup.vk, &block, block.statement(), 0).map(|_| ()),
+                Ok(()),
+                "final {with_final}, {resume:?}: it verifies"
+            );
+        }
+        assert_eq!(
+            prove_block(&setup, &mut import(), &plan, one.clone(), Resume::Refuse, 0).map(|_| ()),
+            Err(prover::ProverError::Archive(
+                "PostOpening: its batches are not the ones the cut plans for the statement".into()
+            )),
+            "final {with_final}: refused by default"
+        );
+        let kept = prove_block(
+            &setup,
+            &mut import(),
+            &plan,
+            one.clone(),
+            Resume::Archived,
+            0,
+        )
+        .expect("finished under its recorded cut");
+        assert!(
+            kept.to_bytes() == at_two.to_bytes(),
+            "final {with_final}: Archived, the block is its own cut's"
+        );
+    }
+}
+
 /// **A bad menu is refused before any shard is proved**
 /// (`docs/spec/streaming.md` §2), the review's reproduction over a real key:
 /// a cut of a usable shape, the execution's shards' kinds, and an unused one
