@@ -185,14 +185,17 @@ A statement one shape embeds whole, within `per` and `budget`, is one batch, its
 shards not split off: under a menu the menu says where a batch ends. Two cuts carry one
 ([orchestration.md](orchestration.md) §1.1, §4): `BatchCut::for_leaf(shapes, machine)`, the
 machine's cut under `shapes`, the shapes of the profiles of the block's config, a block's bound for
-recursion, made once pass 1 has fixed the statement, at its own in-flight window; and
+recursion, made once pass 1 has fixed the statement, at its own in-flight window, or, under a
+deployment's pinned planning ([orchestration.md](orchestration.md) §4), over `WHOLE` in place of
+the machine's cut, the same on every machine; and
 `BatchCut::for_node(shape)`, `WHOLE` under the menu `[shape]`, a node's own block, whose statement
 is its class's shape exactly, so one batch with every position marked. The prover, below
 `recursion`, takes the shapes and not the class. A cut with no menu — `for_machine`'s, `WHOLE`,
 `DEFAULT` — opens every batch under no shape; the overrides replace `per` and `budget` and keep a
 menu.
 
-**The partition depends on the machine.** Two machines, or one at two values of `max_in_flight`,
+**The partition depends on the machine**, but for a cut no machine sets, as a pinned plan's
+`WHOLE` under its deployment's shapes. Two machines, or one at two values of `max_in_flight`,
 may cut one statement differently: other openings, the same statement and shard proofs, and
 blocks the verifier accepts all the same ([proof.md](proof.md) §5.1). Under one cut the block is
 the same at any schedule (§5), and the archived path's (§6), so on one machine the two are equal.
