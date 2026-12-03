@@ -549,12 +549,35 @@ made are a retry's choice, `prover::Resume`, which reads of `PostOpening` only w
   staying a prefix), then opens every batch again under `cut` from `PostGkr`, one at a time in
   batch order, as a resumed archive does. It never needs `PostOpening` to decode.
 
-An archive holding no openings opens under `cut` whatever `resume` says. **The layout before
-recorded cuts** begins with its proofs' count, one a statement shard, and a statement of at most
-`2^32` rows ([proof.md](proof.md) §1.1) at heights of at least `2^12` has at most `2^20` shards:
-no section of it begins with the marker `u32::MAX` a section that records its cut begins with. It
-is read as such a section's proofs and batches, with no recorded cut, so an upgrade strands no
-checkpoint; a marked section of a version but 1 does not decode. `Final` is written from
+An archive holding no openings opens under `cut` whatever `resume` says. **Three layouts** of
+`PostOpening` have been written: the marked one below, which begins with `u32::MAX`; **the layout
+before recorded cuts**, which begins with its proofs' count, one a statement shard; and between
+them, for one revision, **the unmarked cut**, the marked section without its marker and version,
+which begins with its cut's `per`, 1 to `MAX_BATCH_SHARDS`. A statement of at most `2^32` rows
+([proof.md](proof.md) §1.1) at heights of at least `2^12` has at most `2^20` shards, so no section
+of an older layout begins with the marker; a marked section of a version but 1 does not decode.
+An unmarked section is read **by trial**, as each older layout. A reading holds where it consumes
+the section whole and is the statement's: one proof a statement shard, in statement order, each of
+its shard's family and index, and batches consecutive from position 0 to the last, each nonempty;
+the unmarked cut's holds its cut to §2's check too. Exactly one must hold, or the section does not
+decode, and both never do (below). The layout before's reading has no recorded cut; the unmarked
+cut's has its own, which every policy takes as it takes a marked section's. So an upgrade strands
+no checkpoint.
+
+**No section is read both ways.** Position 0's index is 0, and the statement has `N` shards, at
+most `2^20`. The layout before puts its count in bytes 0–3, its first proof's length in 4–7 and
+that proof's family and index in 8–11 and 12–15, its time window after them; the unmarked cut puts
+`per` in 0–3, its budget in 4–11, its menu's presence byte in 12 and, without a menu, its proofs'
+count in 13–16. Let the layout before read a section as the statement's. The unmarked cut reads
+its `N` as `per`, which its check holds to at least 1, and with `N ≥ 1` the first proof is position
+0's: the presence byte is that index's low byte, 0, so no menu, and the proofs' count the index's
+upper three bytes, 0, and the window's low byte, a multiple of `2^24`, not `N`. Let the unmarked
+cut read a section as the statement's. The layout before reads its `per`, at least 1, as the
+count, so a first proof, whose index is bytes 12–15: with a menu its low byte is the presence
+byte, 1, and without one its upper three bytes are the low three of the count `N`, `2^8·N` in all.
+Neither is 0.
+
+`Final` is written from
 `PostOpening`'s batches, and `prove_block` refuses, as `ProverError::Archive` and not by a panic,
 a final block `BlockProof::shape` refuses. The setup prefix (`pcs::shared_setup`) and
 `PROTOCOL_VERSION` are the build's. A stopped streaming run starts again. No column is stored: a
@@ -572,7 +595,7 @@ byte too many or too few:
 | --- | --- |
 | `PostCommit` | the layer `u32` and the key's identity `Fp[8]` it was begun under, G1's and G5's; the statement's `PublicInputs` bytes, its memory commitments in and its roots not; the global transcript after G9 as its `postcard` snapshot ([transcript.md](transcript.md) §3); the five memory challenges; the digest |
 | `PostGkr` | per shard, in statement order: family `u32`, index `u32`, `ts_start` and `ts_end` `u64`, the witness commitment, the outputs, the GKR proof, the base claims' point, the shard transcript's snapshot after the GKR proof |
-| `PostOpening` | the marker `u32::MAX` and the layout's version `u32`, 1; the cut its batches were opened under: `per` `u32`, 1 to `MAX_BATCH_SHARDS`, `budget` `u64`, and its menu's presence byte, then, present, its shapes, each a list of kinds `(v u32, m u32, w u32, s u32)` of 1 to `MAX_BATCH_SHARDS`, [proof.md](proof.md) §9's batch shape without its mask bytes, the whole cut held to §2's check; each shard's `ShardProof` bytes, then the batches as `BlockProof` encodes its `openings`. The layout before recorded cuts is the same without the marker, the version and the cut |
+| `PostOpening` | the marker `u32::MAX` and the layout's version `u32`, 1; the cut its batches were opened under: `per` `u32`, 1 to `MAX_BATCH_SHARDS`, `budget` `u64`, and its menu's presence byte, then, present, its shapes, each a list of kinds `(v u32, m u32, w u32, s u32)` of 1 to `MAX_BATCH_SHARDS`, [proof.md](proof.md) §9's batch shape without its mask bytes, the whole cut held to §2's check; each shard's `ShardProof` bytes, then the batches as `BlockProof` encodes its `openings`. The unmarked cut is the same without the marker and the version, and the layout before recorded cuts without the cut too |
 | `Final` | the complete `PublicInputs` bytes, then the proofs, then the batches |
 
 ## 7. The circuit check
