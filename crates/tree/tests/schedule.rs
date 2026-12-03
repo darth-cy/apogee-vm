@@ -1306,3 +1306,107 @@ fn no_join_above_max_children_nor_its_class_fan_in() {
         "[X0 … X2], [X, B … G], the top, [B … G], [H … M], [H … N]"
     );
 }
+
+/// `⌈log_f m⌉`: the levels a fixed tree at fan-in `f` stacks over `m`
+/// leaves, a level's proofs joined `f` at a time.
+fn levels_over(f: usize, m: usize) -> u32 {
+    let (mut levels, mut covered) = (0, 1);
+    while covered < m {
+        covered *= f;
+        levels += 1;
+    }
+    levels
+}
+
+/// **A pinned tree's depth is `1 + ⌈log_F M⌉`** (`docs/spec/orchestration.md`
+/// §3.1, "The top", §6): `M` blocks of one batch, a leaf each, at
+/// `max_children` `F` of 2, 3 and 6, the class's fan-in 6 or more, reach a
+/// top at layer `1 + ⌈log_F M⌉`; 1,526 at 6 on a machine of one job at a
+/// time at layer 6, where the eager tree's top is at 13. Where the order
+/// cuts a group it can be more: `A`, `X` in two batches and `B` at 2, four
+/// leaves, reach layer 4, `X`'s last segment cut from `B`'s claim and passed
+/// up.
+#[test]
+fn a_pinned_trees_depth_is_the_log_of_its_leaves() {
+    for f in [2, 3, 6] {
+        for m in [1, 2, 3, 5, 6, 7, 36, 37, 100] {
+            let blocks: Vec<Stub> = (0..m).map(|b| one(10, 10 + b as u64 % 7)).collect();
+            let t = simulate(
+                Scheduler::pinned(policy(1 << 40, 10, 6), f),
+                &blocks,
+                LENGTHS,
+            );
+            holds_the_tree(&t, m);
+            let top = t.s.graph().node(t.top()).expect("the top").layer;
+            assert_eq!(top, 1 + levels_over(f, m), "{m} leaves at {f}");
+        }
+    }
+    let blocks: Vec<Stub> = (0..1526).map(|_| one(10, 10)).collect();
+    let t = simulate(Scheduler::pinned(policy(10, 10, 7), 6), &blocks, LENGTHS);
+    holds_the_tree(&t, 1526);
+    assert_eq!(t.s.graph().node(t.top()).expect("the top").layer, 6);
+
+    let x = Stub {
+        memory: 10,
+        batches: 2,
+        class: Class::N20,
+        opens: vec![(1, 0), (2, 1)],
+        end: 3,
+    };
+    let t = simulate(
+        Scheduler::pinned(policy(1000, 10, 7), 2),
+        &[one(10, 5), x, one(10, 5)],
+        LENGTHS,
+    );
+    holds_the_tree(&t, 3);
+    let g = t.s.graph();
+    let x1 = t.leaf(Unit { block: 1, batch: 1 });
+    assert!(
+        t.joins().iter().all(|j| !matches!(
+            &j.2,
+            Job::Join { children, .. } if children.len() == 2 && children[0] == x1
+        )),
+        "[X1, B] never joined"
+    );
+    assert_eq!(
+        g.node(t.top()).expect("the top").layer,
+        4,
+        "1 + ⌈log₂ 4⌉ + 1"
+    );
+}
+
+/// **A pinned tree that cannot progress is refused**
+/// (`docs/spec/orchestration.md` §6): as under `with_shape`, four blocks'
+/// leaves joined in pairs under `pinned(2)` and a capacity that holds no
+/// join of the pairs are refused, `NoProgress`, once the pairs have ended;
+/// two blocks and no join at all, at level 2.
+#[test]
+fn a_pinned_tree_that_cannot_progress_is_refused() {
+    let blocks: Vec<Stub> = (0..4).map(|_| one(10, 10)).collect();
+    let pinned = || Scheduler::pinned(policy(1000, 10, 7), 2);
+    let refused = run(pinned(), &blocks, LENGTHS, &mut Below(3)).err();
+    assert_eq!(refused, Some((30, ScheduleError::NoProgress { level: 3 })));
+    let refused = run(pinned(), &blocks[..2], LENGTHS, &mut Below(2)).err();
+    assert_eq!(refused, Some((20, ScheduleError::NoProgress { level: 2 })));
+}
+
+/// **A pinned join above layer 255 is refused** (`docs/spec/orchestration.md`
+/// §3.1, "Depth", §6): blocks of one batch under `pinned(2)` and a capacity
+/// that holds only a chain ([`Chain`]): the chain forms a level a join, 255
+/// blocks end in a top at layer 255, and 256 need a join at layer 256,
+/// which the scheduler refuses, `Layer`.
+#[test]
+fn a_pinned_join_above_layer_255_is_refused() {
+    let blocks = |n: usize| -> Vec<Stub> { (0..n).map(|_| one(10, 10)).collect() };
+    // The blocks are the first jobs, and block 0's leaf the next.
+    let chain = |n: usize| Chain { first: JobId(n) };
+    let s = || Scheduler::pinned(policy(1000, 10, 7), 2);
+    let t = simulate_with(s(), &blocks(255), LENGTHS, &mut chain(255));
+    assert_eq!(t.s.graph().node(t.top()).expect("the top").layer, 255);
+    holds_the_tree(&t, 255);
+    let refused = run(s(), &blocks(256), LENGTHS, &mut chain(256)).err();
+    assert_eq!(
+        refused.map(|r| r.1),
+        Some(ScheduleError::Layer { layer: 256 })
+    );
+}
