@@ -466,12 +466,13 @@ the job's record carries (§1.5, "The job's record" below):
   the memory under `Eager`; under `Pinned` it is the usable memory, `prover::usable_memory(memory)`,
   `memory − ⌊memory/8⌋`, the share a machine's cut leaves its jobs ([streaming.md](streaming.md)
   §2), and the cores are not read. Each job has a memory estimate: `Block(b)`'s by the policy (the
-  cut for recursion, and admission under `Pinned`, below); a node job's from its class, its
-  statement's `window_bytes` at `k_max` and 32 bytes an entry of `𝔫(c)`'s root class, 16 to 48 GB
-  by class (design §7.1), `NodeSetup::memory(c, k_max)`; `Final`'s, none. Under `Eager` a class is
-  **affordable** where its node job's estimate is within the machine's memory: joins run in
-  affordable classes, and so do leaves, a block's routes keeping only its affordable leaf classes
-  (below). `Pinned` asks no class to be affordable (§6).
+  cut for recursion, and admission under `Pinned`, below); a node job's from its class,
+  `NodeSetup::memory(c, k_max)`: its statement's `window_bytes` at `k_max`, the opening allowance
+  of `𝔫(c)` (below) and its statement's held total, `ProverSetup::held_bytes`, every shard held,
+  since a node's statement is one batch, which closes at exit; `Final`'s, none. Under `Eager` a
+  class is **affordable** where its node job's estimate is within the machine's memory: joins run
+  in affordable classes, and so do leaves, a block's routes keeping only its affordable leaf
+  classes (below). `Pinned` asks no class to be affordable (§6).
 - **Admission.** A ready job starts when its estimate fits the budget not yet promised to running
   jobs. Ready jobs are taken downstream first — `Final`, then joins, then leaves, then a new block —
   and within a kind in submission order; a new block's pass 1 starts only when nothing downstream is
@@ -533,38 +534,54 @@ the job's record carries (§1.5, "The job's record" below):
   range and shape the recorded ones, and its leaf is of the recorded class. A batch other than its
   plan's, or under a shape no route names, which only a cut not kept makes, is
   `TreeError::Shape`. Under `Eager` pass 2 runs at `k_max`; under `Pinned`, as below.
+- **The opening allowance.** The **opening allowance** of a shape is what the opening of a batch
+  under it holds at once beside the batch's held shards: `prover::opening_bytes_of(shape)`, the
+  opening's peak from its simultaneous allocations, its padded positions included
+  ([streaming.md](streaming.md) §2). The tree prices an opening at it through one function,
+  `tree::opening_allowance`, alike in a pinned block's admission before pass 1, in its plan's
+  price after (below), and in a node job's estimate (above); an eager block's estimate keeps the
+  cut's 32 bytes an entry (the cut for recursion, above). Until the prover gives that peak, the
+  function returns the tables the cut counts, 16 bytes an entry of the shape's root class, and the
+  figures of this section are taken at that: 16 GiB for the reference shape, at `2^30`, and at
+  eight shards in flight a node job's estimate of 32.56 GiB for `N20` and 60.89 GiB for `N22`.
 - **Admission under `Pinned`.** A worker turns one knob, `k`, the shards a job works at once, from
   `k_max` down to 1; no batch, class or byte of a proof moves with it ([streaming.md](streaming.md)
   §5).
-  - A `Block(b)` is submitted at `window_bound(k_max) + 32·c_max`, `window_bound(k)` the
-    `window_bytes` of `k` shards of each of its program's families and `c_max` the largest root
-    class among its routes' shapes: before pass 1 no statement is known, and this is the most its
-    plan can come to at any `k ≤ k_max` where its held cap is within the 16 bytes an entry of
-    `c_max` that the eager pricing allows the held shards. The floor, known only once pass 1 has
-    fixed the statement, may pass that allowance ("A need above the promise", below). As it starts,
-    it is refused, `Capacity`, where the smallest route class's tables, 16 bytes an entry, exceed
-    its promise, which is then the budget, the estimate being more: every plan of it prices at
-    least those tables and a floor beside them (below), so none fits the worker. Otherwise pass 1
-    runs at the largest `k ≤ k_max` whose pass-1 bound, `ProverSetup::pass1_window_bytes` of `k`
-    shards of each family ([streaming.md](streaming.md) §1), fits the promise — `k_max` wherever
-    the whole estimate was promised — or the block is refused, `Capacity`.
+  - A `Block(b)` is submitted at `window_bound(k_max) + a_max + 16·c_max`, `window_bound(k)` the
+    `window_bytes` of `k` shards of each of its program's families, `a_max` the largest opening
+    allowance among its routes' shapes and `c_max` the largest root class among them: before pass 1
+    no statement is known, and this is the most its plan can come to at any `k ≤ k_max` where its
+    held cap is within the 16 bytes an entry of `c_max` that the eager pricing allows the held
+    shards. The floor, known only once pass 1 has fixed the statement, may pass that allowance ("A
+    need above the promise", below). As it starts, it is refused, `Capacity`, where the least
+    opening allowance among its routes' shapes exceeds its promise, which is then the budget, the
+    estimate being more: every plan of it prices at least that allowance and a floor beside it
+    (below), so none fits the worker. Otherwise pass 1 runs at the largest `k ≤ k_max` whose pass-1
+    bound, `ProverSetup::pass1_window_bytes` of `k` shards of each family
+    ([streaming.md](streaming.md) §1), fits the promise — `k_max` wherever the whole estimate was
+    promised — or the block is refused, `Capacity`.
   - Once pass 1 has fixed the statement, the plan is priced at `k` at the most a capped pass 2
     holds ([streaming.md](streaming.md) §2, "What a capped pass 2 holds"): the statement's window
-    beside the cap, `ProverSetup::window_beside_held` at `k`; its largest batch's opening's tables,
-    16 bytes an entry of its root class; and its **held cap**, the held floor of its batches in pass
-    1's claim order (`ProverSetup::held_floor`) with room for the other `k − 1` shards in flight,
-    whose claims reserve them, the `k − 1` largest held bounds (`ProverSetup::held_window`). Pass 2
-    runs at the largest `k ≤ k_max` whose price fits the promise; where none does, the block's need
-    is above its promise (next). Of what the promise leaves at that `k` the cap takes, as
-    **slack**, up to what the floor one batch behind adds (`held_floor(…, 1)`), so that a batch can
-    fill and close while the one before it opens, as the eager openings intend, where the floor
-    alone holds the claims back. The promise falls to the price and the slack, and pass 2 runs
-    under that cap (`Pass2::held`). The floor is the statement's and its batches': no worker moves
-    it, only the room and the slack above it.
+    beside the cap, `ProverSetup::window_beside_held` at `k`; the largest opening allowance among
+    its batches' shapes; and its **held cap**, the held floor of its batches in pass 1's claim order
+    (`ProverSetup::held_floor`) with room for the other `k − 1` shards in flight, whose claims
+    reserve them, the `k − 1` largest held bounds (`ProverSetup::held_window`), at most the
+    statement's **total**, every shard held (`ProverSetup::held_bytes`). Each shard is reserved
+    once, from its claim to the end of its batch's opening, so the reservations never pass the
+    total and no cap above it is used: a block of one batch, whose floor is already every shard,
+    is capped at its floor at every `k`, its room being shards the floor reserves. Pass 2 runs at
+    the largest `k ≤ k_max` whose price fits the promise; where none does, the block's need is
+    above its promise (next). Of what the promise leaves at that `k` the cap takes, as **slack**,
+    up to what the floor one batch behind adds (`held_floor(…, 1)`), within the total, so that a
+    batch can fill and close while the one before it opens, as the eager openings intend, where
+    the floor alone holds the claims back. The promise falls to the price and the slack, and pass 2
+    runs under that cap (`Pass2::held`). The floor is the statement's and its batches': no worker
+    moves it, only the room and the slack above it.
   - **A need above the promise.** Where no `k`'s price fits the promise, the floor has passed the
     allowance the block was submitted with. The hook sends the loop its price at each `k ≤ k_max`
-    and the most its plan comes to, its price at `k_max` with the whole slack, and waits for the
-    answer, which the loop makes from its own state alone (`decide`):
+    and the most its plan comes to, its price at `k_max` with the slack its cap there takes, the
+    whole slack within the total, and waits for the answer, which the loop makes from its own state
+    alone (`decide`):
     1. **grown**: the largest `k` whose price fits the promise and the memory not yet promised; the
        promise grows to that price (`Scheduler::grow`), never past the budget, and pass 2 runs at
        that `k` under its cap, with no slack;
@@ -594,27 +611,28 @@ the job's record carries (§1.5, "The job's record" below):
   - A leaf or a join of class `c`, as it starts, runs at the largest `k ≤ k_max` with
     `NodeSetup::memory(c, k)` within its promise, which falls to that, or is refused, `Capacity`.
 
-  The reference block's estimate at eight shards in flight, 124.5 GiB of window bound and 32 GiB of
-  opening, is past a worker of 96 GiB, whose budget is 84 GiB: it runs alone, pass 1 at eight,
-  bounded by 43.3 GiB, and its plan, one batch, its floor every shard, 8.49 GiB, and none behind it,
-  takes 73.78 GiB at eight: 42.34 GiB beside the cap, 16 GiB of tables and a cap of 15.44 GiB, the
-  floor and 6.96 GiB of room. On 64 GiB, a budget of 56 GiB, pass 2 runs at three, 53.23 GiB under
-  a cap of 11.94 GiB, where `k_max` is eight, and at two, 46.19 GiB under 10.87 GiB, where it is
-  two; on 48 GiB, 42 GiB, at one, 37.67 GiB under the floor alone. On 32 GiB, 28 GiB, its tables
-  fit and pass 1 runs, but its price at one, 37.67 GiB, does not: it is refused after pass 1; on
-  16 GiB, 14 GiB, its 16 GiB of tables alone exceed the budget: refused before pass 1. The
-  reference statement with 64 `2^22` add/sub shards, 106 shards in 64 batches under its route,
-  which may hold 158.62 GiB without a cap, has a floor of 10.86 GiB: on 64 GiB it runs at two under
-  a cap of 13.64 GiB, the promise's whole 56 GiB, and on 256 GiB at eight under 29.92 GiB. Neither
-  needs more than its promise: each floor is within the 16 GiB the submission allows it, and each
-  window beside its cap, with its room, within the window bound; a need above the promise takes a
-  statement larger than these.
+  The reference block's estimate at eight shards in flight, 124.5 GiB of window bound, 16 GiB of
+  opening allowance and 16 GiB for the held shards, is past a worker of 96 GiB, whose budget is 84
+  GiB: it runs alone, pass 1 at eight, bounded by 43.3 GiB, and its plan, one batch, its floor every
+  shard, 8.49 GiB, the statement's total and so its cap at every `k`, and none behind it, takes
+  66.83 GiB at eight: 42.34 GiB beside the cap, 16 GiB of opening allowance and the cap, where the
+  floor and room for the seven other shards in flight would come to 15.44 GiB. On 64 GiB, a budget
+  of 56 GiB, pass 2 runs at four, 53.95 GiB, where `k_max` is eight, and at two, 43.80 GiB, where it
+  is two; on 48 GiB, 42 GiB, at one, 37.67 GiB; each under the same cap. On 32 GiB, 28 GiB, its
+  opening allowance fits and pass 1 runs, but its price at one, 37.67 GiB, does not: it is refused
+  after pass 1; on 16 GiB, 14 GiB, its 16 GiB of opening allowance alone exceeds the budget: refused
+  before pass 1. The reference statement with 64 `2^22` add/sub shards, 106 shards in 64 batches
+  under its route, which may hold 158.62 GiB without a cap, has a floor of 10.86 GiB: on 64 GiB it
+  runs at two under a cap of 13.64 GiB, the promise's whole 56 GiB, and on 256 GiB at eight under
+  29.92 GiB. Neither needs more than its promise: each floor is within the 16 GiB the submission
+  allows it, and each window beside its cap, with its room, within the window bound; a need above
+  the promise takes a statement larger than these.
 - **What a block's estimate bounds.** Under `Pinned` a block's estimate, the promise its plan sets
   once pass 1 has fixed its statement, is a bound on what its pass 2 holds for its shards and
-  openings: its shards in flight beside its held cap, one opening's tables and the cap, which pass 2
+  openings: its shards in flight beside its held cap, an opening allowance and the cap, which pass 2
   keeps, the cap being at least the floor, by the held cap's theorem ([streaming.md](streaming.md)
   §2, "The floor"); each term the prover's model of what it holds, `shard_bytes`, `held_bytes` and
-  16 bytes an entry ([streaming.md](streaming.md) §1, §2), and beside it the share of the machine
+  `opening_bytes_of` ([streaming.md](streaming.md) §1, §2), and beside it the share of the machine
   left to the system. Under `Eager` it prices one opening, 32 bytes an entry of its class — its
   tables, and the held columns of the batch being opened and the one filling behind it — and the
   shards in flight, `window_bytes` at `k_max`, and caps nothing: one opening runs at a time, and a
@@ -630,8 +648,8 @@ the job's record carries (§1.5, "The job's record" below):
   cap held back (`JobReport::held_waits`), on the dev server.
 - **Capacity and unsupported.** A job this worker cannot run even idle at `k = 1` is refused,
   `TreeError::Capacity { job, required, available }`: the bytes it needs there — before a block's
-  pass 1, its smallest route's tables, less than any plan of it needs; after, its plan's price at
-  `k = 1` — and the budget; a block's comes from its plan as `ProverError::Capacity`
+  pass 1, its routes' least opening allowance, less than any plan of it needs; after, its plan's
+  price at `k = 1` — and the budget; a block's comes from its plan as `ProverError::Capacity`
   ([streaming.md](streaming.md) §1). The caller may retry it on a larger worker. An **unsupported
   workload** is one that forms no valid plan: `TreeError::NoLeaf`, no route, and
   `ProverError::Menu`, no route's shape embeds the statement; under `Pinned` neither depends on the
