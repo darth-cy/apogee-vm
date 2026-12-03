@@ -25,6 +25,7 @@ use field::{Fp, Fp2};
 use prover::{
     advance, global_commit_phase, open_batch, prove_block, prove_shard_columns, public_inputs,
     shard_columns, statement_inputs, BatchCut, Pass2, PlannedBatch, ProverSetup, ProvingContext,
+    Resume,
 };
 use trace::{plan_shards, Phase, TraceArchive};
 use verifier::{verify_block, verify_shard};
@@ -578,12 +579,27 @@ fn a_layer_above_256_is_refused_before_any_work() {
             "layer {layer}: nothing was planned"
         );
         assert_eq!(
-            prove_block(&setup, &mut archive, &plan, BatchCut::DEFAULT, layer).unwrap_err(),
+            prove_block(
+                &setup,
+                &mut archive,
+                &plan,
+                BatchCut::DEFAULT,
+                Resume::Refuse,
+                layer
+            )
+            .unwrap_err(),
             refused()
         );
         for until in [Phase::PostCommit, Phase::Final] {
             assert_eq!(
-                advance(&setup, &mut archive, until, BatchCut::DEFAULT, layer),
+                advance(
+                    &setup,
+                    &mut archive,
+                    until,
+                    BatchCut::DEFAULT,
+                    Resume::Refuse,
+                    layer
+                ),
                 Err(refused())
             );
         }
@@ -748,7 +764,16 @@ fn the_block_does_not_depend_on_the_thread_count() {
         .build()
         .expect("a one-thread pool");
     let serial = pool
-        .install(|| prove_block(&setup, &mut archive, &plan, BatchCut::DEFAULT, 0))
+        .install(|| {
+            prove_block(
+                &setup,
+                &mut archive,
+                &plan,
+                BatchCut::DEFAULT,
+                Resume::Refuse,
+                0,
+            )
+        })
         .expect("the block proves on one thread");
     assert_eq!(
         serial.shard_proofs()[0].global_digest,
@@ -809,7 +834,7 @@ fn the_cut_moves_the_openings_and_nothing_else() {
             );
             let mut archive = common::shards_archive(&setup.program);
             let plan = plan_shards(archive.cycle_profile(), &setup.program.config);
-            let archived = prove_block(&setup, &mut archive, &plan, cut.clone(), 0)
+            let archived = prove_block(&setup, &mut archive, &plan, cut.clone(), Resume::Refuse, 0)
                 .expect("the archived block proves");
             assert!(
                 archived.to_bytes() == block.to_bytes(),
@@ -823,19 +848,22 @@ fn the_cut_moves_the_openings_and_nothing_else() {
             if per == 2 {
                 for until in [Phase::PostGkr, Phase::PostOpening] {
                     let mut first = common::shards_archive(&setup.program);
-                    advance(&setup, &mut first, until, cut.clone(), 0).expect("the phases prove");
+                    advance(&setup, &mut first, until, cut.clone(), Resume::Refuse, 0)
+                        .expect("the phases prove");
                     let mut bytes = Vec::new();
                     first.export(&mut bytes).expect("exporting into memory");
                     let import = || TraceArchive::import(&bytes[..]).expect("the archive imports");
                     let mut back = import();
-                    let resumed = prove_block(&setup, &mut back, &plan, cut.clone(), 0)
-                        .expect("the block resumes");
+                    let resumed =
+                        prove_block(&setup, &mut back, &plan, cut.clone(), Resume::Refuse, 0)
+                            .expect("the block resumes");
                     assert!(
                         resumed.to_bytes() == block.to_bytes(),
                         "per {per}: resumed after {until:?}, the block is not the streamed one"
                     );
                     assert_eq!(
-                        prove_block(&setup, &mut import(), &plan, cut.clone(), 1).map(|_| ()),
+                        prove_block(&setup, &mut import(), &plan, cut.clone(), Resume::Refuse, 1)
+                            .map(|_| ()),
                         Err(prover::ProverError::Archive(
                             "PostCommit: begun at layer 0, resumed at layer 1".into()
                         )),
@@ -847,7 +875,8 @@ fn the_cut_moves_the_openings_and_nothing_else() {
                             ..BatchCut::DEFAULT
                         };
                         assert_eq!(
-                            prove_block(&setup, &mut import(), &plan, other, 0).map(|_| ()),
+                            prove_block(&setup, &mut import(), &plan, other, Resume::Refuse, 0)
+                                .map(|_| ()),
                             Err(prover::ProverError::Archive(
                                 "PostOpening: its batches are not the ones the cut plans for \
                                  the statement"
@@ -900,6 +929,80 @@ fn the_cut_moves_the_openings_and_nothing_else() {
     }
 }
 
+/// **A retry chooses what another cut's openings come to**
+/// (`docs/spec/streaming.md` §6). `guests/shards`' archive opened at two
+/// shards a batch and exported after its post-opening phase, or after its
+/// final one, is resumed under one shard a batch: refused by default; under
+/// `Archived` finished under its own cut, the block of two a batch; under
+/// `Rebuild` opened again from its post-GKR phase, the block of one a batch,
+/// byte for byte the streamed ones, its post-opening phase then the new
+/// cut's, so it resumes again with nothing to choose. Exported after its
+/// post-GKR phase it holds no openings: under `Archived` it opens under the
+/// cut it is resumed with.
+#[test]
+#[ignore = "proves the shards statement twice and its archive nine times: the dev server"]
+fn a_retry_refuses_keeps_or_rebuilds_another_cuts_openings() {
+    let setup = common::shards_setup();
+    let io = common::empty_io();
+    let cut = |per| BatchCut {
+        per,
+        ..BatchCut::DEFAULT
+    };
+    let (two, one) = (cut(2), cut(1));
+    let at_two = common::streamed_cut(&setup, &io, two.clone());
+    let at_one = common::streamed_cut(&setup, &io, one.clone());
+    let plan = plan_shards(
+        common::shards_archive(&setup.program).cycle_profile(),
+        &setup.program.config,
+    );
+    // The archive advanced to `until` at two a batch, exported.
+    let exported = |until: Phase| -> Vec<u8> {
+        let mut first = common::shards_archive(&setup.program);
+        advance(&setup, &mut first, until, two.clone(), Resume::Refuse, 0)
+            .expect("the phases prove");
+        let mut bytes = Vec::new();
+        first.export(&mut bytes).expect("exporting into memory");
+        bytes
+    };
+    let resumed = |archive: &mut TraceArchive, resume: Resume| {
+        prove_block(&setup, archive, &plan, one.clone(), resume, 0)
+    };
+    for until in [Phase::PostOpening, Phase::Final] {
+        let bytes = exported(until);
+        let import = || TraceArchive::import(&bytes[..]).expect("the archive imports");
+        assert_eq!(
+            resumed(&mut import(), Resume::Refuse).map(|_| ()),
+            Err(prover::ProverError::Archive(
+                "PostOpening: its batches are not the ones the cut plans for the statement".into()
+            )),
+            "after {until:?}: refused by default"
+        );
+        let kept = resumed(&mut import(), Resume::Archived).expect("kept under its own cut");
+        assert!(
+            kept.to_bytes() == at_two.to_bytes(),
+            "after {until:?}: kept, the block is its own cut's"
+        );
+        let mut rebuilt = import();
+        let block = resumed(&mut rebuilt, Resume::Rebuild).expect("rebuilt under the cut");
+        assert!(
+            block.to_bytes() == at_one.to_bytes(),
+            "after {until:?}: rebuilt, the block is the cut's"
+        );
+        let again = resumed(&mut rebuilt, Resume::Refuse).expect("its openings are the cut's");
+        assert!(
+            again.to_bytes() == at_one.to_bytes(),
+            "after {until:?}: rebuilt and resumed again"
+        );
+    }
+    let bytes = exported(Phase::PostGkr);
+    let mut held = TraceArchive::import(&bytes[..]).expect("the archive imports");
+    let block = resumed(&mut held, Resume::Archived).expect("no openings to keep");
+    assert!(
+        block.to_bytes() == at_one.to_bytes(),
+        "an archive without openings opens under the cut it is resumed with"
+    );
+}
+
 /// **Eager openings are the openings at the end** (`docs/spec/streaming.md`
 /// §2, §6). The streaming path opens each batch as soon as its last shard is
 /// proved, and the archived path as soon as its shards' GKR passes are done;
@@ -944,7 +1047,7 @@ fn eager_openings_are_the_openings_at_the_end() {
         );
         let mut archive = common::shards_archive(&setup.program);
         let plan = plan_shards(archive.cycle_profile(), &setup.program.config);
-        let archived = prove_block(&setup, &mut archive, &plan, cut.clone(), 0)
+        let archived = prove_block(&setup, &mut archive, &plan, cut.clone(), Resume::Refuse, 0)
             .expect("the archived block proves");
         assert!(
             archived.to_bytes() == at_the_end.to_bytes(),

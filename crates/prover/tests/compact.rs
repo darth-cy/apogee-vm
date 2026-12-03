@@ -32,7 +32,7 @@ use constants::{ecall, family, lookup_channel};
 use constraints::add_sub::{compact_artifact, compact_channels, COMPACT_TRACE_VARS};
 use field::Fp;
 use loader::Slot;
-use prover::{prove_block, BatchCut};
+use prover::{prove_block, BatchCut, Resume};
 use trace::plan_shards;
 
 const ADD: u32 = family::ADD_SUB_LUI_AUIPC;
@@ -232,8 +232,15 @@ fn the_driver_proves_at_the_compact_height_and_verifies() {
 
     let mut archive = common::driver_archive(&setup.program);
     let plan = plan_shards(archive.cycle_profile(), &setup.program.config);
-    let archived = prove_block(&setup, &mut archive, &plan, BatchCut::DEFAULT, 0)
-        .expect("the archived block proves");
+    let archived = prove_block(
+        &setup,
+        &mut archive,
+        &plan,
+        BatchCut::DEFAULT,
+        Resume::Refuse,
+        0,
+    )
+    .expect("the archived block proves");
     assert!(
         archived.to_bytes() == block.to_bytes(),
         "the archived block is not the streamed one"

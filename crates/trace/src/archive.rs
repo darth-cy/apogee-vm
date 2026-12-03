@@ -219,6 +219,24 @@ impl TraceArchive {
         Ok(())
     }
 
+    /// Empty `from` and every later phase, content and timing: how a prover
+    /// rebuilds a later phase from an earlier one's snapshot, its openings
+    /// from post-GKR's (`docs/spec/streaming.md` §6). The filled phases stay
+    /// a prefix, so [`TraceArchive::fill`] fills them again in order.
+    /// Refuses post-execution, which is the archive itself.
+    pub fn truncate(&mut self, from: Phase) -> Result<(), String> {
+        if from == Phase::PostExecution {
+            return Err(
+                "the post-execution phase is the archive's own and is never emptied".into(),
+            );
+        }
+        for phase in &PHASES[from as usize..] {
+            self.later[*phase as usize - 1] = None;
+            self.timing[*phase as usize] = None;
+        }
+        Ok(())
+    }
+
     /// A later phase's content, or `None` while it is empty. Panics on
     /// post-execution, whose content is the parts the other accessors return.
     pub fn content(&self, phase: Phase) -> Option<&[u8]> {
@@ -969,6 +987,46 @@ mod tests {
         let back = reimport(&archive).expect("a filled archive imports");
         assert_eq!(back, archive);
         assert_eq!(back.timing(Phase::PostGkr), Some(t));
+    }
+
+    /// `truncate` empties a phase and every later one, content and timing,
+    /// and keeps the reader's rule: the filled phases stay a prefix, which
+    /// round trips, and `fill` fills them again in order. Post-execution is
+    /// never emptied, and emptying what is empty changes nothing.
+    #[test]
+    fn truncate_empties_a_phase_and_every_later_one() {
+        let mut archive = tiny();
+        let t = PhaseTiming { wall_nanos: 3 };
+        for (phase, content) in PHASES[1..].iter().zip([[1u8], [2], [3], [4]]) {
+            archive.fill(*phase, content.to_vec(), t).unwrap();
+        }
+        let e = archive.truncate(Phase::PostExecution).unwrap_err();
+        assert!(e.contains("never emptied"), "{e}");
+        archive.truncate(Phase::PostOpening).unwrap();
+        assert_eq!(archive.content(Phase::PostCommit), Some(&[1u8][..]));
+        assert_eq!(archive.content(Phase::PostGkr), Some(&[2u8][..]));
+        for phase in [Phase::PostOpening, Phase::Final] {
+            assert_eq!(archive.content(phase), None, "{phase:?}");
+            assert_eq!(archive.timing(phase), None, "{phase:?}");
+        }
+        assert_eq!(
+            reimport(&archive).expect("a truncated archive imports"),
+            archive
+        );
+        let again = archive.clone();
+        archive.truncate(Phase::Final).unwrap();
+        assert_eq!(archive, again, "emptying what is empty changes nothing");
+        let e = archive.fill(Phase::Final, vec![5], t).unwrap_err();
+        assert!(e.contains("before PostOpening"), "{e}");
+        archive.fill(Phase::PostOpening, vec![6], t).unwrap();
+        archive.fill(Phase::Final, vec![7], t).unwrap();
+        assert_eq!(archive.content(Phase::Final), Some(&[7u8][..]));
+        archive.truncate(Phase::PostCommit).unwrap();
+        assert_eq!(
+            archive,
+            tiny(),
+            "every later phase emptied is the archive as built"
+        );
     }
 
     /// Post-execution's content is its parts, never bytes `content` hands out.

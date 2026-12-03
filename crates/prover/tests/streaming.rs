@@ -228,7 +228,7 @@ fn a4_the_default_path_takes_the_machines_cut() {
     );
     let mut archive = common::archive(&setup.program);
     let plan = trace::plan_shards(archive.cycle_profile(), &setup.program.config);
-    let archived = prover::prove_block(&setup, &mut archive, &plan, cut, 0)
+    let archived = prover::prove_block(&setup, &mut archive, &plan, cut, prover::Resume::Refuse, 0)
         .expect("the archived block proves");
     assert!(
         archived.to_bytes() == block.to_bytes(),

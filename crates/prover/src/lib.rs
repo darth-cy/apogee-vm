@@ -15,7 +15,7 @@
 //! statement_batches       the statement's shards cut into opening batches, in order
 //! open_batch              one opening batch: every claim of its shards, in one proof
 //! public_inputs           the statement, its roots read from the shards' proofs
-//! advance                 all of it over an archive, filling its phase sections, resumable
+//! advance                 all of it over an archive, filling its phase sections, resumable as its caller chooses
 //! ```
 //!
 //! Every committed column is committed by Akita (`crates/pcs`): the setup
@@ -117,7 +117,7 @@ use verifier_core::{
 };
 
 pub use fill::{family_fill, Fill, ShardRows, ShardSource};
-pub use phases::{advance, finish, prove_block};
+pub use phases::{advance, finish, prove_block, Resume};
 pub use streaming::{
     prove_block_streaming, prove_block_streaming_batched, prove_block_streaming_events,
     prove_block_streaming_planned, witness_block_streaming, BatchReady, Pass2, ShardWitness,
