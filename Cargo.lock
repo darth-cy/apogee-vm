@@ -503,6 +503,7 @@ dependencies = [
  "loader",
  "program",
  "prover",
+ "recursion",
  "test-support",
  "trace",
  "transcript",

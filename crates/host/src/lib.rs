@@ -58,7 +58,9 @@
 //! deployment's nodes, under a new job's record of its planning policy, at
 //! this machine's options, every block's job, every leaf and join, and
 //! `Final`, scheduled by `tree::Scheduler`. [`prove_final_as`] is a retry's,
-//! under the record the job began with.
+//! under the record the job began with. Each refuses with a [`FinalError`],
+//! a value a caller acts on: [`FinalError::capacity`] tells a job to retry
+//! on a larger worker from one no worker runs.
 //!
 //! # The proof archive
 //!
@@ -78,6 +80,7 @@ pub use verifier::proof_archive;
 
 mod check;
 
+use std::fmt;
 use std::time::Instant;
 
 use emulator::GuestIo;
@@ -227,18 +230,19 @@ pub fn verify(vk: &VerifyingKey, block: &BlockProof) -> Result<(), VerifyError> 
 /// [`FinalProof::verify`]`(admitted)`, as the `verifier` CLI takes
 /// `<admitted>` (`docs/tools.md` §6).
 ///
-/// Refused, naming why, where the lengths differ, a block's config has no
-/// profile, or a job fails: the earliest in submission order, once every
-/// running job has ended. No partial final proof is returned. A job this
-/// machine cannot run even idle at one shard in flight is refused with the
-/// bytes it needs and the bytes there are (`tree::TreeError::Capacity`): the
+/// Refused, [`FinalError`], where the lengths differ, the deployment's
+/// nodes are not set up, a block's config has no profile, or a job fails:
+/// the earliest in submission order, once every running job has ended. No
+/// partial final proof is returned. A job this machine cannot run even idle
+/// at one shard in flight is refused with the bytes it needs and the bytes
+/// there are (`tree::TreeError::Capacity`, [`FinalError::capacity`]): the
 /// caller may retry it on a larger machine, under the record it began with,
 /// by [`prove_final_as`].
 pub fn prove_final(
     setups: &[&ProverSetup],
     ios: &[GuestIo],
     deployment: &tree::Deployment,
-) -> Result<FinalProof, String> {
+) -> Result<FinalProof, FinalError> {
     prove_final_as(setups, ios, deployment, &deployment.record())
 }
 
@@ -254,22 +258,73 @@ pub fn prove_final_as(
     ios: &[GuestIo],
     deployment: &tree::Deployment,
     record: &tree::JobRecord,
-) -> Result<FinalProof, String> {
+) -> Result<FinalProof, FinalError> {
     if setups.len() != ios.len() {
-        return Err(format!(
-            "{} setups for {} inputs: one a block",
-            setups.len(),
-            ios.len()
-        ));
+        return Err(FinalError::Lengths {
+            setups: setups.len(),
+            ios: ios.len(),
+        });
     }
     if record.admitted != deployment.admitted() {
-        return Err(tree::TreeError::Record(tree::RecordError::Admitted).to_string());
+        let refused = tree::TreeError::Record(tree::RecordError::Admitted);
+        return Err(FinalError::Tree(refused));
     }
-    let nodes =
-        tree::NodeSetup::new(deployment).map_err(|e| format!("the deployment's nodes: {e}"))?;
+    let nodes = tree::NodeSetup::new(deployment).map_err(FinalError::Nodes)?;
     let blocks: Vec<(&ProverSetup, &GuestIo)> = setups.iter().copied().zip(ios).collect();
-    tree::prove(&nodes, &blocks, record, &tree::Options::machine()).map_err(|e| e.to_string())
+    tree::prove(&nodes, &blocks, record, &tree::Options::machine()).map_err(FinalError::Tree)
 }
+
+/// Why [`prove_final`] or [`prove_final_as`] returns no final proof
+/// (`docs/spec/orchestration.md` §4): a value a caller acts on, never text
+/// it parses. Its words are those the two gave as a string before.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FinalError {
+    /// `setups` setups for `ios` inputs: not one a block.
+    Lengths { setups: usize, ios: usize },
+    /// The deployment's nodes are not set up (`tree::NodeSetup::new`).
+    Nodes(tree::NodeSetupError),
+    /// The tree's refusal (`tree::prove`, `docs/spec/orchestration.md` §4,
+    /// "Failure"): among them a record that does not hold in the deployment,
+    /// `tree::TreeError::Record`, and a job this worker cannot run even idle
+    /// at one shard in flight, `tree::TreeError::Capacity`
+    /// ([`FinalError::capacity`]).
+    Tree(tree::TreeError),
+}
+
+impl FinalError {
+    /// `(required, available)`, the bytes a job needs at one shard in
+    /// flight and the bytes this worker's budget has, where the refusal is
+    /// `tree::TreeError::Capacity` (`docs/spec/orchestration.md` §4,
+    /// "Capacity and unsupported"): the caller may retry the job, under its
+    /// record, on a worker whose budget holds `required`. `None` for
+    /// any other refusal, an unsupported workload (`tree::TreeError::NoLeaf`,
+    /// a block's `ProverError::Menu`) and a refused record among them, which
+    /// no worker runs.
+    pub fn capacity(&self) -> Option<(u64, u64)> {
+        match self {
+            FinalError::Tree(tree::TreeError::Capacity {
+                required,
+                available,
+                ..
+            }) => Some((*required, *available)),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for FinalError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            FinalError::Lengths { setups, ios } => {
+                write!(f, "{setups} setups for {ios} inputs: one a block")
+            }
+            FinalError::Nodes(e) => write!(f, "the deployment's nodes: {e}"),
+            FinalError::Tree(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for FinalError {}
 
 #[cfg(test)]
 mod tests {
@@ -278,12 +333,12 @@ mod tests {
     /// **A retry under another deployment's record is refused before any
     /// node is set up** (`docs/spec/orchestration.md` §4, "The job's
     /// record"). A deployment of no class admits no identity, and has no key
-    /// to build: a record admitting one is refused, `tree::TreeError::Record`
-    /// (`RecordError::Admitted`) in words, before `tree::NodeSetup::new`, as it would be before a real
-    /// deployment's classes' keys are built; one setup short of the inputs is
-    /// refused before that. The deployment's own record, a new job's or a
-    /// retry's of another policy, passes and meets the tree's next refusal:
-    /// no block.
+    /// to build: a record admitting one is refused,
+    /// `RecordError::Admitted`, before `tree::NodeSetup::new`, as it would
+    /// be before a real deployment's classes' keys are built; one setup short
+    /// of the inputs is refused before that. The deployment's own record, a
+    /// new job's or a retry's of another policy, passes and meets the tree's
+    /// next refusal: no block.
     #[test]
     fn a_retry_under_another_deployments_record_is_refused() {
         let deployment = tree::Deployment {
@@ -296,7 +351,7 @@ mod tests {
             routing: Vec::new(),
             planning: tree::Planning::REFERENCE,
         };
-        let record = tree::TreeError::Record(tree::RecordError::Admitted).to_string();
+        let record = FinalError::Tree(tree::TreeError::Record(tree::RecordError::Admitted));
         assert_eq!(
             prove_final_as(&[], &[], &deployment, &other).err(),
             Some(record)
@@ -307,9 +362,9 @@ mod tests {
         };
         assert_eq!(
             prove_final_as(&[], &[io], &deployment, &other).err(),
-            Some("0 setups for 1 inputs: one a block".to_string())
+            Some(FinalError::Lengths { setups: 0, ios: 1 })
         );
-        let no_block = tree::TreeError::NoBlock.to_string();
+        let no_block = FinalError::Tree(tree::TreeError::NoBlock);
         assert_eq!(
             prove_final(&[], &[], &deployment).err(),
             Some(no_block.clone())
@@ -322,5 +377,58 @@ mod tests {
             prove_final_as(&[], &[], &deployment, &retry).err(),
             Some(no_block)
         );
+    }
+
+    /// **A capacity refusal is told apart without reading text**
+    /// (`docs/spec/orchestration.md` §4, "Capacity and unsupported"): a job
+    /// this worker cannot run even idle, `tree::TreeError::Capacity`, gives
+    /// `FinalError::capacity` its bytes needed and the budget, which a caller
+    /// retries on a larger worker; a refusal of the inputs' lengths, of the
+    /// nodes, of a record, an unsupported workload and a failed block give
+    /// `None`. Each one's words are those the string error gave.
+    #[test]
+    fn a_capacity_refusal_is_told_apart_without_reading_text() {
+        let gib = 1u64 << 30;
+        let refused = tree::TreeError::Capacity {
+            job: tree::JobId(0),
+            required: 32 * gib,
+            available: 28 * gib,
+        };
+        let capacity = FinalError::Tree(refused.clone());
+        assert_eq!(capacity.capacity(), Some((32 * gib, 28 * gib)));
+        assert_eq!(capacity.to_string(), refused.to_string());
+
+        let nodes = tree::NodeSetupError::Shape {
+            class: recursion::class::Class::N20,
+        };
+        let others = [
+            (
+                FinalError::Lengths { setups: 0, ios: 1 },
+                "0 setups for 1 inputs: one a block".to_string(),
+            ),
+            (
+                FinalError::Nodes(nodes.clone()),
+                format!("the deployment's nodes: {nodes}"),
+            ),
+            (
+                FinalError::Tree(tree::TreeError::Record(tree::RecordError::Admitted)),
+                tree::RecordError::Admitted.to_string(),
+            ),
+            (
+                FinalError::Tree(tree::TreeError::NoLeaf { block: 0 }),
+                tree::TreeError::NoLeaf { block: 0 }.to_string(),
+            ),
+            (
+                FinalError::Tree(tree::TreeError::Block {
+                    block: 0,
+                    error: ProverError::NonzeroExit { status: 101 },
+                }),
+                format!("block 0: {:?}", ProverError::NonzeroExit { status: 101 }),
+            ),
+        ];
+        for (error, words) in &others {
+            assert_eq!(error.capacity(), None, "{error}");
+            assert_eq!(&error.to_string(), words);
+        }
     }
 }

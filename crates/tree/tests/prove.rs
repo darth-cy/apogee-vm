@@ -542,5 +542,5 @@ fn a_worker_too_small_refuses_the_job_and_a_larger_one_finishes_it() {
         &other,
     );
     let record = TreeError::Record(RecordError::Admitted);
-    assert_eq!(refused.err(), Some(record.to_string()));
+    assert_eq!(refused.err(), Some(host::FinalError::Tree(record)));
 }

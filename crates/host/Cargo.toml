@@ -36,5 +36,8 @@ transcript.workspace = true
 # The suites' guests, built from source, and the executor suites' inputs for
 # them (`crates/emulator/tests/common`, included by path).
 isa.workspace = true
+# `Class`, which a record's routing and a node's refusal name: tree's own
+# dependency, so nothing more is built.
+recursion.workspace = true
 test-support.workspace = true
 trace.workspace = true
