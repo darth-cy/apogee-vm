@@ -1548,10 +1548,24 @@ fn commit_bytes(root: &Level, entries: u64) -> u64 {
     if entries == 0 {
         return 0;
     }
+    commit_views(root) + opener_model(root, entries)
+}
+
+/// The part of [`commit_bytes`] that goes with the commitment: the `A`
+/// views it reads as NTT spectra and the two primes' tables.
+fn commit_views(root: &Level) -> u64 {
+    let (d, n_a) = (root.d_a as u64, root.n_a as u64);
+    16 * d * n_a * (root.m * root.src_digits) as u64 + 2 * 4 * 8 * d
+}
+
+/// The part of [`commit_bytes`] that stays, the opener `pcs::commit` leaves
+/// for `entries` entries under `root`: its inner images and each outer
+/// slice's image, quotient, chain and payload. What a held shard keeps of
+/// its `M` or `W` group until its batch is opened ([`HeldShard::bytes`]).
+fn opener_model(root: &Level, entries: u64) -> u64 {
     let (d, n_a, n_b) = (root.d_a as u64, root.n_a as u64, root.n_b as u64);
     let blocks = entries.div_ceil(root.block_len() as u64);
     let slices = blocks.div_ceil(root.slice_blocks as u64);
-    let views = 16 * d * n_a * (root.m * root.src_digits) as u64 + 2 * 4 * 8 * d;
     let inner = 8 * n_a * d * blocks;
     let image = 8 * n_b * D_C as u64;
     let slice = 2 * image
@@ -1561,7 +1575,7 @@ fn commit_bytes(root: &Level, entries: u64) -> u64 {
             }
             false => image,
         };
-    views + inner + slices * slice
+    inner + slices * slice
 }
 
 impl FamilyRegistration {
@@ -1609,6 +1623,29 @@ impl FamilyRegistration {
             .root()
             .map_or(0, |root| commit_bytes(&root, memory));
         chunk + records + columns + commit
+    }
+
+    /// The most a proved shard of the family holds for its opening batch, in
+    /// bytes (`docs/spec/streaming.md` §2): its committed columns, `M`, `W`
+    /// and `S`, at 8 bytes an entry, the widest backing, and its `M` and `W`
+    /// openers, what `pcs::commit` leaves of each under the shard's root
+    /// level ([`opener_model`]). A function of the circuit alone: an
+    /// opener's lengths are its shape's. [`HeldShard::bytes`] of a shard of
+    /// the family is at most this, less where a column's backing is
+    /// narrower than 8 bytes.
+    pub fn held_bytes(&self) -> u64 {
+        let a = &self.circuit.artifact;
+        let rows = 1u64 << a.trace_vars;
+        let groups = committed_groups(a);
+        let columns = 8 * groups.iter().map(|&c| c as u64).sum::<u64>() * rows;
+        let openers = opening_shape(a).root().map_or(0, |root| {
+            groups[..2]
+                .iter()
+                .filter(|&&c| c > 0)
+                .map(|&c| opener_model(&root, c as u64 * rows))
+                .sum()
+        });
+        columns + openers
     }
 }
 
@@ -1677,6 +1714,36 @@ pub fn pass1_window_bytes_of(
     )
 }
 
+/// The most pass 2 can hold for the openings of a statement of `config` and
+/// shard counts `counts` at once, its families registered as `families`
+/// ([`register`]): every shard of it held at its family's
+/// [`FamilyRegistration::held_bytes`] (`docs/spec/streaming.md` §2). A
+/// worker opens the batch its shard closes, one opening at a time, while the
+/// others go on proving, so a shard is held until its own batch's opening
+/// ends however many batches close behind it: no cut or `max_in_flight`
+/// bounds the held shards below this, and a schedule under which no opening
+/// ends before the last shard is placed reaches it. Known once pass 1 has
+/// fixed the statement; [`ProverSetup::held_bytes`] over a setup's own; it
+/// needs no key.
+pub fn held_bytes_of(families: &[FamilyRegistration], config: &VmConfig, counts: &[u32]) -> u64 {
+    assert_eq!(
+        counts.len(),
+        config.families.len(),
+        "held_bytes_of: one shard count per family in the VmConfig"
+    );
+    config
+        .families
+        .iter()
+        .zip(counts)
+        .fold(0u64, |held, (&(family, _), &count)| {
+            let f = families
+                .iter()
+                .find(|f| f.family == family)
+                .unwrap_or_else(|| panic!("family {family} is not registered for this config"));
+            held.saturating_add(u64::from(count).saturating_mul(f.held_bytes()))
+        })
+}
+
 impl ProverSetup {
     /// What a worker holds while it proves one shard of `family`
     /// ([`FamilyRegistration::shard_bytes`]).
@@ -1695,6 +1762,12 @@ impl ProverSetup {
     /// costliest shards' [`ProverSetup::pass1_shard_bytes`].
     pub fn pass1_window_bytes(&self, counts: &[u32], max_in_flight: usize) -> u64 {
         pass1_window_bytes_of(&self.families, &self.vk.config, counts, max_in_flight)
+    }
+
+    /// The most pass 2 can hold for the openings of a statement of shard
+    /// counts `counts` at once ([`held_bytes_of`]): every shard of it held.
+    pub fn held_bytes(&self, counts: &[u32]) -> u64 {
+        held_bytes_of(&self.families, &self.vk.config, counts)
     }
 
     /// The in-flight window of a statement of shard counts `counts` at
@@ -3172,16 +3245,129 @@ mod tests {
                 .root()
                 .expect("a registered shape's root level");
             let views = 16 * root.d_a * root.n_a * root.m * root.src_digits + 2 * 4 * 8 * root.d_a;
+            assert_eq!(commit_views(&root), views as u64);
             for columns in committed_groups(a).into_iter().filter(|&c| c > 0) {
                 let opener = zero_opener(&root, a.trace_vars, columns);
+                let entries = (columns as u64) << a.trace_vars;
+                let name = program::family_name(f.family);
                 assert_eq!(
-                    commit_bytes(&root, (columns as u64) << a.trace_vars),
+                    commit_bytes(&root, entries),
                     (opener_bytes(&opener) + views) as u64,
-                    "{}, {columns} columns",
-                    program::family_name(f.family)
+                    "{name}, {columns} columns",
+                );
+                assert_eq!(
+                    opener_model(&root, entries),
+                    opener_bytes(&opener) as u64,
+                    "{name}, {columns} columns: the opener a held shard keeps"
                 );
             }
         }
+    }
+
+    /// **What pass 2 holds is at most every shard held**
+    /// (`docs/spec/streaming.md` §2). A family's `held_bytes` is its committed
+    /// columns at 8 bytes an entry and its `M` and `W` openers, and a
+    /// statement's bound is every shard at once. The reference block, one
+    /// batch, holds its whole statement at any schedule, within the 16 bytes
+    /// an entry of its class the cut prices the held shards at; a block of
+    /// many batches may hold more than the 32 bytes an entry of its largest
+    /// batch's class that the cut and admission price for an opening and the
+    /// held shards together. The page's figures are printed.
+    #[test]
+    fn what_pass_2_holds_is_at_most_every_shard_held() {
+        let (config, registered, counts) = reference_config();
+        let registration = |family: FamilyId| {
+            registered
+                .iter()
+                .find(|f| f.family == family)
+                .expect("a registered family")
+        };
+        for f in &registered {
+            let a = &f.circuit.artifact;
+            let root = opening_shape(a)
+                .root()
+                .expect("a registered shape's root level");
+            let groups = committed_groups(a);
+            let columns = (8 * groups.iter().sum::<usize>() as u64) << a.trace_vars;
+            let openers: u64 = groups[..2]
+                .iter()
+                .filter(|&&c| c > 0)
+                .map(|&c| opener_model(&root, (c as u64) << a.trace_vars))
+                .sum();
+            assert_eq!(
+                f.held_bytes(),
+                columns + openers,
+                "{}",
+                program::family_name(f.family)
+            );
+        }
+        let kinds = |counts: &[u32]| -> Vec<Kind> {
+            statement_shards(&config, counts)
+                .iter()
+                .map(|&(family, _)| Kind::of(&registration(family).circuit.artifact))
+                .collect()
+        };
+        let lead = |counts: &[u32]| {
+            statement_shards(&config, counts)
+                .iter()
+                .take_while(|&&(f, _)| f == family::INIT_TEARDOWN || f == family::ZERO_WINDOWS)
+                .count()
+        };
+        let gib = |b: u64| b as f64 / (1u64 << 30) as f64;
+
+        let held = held_bytes_of(&registered, &config, &counts);
+        let batches = opening_batches(&kinds(&counts), lead(&counts), &BatchCut::DEFAULT)
+            .expect("the default cut plans the reference statement");
+        assert_eq!(batches.len(), 1, "the reference block is one batch");
+        let class = root_successor(&kinds(&counts)).expect("the reference batch plans") as u64;
+        assert!(
+            held <= 16 * class,
+            "the reference block holds {held} bytes, its class {class} entries"
+        );
+        println!(
+            "reference: 43 shards, held at most {:.2} GiB; its class 2^{} at 16 bytes an entry {:.2} GiB",
+            gib(held),
+            class.ilog2(),
+            gib(16 * class)
+        );
+
+        // The reference statement with 64 `2^22` add/sub shards in place of
+        // its one: the default cut cuts it into batches of a class within
+        // `2^30`, and every shard held at once is more than an opening and
+        // the held shards of the largest batch at 32 bytes an entry.
+        let add = config
+            .families
+            .iter()
+            .position(|&(f, _)| f == family::ADD_SUB_LUI_AUIPC)
+            .expect("the reference config runs add/sub");
+        let mut long = counts.clone();
+        long[add] = 64;
+        let batches = opening_batches(&kinds(&long), lead(&long), &BatchCut::DEFAULT)
+            .expect("the default cut plans the long statement");
+        let largest = batches
+            .iter()
+            .map(|b| {
+                let [a, z] = b.range;
+                root_successor(&kinds(&long)[a as usize..z as usize]).expect("a planned batch")
+            })
+            .max()
+            .expect("a batch") as u64;
+        let held = held_bytes_of(&registered, &config, &long);
+        assert!(batches.len() > 2 && largest <= DEFAULT_BATCH_BUDGET as u64);
+        assert!(
+            held > CUT_BYTES_PER_ENTRY * largest,
+            "64 add/sub shards hold {held} bytes, {} batches, the largest of class {largest}",
+            batches.len()
+        );
+        println!(
+            "long: {} shards in {} batches, held at most {:.2} GiB; the largest batch's class 2^{} \
+             at 32 bytes an entry {:.2} GiB",
+            statement_shards(&config, &long).len(),
+            batches.len(),
+            gib(held),
+            largest.ilog2(),
+            gib(CUT_BYTES_PER_ENTRY * largest)
+        );
     }
 
     /// **Pass 1 holds less than pass 2** (`docs/spec/streaming.md` §1). Over
