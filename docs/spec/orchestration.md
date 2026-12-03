@@ -479,7 +479,9 @@ the job's record carries (§1.5, "The job's record" below):
   nothing runs, and runs alone, all of the budget promised it, until it estimates again below
   that. A running job's new estimate lowers its promise, never raises it, and what it frees admits
   other jobs (`Scheduler::planned`): a block's, once pass 1 has fixed its statement, and under
-  `Pinned` a node job's as it starts.
+  `Pinned` a node job's as it starts. Only a pinned block's plan may need more than its promise,
+  which the loop grows from the memory not yet promised (`Scheduler::grow`) or meets by making the
+  block ready again (`Scheduler::requeue`): "A need above the promise", below.
 - **Cores.** Every job's own parallelism is rayon's global pool ([streaming.md](streaming.md) §5),
   which running jobs share. Under `Eager` every job works `k_max` shards at once, as
   `prove_block_streaming` takes `max_in_flight`; under `Pinned` each works the most its promise
@@ -524,8 +526,8 @@ the job's record carries (§1.5, "The job's record" below):
   `prove_block_streaming_planned` calls with its shard counts and claim order (§2): its cut; its
   batches, `ProverSetup::statement_batches` under that cut, each with its range `[a, b)`, its shape
   and mask, and its leaf's class, its shape's route's (`tree::RoutedBatch`); pass 2's shards in
-  flight; under `Pinned` its held floor and cap (`JobReport::held`); and its estimate there, to
-  which its promise falls. The hook hands the plan to the loop
+  flight; under `Pinned` its held floor and cap (`JobReport::held`); and its estimate there, which
+  its promise becomes. The hook hands the plan to the loop
   before pass 2 begins, so the loop has recorded it before any of the block's batch events, and
   matches each to it by the batch's index: the batch count must be the plan's and the batch's
   range and shape the recorded ones, and its leaf is of the recorded class. A batch other than its
@@ -536,26 +538,59 @@ the job's record carries (§1.5, "The job's record" below):
   §5).
   - A `Block(b)` is submitted at `window_bound(k_max) + 32·c_max`, `window_bound(k)` the
     `window_bytes` of `k` shards of each of its program's families and `c_max` the largest root
-    class among its routes' shapes: the most its plan can come to at any `k ≤ k_max`. As it
-    starts, it is refused, `Capacity`, where the smallest route class's opening alone, 32 bytes an
-    entry, exceeds its promise: no plan of it fits the worker. Otherwise pass 1 runs at the largest
-    `k ≤ k_max` whose pass-1 bound, `ProverSetup::pass1_window_bytes` of `k` shards of each family
-    ([streaming.md](streaming.md) §1), fits the promise — `k_max` wherever the whole estimate was
-    promised — or the block is refused, `Capacity`.
+    class among its routes' shapes: before pass 1 no statement is known, and this is the most its
+    plan can come to at any `k ≤ k_max` where its held cap is within the 16 bytes an entry of
+    `c_max` that the eager pricing allows the held shards. The floor, known only once pass 1 has
+    fixed the statement, may pass that allowance ("A need above the promise", below). As it starts,
+    it is refused, `Capacity`, where the smallest route class's tables, 16 bytes an entry, exceed
+    its promise, which is then the budget, the estimate being more: every plan of it prices at
+    least those tables and a floor beside them (below), so none fits the worker. Otherwise pass 1
+    runs at the largest `k ≤ k_max` whose pass-1 bound, `ProverSetup::pass1_window_bytes` of `k`
+    shards of each family ([streaming.md](streaming.md) §1), fits the promise — `k_max` wherever
+    the whole estimate was promised — or the block is refused, `Capacity`.
   - Once pass 1 has fixed the statement, the plan is priced at `k` at the most a capped pass 2
     holds ([streaming.md](streaming.md) §2, "What a capped pass 2 holds"): the statement's window
     beside the cap, `ProverSetup::window_beside_held` at `k`; its largest batch's opening's tables,
     16 bytes an entry of its root class; and its **held cap**, the held floor of its batches in pass
     1's claim order (`ProverSetup::held_floor`) with room for the other `k − 1` shards in flight,
     whose claims reserve them, the `k − 1` largest held bounds (`ProverSetup::held_window`). Pass 2
-    runs at the largest `k ≤ k_max` whose price fits the promise; where none does, the hook returns
-    `ProverError::Capacity`, the price at `k = 1`, the window of one, the tables and the floor, and
-    the block is refused there, before any shard is proved. Of what the promise leaves at that `k`
-    the cap takes, as **slack**, up to what the floor one batch behind adds (`held_floor(…, 1)`), so
-    that a batch can fill and close while the one before it opens, as the eager openings intend,
-    where the floor alone holds the claims back. The promise falls to the price and the slack, and
-    pass 2 runs under that cap (`Pass2::held`). The floor is the statement's and its batches': no
-    worker moves it, only the room and the slack above it.
+    runs at the largest `k ≤ k_max` whose price fits the promise; where none does, the block's need
+    is above its promise (next). Of what the promise leaves at that `k` the cap takes, as
+    **slack**, up to what the floor one batch behind adds (`held_floor(…, 1)`), so that a batch can
+    fill and close while the one before it opens, as the eager openings intend, where the floor
+    alone holds the claims back. The promise falls to the price and the slack, and pass 2 runs
+    under that cap (`Pass2::held`). The floor is the statement's and its batches': no worker moves
+    it, only the room and the slack above it.
+  - **A need above the promise.** Where no `k`'s price fits the promise, the floor has passed the
+    allowance the block was submitted with. The hook sends the loop its price at each `k ≤ k_max`
+    and the most its plan comes to, its price at `k_max` with the whole slack, and waits for the
+    answer, which the loop makes from its own state alone (`decide`):
+    1. **grown**: the largest `k` whose price fits the promise and the memory not yet promised; the
+       promise grows to that price (`Scheduler::grow`), never past the budget, and pass 2 runs at
+       that `k` under its cap, with no slack;
+    2. **requeued**: where no `k`'s price does but the one at `k = 1` fits the budget, the attempt
+       ends there, before any shard is proved: its promise is released as an end releases it, and
+       the block is ready again (`Scheduler::requeue`), its estimate the most its plan comes to,
+       admitted as a new block is. Its pass 1 runs again as it starts and fixes the same statement,
+       the execution a function of the block ([streaming.md](streaming.md) §2), so the same plan,
+       whose price at some `k` its promise holds: that estimate or, past the budget, the whole
+       budget. A block is requeued only where its first promise was its whole estimate, less than
+       the budget, and its price at `k = 1` is more than that: its pass 1 runs again at least as
+       wide. A block is requeued once; a second need of it is the tree's own error,
+       `TreeError::Requeue`, never a worker too small;
+    3. **refused**: where the price at `k = 1` exceeds the budget, `ProverError::Capacity`, that
+       price and the budget: no worker of this budget runs the block, idle or not.
+
+    So a block whose price at one shard in flight fits the budget finishes on that worker, a
+    requeue costing a second pass 1. The loop answers a need after the other events it took with
+    it, whose ends free memory, and before it admits any job, so a block whose pass 1 has run is not
+    passed over by one not started. **No deadlock.** The loop waits only in `Inbox::take`, for the
+    next event of any job, never for one job's; it answers each need in the pass that takes it,
+    from its own state; and it ends only once no job runs or `Final` has run, after every block's
+    end. The hook waits on its own job's thread between the passes, every pass-1 worker joined and
+    no pass-2 shard claimed, holding no lock and no worker of rayon's pool, so no job, the loop
+    included, waits on it: its need is taken and answered, and its wait ends. A loop that ends by a
+    panic drops the needs it holds, and a need dropped unanswered ends its wait as a refusal.
   - A leaf or a join of class `c`, as it starts, runs at the largest `k ≤ k_max` with
     `NodeSetup::memory(c, k)` within its promise, which falls to that, or is refused, `Capacity`.
 
@@ -565,11 +600,16 @@ the job's record carries (§1.5, "The job's record" below):
   takes 73.78 GiB at eight: 42.34 GiB beside the cap, 16 GiB of tables and a cap of 15.44 GiB, the
   floor and 6.96 GiB of room. On 64 GiB, a budget of 56 GiB, pass 2 runs at three, 53.23 GiB under
   a cap of 11.94 GiB, where `k_max` is eight, and at two, 46.19 GiB under 10.87 GiB, where it is
-  two. On 32 GiB, 28 GiB, its opening alone exceeds the budget: it is refused before pass 1. The
+  two; on 48 GiB, 42 GiB, at one, 37.67 GiB under the floor alone. On 32 GiB, 28 GiB, its tables
+  fit and pass 1 runs, but its price at one, 37.67 GiB, does not: it is refused after pass 1; on
+  16 GiB, 14 GiB, its 16 GiB of tables alone exceed the budget: refused before pass 1. The
   reference statement with 64 `2^22` add/sub shards, 106 shards in 64 batches under its route,
   which may hold 158.62 GiB without a cap, has a floor of 10.86 GiB: on 64 GiB it runs at two under
-  a cap of 13.64 GiB, the promise's whole 56 GiB, and on 256 GiB at eight under 29.92 GiB.
-- **What a block's estimate bounds.** Under `Pinned` a block's estimate, the promise it falls to
+  a cap of 13.64 GiB, the promise's whole 56 GiB, and on 256 GiB at eight under 29.92 GiB. Neither
+  needs more than its promise: each floor is within the 16 GiB the submission allows it, and each
+  window beside its cap, with its room, within the window bound; a need above the promise takes a
+  statement larger than these.
+- **What a block's estimate bounds.** Under `Pinned` a block's estimate, the promise its plan sets
   once pass 1 has fixed its statement, is a bound on what its pass 2 holds for its shards and
   openings: its shards in flight beside its held cap, one opening's tables and the cap, which pass 2
   keeps, the cap being at least the floor, by the held cap's theorem ([streaming.md](streaming.md)
@@ -582,15 +622,20 @@ the job's record carries (§1.5, "The job's record" below):
   the completed shards of several while an earlier one opens ([streaming.md](streaming.md) §2,
   "Eager openings"), and for such a block the eager estimate is not a bound. The measurement:
   `crates/tree/tests/prove.rs` proves the reference block at a shard a batch, 43 batches, on
-  workers of 64 and 96 GiB, and reports the process's peak resident memory beside the block's
-  promise, estimate, held floor and cap, on the dev server.
+  workers of 64 and 96 GiB, each opening delayed (`APOGEE_OPEN_DELAY_MS`) so that proved shards
+  back up behind it; it samples the process's resident memory on `tree::prove`'s own clock
+  (`FinalProof::begun`), holds each sample taken while the block runs to the resident memory
+  before the run, the promises of the jobs then running, the block's among them, and the eighth of
+  the memory the budget leaves to the system, and reports the floor, the cap and the claims the
+  cap held back (`JobReport::held_waits`), on the dev server.
 - **Capacity and unsupported.** A job this worker cannot run even idle at `k = 1` is refused,
-  `TreeError::Capacity { job, required, available }`: the bytes it needs there — before pass 1, its
-  smallest opening, the least any plan of it needs — and the budget; a block's comes from its plan
-  as `ProverError::Capacity` ([streaming.md](streaming.md) §1). The caller may retry it on a larger
-  worker. An **unsupported workload** is one that forms no valid plan: `TreeError::NoLeaf`, no
-  route, and `ProverError::Menu`, no route's shape embeds the statement; under `Pinned` neither
-  depends on the worker.
+  `TreeError::Capacity { job, required, available }`: the bytes it needs there — before a block's
+  pass 1, its smallest route's tables, less than any plan of it needs; after, its plan's price at
+  `k = 1` — and the budget; a block's comes from its plan as `ProverError::Capacity`
+  ([streaming.md](streaming.md) §1). The caller may retry it on a larger worker. An **unsupported
+  workload** is one that forms no valid plan: `TreeError::NoLeaf`, no route, and
+  `ProverError::Menu`, no route's shape embeds the statement; under `Pinned` neither depends on the
+  worker.
 - **What the loop keeps.** A job's inputs are kept only until the last job that reads them has
   started, as its memory is promised only while it runs. An opening batch of a block of several
   batches is kept from its event until its leaf starts; after that only its shards' roots remain,
@@ -606,10 +651,11 @@ the job's record carries (§1.5, "The job's record" below):
   the streaming pipeline returns its earliest failure ([streaming.md](streaming.md) §5); no partial
   final proof is written. A capacity refusal is one: its job's promise is released as any job's end
   releases it, no job starts after it, and every running job runs to its end, so the run returns
-  with nothing promised. The scheduler's refusal stops it too, `TreeError::Schedule`: a join above
-  layer 255 (§3.1), or a fixed tree that cannot progress (§6). It falls after every block in
-  submission order, as `TreeError::Stuck` does, where no class holds a join of two of the proofs
-  left.
+  with nothing promised. A requeue is none: its attempt ends and its block is ready again (above);
+  a block's second need is the tree's own error, `TreeError::Requeue`. The scheduler's refusal
+  stops it too, `TreeError::Schedule`: a join above layer 255 (§3.1), or a fixed tree that cannot
+  progress (§6). It falls after every block in submission order, as `TreeError::Stuck` does, where
+  no class holds a join of two of the proofs left.
 - **The job's record.** A proving job runs under a record,
   `tree::JobRecord { admitted, routing, planning }`: its deployment's admitted list (§1.5); its
   **routing**, the deployment's profiles, each with its leaf class, in the order it names them
@@ -691,10 +737,10 @@ class whose estimate exceeds the machine's memory still forms, and starts only w
 all of the memory promised it (§4). The tree, every leaf and each join's class, layer, children in
 order and closings, is then a function of the deployment, the blocks, their cuts and routes (§4),
 and `F`: neither the machine nor the timing reaches it. A machine decides only when each job starts,
-beside which others, and with how many shards in flight (§4); under one cut none of that reaches a
-proof ([streaming.md](streaming.md) §2, §5). The tree waits where the eager one would not, each
-group for all its proofs, and shares no leaf across blocks; `NoProgress` and the layer limit hold as
-under `with_shape`.
+a requeued block's twice, beside which others, and with how many shards in flight (§4); under one
+cut none of that reaches a proof ([streaming.md](streaming.md) §2, §5). The tree waits where the
+eager one would not, each group for all its proofs, and shares no leaf across blocks; `NoProgress`
+and the layer limit hold as under `with_shape`.
 
 `tree::prove` forms the tree its record's policy names (§1.5): under `Planning::Pinned {
 max_children }`, `Scheduler::pinned(policy, max_children)`, the policy's memory the worker's
