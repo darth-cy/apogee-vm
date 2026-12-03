@@ -44,7 +44,7 @@ use tree::{
     Closing, Deployment, FinalProof, Job, JobId, JobRecord, JobReport, Leaf, NodeSetup, Options,
     Planning, RecordError, RoutedBatch, TreeError, Unit,
 };
-use verifier_core::{BlockClaim, Profile, ProgramIdentity, VerifyError};
+use verifier_core::{BlockClaim, Kind, Profile, ProgramIdentity, VerifyError};
 
 const GIB: u64 = 1 << 30;
 
@@ -415,25 +415,29 @@ type Admitted = (u64, usize, usize, u64, [u64; 2]);
 
 /// What the model gives the reference block on a worker of `options` under
 /// `Pinned` (`docs/spec/orchestration.md` §4, "Admission under `Pinned`"),
-/// worked out here from the prover's model alone, its routes' one root class
-/// `class`. Submitted at its window bound and 32 bytes an entry of it, it is
-/// priced at `k` at the window beside its cap, 16 bytes an entry of tables
-/// and the cap: its floor, every shard held, since its one batch closes at
-/// its last claim, in any claim order, and room for the other `k − 1` shards
-/// in flight; one batch behind adds nothing, so no slack.
-fn admitted(block: &ReferenceBlock, options: &Options, class: u64) -> Admitted {
+/// worked out here from the prover's model alone, its routes' one shape
+/// `shape`. Submitted at its window bound, the shape's opening allowance
+/// (`tree::opening_allowance`) and 16 bytes an entry of its class for the
+/// held shards, it is priced at `k` at the window beside its cap, the
+/// opening allowance and the cap: its floor, every shard held, since its one
+/// batch closes at its last claim, in any claim order. That is the
+/// statement's total, past which no cap is kept, so the room for the other
+/// `k − 1` shards in flight adds nothing; one batch behind adds nothing, so
+/// no slack.
+fn admitted(block: &ReferenceBlock, options: &Options, shape: &[Kind]) -> Admitted {
     let setup = &block.setup;
     let bound = |k: usize| vec![k as u32; setup.vk.config.families.len()];
     let k_max = options.max_in_flight;
-    let estimate = setup.window_bytes(&bound(k_max), k_max) + 32 * class;
+    let opening = tree::opening_allowance(shape);
+    let held = 16 * class_of(shape) as u64;
+    let estimate = setup.window_bytes(&bound(k_max), k_max) + opening + held;
     let promise = estimate.min(prover::usable_memory(options.memory));
     let most = |fits: &dyn Fn(usize) -> bool| (1..=k_max).rev().find(|&k| fits(k));
     let first = most(&|k| setup.pass1_window_bytes(&bound(k), k) <= promise).expect("pass 1");
     let floor = setup.held_bytes(&block.counts);
-    let cap = |k: usize| floor + setup.held_window(&block.counts, k - 1);
-    let price = |k: usize| setup.window_beside_held(&block.counts, k) + 16 * class + cap(k);
+    let price = |k: usize| setup.window_beside_held(&block.counts, k) + opening + floor;
     let second = most(&|k| price(k) <= promise).expect("pass 2");
-    (promise, first, second, price(second), [floor, cap(second)])
+    (promise, first, second, price(second), [floor, floor])
 }
 
 /// **The reference block's pinned plan is one on every worker**
@@ -444,9 +448,9 @@ fn admitted(block: &ReferenceBlock, options: &Options, class: u64) -> Admitted {
 /// batch over the whole statement under the reference shape, its leaf
 /// `N20`'s, and the same tree; the block runs at the shards in flight, the
 /// promise and the held floor and cap the model gives, pass 2 below eight on
-/// 64 GiB at eight (53.23 GiB at three, against 73.78 GiB at eight on 96
-/// GiB); and each final proof verifies with the block's claim, its record
-/// the job's.
+/// 64 GiB at eight (53.95 GiB at four, against 66.83 GiB at eight on 96
+/// GiB), its cap every shard held on each; and each final proof verifies
+/// with the block's claim, its record the job's.
 #[test]
 #[ignore = "proves the reference block four times (5.4 million cycles, 43 shards), sets up N20's and N22's images and proves four N20 leaves, an N20 node about 1.5 billion cells (orchestration.md §1.4): the dev server, --test-threads=1; needs APOGEE_REFERENCE_RUN"]
 fn the_reference_blocks_pinned_plan_is_one_on_every_worker() {
@@ -466,7 +470,7 @@ fn the_reference_blocks_pinned_plan_is_one_on_every_worker() {
             .unwrap_or_else(|e| panic!("{what}: {e}"));
         report(&what, &fin);
         assert_eq!(fin.record, record, "{what}");
-        let (promise, first, second, price, held) = admitted(&block, &options, class);
+        let (promise, first, second, price, held) = admitted(&block, &options, &shape);
         let job = fin
             .report
             .iter()
@@ -515,14 +519,14 @@ fn the_reference_blocks_pinned_plan_is_one_on_every_worker() {
 /// **A worker too small refuses the job, and a larger one finishes it**
 /// (`docs/spec/orchestration.md` §4, "Capacity and unsupported", "A need
 /// above the promise", "The job's record"): the reference block under
-/// `Planning::REFERENCE`. On 16 GiB, 14 usable, its 16 GiB of tables alone
-/// exceed the budget: `Capacity` before pass 1, naming both. On 32 GiB, 28
-/// usable, the tables fit and pass 1 runs, and its plan at one shard in
-/// flight, the window beside its cap, the tables and its floor, every shard
-/// held, about 37.67 GiB, does not fit the whole budget it was promised:
-/// `Capacity` after pass 1, naming that price and the budget. Each is the
-/// block job's. The same record on 64 GiB finishes the job, its final proof
-/// verified and its record the one the job began with; and
+/// `Planning::REFERENCE`. On 16 GiB, 14 usable, its 16 GiB opening allowance
+/// alone exceeds the budget: `Capacity` before pass 1, naming both. On 32
+/// GiB, 28 usable, the allowance fits and pass 1 runs, and its plan at one
+/// shard in flight, the window beside its cap, the allowance and its floor,
+/// every shard held, about 37.67 GiB, does not fit the whole budget it was
+/// promised: `Capacity` after pass 1, naming that price and the budget.
+/// Each is the block job's. The same record on 64 GiB finishes the job, its
+/// final proof verified and its record the one the job began with; and
 /// `host::prove_final_as` refuses a record of another admitted list before
 /// it sets up a node.
 #[test]
@@ -532,7 +536,8 @@ fn a_worker_too_small_refuses_the_job_and_a_larger_one_finishes_it() {
     let (deployment, nodes) = pinned_reference();
     let record = deployment.record();
     let blocks = [(&block.setup, &block.io)];
-    let opening = 32 * GIB;
+    let shape = Profile::reference().shape().expect("the reference shape");
+    let opening = tree::opening_allowance(&shape);
     let refusal = |memory: u64| match tree::prove(&nodes, &blocks, &record, &worker(memory, 18, 8))
     {
         Err(TreeError::Capacity {
@@ -544,10 +549,9 @@ fn a_worker_too_small_refuses_the_job_and_a_larger_one_finishes_it() {
         Ok(_) => panic!("{memory} GiB: proved"),
     };
     let job = JobId(0);
-    let tables = opening / 2;
-    assert_eq!(refusal(16), (job, tables, 14 * GIB), "before pass 1");
+    assert_eq!(refusal(16), (job, opening, 14 * GIB), "before pass 1");
     let (setup, counts) = (&block.setup, &block.counts);
-    let at_one = tables + setup.held_bytes(counts) + setup.window_beside_held(counts, 1);
+    let at_one = opening + setup.held_bytes(counts) + setup.window_beside_held(counts, 1);
     assert_eq!(refusal(32), (job, at_one, 28 * GIB), "after pass 1");
     println!(
         "32 GiB: refused at {:.2} GiB for one shard in flight",
@@ -667,8 +671,8 @@ fn promised(fin: &FinalProof, t: u64) -> u64 {
 /// slack one batch behind adds, and claims wait (`JobReport::held_waits`).
 /// On 64 GiB at eight, pass 2 runs at four under about 7.37 GiB, and on 96
 /// GiB at two, at two under about 5.47 GiB: below every shard held, so the
-/// cap binds. On 96 GiB at eight it would be about 10.04 GiB, past every
-/// shard held, and hold nothing back.
+/// cap binds. On 96 GiB at eight it would be every shard held, 8.49 GiB, the
+/// statement's total, past which no cap is kept, and hold nothing back.
 ///
 /// On Linux it lowers the process's peak resident memory, `VmHWM`, before
 /// each run, reads the baseline, the resident memory then, and samples
