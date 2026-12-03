@@ -377,9 +377,10 @@ proof covers a run of consecutive units.
 - **Joins.** The scheduler holds the node proofs not yet taken, in order. Over each run of
   consecutive ready proofs it reads, from the run's start, the longest prefix a join can take: at
   most `F`, the fan-in of the largest affordable class (§4); the order held; and a class that
-  holds it, the smallest affordable class whose fan-in reaches the prefix's length, whose
-  capacity holds its items (`Cost::fits`) and which closes what it closes; and, until the end, a
-  balanced join (Depth, below). The join forms as soon as the prefix reaches the fan-in of the
+  holds it, the smallest affordable class — under `pinned` (§6), the smallest of the deployment's
+  classes, affordable or not — whose fan-in reaches the prefix's length, whose capacity holds its
+  items (`Cost::fits`) and which closes what it closes; and, until the end, a balanced join
+  (Depth, below). The join forms as soon as the prefix reaches the fan-in of the
   class that would take it, or cannot grow — the next proof would break the order, or no proof
   follows it — or a node worker is idle and the prefix holds two proofs: once admission has
   started every ready job that fits, memory remains for the join. The capacity is asked as the
@@ -418,7 +419,9 @@ proof covers a run of consecutive units.
   under the deployment's admitted list, the prover's check of its own tree, and its answer is the
   final proof, which whoever accepts it verifies under its own list (§4). Its layer is at most
   `1 + ⌊log₂ M⌋ + ⌈log₂ M⌉` for `M` leaves (Depth), and `1 + ⌈log_F M⌉` for the tree fixed at
-  fan-in `F` (§6), capacity permitting.
+  fan-in `F` (§6) where the order cuts no group, as over blocks of one batch, capacity
+  permitting. A block of several batches can cut one: `A`, `X` in two batches and `B` at `F = 2`,
+  four leaves, reach layer 4.
 
 ## 4. One machine
 
@@ -524,9 +527,26 @@ and `recursion::plan` is a pure function of its inputs. Tests that compare bytes
 `tree::Scheduler::with_shape(policy, F)` gives each batch, or each block of one batch, its own
 leaf, and joins by **level**, the leaves the first: a level's proofs, in order, are joined `F` at
 a time once all `F` exist, fewer at the level's end or where the order or a class's capacity cuts
-the group (§3.1), and a group of one is passed up to the next level unjoined. The tree is then a
-function of the blocks, their cuts and `F`, at any timing. Passing a proof up changes only its
+the group (§3.1), and a group of one is passed up to the next level unjoined. On one machine the
+tree is then a function of the blocks, their cuts and `F`, at any timing; its classes are those
+the machine affords (§3.1, §4), so on another it may differ. Passing a proof up changes only its
 level, never what a join of it holds: where the proofs of the top level, from the first unit,
 would all be passed up with no join, as the same proofs were at the level below, every level above
 repeats them, and the tree cannot form. The scheduler refuses there, `ScheduleError::NoProgress`,
 rather than pass them up forever; and it never forms a join above layer 255 (§3.1).
+
+**The pinned tree.** `tree::Scheduler::pinned(policy, F)`, `F` the most children a join takes as the
+deployment sets it (six for the reference deployment), forms `with_shape`'s tree at `F` and chooses
+each join's class from the deployment alone: the smallest of its classes, in its order, whose own
+fan-in (§1.4, from its table) reaches the join's children and whose capacity holds them
+(`Cost::fits`); a join that closes a block is of the class the closing needs (§3.1). No join takes
+more than `F` children, nor more than its class's fan-in, so a class of a smaller fan-in caps its
+own joins. Whether the machine affords a class (§4) is never asked: a node job of a class whose
+estimate exceeds the machine's memory still forms, and starts only when nothing runs, all of the
+memory promised it (§4). The tree, every leaf and each join's class, layer, children in order and
+closings, is then a function of the deployment, the blocks, their cuts and routes (§4), and `F`:
+neither the machine nor the timing reaches it. A machine decides only when each job starts, beside
+which others, and with how many shards in flight (§4); under one cut none of that reaches a proof
+([streaming.md](streaming.md) §2, §5). The tree waits where the eager one would not, each group for
+all its proofs, and shares no leaf across blocks; `NoProgress` and the layer limit hold as under
+`with_shape`.
