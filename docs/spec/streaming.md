@@ -602,7 +602,10 @@ of an older layout begins with the marker; a marked section of a version but 1 d
 An unmarked section is read **by trial**, as each older layout. A reading holds where it consumes
 the section whole and is the statement's: one proof a statement shard, in statement order, each of
 its shard's family and index, and batches consecutive from position 0 to the last, each nonempty;
-the unmarked cut's holds its cut to §2's check too. Exactly one must hold, or the section does not
+the unmarked cut's holds its cut to §2's check too, once it has dropped its menu's shapes of no
+position: the revision that wrote it took a menu holding one beside shapes it planned, and its
+planner passed over it, as over any shape it did not plan, so the cut it opened its batches under is
+the menu without it. Exactly one must hold, or the section does not
 decode, and both never do (below). The layout before's reading has no recorded cut; the unmarked
 cut's has its own, which every policy takes as it takes a marked section's. So an upgrade strands
 no checkpoint.
@@ -618,7 +621,8 @@ upper three bytes, 0, and the window's low byte, a multiple of `2^24`, not `N`. 
 cut read a section as the statement's. The layout before reads its `per`, at least 1, as the
 count, so a first proof, whose index is bytes 12–15: with a menu its low byte is the presence
 byte, 1, and without one its upper three bytes are the low three of the count `N`, `2^8·N` in all.
-Neither is 0.
+Neither is 0. The argument reads no position of a shape, so dropping a menu's empty shapes, after
+the bytes are read, leaves it as it is.
 
 `Final` is written from
 `PostOpening`'s batches, and `prove_block` refuses, as `ProverError::Archive` and not by a panic,
