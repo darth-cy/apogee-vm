@@ -194,6 +194,17 @@ is its class's shape exactly, so one batch with every position marked. The prove
 `DEFAULT` — opens every batch under no shape; the overrides replace `per` and `budget` and keep a
 menu.
 
+**A cut is checked before any work.** `BatchCut::check` holds a cut to what a batch is opened under
+and what `PostOpening`'s reader takes back (§6): `per` from 1 to `MAX_BATCH_SHARDS`, and under a
+menu every shape of 1 to `MAX_BATCH_SHARDS` positions, each kind bounded ([proof.md](proof.md)
+§5.3). It holds the whole menu: the planner passes over a shape it cannot plan, so no batch is
+opened under one, but `PostOpening` records every shape, and one its reader refused would make an
+archive its own retry refuses. Every entry point that takes a caller's cut refuses one that fails
+it, `ProverError::Cut`: `prove_block` and `advance` before any work (§6),
+`prove_block_streaming_batched` before pass 1, and the cut a `prove_block_streaming_planned` or
+`prove_block_streaming_events` plan returns as soon as it returns, before any shard is proved. A
+machine's cut passes it, overridden or not.
+
 **The partition depends on the machine**, but for a cut no machine sets, as a pinned plan's
 `WHOLE` under its deployment's shapes. Two machines, or one at two values of `max_in_flight`,
 may cut one statement differently: other openings, the same statement and shard proofs, and
