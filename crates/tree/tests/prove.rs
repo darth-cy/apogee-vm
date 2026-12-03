@@ -9,7 +9,8 @@
 //! Each a final proof that `verify_final` accepts with every block's claim,
 //! in submission order. And a measurement (§4, "What a block's estimate
 //! bounds"): the reference block cut a shard a batch, 43 batches, its
-//! process's peak resident memory beside its promise and estimate.
+//! openings delayed so that its proved shards back up under its held cap,
+//! its process's resident memory held to its promise.
 //!
 //! **The reference block** is `guests/amazon`'s measured run of 2026-11-22,
 //! as `crates/recursion/tests/leaf.rs` proves it: the guest built at the
@@ -21,7 +22,9 @@
 //!   -- --ignored --test-threads=1 --nocapture worker
 //! ```
 //!
-//! and the measurement, on Linux, by `many_batches` in place of `worker`.
+//! and the measurement, on Linux, by `many_batches` in place of `worker`,
+//! its openings delayed 30 s each unless `APOGEE_OPEN_DELAY_MS` says
+//! otherwise.
 
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;
@@ -38,8 +41,8 @@ use program::ProgramParams;
 use prover::ProverSetup;
 use recursion::class::{class_of, Class};
 use tree::{
-    Closing, Deployment, FinalProof, Job, JobId, JobRecord, Leaf, NodeSetup, Options, Planning,
-    RecordError, RoutedBatch, TreeError, Unit,
+    Closing, Deployment, FinalProof, Job, JobId, JobRecord, JobReport, Leaf, NodeSetup, Options,
+    Planning, RecordError, RoutedBatch, TreeError, Unit,
 };
 use verifier_core::{BlockClaim, Profile, ProgramIdentity, VerifyError};
 
@@ -106,7 +109,10 @@ fn holds_the_final_proof(
 
 /// What the report says, for the measurement (E8).
 fn report(what: &str, fin: &FinalProof) {
-    let count = |rank: u8| fin.report.iter().filter(|r| r.job.rank() == rank).count();
+    let count = |rank: u8| {
+        let ended = |r: &&JobReport| r.job.rank() == rank && !r.requeued;
+        fin.report.iter().filter(ended).count()
+    };
     let top = fin
         .report
         .iter()
@@ -402,22 +408,32 @@ fn shaped(fin: &FinalProof) -> (Vec<Vec<RoutedBatch>>, Vec<Shaped>) {
     (fin.plans.clone(), nodes)
 }
 
+/// What the reference block's plan is under `Pinned`: its promise, the
+/// estimate or the whole budget; pass 1's shards in flight; pass 2's; its
+/// price there; and its held floor and cap.
+type Admitted = (u64, usize, usize, u64, [u64; 2]);
+
 /// What the model gives the reference block on a worker of `options` under
 /// `Pinned` (`docs/spec/orchestration.md` §4, "Admission under `Pinned`"),
-/// worked out here from the prover's model alone, its routes' one opening
-/// `opening`: its promise, the estimate or the whole budget; pass 1's shards
-/// in flight; pass 2's; and its plan's price there.
-fn admitted(block: &ReferenceBlock, options: &Options, opening: u64) -> (u64, usize, usize, u64) {
+/// worked out here from the prover's model alone, its routes' one root class
+/// `class`. Submitted at its window bound and 32 bytes an entry of it, it is
+/// priced at `k` at the window beside its cap, 16 bytes an entry of tables
+/// and the cap: its floor, every shard held, since its one batch closes at
+/// its last claim, in any claim order, and room for the other `k − 1` shards
+/// in flight; one batch behind adds nothing, so no slack.
+fn admitted(block: &ReferenceBlock, options: &Options, class: u64) -> Admitted {
     let setup = &block.setup;
     let bound = |k: usize| vec![k as u32; setup.vk.config.families.len()];
     let k_max = options.max_in_flight;
-    let estimate = setup.window_bytes(&bound(k_max), k_max) + opening;
+    let estimate = setup.window_bytes(&bound(k_max), k_max) + 32 * class;
     let promise = estimate.min(prover::usable_memory(options.memory));
     let most = |fits: &dyn Fn(usize) -> bool| (1..=k_max).rev().find(|&k| fits(k));
     let first = most(&|k| setup.pass1_window_bytes(&bound(k), k) <= promise).expect("pass 1");
-    let price = |k: usize| opening + setup.window_bytes(&block.counts, k);
+    let floor = setup.held_bytes(&block.counts);
+    let cap = |k: usize| floor + setup.held_window(&block.counts, k - 1);
+    let price = |k: usize| setup.window_beside_held(&block.counts, k) + 16 * class + cap(k);
     let second = most(&|k| price(k) <= promise).expect("pass 2");
-    (promise, first, second, price(second))
+    (promise, first, second, price(second), [floor, cap(second)])
 }
 
 /// **The reference block's pinned plan is one on every worker**
@@ -426,10 +442,11 @@ fn admitted(block: &ReferenceBlock, options: &Options, opening: u64) -> (u64, us
 /// `tree::prove` on workers of 96 and 64 GiB, at eight and at two shards in
 /// flight, of 64, 8, 18 and 64 cores. Every run makes the same plan, one
 /// batch over the whole statement under the reference shape, its leaf
-/// `N20`'s, and the same tree; the block runs at the shards in flight and
-/// the promise the model gives, pass 2 below eight on 64 GiB at eight
-/// (54.77 GiB at two, against 81.45 GiB at eight on 96 GiB); and each final
-/// proof verifies with the block's claim, its record the job's.
+/// `N20`'s, and the same tree; the block runs at the shards in flight, the
+/// promise and the held floor and cap the model gives, pass 2 below eight on
+/// 64 GiB at eight (53.23 GiB at three, against 73.78 GiB at eight on 96
+/// GiB); and each final proof verifies with the block's claim, its record
+/// the job's.
 #[test]
 #[ignore = "proves the reference block four times (5.4 million cycles, 43 shards), sets up N20's and N22's images and proves four N20 leaves, an N20 node about 1.5 billion cells (orchestration.md §1.4): the dev server, --test-threads=1; needs APOGEE_REFERENCE_RUN"]
 fn the_reference_blocks_pinned_plan_is_one_on_every_worker() {
@@ -438,8 +455,8 @@ fn the_reference_blocks_pinned_plan_is_one_on_every_worker() {
     let record = deployment.record();
     assert_eq!(record.planning, Planning::REFERENCE);
     let shape = Profile::reference().shape().expect("the reference shape");
-    let opening = 32 * class_of(&shape) as u64;
-    assert_eq!(opening, 32 * GIB, "a 2^30 class");
+    let class = class_of(&shape) as u64;
+    assert_eq!(class, 1 << 30, "a 2^30 class");
     let blocks = [(&block.setup, &block.io)];
     let mut runs = Vec::new();
     for (memory, cores, k_max) in [(96, 64, 8), (96, 8, 2), (64, 18, 8), (64, 64, 2)] {
@@ -449,12 +466,13 @@ fn the_reference_blocks_pinned_plan_is_one_on_every_worker() {
             .unwrap_or_else(|e| panic!("{what}: {e}"));
         report(&what, &fin);
         assert_eq!(fin.record, record, "{what}");
-        let (promise, first, second, price) = admitted(&block, &options, opening);
+        let (promise, first, second, price, held) = admitted(&block, &options, class);
         let job = fin
             .report
             .iter()
             .find(|r| r.job == Job::Block(0))
             .expect("the block's job");
+        assert!(!job.requeued, "{what}: alone, the whole budget promised");
         assert_eq!(job.memory, promise, "{what}: its promise");
         assert_eq!(
             job.in_flight,
@@ -462,6 +480,7 @@ fn the_reference_blocks_pinned_plan_is_one_on_every_worker() {
             "{what}: its shards in flight"
         );
         assert_eq!(job.planned, price, "{what}: its plan's price");
+        assert_eq!(job.held, Some(held), "{what}: its floor and cap");
         if (memory, k_max) == (64, 8) {
             assert!(second < k_max, "{what}: pass 2 below k_max");
         }
@@ -494,14 +513,16 @@ fn the_reference_blocks_pinned_plan_is_one_on_every_worker() {
 }
 
 /// **A worker too small refuses the job, and a larger one finishes it**
-/// (`docs/spec/orchestration.md` §4, "Capacity and unsupported", "The
-/// job's record"): the reference block under `Planning::REFERENCE`. On 32
-/// GiB, 28 usable, its 32 GiB opening alone exceeds the budget: `Capacity`
-/// before pass 1, naming both. On 48 GiB, 42 usable, pass 1 runs, and its
-/// plan, the opening and the window at one shard in flight, about 47.6
-/// GiB, does not fit: `Capacity` after pass 1, naming that price. Each is
-/// the block job's. The same record on 64 GiB finishes the job, its final
-/// proof verified and its record the one the job began with; and
+/// (`docs/spec/orchestration.md` §4, "Capacity and unsupported", "A need
+/// above the promise", "The job's record"): the reference block under
+/// `Planning::REFERENCE`. On 16 GiB, 14 usable, its 16 GiB of tables alone
+/// exceed the budget: `Capacity` before pass 1, naming both. On 32 GiB, 28
+/// usable, the tables fit and pass 1 runs, and its plan at one shard in
+/// flight, the window beside its cap, the tables and its floor, every shard
+/// held, about 37.67 GiB, does not fit the whole budget it was promised:
+/// `Capacity` after pass 1, naming that price and the budget. Each is the
+/// block job's. The same record on 64 GiB finishes the job, its final proof
+/// verified and its record the one the job began with; and
 /// `host::prove_final_as` refuses a record of another admitted list before
 /// it sets up a node.
 #[test]
@@ -523,11 +544,13 @@ fn a_worker_too_small_refuses_the_job_and_a_larger_one_finishes_it() {
         Ok(_) => panic!("{memory} GiB: proved"),
     };
     let job = JobId(0);
-    assert_eq!(refusal(32), (job, opening, 28 * GIB), "before pass 1");
-    let at_one = opening + block.setup.window_bytes(&block.counts, 1);
-    assert_eq!(refusal(48), (job, at_one, 42 * GIB), "after pass 1");
+    let tables = opening / 2;
+    assert_eq!(refusal(16), (job, tables, 14 * GIB), "before pass 1");
+    let (setup, counts) = (&block.setup, &block.counts);
+    let at_one = tables + setup.held_bytes(counts) + setup.window_beside_held(counts, 1);
+    assert_eq!(refusal(32), (job, at_one, 28 * GIB), "after pass 1");
     println!(
-        "48 GiB: refused at {:.2} GiB for one shard in flight",
+        "32 GiB: refused at {:.2} GiB for one shard in flight",
         at_one as f64 / GIB as f64
     );
 
@@ -581,17 +604,17 @@ impl Drop for Stop<'_> {
 }
 
 /// `run`'s answer, and the process's resident memory sampled every 100 ms
-/// while it ran, each `(nanoseconds since it began, bytes)`: none where the
-/// memory does not read ([`resident`]).
-fn sampled<T>(run: impl FnOnce() -> T) -> (T, Vec<(u64, u64)>) {
-    let begun = Instant::now();
+/// while it ran, each `(when, bytes)`: none where the memory does not read
+/// ([`resident`]). A sample is placed on `tree::prove`'s own clock by
+/// `FinalProof::begun`, the instant its jobs' times count from.
+fn sampled<T>(run: impl FnOnce() -> T) -> (T, Vec<(Instant, u64)>) {
     let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
         let sampler = scope.spawn(|| {
             let mut samples = Vec::new();
             while !stop.load(Ordering::Relaxed) {
                 if let Some((rss, _)) = resident() {
-                    samples.push((begun.elapsed().as_nanos() as u64, rss));
+                    samples.push((Instant::now(), rss));
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
@@ -605,48 +628,98 @@ fn sampled<T>(run: impl FnOnce() -> T) -> (T, Vec<(u64, u64)>) {
     })
 }
 
-/// **A block of many batches: its memory, measured**
+/// The prover's delay before each opening of pass 2, in milliseconds
+/// (`docs/spec/streaming.md` §2, "The opening delay"), read once a proof,
+/// before pass 1: the measurement's way to proved shards backed up behind
+/// an opening, as they are wherever openings lag.
+const OPEN_DELAY: &str = "APOGEE_OPEN_DELAY_MS";
+
+/// The delay the measurement runs at where the caller sets none: 30 s an
+/// opening, past any of the reference block's shards' proofs.
+const DEFAULT_OPEN_DELAY_MS: &str = "30000";
+
+/// What every job running at `t` was promised, `t` on `tree::prove`'s clock:
+/// each its admission's promise before its plan set it, and its plan's from
+/// then (`JobReport::planned_ns`).
+fn promised(fin: &FinalProof, t: u64) -> u64 {
+    fin.report
+        .iter()
+        .filter(|r| r.start_ns <= t && t <= r.end_ns)
+        .map(|r| {
+            if t < r.planned_ns {
+                r.memory
+            } else {
+                r.planned
+            }
+        })
+        .sum()
+}
+
+/// **A block of many batches: its memory, measured, its openings delayed**
 /// (`docs/spec/orchestration.md` §4, "What a block's estimate bounds"): the
 /// reference block under `Planning::REFERENCE` cut a shard a batch
 /// (`Options::cut`, `ALONE`, under the reference shape), so 43 batches, each
-/// opened under the reference shape at its `2^30` class, on workers of 64
-/// and 96 GiB at eight shards in flight. Its estimate prices one opening's
-/// tables, the shards in flight beside its held cap, and the cap: its held
-/// floor, a shard here, with room for the other shards in flight
-/// (`docs/spec/streaming.md` §2, "The held cap"). One opening runs at a
-/// time, and pass 2 claims no shard the cap does not hold while a batch is
-/// closing, so the shards proved while an opening runs are held within it.
+/// opened under the reference shape at its `2^30` class, each opening
+/// delayed (`APOGEE_OPEN_DELAY_MS`, 30 s where the caller sets none), so that
+/// the shards proved while one opens back up behind it. Without a cap every
+/// shard would be held at once, 8.49 GiB; the held cap bounds them, its
+/// floor a shard here, 2.38 GiB, with room for the shards in flight and the
+/// slack one batch behind adds, and claims wait (`JobReport::held_waits`).
+/// On 64 GiB at eight, pass 2 runs at four under about 7.37 GiB, and on 96
+/// GiB at two, at two under about 5.47 GiB: below every shard held, so the
+/// cap binds. On 96 GiB at eight it would be about 10.04 GiB, past every
+/// shard held, and hold nothing back.
 ///
-/// On Linux it lowers the process's peak resident memory, `VmHWM`, to its
-/// resident memory before each run, samples the resident memory, `VmRSS`,
-/// every 100 ms while the run goes, and prints the resident memory at the
-/// start, the most sampled while the block's job ran and the run's peak,
-/// beside the budget, the block's promise and estimate, and its held floor
-/// and cap (`FinalProof::report`), and the jobs that ran beside it. It
-/// **reports the comparison and asserts none of it**: the estimate is a
-/// bound by the model, and this is its measurement. Asserted are the plan,
-/// a batch a shard under the reference shape, each leaf `N20`'s, the floor
-/// within the cap and the cap within the estimate, and the final proof.
+/// On Linux it lowers the process's peak resident memory, `VmHWM`, before
+/// each run, reads the baseline, the resident memory then, and samples
+/// `VmRSS` every 100 ms on `tree::prove`'s own clock (`FinalProof::begun`).
+/// Each sample taken while the block's job ran is held to the baseline, the
+/// promises of every job running then — the block's its admission's before
+/// its plan and its estimate after, and the leaves' that may run beside it —
+/// and the allowance the budget leaves, the eighth of the memory left to the
+/// system, the executor's tables and the allocator. It prints the baseline,
+/// the most sampled while the block ran beside what was promised then, the
+/// block's promise and estimate, its floor and cap beside every shard held,
+/// the claims the cap held back, and the run's peak. Asserted besides: the
+/// plan, a batch a shard under the reference shape, each leaf `N20`'s; the
+/// floor within the cap and the cap within the estimate; a claim held back
+/// where the cap is below every shard held; and the final proof.
+///
+/// A held payload past the 16 GiB a submission allows the held shards at
+/// this class, where a floor would pass the allowance and the block's need
+/// its promise, needs a statement larger than the reference block's. No real
+/// input with the reference config is at hand, and none is invented here:
+/// that case is the light tests' (`tree::prove`'s, "A need above the
+/// promise").
 #[test]
-#[ignore = "proves the reference block twice at a shard a batch (5.4 million cycles, 43 openings of a 2^30 class each), sets up N20's and N22's images and proves 43 N20 leaves and their joins a run, an N20 node about 1.5 billion cells (orchestration.md §1.4): the dev server, hours, --test-threads=1; needs APOGEE_REFERENCE_RUN, Linux for the memory, and more memory than the 96 GiB it budgets, which its peak may pass"]
+#[ignore = "proves the reference block twice at a shard a batch (5.4 million cycles, 43 openings of a 2^30 class each, each delayed 30 s), sets up N20's and N22's images and proves 43 N20 leaves and their joins a run, an N20 node about 1.5 billion cells (orchestration.md §1.4): the dev server, hours, --test-threads=1; needs APOGEE_REFERENCE_RUN, a prover that reads APOGEE_OPEN_DELAY_MS, Linux for the memory, and more memory than the 96 GiB it budgets, which its peak may pass"]
 fn a_block_of_many_batches_reports_its_peak_memory() {
+    // Set before any thread of this test reads the environment.
+    if std::env::var_os(OPEN_DELAY).is_none() {
+        std::env::set_var(OPEN_DELAY, DEFAULT_OPEN_DELAY_MS);
+    }
+    let delay = std::env::var(OPEN_DELAY).expect("the delay");
     let block = reference_block();
     let (deployment, nodes) = pinned_reference();
     let record = deployment.record();
     let blocks = [(&block.setup, &block.io)];
     let shape = Profile::reference().shape().expect("the reference shape");
     let shards: u32 = block.counts.iter().sum();
+    let every = block.setup.held_bytes(&block.counts);
     let gib = |bytes: u64| bytes as f64 / GIB as f64;
     let read =
         |bytes: Option<u64>| bytes.map_or("unread".to_string(), |b| format!("{:.2}", gib(b)));
-    for memory in [64, 96] {
-        let what = format!("{memory} GiB, a shard a batch");
+    for (memory, k_max) in [(64, 8), (96, 2)] {
+        let what = format!("{memory} GiB at {k_max}, a shard a batch, openings delayed {delay} ms");
         let options = Options {
             cut: Some(common::ALONE),
-            ..worker(memory, 18, 8)
+            ..worker(memory, 18, k_max)
         };
+        // What the budget leaves of the memory: the system's, the executor's
+        // tables' and the allocator's.
+        let allowance = options.memory - prover::usable_memory(options.memory);
         let reset = reset_peak();
-        let start = resident().map(|(rss, _)| rss);
+        let baseline = resident().map(|(rss, _)| rss);
         let (fin, samples) = sampled(|| tree::prove(&nodes, &blocks, &record, &options));
         let peak = resident().map(|(_, hwm)| hwm);
         let fin = fin.unwrap_or_else(|e| panic!("{what}: {e}"));
@@ -661,40 +734,67 @@ fn a_block_of_many_batches_reports_its_peak_memory() {
             assert_eq!(opened.mask.iter().filter(|&&m| m).count(), 1, "{what}");
             assert_eq!(batch.class, Some(Class::N20), "{what}");
         }
+        // The block's attempt that proved it, its last.
         let job = fin
             .report
             .iter()
-            .find(|r| r.job == Job::Block(0))
+            .rfind(|r| r.job == Job::Block(0))
             .expect("the block's job");
         let beside = fin
             .report
             .iter()
             .filter(|r| r.job != Job::Block(0) && r.start_ns < job.end_ns)
             .count();
-        let during = samples
+        // Each sample taken while the block ran, on `tree::prove`'s clock,
+        // and what every running job was promised then.
+        let during: Vec<(u64, u64, u64)> = samples
             .iter()
-            .filter(|&&(at, _)| (job.start_ns..=job.end_ns).contains(&at))
-            .map(|&(_, rss)| rss)
-            .max();
-        // The estimate prices pass 2's held shards at its cap, which pass 2
-        // keeps: the floor, and room for the shards in flight.
+            .filter_map(|&(when, rss)| {
+                let t = when.checked_duration_since(fin.begun)?.as_nanos() as u64;
+                let ran = (job.start_ns..=job.end_ns).contains(&t);
+                ran.then(|| (t, rss, promised(&fin, t)))
+            })
+            .collect();
+        if let Some(baseline) = baseline {
+            for &(t, rss, promise) in &during {
+                assert!(
+                    rss <= baseline + promise + allowance,
+                    "{what}: {:.2} GiB resident {:.1} s in, past the baseline {:.2}, the \
+                     promises then {:.2} and the allowance {:.2}",
+                    gib(rss),
+                    t as f64 / 1e9,
+                    gib(baseline),
+                    gib(promise),
+                    gib(allowance)
+                );
+            }
+        }
+        let most = during.iter().max_by_key(|d| d.1);
         let [floor, cap] = job.held.expect("a pinned block's plan caps it");
         assert!(floor <= cap && cap <= job.planned, "{what}: {floor} {cap}");
+        if cap < every {
+            assert!(job.held_waits > 0, "{what}: no claim held back");
+        }
         println!(
-            "{what}: {} batches; budget {:.2} GiB; the block promised {:.2}, its estimate {:.2} \
-             GiB, pass 1 at {}, pass 2 at {}, its held cap {:.2} GiB of a floor of {:.2}, \
-             {beside} jobs beside it; resident {} GiB at the start, {} at most while the block \
-             ran, {} at the run's peak{}",
+            "{what}: {} batches; budget {:.2} GiB, allowance {:.2}; the block promised {:.2}, \
+             its estimate {:.2}, pass 1 at {}, pass 2 at {}, its held cap {:.2} GiB of a \
+             floor of {:.2}, against {:.2} every shard held, {} claims held back, {beside} \
+             jobs beside it; resident {} GiB at the start, {} at most while the block ran \
+             against {} promised then, {} at the run's peak{}",
             plan.len(),
             gib(prover::usable_memory(options.memory)),
+            gib(allowance),
             gib(job.memory),
             gib(job.planned),
             job.in_flight[0],
             job.in_flight[1],
             gib(cap),
             gib(floor),
-            read(start),
-            read(during),
+            gib(every),
+            job.held_waits,
+            read(baseline),
+            read(most.map(|d| d.1)),
+            read(most.map(|d| d.2)),
             read(peak),
             if reset {
                 ""
