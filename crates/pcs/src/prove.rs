@@ -7,7 +7,7 @@ use constants::transcript_tags::{PCS_CHALLENGE, PCS_MESSAGE};
 use field::{Fp, Fp2};
 use pcs_verify::params::{
     Grouping, Level, Method, Schedule, Shape, Terminal as TerminalParams, D_F1, D_F2, GROUPING,
-    NONCES,
+    NONCES, SETUP_LEN,
 };
 use pcs_verify::proof::{Fold, Merge, Profile, Proof, Stage, Tensor, Terminal};
 use pcs_verify::relation::{
@@ -145,6 +145,154 @@ pub fn open_grouped(
     );
     terminal.merge = merge;
     Proof { folds, terminal }
+}
+
+/// A moment of an opening that [`open_moments`] weighs: the fold it falls
+/// in, `None` at the terminal, what runs then, and the bytes alive at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Moment {
+    pub fold: Option<usize>,
+    pub at: &'static str,
+    pub bytes: u64,
+}
+
+/// A setup scan's or the merge's tables at their peak, in bytes
+/// (`docs/spec/pcs.md` §8.1): the setup prefix copied as a base table, `ω`
+/// or `W_ζ` of at most [`SETUP_LEN`] extension entries, and its first
+/// binding, half of it.
+const SETUP_TABLES: u64 = (8 + 16 + 8) * SETUP_LEN as u64;
+
+/// The most [`open`] holds at once for a batch of schedule `s`, in bytes
+/// (`docs/spec/pcs.md` §8.1): the largest of [`open_moments`].
+pub fn open_bytes(s: &Schedule) -> u64 {
+    open_moments(s).iter().map(|m| m.bytes).max().unwrap_or(0)
+}
+
+/// What [`open`] holds at each moment that can be its peak, for a batch of
+/// schedule `s` (`docs/spec/pcs.md` §8.1), in the order they come, read
+/// from the code: every fold's tensor reduction, response digits,
+/// successor commitment, range tree, fused sumcheck and setup scan, then
+/// the terminal's tensor reduction and its scan, which outlasts the merge.
+/// Each is what is alive then: the fold's input, the witness the fold
+/// before committed and its opener, none at the root, whose inputs are the
+/// caller's; what the fold holds from its partials to its end; and the
+/// step's own tables at their first binding, the largest. Left out is what
+/// a fold holds at a few hundred bytes a block or a few kilobytes a group, a
+/// slice or a row — its challenges, the opening slices, the quotients'
+/// copies, the payloads, the patterns, the rows' `eq` table and the proof so
+/// far — and a rayon task's accumulators, which the pool bounds.
+pub fn open_moments(s: &Schedule) -> Vec<Moment> {
+    let mut moments = Vec::new();
+    // The fold's input, and its witness's class: what the tensor reduction
+    // reads.
+    let (mut input, mut class_in) = (0u64, 0u64);
+    // What the final fold leaves the terminal: its input, its witness and the
+    // terminal's inner images.
+    let mut last = 0u64;
+    for h in 0..s.folds() {
+        let parts = s.parts(h);
+        let l = parts[0].0;
+        let lay = Layout::new(&parts);
+        let mut at = |at: &'static str, bytes: u64| {
+            moments.push(Moment {
+                fold: Some(h),
+                at,
+                bytes,
+            })
+        };
+        let class = lay.class() as u64;
+        let len = lay.len as u64;
+        let binary = (lay.len - lay.c1.start) as u64;
+        // 0. A trace level's tensor reduction: `eq`, `a` and `f̄`, each half
+        // the input's class of extension entries, and `a` bound.
+        if l.method == Method::Trace {
+            at("tensor", input + 28 * class_in);
+        }
+        // From step 1 to the fold's end: the partials as field elements and
+        // their digits, the witness, and the response, an `i64` a
+        // coefficient of every group's.
+        let blocks = lay.blocks as u64;
+        let d_op = l.d_op() as u64;
+        let response: u64 = parts
+            .iter()
+            .map(|(g, _)| (g.m * g.src_digits * g.d_a) as u64)
+            .sum();
+        let mut held = input + blocks * d_op * (8 + l.open_digits as u64) + class + 8 * response;
+        // 2. Every group's response digits at once, a byte each.
+        at("response digits", held + lay.z.len as u64);
+        // 5. The successor's commitment, its views beside the opener it
+        // forms; at the final fold the terminal's inner images.
+        let successor = match s.next(h) {
+            Some(n) => {
+                let opener = crate::commit::opener_bytes(n, class);
+                at("successor", held + crate::commit::views_bytes(n) + opener);
+                opener
+            }
+            None => {
+                let tl = terminal_level(&s.terminal, lay.class());
+                let images = 8 * (tl.blocks * tl.n_a * tl.d_a) as u64;
+                at("successor", held + crate::commit::views_bytes(&tl) + images);
+                images
+            }
+        };
+        held += successor;
+        // 6. The Euclidean route's response, copied flat; the range tree.
+        let euclid = match l.s_max {
+            Some(_) => response,
+            None => 0,
+        };
+        held += 8 * euclid;
+        at("range", held + range_bytes(l, class, euclid));
+        // 7. The fused sumcheck: the witness's table over the layout, `i16`;
+        // the dense weights over it and the binary weights over their run,
+        // extension entries; the dense weights' first binding beside them.
+        at("fused", held + 26 * len + 16 * binary);
+        // 8. The setup scan.
+        at("scan", held + SETUP_TABLES);
+        last = input + class + successor;
+        (input, class_in) = (class + successor, class);
+    }
+    // The terminal's tensor reduction over the final fold's witness; then its
+    // partials, an `F_p` row a block, its response as `i64`s and as field
+    // elements, and its scan, the merge's tables no larger.
+    let t = &s.terminal;
+    let tl = terminal_level(t, class_in as usize);
+    let partials = 8 * (tl.blocks * t.d_a) as u64;
+    let response = 16 * (t.m * t.d_a) as u64;
+    moments.push(Moment {
+        fold: None,
+        at: "terminal tensor",
+        bytes: last + 28 * class_in,
+    });
+    moments.push(Moment {
+        fold: None,
+        at: "terminal scan",
+        bytes: last + partials + response + SETUP_TABLES,
+    });
+    moments
+}
+
+/// The range tree's own tables at their peak over a witness of class
+/// `class` under `l` (`docs/spec/pcs.md` §8.1), `euclid` the Euclidean
+/// route's response coefficients, 0 without it: a one-stage tree's packed
+/// letters, a `u16` an octet, the table built after round 3, an entry a pair
+/// of octets, and its first binding; or, stage by stage, a stage's children's
+/// tables over the class, each an extension entry an entry, and the first
+/// one's binding, and at the leaves `s` as `i16` and the response's table,
+/// each bound, the response's first.
+fn range_bytes(l: &Level, class: u64, euclid: u64) -> u64 {
+    let fans = tree(l.log_b);
+    if fans.len() == 1 && euclid == 0 {
+        return class / 4 + class + class / 2;
+    }
+    let counts = levels(l.log_b);
+    (0..fans.len())
+        .map(|i| match i + 1 == fans.len() {
+            true => (2 * class + 24 * euclid).max(10 * class + 8 * euclid),
+            false => 16 * counts[i + 1] as u64 * class + 8 * class,
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 /// One group's claims entering a fold, as the prover holds them: its

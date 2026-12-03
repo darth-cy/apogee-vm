@@ -496,6 +496,39 @@ pub fn commit(setup: &[Fp], l: &Level, src: &Source) -> Opener {
     }
 }
 
+/// What [`commit`] leaves of `entries` entries under `l`, in bytes
+/// (`docs/spec/pcs.md` §8.1): the opener, its inner images, `n_A·d_A` field
+/// elements a block, and each outer slice's image and quotient, `n_B·64`
+/// field elements each, with, compressed, its chain — the image's bits, a
+/// byte each of its 64 a coefficient, the first map's quotient and image
+/// bits, the second's quotient and payload — and its payload again in the
+/// commitment, or uncompressed its image again.
+pub fn opener_bytes(l: &Level, entries: u64) -> u64 {
+    let (d, n_a, n_b) = (l.d_a as u64, l.n_a as u64, l.n_b as u64);
+    let blocks = entries.div_ceil(l.block_len() as u64);
+    let slices = blocks.div_ceil(l.slice_blocks as u64);
+    let inner = 8 * n_a * d * blocks;
+    let image = 8 * n_b * D_C as u64;
+    let slice = 2 * image
+        + match l.compress {
+            true => {
+                (n_b * (D_C * Q_BITS) as u64) + (8 * D_F1 + D_F1 * Q_BITS + 3 * 8 * D_F2) as u64
+            }
+            false => image,
+        };
+    inner + slices * slice
+}
+
+/// What [`commit`] holds under `l` beside its opener while it runs, in
+/// bytes (`docs/spec/pcs.md` §8.1): the `A` views [`inner_images`] reads,
+/// as NTT spectra, a `u64` a coefficient under each of two primes, and the
+/// two primes' tables, four vectors of `d_A` each. A slice's image digits
+/// and a block's accumulators are its rayon tasks', bounded by the pool.
+pub fn views_bytes(l: &Level) -> u64 {
+    let (d, n_a) = (l.d_a as u64, l.n_a as u64);
+    16 * d * n_a * (l.m * l.src_digits) as u64 + 2 * 4 * 8 * d
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
