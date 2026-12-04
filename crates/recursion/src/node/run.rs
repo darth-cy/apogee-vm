@@ -95,8 +95,55 @@ impl<'a> LeafBatch<'a> {
         j: usize,
         k: u32,
     ) -> Result<LeafBatch<'a>, VerifyError> {
+        LeafBatch::of_block_at(vk, block, j, k, 0)
+    }
+
+    /// A child node's block as its one batch (`docs/spec/orchestration.md`
+    /// §1.1): its statement at the child's `layer`, every shard of it.
+    pub fn of_node(
+        vk: &'a VerifyingKey,
+        block: &'a BlockProof,
+        layer: u32,
+    ) -> Result<LeafBatch<'a>, VerifyError> {
+        let k = u32::try_from(block.shards.len())
+            .unwrap_or(u32::MAX)
+            .clamp(1, verifier_core::MAX_BATCH_SHARDS);
+        LeafBatch::of_block_at(vk, block, 0, k, layer)
+    }
+
+    /// A handed-over batch (`prover::BatchReady`) under its block's key
+    /// `vk`, which the handoff names by its handle.
+    pub fn of_handoff(vk: &'a VerifyingKey, ready: &'a prover::BatchReady) -> LeafBatch<'a> {
+        LeafBatch {
+            vk,
+            glob: ready.glob,
+            positions: ready
+                .positions
+                .iter()
+                .map(|p| Position {
+                    family: p.family,
+                    window: p.window,
+                    memory: p.memory.clone(),
+                })
+                .collect(),
+            start: ready.start,
+            input: ready.strings.input.clone().unwrap_or_default(),
+            output: ready.strings.output.clone().unwrap_or_default(),
+            shards: &ready.shards,
+            opening: &ready.opening,
+        }
+    }
+
+    /// [`LeafBatch::of_block`] of a statement at `layer`.
+    fn of_block_at(
+        vk: &'a VerifyingKey,
+        block: &'a BlockProof,
+        j: usize,
+        k: u32,
+        layer: u32,
+    ) -> Result<LeafBatch<'a>, VerifyError> {
         let public = &block.statement;
-        let glob = derive_global_phase(vk, public, 0)?;
+        let glob = derive_global_phase(vk, public, layer)?;
         let batch = block.openings.get(j).ok_or(steps::BATCH_LEN)?;
         let (a, b) = (batch.start as usize, batch.end as usize);
         let shards = block
@@ -107,7 +154,7 @@ impl<'a> LeafBatch<'a> {
         if !(1..=verifier_core::MAX_BATCH_SHARDS).contains(&k) {
             return Err(steps::BATCH_LEN);
         }
-        let (_, boundaries) = global_commit_bounded(vk, public, 0, k);
+        let (_, boundaries) = global_commit_bounded(vk, public, layer, k);
         let start = *boundaries
             .starts
             .iter()

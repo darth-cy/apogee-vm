@@ -110,6 +110,9 @@ pub enum NodeError {
     /// What this build does not prove yet, named: the K-shard stages that
     /// build it.
     NotBuilt(&'static str),
+    /// A batch or a closing names a key, by its handle, that no block of the
+    /// job holds.
+    Key(transcript::Digest),
     /// Any other, by its words: a stand-in's.
     Other(String),
 }
@@ -119,6 +122,7 @@ impl fmt::Display for NodeError {
         match self {
             NodeError::Prove(e) => write!(f, "{e}"),
             NodeError::NotBuilt(what) => write!(f, "not built yet: {what}"),
+            NodeError::Key(handle) => write!(f, "no block of the job holds the key {handle:?}"),
             NodeError::Other(why) => write!(f, "{why}"),
         }
     }

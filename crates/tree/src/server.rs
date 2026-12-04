@@ -14,7 +14,7 @@ use prover::{BatchReady, Handover, Limits, ProverError, ProverSetup, SizeOf, Str
 use recursion::NodeProof;
 use verifier::proof_archive::{write_final, FinalPaths};
 use verifier_core::{
-    BlockClaim, BlockProof, ClosingInputs, ProgramIdentity, PublicInputs, VerifyError,
+    BlockClaim, BlockProof, ClosingInputs, NodeInput, ProgramIdentity, PublicInputs, VerifyError,
     VerifyingKey, ZERO_DIGEST,
 };
 use verifier_core::{NodeJournal, NodeLists};
@@ -206,6 +206,19 @@ impl Handover for ServerHook<'_> {
     }
 }
 
+impl Proving<'_> {
+    /// A block's key by its handle, the key's identity: what a leaf and a
+    /// join load within their own allowance (`docs/spec/orchestration.md`
+    /// §2, "What is resident").
+    fn key(&self, handle: ProgramIdentity) -> Result<&VerifyingKey, NodeError> {
+        self.blocks
+            .iter()
+            .map(|(setup, _)| &setup.vk)
+            .find(|vk| vk.identity == handle)
+            .ok_or(NodeError::Key(handle.0))
+    }
+}
+
 impl Work for Proving<'_> {
     type Batch = BatchReady;
     type Closing = (ClosingInputs, ProgramIdentity);
@@ -243,25 +256,69 @@ impl Work for Proving<'_> {
         })
     }
 
-    /// **Stub until K-shard stage 3**: the generic leaf over one handed-over
-    /// batch, its block's key loaded by the batch's handle, is not built.
-    fn leaf(&self, _block: u64, _batch: usize, _item: BatchReady) -> Result<NodeProof, NodeError> {
-        Err(NodeError::NotBuilt(
-            "the generic leaf over a handed-over batch (K-shard stage 3)",
-        ))
+    /// The leaf over one handed-over batch (`docs/spec/orchestration.md`
+    /// §2.1): its block's key found by the batch's handle, the leaf proved
+    /// over the batch at layer 1 and verified.
+    fn leaf(&self, block: u64, _batch: usize, item: BatchReady) -> Result<NodeProof, NodeError> {
+        let vk = self.key(item.key)?;
+        let _ = block;
+        let batch = recursion::node::run::LeafBatch::of_handoff(vk, &item);
+        recursion::prove_leaf(
+            &self.server.nodes.leaf,
+            &self.server.nodes.admitted,
+            &[recursion::node::run::Item::Batch(batch)],
+            self.server.params.s,
+        )
+        .map_err(NodeError::Prove)
     }
 
-    /// **Stub until K-shard stage 4b**: the join's merge of segments, its
-    /// claims link and its closings are not built.
+    /// The join over its children (`docs/spec/orchestration.md` §2.1, §3.1):
+    /// each child's block verified whole under its class's key, at its
+    /// layer; its lists taken; and each block it closes closed from its
+    /// closing inputs, its key found by its handle, after the claims chain's
+    /// value before it.
     fn join(
         &self,
-        _join: &Join,
-        _children: Vec<NodeProof>,
-        _closings: Vec<Closing<Self::Closing>>,
+        join: &Join,
+        children: Vec<NodeProof>,
+        closings: Vec<Closing<Self::Closing>>,
     ) -> Result<NodeProof, NodeError> {
-        Err(NodeError::NotBuilt(
-            "the join's merge, claims link and closings (K-shard stage 4b)",
-        ))
+        use recursion::node::run::{Child, Closing as Closes, Item, LeafBatch};
+        let nodes = &self.server.nodes;
+        let mut items = Vec::with_capacity(children.len());
+        for child in &children {
+            let layer = child.journal.layer;
+            let vk = match layer {
+                1 => nodes.leaf.vk(),
+                _ => nodes.join.vk(),
+            };
+            let refused = |e| NodeError::Prove(recursion::ProveError::Verify(e));
+            let batch = LeafBatch::of_node(vk, &child.block, layer).map_err(refused)?;
+            let public = child.public();
+            let input = NodeInput::from_bytes(&public.input)
+                .map_err(|why| refused(VerifyError::Statement(why)))?;
+            items.push(Item::Child(Child {
+                batch,
+                closing: ClosingInputs::of(public),
+                input,
+                journal: child.journal.clone(),
+                segments: child.lists.segments.clone(),
+            }));
+        }
+        let mut closes = Vec::with_capacity(closings.len());
+        for c in &closings {
+            closes.push(Closes {
+                vk: self.key(c.inputs.1)?,
+                inputs: c.inputs.0.clone(),
+                h_before: c.chain,
+            });
+        }
+        let input = NodeInput {
+            layer: join.layer,
+            admitted: nodes.admitted.clone(),
+        };
+        recursion::prove_join(&nodes.join, &input, &items, &closes, self.server.params.s)
+            .map_err(NodeError::Prove)
     }
 
     fn finish(&self, top: NodeProof, claims: &Arc<Claims>) -> Result<FinalProof, TreeError> {
