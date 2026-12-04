@@ -150,23 +150,21 @@ pub enum Item<'a> {
 /// A join's child (`docs/spec/recursion.md` §4.4): its proof as the one
 /// batch of its block — its statement under its class's key, verified whole
 /// — with that statement's closing inputs, its public input and journal,
-/// and its open segments in order, each with its block's place in the
-/// workload.
+/// and its open segments in order.
 #[derive(Clone, Debug)]
 pub struct Child<'a> {
     pub batch: LeafBatch<'a>,
     pub closing: ClosingInputs,
     pub input: NodeInput,
     pub journal: NodeJournal,
-    pub segments: Vec<(u64, verifier_core::Segment)>,
+    pub segments: Vec<verifier_core::Segment>,
 }
 
-/// A block a join closes (`docs/spec/recursion.md` §4.4): its place in the
-/// workload, its key, its closing inputs and the claims chain before its
-/// claim, which the join's first claim starts from.
+/// A block a join closes (`docs/spec/recursion.md` §4.4), in block order:
+/// its key, its closing inputs and the claims chain before its claim, which
+/// the join's first claim starts from.
 #[derive(Clone, Debug)]
 pub struct Closing<'a> {
-    pub block: u64,
     pub vk: &'a VerifyingKey,
     pub inputs: ClosingInputs,
     pub h_before: Digest,
@@ -249,7 +247,18 @@ pub fn run_join(
     children: &[Item],
     closings: &[Closing],
 ) -> Result<Run, Refusal> {
-    run_items(Layout::native(), input, leaf, children, closings, None)
+    run_join_in(Layout::native(), input, leaf, children, closings)
+}
+
+/// [`run_join`] in `layout`.
+pub fn run_join_in(
+    layout: Layout,
+    input: &NodeInput,
+    leaf: &Leaf,
+    children: &[Item],
+    closings: &[Closing],
+) -> Result<Run, Refusal> {
+    run_items(layout, input, leaf, children, closings, None)
 }
 
 fn run_items(
@@ -287,6 +296,7 @@ fn run_items(
         laid: None,
         ctx: [Vec::new(), Vec::new()],
         held: None,
+        closed: 0,
     };
     r.start(input)?;
     for item in items {
@@ -353,8 +363,10 @@ struct Runner {
     /// The two block contexts' blobs, `ctx0` a child's context or its
     /// takeover form.
     ctx: [Vec<Fp>; 2],
-    /// The segment `ctx1` holds, merged, and its block's place.
-    held: Option<(u64, verifier_core::Segment)>,
+    /// The segment `ctx1` holds, merged.
+    held: Option<verifier_core::Segment>,
+    /// The join's closings taken so far, in block order.
+    closed: usize,
 }
 
 impl Runner {
@@ -874,7 +886,7 @@ impl Runner {
 
     /// `PASS` of the segment `ctx1` holds, if it holds one: up into `segs`.
     fn pass(&mut self) -> Result<(), Refusal> {
-        let Some((_, segment)) = self.held.take() else {
+        let Some(segment) = self.held.take() else {
             return Ok(());
         };
         let ledger = self.layout.ledger;
@@ -886,11 +898,10 @@ impl Runner {
     }
 
     /// `TAKE_SEGMENTS` of a child's segment into `ctx1`, beginning it or
-    /// extending it by the merge; then, where the merge covers a block this
-    /// join closes, its closing.
+    /// extending it by the merge; then, where the merge covers the next
+    /// block this join closes — `close_segments` accepts it — its closing.
     fn sink(
         &mut self,
-        block: u64,
         segment: &verifier_core::Segment,
         closings: &[Closing],
         admitted: &[verifier_core::ProgramIdentity],
@@ -909,22 +920,15 @@ impl Runner {
         })?;
         let merged = match self.held.take() {
             None => segment.clone(),
-            Some((_, held)) => {
-                verifier_core::merge_segments(&held, segment).map_err(Refusal::Plan)?
-            }
+            Some(held) => verifier_core::merge_segments(&held, segment).map_err(Refusal::Plan)?,
         };
-        let covering = closings.iter().find(|c| {
-            c.block == block
-                && merged.a == 0
-                && u64::from(merged.b)
-                    == c.inputs
-                        .shard_counts
-                        .iter()
-                        .map(|&n| u64::from(n))
-                        .sum::<u64>()
+        let covered = closings.get(self.closed).filter(|c| {
+            verifier_core::close_segments(admitted, c.vk, &c.inputs, std::slice::from_ref(&merged))
+                .is_ok()
         });
-        self.held = Some((block, merged));
-        if let Some(closing) = covering {
+        self.held = Some(merged);
+        if let Some(closing) = covered {
+            self.closed += 1;
             self.close_base(closing, admitted)?;
         }
         Ok(())
@@ -966,9 +970,9 @@ impl Runner {
         )?;
         self.take_merge(child.journal.setup)?;
 
-        let (late, from_zero): (Vec<_>, Vec<_>) = child.segments.iter().partition(|(_, s)| s.a > 0);
-        for (block, segment) in &late {
-            self.sink(*block, segment, closings, admitted)?;
+        let (late, from_zero): (Vec<_>, Vec<_>) = child.segments.iter().partition(|s| s.a > 0);
+        for segment in late {
+            self.sink(segment, closings, admitted)?;
         }
         let link = match (child.journal.nblocks, self.nblocks()) {
             (0, _) => take::Link::None,
@@ -981,9 +985,9 @@ impl Runner {
             &[],
             |b| take::claims(b, &ledger, link),
         )?;
-        for (block, segment) in &from_zero {
+        for segment in from_zero {
             self.pass()?;
-            self.sink(*block, segment, closings, admitted)?;
+            self.sink(segment, closings, admitted)?;
         }
         self.node_call(names::TAKE_END.into(), &[Blob::Ctx(0)], &[], |b| {
             take::take_end(b, &ledger)

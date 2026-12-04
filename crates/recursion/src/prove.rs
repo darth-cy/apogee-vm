@@ -204,6 +204,38 @@ pub fn prove_node(
     max_in_flight: usize,
 ) -> Result<NodeProof, ProveError> {
     let plan = plan(&node.table, input, items).map_err(ProveError::Plan)?;
+    prove_planned(node, input, plan, max_in_flight)
+}
+
+/// A join (`docs/spec/orchestration.md` §2.1, §3.1): the node of `node`'s
+/// class, a join's table (`table::join_table`), at `input`'s layer over its
+/// children `items`, closing the blocks of `closings` in block order
+/// (`docs/spec/recursion.md` §4.4); proved by the one proving path, then its
+/// block verified at its layer, so that a join that does not verify is
+/// [`ProveError::Verify`] and never handed on.
+pub fn prove_join(
+    node: &NodeSetup,
+    input: &NodeInput,
+    items: &[Item],
+    closings: &[crate::node::run::Closing],
+    max_in_flight: usize,
+) -> Result<NodeProof, ProveError> {
+    let plan =
+        crate::plan::plan_join(&node.table, input, items, closings).map_err(ProveError::Plan)?;
+    let proof = prove_planned(node, input, plan, max_in_flight)?;
+    proof.verify(node.vk()).map_err(ProveError::Verify)?;
+    Ok(proof)
+}
+
+/// A node proved over its `plan`, its advice padded to the class's windows,
+/// its journal read back from the proved statement and held to the native
+/// run's.
+fn prove_planned(
+    node: &NodeSetup,
+    input: &NodeInput,
+    plan: crate::plan::Plan,
+    max_in_flight: usize,
+) -> Result<NodeProof, ProveError> {
     let io = io(node.class(), input, &plan);
     // One batch of the node's statement, as long as its class's shape.
     let k = u32::try_from(node.shape.len())

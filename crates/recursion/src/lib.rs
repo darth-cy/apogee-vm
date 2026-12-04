@@ -41,5 +41,5 @@ pub use emit::{Emit, EmitError, Limits, Program, Spec, Stores, Target};
 pub use image::image;
 pub use native::{Duplex, Fail, Native, Powers, Tape};
 pub use plan::{lay, plan, Plan, PlanError};
-pub use prove::{prove_leaf, prove_node, NodeProof, NodeSetup, ProveError};
+pub use prove::{prove_join, prove_leaf, prove_node, NodeProof, NodeSetup, ProveError};
 pub use table::{table, Table, TableError};

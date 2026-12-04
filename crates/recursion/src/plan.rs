@@ -27,7 +27,7 @@ use verifier_core::NodeInput;
 
 use crate::class::{Class, Rows};
 use crate::image::{finish_data, FRAME_BYTES, START_DATA};
-use crate::node::run::{run_in, Item, Refusal, Run};
+use crate::node::run::{run_in, run_join_in, Closing, Item, Refusal, Run};
 use crate::table::{names, Table};
 
 /// A prover slot's frame: the program it runs (`None` past the last call)
@@ -92,6 +92,20 @@ pub enum PlanError {
 /// refused before the run, `Refusal::Menu`.
 pub fn plan(table: &Table, input: &NodeInput, items: &[Item]) -> Result<Plan, PlanError> {
     let run = run_in(table.layout, input, &table.leaf, items).map_err(PlanError::Refused)?;
+    lay(table, run)
+}
+
+/// [`plan`] of a join over its children `items`, closing the blocks of
+/// `closings` (`docs/spec/recursion.md` §4.4), against its table
+/// (`table::join_table`).
+pub fn plan_join(
+    table: &Table,
+    input: &NodeInput,
+    items: &[Item],
+    closings: &[Closing],
+) -> Result<Plan, PlanError> {
+    let run = run_join_in(table.layout, input, &table.leaf, items, closings)
+        .map_err(PlanError::Refused)?;
     lay(table, run)
 }
 
