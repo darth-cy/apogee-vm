@@ -90,7 +90,7 @@ so two runs that should agree diverge there or inside a shard.
 **The openings.** `apogee stream batches`, after pass 1, gives the block's batches
 ([streaming.md](spec/streaming.md) §2): `k=`, a batch's most shards, the deployment's `K` under a
 server, `batches=`, and `in_flight=`, the shards pass 2 works at once, a block slot's `s` under a
-server ([orchestration.md](spec/orchestration.md) §4). Pass 2 opens each batch once it is
+server ([orchestration.md](spec/orchestration.md) §4.1). Pass 2 opens each batch once it is
 complete, in batch order and one at a time, between two `apogee open` lines,
 `[a, b) begin shards=` and `[a, b) done bytes= ms=`: `bytes=` is its `Opening`'s encoding, without
 the 12 bytes of range and length the block adds, and `ms=` its wall clock. `pass 2 done` gives
@@ -194,8 +194,9 @@ line, no space, no carriage return, no other case. `proof_archive::write_admitte
 `read_admitted` reads it. Written beside a proof by its prover, it is the prover's claim, as a block
 archive's `.identity` is.
 
-Accepted, the CLI prints the final proof's block claims on stdout in the journal's order, a line
-each, `<identity> <io>`: each digest's 8 lanes' canonical bytes in order, as an identity's
+Accepted, the CLI prints the final proof's block claims on stdout in block order, the order the
+top journal's claims chain runs over them, a line each, `<identity> <io>`: each digest's 8 lanes'
+canonical bytes in order, as an identity's
 `to_bytes` lays them, as 128 lowercase hex digits. A line states that the program of `identity`
 exited 0 on the public input and journal whose `io_digest` is `io` ([proof.md](spec/proof.md)
 §10.3). Nothing else goes to stdout; stderr names the proof and how many claims it holds.

@@ -18,11 +18,12 @@ and shard counts, each pass's bound on the shards in flight and the most worked 
 the batches' count, the most proved shards held at once, the openings' wall clock and the part of
 it after the last shard was proved, and the claims the pause rule held back (§2).
 
-Its working memory follows the shards in flight and `K`, not the shard or cycle count: a partial
-buffer per family (§4), the last-access tables (§3), at most `max_in_flight` shards being worked
-and one filled shard's rows per family waiting (§5), and the output, the `ShardProof`s. Beside it,
-pass 2 holds each proved shard's held part until its batch is opened, at most `2K` shards by the
-pause rule (§2), and one opening at a time works over a batch of at most `K`. The executor's whole
+Its working memory follows the shards in flight and `K`, not the shard or cycle count: its setup, a
+partial buffer per family (§4), the last-access tables (§3), at most `max_in_flight` shards being
+worked and one filled shard's rows per family waiting (§5), and the statement. Beside it, pass 2
+holds each proved shard's held part, its proof among it, until its batch is opened and handed over,
+at most `2K` shards by the pause rule (§2), and one opening at a time works over a batch of at most
+`K`. The executor's whole
 output, `emulator::trace_run`'s buffers and event log at about 300 bytes a cycle, never exists;
 executing twice (§2) costs time instead.
 
@@ -35,15 +36,18 @@ which reads the shard's rows into every base column, the multiplicities among th
 rows go; the **commitments**, of the `M` and `W` columns, whose openers the shard keeps for its
 opening; and the **GKR pass**, over the columns and the layers above them. What a shard keeps from
 its GKR pass to its batch's opening is its **held part**: its committed columns in their compact
-backing, at most 8 bytes an entry, its `M` and `W` openers, and its point, values and digest; its
-inner layers go with its GKR pass, and no third execution is needed. A pass-1 worker fills a shard
+backing, at most 8 bytes an entry, its `M` and `W` openers, and its proof, point, values and
+digest; its inner layers go with its GKR pass, and no third execution is needed. The opening drops
+the columns and openers, and the proof waits with the batch's opening until the batch is handed
+over (§2). A pass-1 worker fills a shard
 and commits its `M` columns, as a window round's task does over the final state (§2), and proves
 nothing, so holds less.
 
 None of it is estimated at run time. A deployment measures, for each family it supports at its
 standard height ([circuits.md](circuits.md) §1.1), a shard's pass-1 and pass-2 peaks and its held
-part, and for `K` of the costliest shards the most one opening holds, and sizes its servers from
-those once, at start (§2, "What a block costs"; [orchestration.md](orchestration.md)).
+part, and for a batch of `K` shards of each family the most its opening holds, the largest with a
+margin, and sizes its servers from those once, at start (§2, "What a block costs";
+[orchestration.md](orchestration.md) §4.4, §7.1).
 
 ## 2. The two passes
 
@@ -92,25 +96,29 @@ then the window shards in rounds.
 **The batches** ([proof.md](proof.md) §5.1) are runs of `K` in statement order: batch `j` is the
 positions `[jK, min((j + 1)K, n))`, `n` the statement's, `K` the caller's from 1 to
 `MAX_BATCH_SHARDS`, a deployment's batch size, which its leaves verify
-([orchestration.md](orchestration.md)). A batch is **complete** when every shard of it is proved.
-Statement order being the order the execution fills its shards in, a batch completes as soon as the
-execution has filled its shards and pass 2 proved them, mid-run, but for the batches holding a shard
-that exists only at exit, a family's last, partial one or a window family's, which complete in the
-tail. The partition is a function of `n` and `K` alone: no machine, schedule or shard's size moves
-it, and no shard's proof depends on it.
+([orchestration.md](orchestration.md) §1.2). A batch is **complete** when every shard of it is
+proved. Statement order being the order the execution fills its shards in, a batch completes as soon
+as the execution has filled its shards and pass 2 proved them, mid-run, but for the batches holding
+a shard that exists only at exit, a family's last, partial one or a window family's, which complete
+in the tail. The partition is a function of `n` and `K` alone: no machine, schedule or shard's size
+moves it, and no shard's proof depends on it.
 
 **Openings and the handover.** Pass 2 opens its batches itself, one at a time and in batch order.
-The worker, or the window round's task, whose shard completes a batch opens it once every batch
-before it has been opened and handed over; a batch completed meanwhile waits, and the thread that
-hands one over opens the next complete one. `prover::open_batch` runs over rayon beside the shards
-in flight: its batch transcript from the global state digest and its shards' digests, then one
-Akita proof of every claim of its shards ([pcs.md](pcs.md) §7; [proof.md](proof.md) §5.2). The
-opening is the last use of a batch's columns, which are dropped with it. The same thread then hands
-the batch to `handover`, a `BatchReady` ([orchestration.md](orchestration.md)): its shard proofs,
-its opening, `glob`, its boundary state, pass 1's statement and the key. The hook may block, as a
-queue bounded in bytes does until a leaf takes an older batch, and the next opening waits for it
-to return, so its calls come one at a time, in batch order. It reads what the block holds anyway
-and changes no byte of it.
+The worker whose shard completes a batch opens it once every batch before it has been opened and
+handed over; a batch completed meanwhile waits, and the thread that hands one over opens the next
+complete one. A window round's batches are opened by the thread that ran the round, once the
+round's tasks have ended (§5), so no task of rayon's pool opens a batch or waits on a handover.
+`prover::open_batch` runs over rayon beside the shards in flight: its batch transcript from the
+global state digest and its shards' digests, then one Akita proof of every claim of its shards
+([pcs.md](pcs.md) §7; [proof.md](proof.md) §5.2). The opening is the last use of a batch's
+columns, which are dropped with it. The same thread then hands the batch to `handover`, a
+`BatchReady` ([orchestration.md](orchestration.md) §2): its place in batch order and the block's
+batch count; its shard proofs and opening; its part of pass 1's statement, its positions' families,
+windows and memory commitments, the strings where it holds their windows and, where it is the whole
+block, the block's header; `glob`; its boundary state, pass 1's at its first position; and the key
+and the layer. The hook may block, as a queue bounded in bytes does until a leaf takes an
+older batch, and the next opening waits for it to return, so its calls come one at a time, in
+batch order. It reads what the block holds anyway and changes no byte of it.
 
 **The pause rule.** A claim of a shard in batch `m` waits until batch `m − 2` has been opened and
 handed over. So pass 2 keeps at most two batches live, one filling and one completing or being
@@ -120,28 +128,33 @@ the executor unstepped (§5). A window round takes the next shards, at most `max
 least one, while the rule admits each at once. A round begins once the round before it, or the
 pipeline before the first, has ended, its openings and handovers with it, so every batch before
 its first shard's is complete, opened and handed over, and that shard is admitted: no round's task
-waits, as a task on rayon's pool that did might hold the opening it waits for.
+waits, as a task on rayon's pool that did might hold the opening it waits for, and none opens or
+hands over a batch, which the round's own thread does once its tasks end.
 
 **Every wait ends.** A claim of batch `m` waits for batch `m − 2`. Claims follow statement order,
 so every shard of batch `m − 2` is claimed, each proved by a worker that claims nothing first, and
 the last completes it; it is opened once batch `m − 3` has been, which by induction it is; an
 opening needs no claim, no lock a waiter holds and nothing of another block; and its handover
 returns, the caller's queue draining without this block's later batches
-([orchestration.md](orchestration.md)). A failure or a panic stops the pipeline and ends every wait
-(§5). The rule counts a shard from its claim, proved or not, so it bounds what is held whatever
-order the shards finish in.
+([orchestration.md](orchestration.md) §4.2). A failure or a panic stops the pipeline and ends
+every wait (§5). The rule counts a shard from its claim, proved or not, so it bounds what is held
+whatever order the shards finish in.
 
-**What a block costs.** With `W₁` and `W` the largest pass-1 and pass-2 peak of one supported shard,
-its held part included, `H` the largest held part, `O_K` the most one opening of `K` supported
-shards holds beside their held parts, and `E` the executor at the VM's largest memory image with
-one waiting shard's rows a family, a block proved at `s = max_in_flight` holds at most
+**What a block costs.** With `E` the rest of a block slot: its block's program setup, the executor
+at the VM's largest memory image with one filled shard's rows a supported family waiting, and the
+block's statement, header and boundary states; `W₁` and `W` the largest pass-1 and pass-2 peak of
+one supported shard, `W` its held part included; `H` the largest held part of one supported shard:
+its committed columns, its `M` and `W` openers, and its proof, point, values and digest; and `O_K`
+the most an opening of `K` supported shards holds beside their held parts, its proof included, a
+block proved at `s = max_in_flight` holds at most
 
 ```text
-E + max(s·W₁, s·W + 2K·H + O_K)
+RAM_slot = E + max(s·W₁, s·W + 2K·H + O_K)
 ```
 
-each term a maximum over the deployment's supported shards, measured at its release test and never
-estimated at run time ([orchestration.md](orchestration.md)). Nothing is spilled to disk.
+each term a maximum over the deployment's supported shards, measured as the deployment is frozen
+and never estimated at run time ([orchestration.md](orchestration.md) §4.1, §7.1). Nothing is
+spilled to disk.
 
 **The opening holds pass 2's columns to pass 1's.** A batch's opening takes each shard's `M`
 commitment from the statement, pass 1's, and its polynomials from pass 2's columns, so columns that
@@ -255,12 +268,14 @@ cannot express this: below one shard per core, a round waits for its slowest sha
 
 The window families' shards follow the pipeline, built from the final state in rayon rounds of
 at most `max_in_flight` and under the pause rule (§2), which are all that a `ThreadPool::install`
-around the call bounds; a round's task whose shard completes a batch opens it and hands it over,
-as a worker does.
+around the call bounds; the batches a round completes are opened and handed over, in batch order,
+by the thread that ran the round once its tasks have ended, so no task of the pool waits on a
+handover (§2).
 
 **The knob.** `max_in_flight`, `s`, at least 1, is an argument because only the caller knows the
-machine: a server's block slots are sized at it ([orchestration.md](orchestration.md)), and
-`host::prove` takes it from its caller. Both passes run at it, and it moves no byte (above).
+machine: a server's block slots are sized at it ([orchestration.md](orchestration.md) §4.1,
+§4.4), and `host::prove` takes it from its caller. Both passes run at it, and it moves no byte
+(above).
 `prover::DEFAULT_MAX_IN_FLIGHT`, 8, is what every proving path in the repository passes, a
 calibration to re-derive from the frozen-deployment release test.
 `StreamingReport::pass1_max_in_flight` and `pass2_max_in_flight` are the two passes' bounds, the
