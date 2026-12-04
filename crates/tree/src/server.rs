@@ -80,6 +80,18 @@ impl Server {
             rayon::current_num_threads(),
         )?;
         let nodes = NodeSetup::new(&deployment).map_err(|e| StartError::Nodes(e.to_string()))?;
+        // Each setup's key's identity held to the deployment's (§2.1).
+        for (setup, deployed) in [
+            (&nodes.leaf, &deployment.leaf),
+            (&nodes.join, &deployment.join),
+        ] {
+            if setup.identity() != deployed.identity {
+                return Err(StartError::Nodes(format!(
+                    "{}'s setup has another identity than the deployment's",
+                    deployed.class.name()
+                )));
+            }
+        }
         Ok(Server {
             deployment,
             params,

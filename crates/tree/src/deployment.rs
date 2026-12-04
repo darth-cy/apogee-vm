@@ -9,6 +9,8 @@ use loader::LoaderError;
 use program::{ProgramError, ProgramParams};
 use prover::Program;
 use recursion::class::Class;
+use recursion::programs::frame::{BASE, NODE};
+use recursion::table::{join_table, Leaf};
 use recursion::{Table, TableError};
 use verifier_core::{NodeInput, ProgramIdentity, VmConfig, MAX_BATCH_SHARDS};
 
@@ -23,6 +25,14 @@ pub const WINDOW_FAMILIES: [u32; 5] = [
     family::PUBLIC_OUTPUT,
     family::ADVICE_WINDOWS,
 ];
+
+/// The leaf's class (`docs/spec/orchestration.md` §1.5): `N22`, whose
+/// `RX_ARITH` height the leaf's table and its worst run are measured against
+/// (`docs/spec/recursion.md` §6.4).
+pub const LEAF_CLASS: Class = Class::N22;
+
+/// The join's class: `N22`, as the leaf's.
+pub const JOIN_CLASS: Class = Class::N22;
 
 /// A node class as a deployment runs it (`docs/spec/orchestration.md` §1.5):
 /// its table, the program its image derives and its identity.
@@ -65,9 +75,6 @@ pub enum DeploymentError {
     Batch { k: u32 },
     /// `F` below 2.
     FanIn { f: u32 },
-    /// A class this build cannot make yet, named with the K-shard stage that
-    /// builds it.
-    NotBuilt(&'static str),
     /// A class's table could not be emitted.
     Table { class: Class, error: TableError },
     /// A class's image does not load.
@@ -94,7 +101,6 @@ impl fmt::Display for DeploymentError {
                 write!(f, "K is from 1 to {MAX_BATCH_SHARDS}, not {k}")
             }
             DeploymentError::FanIn { f: n } => write!(f, "F is at least 2, not {n}"),
-            DeploymentError::NotBuilt(what) => write!(f, "not built yet: {what}"),
             DeploymentError::Table { class, error } => {
                 write!(f, "{}'s table: {error}", class.name())
             }
@@ -162,6 +168,94 @@ pub fn supports(pairs: &[(u32, u32)], config: &VmConfig) -> Result<(), (u32, u32
     }
 }
 
+/// The pairs of the node statements a join verifies
+/// (`docs/spec/orchestration.md` §1.1): the leaf's class's config and the
+/// join's, ascending, each pair once.
+pub fn node_pairs() -> Vec<(u32, u32)> {
+    let mut pairs = LEAF_CLASS.config();
+    pairs.extend(JOIN_CLASS.config());
+    pairs.sort_unstable();
+    pairs.dedup();
+    pairs
+}
+
+/// The join's batch bound (`docs/spec/recursion.md` §6.4): the larger node
+/// statement's shard count.
+pub fn node_batch() -> usize {
+    [LEAF_CLASS, JOIN_CLASS]
+        .iter()
+        .map(|c| c.shape().map_or(0, |s| s.len()))
+        .max()
+        .unwrap_or(0)
+}
+
+/// The configs whose headers the join opens (`docs/spec/recursion.md` §4.2,
+/// §6.4): a base block's at every family count a config of `pairs` can have,
+/// from the window families alone (every config has them,
+/// `docs/spec/program.md` §7) to every supported family; and each node
+/// class's config.
+pub fn configs(pairs: &[(u32, u32)]) -> Vec<(u64, usize)> {
+    let mut configs: Vec<(u64, usize)> = (WINDOW_FAMILIES.len()..=pairs.len())
+        .map(|m| (BASE, m))
+        .collect();
+    let mut nodes: Vec<usize> = [LEAF_CLASS, JOIN_CLASS]
+        .iter()
+        .map(|c| c.config().len())
+        .collect();
+    nodes.sort_unstable();
+    nodes.dedup();
+    configs.extend(nodes.into_iter().map(|m| (NODE, m)));
+    configs
+}
+
+/// The two classes' tables (`docs/spec/orchestration.md` §1.3,
+/// `docs/spec/recursion.md` §6.4), without their images or setups: the
+/// leaf's, of `pairs` and `K`; and the join's, the batch programs over the
+/// node statements' pairs at the join's batch bound, then the closing
+/// programs over `pairs` and every config's header ([`configs`]).
+pub fn tables(pairs: &[(u32, u32)], k: u32) -> Result<(Table, Table), DeploymentError> {
+    let leaf_error = |error| DeploymentError::Table {
+        class: LEAF_CLASS,
+        error,
+    };
+    let join_error = |error| DeploymentError::Table {
+        class: JOIN_CLASS,
+        error,
+    };
+    let leaf = Leaf::new(LEAF_CLASS, pairs, k as usize).map_err(leaf_error)?;
+    let leaf = recursion::table(&leaf).map_err(leaf_error)?;
+    let nodes = Leaf::new(JOIN_CLASS, &node_pairs(), node_batch()).map_err(join_error)?;
+    let join = join_table(&nodes, pairs, &configs(pairs)).map_err(join_error)?;
+    Ok((leaf, join))
+}
+
+/// `table`'s class as a deployment runs it: its image read and derived at
+/// its class's heights, its config held to the class's R-profile
+/// (`docs/spec/recursion.md` §2.1), and its identity. Heavy: the identity
+/// commits every setup column of the image.
+fn deploy(table: Table) -> Result<Deployed, DeploymentError> {
+    let class = table.class;
+    let image = loader::load_elf(&recursion::image(&table))
+        .map_err(|error| DeploymentError::Load { class, error })?;
+    let (tables, config) = program::decode_program(&image, &class.params())
+        .map_err(|error| DeploymentError::Derive { class, error })?;
+    if config.families != class.config() {
+        return Err(DeploymentError::Config { class });
+    }
+    let identity = program::program_identity(&image, &tables, &config)
+        .map_err(|error| DeploymentError::Identity { class, error })?;
+    Ok(Deployed {
+        class,
+        table,
+        program: Program {
+            image,
+            tables,
+            config,
+        },
+        identity,
+    })
+}
+
 /// A standard height a guest cannot meet (`docs/spec/orchestration.md`
 /// §1.2, "Diagnostics"): a compatibility limit of the deployment, never of a
 /// workload.
@@ -180,6 +274,19 @@ pub enum GuestLimit {
     Decode(String),
 }
 
+/// The parameters a guest of `pairs` is set up at
+/// (`docs/spec/orchestration.md` §1.2): each supported family at its
+/// standard height, every other at its default.
+pub fn standard_params(pairs: &[(u32, u32)]) -> ProgramParams {
+    let mut params = ProgramParams::defaults();
+    for &(fam, height) in pairs {
+        if let Some(h) = params.heights.get_mut(fam as usize) {
+            *h = height;
+        }
+    }
+    params
+}
+
 /// Each standard height of `pairs` the guest `elf` cannot meet, before any
 /// setup (`docs/spec/orchestration.md` §1.2, "Diagnostics"): its image
 /// decoded at the standard heights, then its config held to the pairs.
@@ -188,13 +295,7 @@ pub fn check_guest(pairs: &[(u32, u32)], elf: &[u8]) -> Vec<GuestLimit> {
         Ok(image) => image,
         Err(e) => return vec![GuestLimit::Load(format!("{e:?}"))],
     };
-    let mut params = ProgramParams::defaults();
-    for &(fam, height) in pairs {
-        if let Some(h) = params.heights.get_mut(fam as usize) {
-            *h = height;
-        }
-    }
-    match program::decode_program(&image, &params) {
+    match program::decode_program(&image, &standard_params(pairs)) {
         Ok((_, config)) => config
             .families
             .iter()
@@ -214,13 +315,10 @@ pub fn check_guest(pairs: &[(u32, u32)], elf: &[u8]) -> Vec<GuestLimit> {
 impl Deployment {
     /// The deployment of `pairs` at `K = k` and `F = f`, with `sizes`
     /// (`docs/spec/orchestration.md` §1.5): its parameters held first
-    /// ([`check_parameters`]), then its two classes, each its table, its image
-    /// derived and its identity.
-    ///
-    /// **The classes are not built yet**: the leaf's table over the supported
-    /// pairs and `K` is K-shard stage 3's (`recursion::table::generic_leaf`),
-    /// and the join's closing programs stage 4b's. Until both land this
-    /// refuses, [`DeploymentError::NotBuilt`], after the parameters.
+    /// ([`check_parameters`]), then its two classes' tables ([`tables`]),
+    /// then each class's image derived at its class's heights, its config
+    /// held to the class's R-profile, and its identity. Heavy: an identity
+    /// commits every setup column of its image (`docs/spec/program.md` §8).
     pub fn new(
         pairs: &[(u32, u32)],
         k: u32,
@@ -228,11 +326,17 @@ impl Deployment {
         sizes: Sizes,
     ) -> Result<Deployment, DeploymentError> {
         check_parameters(pairs, k, f)?;
-        let _ = sizes;
-        Err(DeploymentError::NotBuilt(
-            "the leaf's table over the supported pairs and K (K-shard stage 3) and the join's \
-             closing programs (stage 4b)",
-        ))
+        let mut pairs = pairs.to_vec();
+        pairs.sort_unstable();
+        let (leaf, join) = tables(&pairs, k)?;
+        Ok(Deployment {
+            pairs,
+            k,
+            f,
+            leaf: deploy(leaf)?,
+            join: deploy(join)?,
+            sizes,
+        })
     }
 
     /// The admitted list: the leaf's identity, then the join's (§1.5).
@@ -260,6 +364,11 @@ impl Deployment {
     /// Whether a block of `config` is supported ([`supports`]).
     pub fn supports(&self, config: &VmConfig) -> Result<(), (u32, u32)> {
         supports(&self.pairs, config)
+    }
+
+    /// The parameters its guests are set up at ([`standard_params`]).
+    pub fn params(&self) -> ProgramParams {
+        standard_params(&self.pairs)
     }
 
     /// Each standard height the guest `elf` cannot meet ([`check_guest`]).

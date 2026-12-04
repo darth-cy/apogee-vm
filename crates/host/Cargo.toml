@@ -39,5 +39,7 @@ isa.workspace = true
 # `Class`, which a record's routing and a node's refusal name: tree's own
 # dependency, so nothing more is built.
 recursion.workspace = true
+# The end-to-end test's sizes, measured at the pool's threads.
+rayon.workspace = true
 test-support.workspace = true
 trace.workspace = true

@@ -26,8 +26,9 @@ pub use claims::{
     get_bytes, put_bytes, Chain, ClaimStream, Claims, ClaimsError, NodeStore, Storage, Stored,
 };
 pub use deployment::{
-    check_guest, check_parameters, supports, Deployed, Deployment, DeploymentError, GuestLimit,
-    JobRecord, RecordError, WINDOW_FAMILIES,
+    check_guest, check_parameters, configs, node_batch, node_pairs, standard_params, supports,
+    tables, Deployed, Deployment, DeploymentError, GuestLimit, JobRecord, RecordError, JOIN_CLASS,
+    LEAF_CLASS, WINDOW_FAMILIES,
 };
 pub use fixed::{join_count, level_counts, FixedError, FixedTree, Join, Proof};
 pub use queue::{Age, Halt, Queue};
