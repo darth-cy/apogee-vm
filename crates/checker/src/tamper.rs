@@ -7,6 +7,12 @@
 //! statement is an app's, proved and verified at layer 0 (`docs/spec/proof.md`
 //! §2).
 //!
+//! **A multiset fault is the block's.** The memory argument reads every
+//! shard's roots, each its own proof's outputs, so `verify_shard` runs no
+//! step 10b: a tamper that breaks only the read/write multiset verifies as a
+//! shard, and [`TamperHarness::assert_block_rejects`] is where its
+//! `MemoryArgument` is asserted (`docs/spec/proof.md` §6).
+//!
 //! "As an honest prover would" is the whole method. A tampered cell is written
 //! into the columns the honest fill produced; each channel's multiplicities are
 //! then recounted over the tampered columns, **channel by channel**, unless that
@@ -31,13 +37,12 @@ use gkr_verify::BoundaryFinals;
 use poly::{MultilinearPoly, PolyBacking};
 use program::FamilyId;
 use prover::{
-    global_commit_phase, memory_commitment_of, open_batch, prove_shard_columns, public_inputs,
-    shard_columns, statement_inputs, GlobalCommitState, ProverSetup, ProvingContext,
-    StatementInputs,
+    global_commit_phase, memory_commitment_of, open_batch, prove_shard_columns, shard_columns,
+    statement_inputs, GlobalCommitState, ProverSetup, ProvingContext, StatementInputs,
 };
 use trace::{build_multiplicities, TraceArchive};
 use verifier::{verify_block, verify_shard, OpeningBatch, PublicInputs, ShardProof, VerifyError};
-use verifier_core::{statement_shards, BlockProof};
+use verifier_core::{order_shards, BlockProof};
 
 /// One committed cell of one shard, and the value it is set to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,9 +141,10 @@ impl<'a> TamperHarness<'a> {
     /// Prove the statement again with `tamper` applied, and verify shard
     /// `target` of it through `verify_shard`, with its opening batch, the
     /// shard alone: the verdict, an accepted shard's setup claim — held at
-    /// step 12 — dropped.
+    /// step 12 — dropped. `verify_shard` runs no memory argument, which reads
+    /// every shard's roots: a multiset fault is [`TamperHarness::run_block`]'s.
     pub fn run(&self, tamper: &Tamper, target: (FamilyId, u32)) -> Result<(), VerifyError> {
-        let shards = statement_shards(&self.setup.vk.config, &self.inputs.shard_counts);
+        let shards = order_shards(&self.setup.vk.config, &self.inputs.order);
         let at = position(&shards, target);
         let (proofs, openings, public) = self.reprove(tamper, |p| p == at);
         let opening = openings[at].as_ref().expect("the target is opened");
@@ -166,11 +172,12 @@ impl<'a> TamperHarness<'a> {
     /// **block**: the verdict of `verifier::verify_block`, an accepted block's
     /// setup claims — held at B7 — dropped.
     ///
-    /// What a linkage twin needs that [`run`] cannot give it. `run` verifies
+    /// What a multiset twin needs that [`run`] cannot give it. `run` verifies
     /// one shard, so a tamper whose only symptom is the cross-shard read/write
-    /// root product reaches no check there: step 10b is the statement's, not a
-    /// shard's (`docs/spec/proof.md` §6). A block reads every shard's roots against the boundary at once,
-    /// which is where such a tamper lands.
+    /// root product reaches no check there: step 10b reads every shard's
+    /// roots, each its own proof's outputs, and only `verify_block` runs it
+    /// (B5, `docs/spec/proof.md` §6). A block reads every shard's roots
+    /// against the boundary at once, which is where such a tamper lands.
     ///
     /// [`run`]: TamperHarness::run
     pub fn run_block(&self, tamper: &Tamper) -> Result<(), VerifyError> {
@@ -286,7 +293,7 @@ fn prove_all(
     honest: Option<Honest>,
     opened: impl Fn(usize) -> bool,
 ) -> Proved {
-    let shards = statement_shards(&setup.vk.config, &inputs.shard_counts);
+    let shards = order_shards(&setup.vk.config, &inputs.order);
     // The tampered shards' columns; a shard whose `M` columns moved is
     // recommitted in the statement.
     let mut inputs = inputs.clone();
@@ -338,9 +345,11 @@ fn prove_all(
         proofs.push(proof);
         // The shard's columns go here, opened or not, before the next shard's
         // are built.
-        openings.push(opened(at).then(|| open_batch(&ctx, at as u32, None, vec![held]).0));
+        openings.push(opened(at).then(|| open_batch(&ctx, at as u32, vec![held]).0));
     }
-    let public = public_inputs(&global, &proofs);
+    // The statement pass 1 fixed is whole: each shard's proof carries its
+    // roots.
+    let public = global.statement.clone();
     (global, proofs, openings, public)
 }
 

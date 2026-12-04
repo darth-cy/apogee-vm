@@ -27,7 +27,7 @@ use emulator::GuestIo;
 use field::{Fp, Fp2};
 use loader::load_elf;
 use program::{decode_program, ProgramParams};
-use prover::{BatchCut, Program, ProverSetup};
+use prover::{Program, ProverSetup};
 use verifier::proof_archive::{read_final, write_final};
 use verifier::{
     verify_block, verify_final, BlockClaim, BlockProof, NodeInput, NodeJournal, ProgramIdentity,
@@ -116,7 +116,7 @@ fn prove(setup: &ProverSetup, input: &NodeInput, journal: &NodeJournal) -> Block
         input: input.to_bytes(),
         advice: journal.to_bytes(),
     };
-    let block = common::streamed_cut_at(setup, &io, BatchCut::WHOLE, LAYER);
+    let block = common::streamed_k_at(setup, &io, common::WHOLE, LAYER);
     assert_eq!(block.statement.input, input.to_bytes());
     assert_eq!(
         block.statement.output,

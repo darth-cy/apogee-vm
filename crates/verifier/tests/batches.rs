@@ -32,12 +32,11 @@ use field::{Fp, Fp2};
 use pcs_verify::proof::Profile;
 use pcs_verify::verify::recode;
 use pcs_verify::{Schedule, Shape, GROUPING};
-use prover::BatchCut;
 use verifier::{verify_block, verify_shard, BlockProof, SetupClaim, VerifyError, VerifyingKey};
 use verifier_core::wire::Writer;
 use verifier_core::{
     check_setup_claim, derive_global_phase, opening_shape, verify_global_memory,
-    verify_opening_batch, verify_shard_local, BatchShape, ColumnClaims, Kind, Response, Setup,
+    verify_opening_batch, verify_shard_local, ColumnClaims, Response, Setup,
 };
 
 /// Step 12's refusal.
@@ -46,18 +45,15 @@ const FALSE: VerifyError = VerifyError::Opening("the setup claim does not hold")
 /// The merge's refusal of an `s*` it does not close on, at step 11.
 const UNCLOSED: VerifyError = VerifyError::Opening("the merge does not close");
 
-/// Two shards a batch.
-const TWO: BatchCut = BatchCut {
-    per: 2,
-    ..BatchCut::DEFAULT
-};
+/// Two shards a batch: `K` = 2.
+const TWO: u32 = 2;
 
 /// The add/sub statement's block, and the same program's run over an input
 /// it never reads: another statement under the same key, with the same shards.
 fn proved() -> (VerifyingKey, BlockProof, BlockProof) {
     let setup = common::setup();
-    let block = common::streamed_cut(&setup, &common::empty_io(), TWO);
-    let other = common::streamed_cut(
+    let block = common::streamed_k(&setup, &common::empty_io(), TWO);
+    let other = common::streamed_k(
         &setup,
         &GuestIo {
             input: vec![1, 2, 3],
@@ -302,7 +298,7 @@ fn moved_setup(vk: &VerifyingKey) -> VerifyingKey {
 #[ignore = "proves the add/sub statement, 3.9 GB"]
 fn a_false_setup_claim_is_refused_at_step_12_and_nowhere_before() {
     let setup = common::setup();
-    let block = common::streamed_cut(&setup, &common::empty_io(), common::ALONE);
+    let block = common::streamed_k(&setup, &common::empty_io(), common::ALONE);
     let (vk, public) = (&setup.vk, block.statement());
     let moved = moved_setup(vk);
     let n = block.openings.len();
@@ -333,7 +329,10 @@ fn a_false_setup_claim_is_refused_at_step_12_and_nowhere_before() {
         assert_eq!(check_setup_claim(&moved, &claim), Err(FALSE));
         claims.push(claim);
     }
-    assert_eq!(verify_global_memory(&moved, &global, public), Ok(()));
+    assert_eq!(
+        verify_global_memory(&moved, &global, public, &block.shards),
+        Ok(())
+    );
 
     // The entry points: accepted under the block's key, with those claims;
     // refused at step 12 under the moved one.
@@ -362,30 +361,23 @@ fn a_false_setup_claim_is_refused_at_step_12_and_nowhere_before() {
         );
     }
 
-    // Step 12 after 10b: the last shard's read root moved, which moves no
-    // challenge and which the first shard's step 10a does not read.
-    let mut rooted = public.clone();
-    rooted.memory_roots[n - 1][0] += Fp2::ONE;
+    // B5 before step 12: the last shard's read root moved in its proof,
+    // which moves no challenge, is refused at B5, the memory argument, under
+    // either key, before B6 reads any GKR pass or B7 any setup claim.
+    let mut rooted = block.clone();
+    let last = rooted.shards.len() - 1;
+    rooted.shards[last].outputs[0] += Fp2::ONE;
     let unreconciled = VerifyError::MemoryArgument("the statement's roots do not reconcile");
     for key in [vk, &moved] {
-        assert_eq!(
-            verify_shard(
-                key,
-                &block.shards[0],
-                &block.openings[0].opening,
-                &rooted,
-                0
-            ),
-            Err(unreconciled)
-        );
+        assert_eq!(verify_block(key, &rooted, public, 0), Err(unreconciled));
     }
 }
 
 /// The block the seven copies are made from, and its key: the dev server's
 /// reference proof when `APOGEE_REFERENCE_PROOF` names its archive as
 /// `<directory>/<stem>` (`verifier::proof_archive`, which every proving run
-/// writes), and otherwise the add/sub statement's, proved here at the
-/// default cut.
+/// writes), and otherwise the add/sub statement's, proved here at
+/// [`common::WHOLE`].
 fn reference() -> (VerifyingKey, BlockProof) {
     let Ok(path) = std::env::var("APOGEE_REFERENCE_PROOF") else {
         let setup = common::setup();
@@ -487,157 +479,6 @@ fn the_reference_proofs_seven_bit_flipped_copies_are_refused() {
         assert!(
             matches!(got, Ok(Err(VerifyError::Opening(_)))),
             "{name}: {got:?}"
-        );
-    }
-}
-
-/// The add/sub statement's kinds, and its block proved under a menu of one
-/// shape, those kinds and a second of its last kind after them, so its one
-/// batch is opened with the shape's last position padded
-/// (`docs/spec/proof.md` §5.3, `docs/spec/streaming.md` §2).
-fn padded() -> (VerifyingKey, BlockProof, Vec<Kind>) {
-    let setup = common::setup();
-    let archive = common::archive(&setup.program);
-    let counts = prover::statement_inputs(&setup, &archive)
-        .expect("the statement")
-        .shard_counts;
-    let mut shape = setup.statement_kinds(&counts);
-    shape.push(*shape.last().expect("a shard"));
-    let cut = BatchCut::for_leaf(vec![shape.clone()], BatchCut::DEFAULT);
-    let block = common::streamed_cut(&setup, &common::empty_io(), cut);
-    (setup.vk.clone(), block, shape)
-}
-
-/// **A padded batch verifies** (`docs/spec/proof.md` §5.3): the add/sub
-/// statement cut by a menu whose one shape has a position more than its
-/// shards is one batch, its last position a padding shard, and the block
-/// verifies with one setup claim and reads back from its bytes.
-#[test]
-#[ignore = "proves the add/sub statement, 3.9 GB"]
-fn a_padded_batch_verifies() {
-    let (vk, block, shape) = padded();
-    assert_eq!(block.openings.len(), 1);
-    let opened = block.openings[0]
-        .shape
-        .as_ref()
-        .expect("opened under the menu's shape");
-    assert_eq!(opened.kinds, shape);
-    let mut mask = vec![true; shape.len()];
-    mask[shape.len() - 1] = false;
-    assert_eq!(opened.mask, mask, "the last position padded");
-    assert_eq!(
-        verify_block(&vk, &block, block.statement(), 0).map(|c| c.len()),
-        Ok(1)
-    );
-    assert_eq!(BlockProof::from_bytes(&block.to_bytes()), Ok(block));
-}
-
-/// **Every position, mask bit and shape field is bound** (`docs/spec/proof.md`
-/// §5.2, §5.3): the padded block with its padding moved to the other position
-/// of its kind, its padding kind's `v`, `|M|`, `|W|` or `|S|` moved, a
-/// padding position added, its shape dropped, or its shape replaced by its
-/// shards' alone — each still embedding its batch — is refused at its opening,
-/// O2a having moved; a mask bit flipped or a marked kind moved no longer
-/// embeds it and is refused at B3.
-#[test]
-#[ignore = "proves the add/sub statement, 3.9 GB"]
-fn every_position_mask_bit_and_shape_field_is_bound() {
-    let (vk, block, shape) = padded();
-    let g = shape.len();
-    let with = |change: &dyn Fn(&mut Option<BatchShape>)| {
-        let mut b = block.clone();
-        change(&mut b.openings[0].shape);
-        verify_block(&vk, &b, b.statement(), 0)
-    };
-    let opening =
-        |r: Result<Vec<SetupClaim>, VerifyError>| matches!(r, Err(VerifyError::Opening(_)));
-    let statement =
-        |r: Result<Vec<SetupClaim>, VerifyError>| matches!(r, Err(VerifyError::Statement(_)));
-
-    // The padding at the other position of its kind: the shards' kinds are
-    // the marked ones still.
-    assert!(opening(with(&|s| {
-        let s = s.as_mut().unwrap();
-        s.mask[g - 2] = false;
-        s.mask[g - 1] = true;
-    })));
-    for field in 0..4 {
-        assert!(
-            opening(with(&|s| {
-                let k = &mut s.as_mut().unwrap().kinds[g - 1];
-                match field {
-                    0 => k.num_vars += 1,
-                    f => k.columns[f - 1] += 1,
-                }
-            })),
-            "padding kind field {field}"
-        );
-    }
-    assert!(opening(with(&|s| {
-        let s = s.as_mut().unwrap();
-        s.kinds.push(shape[0]);
-        s.mask.push(false);
-    })));
-    assert!(opening(with(&|s| *s = None)));
-    assert!(opening(with(&|s| {
-        *s = Some(BatchShape::whole(shape[..g - 1].to_vec()));
-    })));
-
-    // No longer embedding the batch: B3.
-    for at in [0, g - 2, g - 1] {
-        assert!(
-            statement(with(&|s| {
-                let s = s.as_mut().unwrap();
-                s.mask[at] = !s.mask[at];
-            })),
-            "mask bit {at}"
-        );
-    }
-    for field in 0..4 {
-        assert!(
-            statement(with(&|s| {
-                let k = &mut s.as_mut().unwrap().kinds[0];
-                match field {
-                    0 => k.num_vars += 1,
-                    f => k.columns[f - 1] += 1,
-                }
-            })),
-            "marked kind field {field}"
-        );
-    }
-}
-
-/// **A block no shape of the menu fits is refused after pass 1**
-/// (`docs/spec/streaming.md` §2): under a menu of no shape, and under one
-/// whose one shape lacks the statement's first kind, the prover answers
-/// `ProverError::Menu` at position 0, naming its kind, before any shard is
-/// proved.
-#[test]
-#[ignore = "runs the add/sub statement's pass 1"]
-fn a_block_no_shape_fits_is_refused() {
-    let setup = common::setup();
-    let archive = common::archive(&setup.program);
-    let counts = prover::statement_inputs(&setup, &archive)
-        .expect("the statement")
-        .shard_counts;
-    let kinds = setup.statement_kinds(&counts);
-    let without_first: Vec<Kind> = kinds.iter().copied().filter(|k| *k != kinds[0]).collect();
-    for menu in [Vec::new(), vec![without_first]] {
-        let cut = BatchCut::for_leaf(menu, BatchCut::DEFAULT);
-        let refused = prover::prove_block_streaming_batched(
-            &setup,
-            &common::empty_io(),
-            common::IN_FLIGHT,
-            cut,
-            0,
-        )
-        .map(|_| ());
-        assert_eq!(
-            refused,
-            Err(prover::ProverError::Menu {
-                position: 0,
-                kind: kinds[0]
-            })
         );
     }
 }

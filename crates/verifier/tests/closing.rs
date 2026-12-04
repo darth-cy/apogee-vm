@@ -17,7 +17,6 @@ mod common;
 
 use emulator::GuestIo;
 use field::{Fp, Fp2};
-use prover::BatchCut;
 use transcript::io_digest;
 use verifier::{
     verify_block, BlockClaim, BlockProof, ProgramIdentity, SetupClaim, VerifyError, VerifyingKey,
@@ -28,11 +27,8 @@ use verifier_core::{
     verify_shard_local, Segment, Setup,
 };
 
-/// Two shards a batch.
-const TWO: BatchCut = BatchCut {
-    per: 2,
-    ..BatchCut::DEFAULT
-};
+/// Two shards a batch: `K` = 2.
+const TWO: u32 = 2;
 
 /// A closing's answer: the block's claim, its segments in batch order, and
 /// its batches' setup claims.
@@ -64,11 +60,19 @@ fn close_block(
             .iter()
             .map(|s| verify_shard_local(vk, &global, s, public))
             .collect::<Result<Vec<_>, _>>()?;
-        let (segment, claim) = segment_of_batch(vk, &global, public, shards, &claims, batch)?;
+        let (segment, claim) = segment_of_batch(
+            vk,
+            &global,
+            public,
+            &common::roots_of(block),
+            shards,
+            &claims,
+            batch,
+        )?;
         segments.push(segment);
         setup.push(claim);
     }
-    let claim = close_segments(admitted, vk, public, &segments)?;
+    let claim = close_segments(admitted, vk, public, &common::roots_of(block), &segments)?;
     for c in &setup {
         check_setup_claim(vk, c)?;
     }
@@ -91,8 +95,8 @@ fn moved_setup(vk: &VerifyingKey) -> VerifyingKey {
 fn a_block_cut_into_batches_closes_exactly_when_verify_block_accepts_it() {
     let setup = common::setup();
     let vk = &setup.vk;
-    let block = common::streamed_cut(&setup, &common::empty_io(), TWO);
-    let other = common::streamed_cut(
+    let block = common::streamed_k(&setup, &common::empty_io(), TWO);
+    let other = common::streamed_k(
         &setup,
         &GuestIo {
             input: vec![1, 2, 3],
@@ -162,9 +166,6 @@ fn a_block_cut_into_batches_closes_exactly_when_verify_block_accepts_it() {
     b.openings.pop();
     cases.push(("the last batch dropped", vk.clone(), b));
     let mut b = block.clone();
-    b.statement.memory_roots[0][0] += Fp2::ONE;
-    cases.push(("a root of the statement", vk.clone(), b));
-    let mut b = block.clone();
     b.statement.exit_status = 101;
     b.statement.boundary.reg_values[9] = 101;
     cases.push(("a failed run's statement", vk.clone(), b));
@@ -186,7 +187,8 @@ fn a_block_cut_into_batches_closes_exactly_when_verify_block_accepts_it() {
     }
 
     // The honest segments, each check's fault.
-    let close = |s: &[Segment]| close_segments(&[], vk, public, s);
+    let roots = common::roots_of(&block);
+    let close = |s: &[Segment]| close_segments(&[], vk, public, &roots, s);
     assert_eq!(close(&honest), Ok(claim));
     let mut s = honest.clone();
     s.swap(0, 1);

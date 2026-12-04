@@ -320,7 +320,8 @@ fn key() -> VerifyingKey {
     }
 }
 
-/// A shard proof that is a shell: a digest of zero, no output, no GKR pass.
+/// A shard proof that is a shell: a digest of zero, its two roots, both 1,
+/// and no other output, no GKR pass.
 fn shell(family: u32) -> ShardProof {
     ShardProof {
         family,
@@ -328,7 +329,7 @@ fn shell(family: u32) -> ShardProof {
         ts_window: [0, 0],
         global_digest: Fp2::ZERO,
         witness_commitment: Commitment(vec![]),
-        outputs: vec![],
+        outputs: vec![Fp2::ONE; 2],
         gkr: GkrProof { layers: vec![] },
     }
 }
@@ -344,6 +345,11 @@ fn shell_block(vk: &VerifyingKey, input: Vec<u8>, output: Vec<u8>) -> BlockProof
         output,
         exit_status: 0,
         shard_counts: vec![0, 1, 0, 1, 1, 0],
+        order: vec![
+            family::INIT_TEARDOWN,
+            family::PUBLIC_INPUT,
+            family::PUBLIC_OUTPUT,
+        ],
         windows: vec![],
         boundary: BoundaryFinals {
             reg_ts: [0; 32],
@@ -355,7 +361,6 @@ fn shell_block(vk: &VerifyingKey, input: Vec<u8>, output: Vec<u8>) -> BlockProof
             zeros(family::PUBLIC_INPUT, public, 0),
             zeros(family::PUBLIC_OUTPUT, public, 0),
         ],
-        memory_roots: vec![[Fp2::ONE, Fp2::ONE]; 3],
     };
     BlockProof {
         config: vk.config.clone(),
@@ -368,7 +373,6 @@ fn shell_block(vk: &VerifyingKey, input: Vec<u8>, output: Vec<u8>) -> BlockProof
         openings: vec![OpeningBatch {
             start: 0,
             end: 3,
-            shape: None,
             opening: Opening::default(),
         }],
     }
@@ -526,7 +530,7 @@ fn a_synthetic_final_proof_is_refused_at_f1_f2_and_f3() {
     }
 
     let mut elsewhere = s.block.statement().clone();
-    elsewhere.memory_roots[0][0] += Fp2::ONE;
+    elsewhere.boundary.pc_ts += 4;
     std::fs::write(FinalPaths::new(&dir, "top").public, elsewhere.to_bytes())
         .expect("another statement");
     final_form(&own, &dir, "top").refused("statement: the block's statement is not the one given");
@@ -558,9 +562,8 @@ fn public_io_advice() -> Vec<u8> {
 /// four, are no final proof: its key's identity is not admitted (F1), and to
 /// a verifier admitting the app, its statement is not a node's (F2).
 #[test]
-#[ignore = "proves guests/public-io's block (a 2^20 statement), sets up N20's image and proves an N20 leaf, about 1.5 billion cells (orchestration.md §1.4): the dev server, --release --test-threads=1"]
+#[ignore = "K-shard stage 3/4: the fixed order's N20 leaf verifies no run of K. Proves guests/public-io's block (a 2^20 statement), sets up N20's image and proves an N20 leaf, about 1.5 billion cells (orchestration.md §1.4): the dev server, --release --test-threads=1"]
 fn a_final_proof_is_accepted_from_its_files_and_refused_altered() {
-    use prover::BatchCut;
     use recursion::class::{Class, Menu};
     use recursion::native::Item;
     use recursion::{prove_leaf, NodeSetup};
@@ -574,11 +577,7 @@ fn a_final_proof_is_accepted_from_its_files_and_refused_altered() {
         .shard_counts;
     let profile = Profile::of(&setup.vk.config, &counts);
     let shape = profile.shape().expect("the registry's circuits");
-    let block = common::streamed_cut(
-        &setup,
-        &io,
-        BatchCut::for_leaf(vec![shape], BatchCut::DEFAULT),
-    );
+    let block = common::streamed_k(&setup, &io, shape.len() as u32);
     let vk = &setup.vk;
     let base = block.statement();
     let claim = BlockClaim {
@@ -723,7 +722,7 @@ fn echo_top(setup: &prover::ProverSetup, input: &NodeInput, journal: &NodeJourna
         input: input.to_bytes(),
         advice: journal.to_bytes(),
     };
-    let block = common::streamed_cut_at(setup, &io, prover::BatchCut::WHOLE, LAYER);
+    let block = common::streamed_k_at(setup, &io, common::WHOLE, LAYER);
     assert_eq!(
         block.statement.output,
         journal.to_bytes(),

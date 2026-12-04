@@ -830,7 +830,15 @@ fn roots(program: &Program, archive: &TraceArchive, edit: Edit) -> Vec<(Fp2, Fp2
         .collect();
     let memory = memory_slots();
     let mut out = Vec::new();
-    for (fam, index) in verifier_core::statement_shards(config, &counts) {
+    // Every shard once, each family's in index order: any order the
+    // occurrence rule admits is a statement's (`docs/spec/proof.md` §1.2).
+    let order: Vec<u32> = config
+        .families
+        .iter()
+        .zip(&counts)
+        .flat_map(|(&(f, _), &c)| std::iter::repeat_n(f, c as usize))
+        .collect();
+    for (fam, index) in verifier_core::order_shards(config, &order) {
         let vars = config
             .height(fam)
             .expect("a config family")

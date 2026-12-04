@@ -80,12 +80,21 @@ fn key_and_statement() -> (VerifyingKey, PublicInputs) {
         output: Vec::new(),
         exit_status: 0,
         shard_counts: vec![2, 1, 1, 0, 1, 1, 0],
+        // Execution order: the shards the run fills, then the window
+        // shards by family id.
+        order: vec![
+            family::ADD_SUB_LUI_AUIPC,
+            family::ADD_SUB_LUI_AUIPC,
+            family::JUMP_BRANCH_SLT,
+            family::INIT_TEARDOWN,
+            family::PUBLIC_INPUT,
+            family::PUBLIC_OUTPUT,
+        ],
         windows: Vec::new(),
         boundary,
         memory_commitments: Vec::new(),
-        memory_roots: vec![[Fp2::ZERO; 2]; 6],
     };
-    statement.memory_commitments = statement_shards(&vk.config, &statement.shard_counts)
+    statement.memory_commitments = statement_shards(&vk.config, &statement)
         .iter()
         .map(|(f, _)| memory(&vk, *f))
         .collect();
@@ -101,9 +110,9 @@ fn the_global_tape_is_the_pre_fork_order() {
 
 /// The expectation is a function of the statement's shape, not a constant: a
 /// changed window list or shard count moves both tapes together, and the phase
-/// still keeps the order. A shard more is one memory commitment more; the
-/// counts themselves are one message of one scalar per family whatever their
-/// values.
+/// still keeps the order. A shard more is one position more, its
+/// `SHARD_POSITION` and its memory commitment; the counts themselves are one
+/// message of one scalar per family whatever their values.
 #[test]
 fn the_expected_tape_follows_the_statement_shape() {
     let (vk, base) = key_and_statement();
@@ -111,30 +120,31 @@ fn the_expected_tape_follows_the_statement_shape() {
 
     let mut three = base.clone();
     three.shard_counts[0] = 3;
-    three.memory_roots.push([Fp2::ZERO; 2]);
+    three.order.insert(1, family::ADD_SUB_LUI_AUIPC);
     three
         .memory_commitments
         .insert(1, memory(&vk, family::ADD_SUB_LUI_AUIPC));
     let grown = checker::expected_global_tape(&vk, &three);
     assert_eq!(
         grown.len(),
-        baseline.len() + 1,
-        "one memory commitment more"
+        baseline.len() + 2,
+        "one position more: its family and window, and its memory commitment"
     );
     assert_eq!(checker::global_tape(&vk, &three, 0), grown);
 
     let mut windowed = base.clone();
     windowed.shard_counts[3] = 1;
     windowed.windows = vec![7];
-    windowed.memory_roots.push([Fp2::ZERO; 2]);
+    windowed.order.insert(1, family::ZERO_WINDOWS);
     windowed
         .memory_commitments
         .insert(1, memory(&vk, family::ZERO_WINDOWS));
     let with_window = checker::expected_global_tape(&vk, &windowed);
-    assert!(with_window.contains(&"absorb MEMORY_WINDOWS 1".to_string()));
+    assert!(!with_window.iter().any(|l| l.contains("MEMORY_WINDOWS")));
+    assert_eq!(with_window.len(), baseline.len() + 2);
     assert_eq!(checker::global_tape(&vk, &windowed, 0), with_window);
     assert_eq!(
-        statement_shards(&vk.config, &windowed.shard_counts)[1],
+        statement_shards(&vk.config, &windowed)[1],
         (family::ZERO_WINDOWS, 0),
         "the window shard takes second place in statement order"
     );
@@ -154,17 +164,20 @@ fn swapped_global_commit(vk: &VerifyingKey, statement: &PublicInputs) -> Transcr
         tags::PROTOCOL_SUITE,
         &[Fp::from_u64(constants::PROTOCOL_VERSION as u64), Fp::ZERO],
     );
-    absorb_statement_descriptor(
-        &mut t,
-        &vk.config,
-        &statement.shard_counts,
-        &statement.windows,
-    );
+    absorb_statement_descriptor(&mut t, &vk.config, &statement.shard_counts);
     // The swap: G6 then G5, where the order is G5 then G6.
     let io = io_digest(&statement.input, &statement.output);
     t.append_scalars(tags::PUBLIC_INPUTS, &io);
     t.append_scalars(tags::PROGRAM_IDENTITY, &vk.identity.0);
-    for c in &statement.memory_commitments {
+    for (&(f, i), c) in statement_shards(&vk.config, statement)
+        .iter()
+        .zip(&statement.memory_commitments)
+    {
+        let w = verifier_core::position_window(&vk.config, &statement.windows, f, i);
+        t.append_scalars(
+            tags::SHARD_POSITION,
+            &[Fp::from_u64(f.into()), Fp::from_u64(w.into())],
+        );
         absorb_commitment(&mut t, tags::MEMORY_COMMITMENT, c);
     }
     t.append_scalars(
@@ -287,14 +300,17 @@ fn the_tape_verb_reads_a_key_and_a_statement_from_files() {
     );
     assert!(!stderr.contains("panicked"), "{stderr}");
 
-    // And one whose root pairs do not match its counts.
-    let mut roots = statement.clone();
-    roots.memory_roots.pop();
-    let bad = write("roots.public", &roots.to_bytes());
+    // And one whose order does not match its counts.
+    let mut order = statement.clone();
+    order.order.pop();
+    let bad = write("order.public", &order.to_bytes());
     let out = run([&key, &bad]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("not one root pair per shard"), "{stderr}");
+    assert!(
+        stderr.contains("not one entry per shard the counts give"),
+        "{stderr}"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 

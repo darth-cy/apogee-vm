@@ -66,10 +66,10 @@ pub fn global_tape(vk: &VerifyingKey, statement: &PublicInputs, layer: u32) -> V
 /// | G1 | `absorb PROTOCOL_SUITE 2` — the suite tag, the version and the layer its payload |
 /// | G2 | `absorb VM_CONFIG 2k+1` — `k` family ids, `k` heights, the bytecode ceiling |
 /// | G3 | `absorb SHARD_COUNTS k` — one per family, a detached-in-this-run family's 0 included |
-/// | G4 | `absorb MEMORY_WINDOWS w` — `ZERO_WINDOWS`' window ids |
+/// | G4 | retired: the window ids are G6a's |
 /// | G5 | `absorb PROGRAM_IDENTITY 8` — the identity, a digest of 8 lanes |
 /// | G6 | `absorb PUBLIC_INPUTS 8` — the I/O digest's 8 lanes |
-/// | — | `absorb MEMORY_COMMITMENT n`, once per statement shard in statement order — `n` its family's `M` commitment's lanes |
+/// | G6a | per statement position, in statement order: `absorb SHARD_POSITION 2` — its family and its window — then `absorb MEMORY_COMMITMENT n`, `n` its family's `M` commitment's lanes |
 /// | G7 | `absorb MEMORY_BOUNDARY 95` |
 /// | G8 | `squeeze MEMORY_CHALLENGE` ×5 |
 /// | G9 | `squeeze GLOBAL_STATE_DIGEST` |
@@ -82,7 +82,6 @@ pub fn expected_global_tape(vk: &VerifyingKey, statement: &PublicInputs) -> Vec<
     absorb(tags::PROTOCOL_SUITE, 2);
     absorb(tags::VM_CONFIG, 2 * k + 1);
     absorb(tags::SHARD_COUNTS, k);
-    absorb(tags::MEMORY_WINDOWS, statement.windows.len());
     // A digest is the sponge's whole rate, 8 lanes.
     absorb(tags::PROGRAM_IDENTITY, 8);
     absorb(tags::PUBLIC_INPUTS, 8);
@@ -90,7 +89,7 @@ pub fn expected_global_tape(vk: &VerifyingKey, statement: &PublicInputs) -> Vec<
     // root level's length. The root level is a search over block lengths, so
     // it is found once a family, at the family's first shard.
     let mut lanes: Vec<(u32, usize)> = Vec::new();
-    for (family, _) in statement_shards(&vk.config, &statement.shard_counts) {
+    for (family, _) in statement_shards(&vk.config, statement) {
         let at = match lanes.iter().position(|(f, _)| *f == family) {
             Some(at) => at,
             None => {
@@ -103,6 +102,7 @@ pub fn expected_global_tape(vk: &VerifyingKey, statement: &PublicInputs) -> Vec<
                 lanes.len() - 1
             }
         };
+        absorb(tags::SHARD_POSITION, 2);
         absorb(tags::MEMORY_COMMITMENT, lanes[at].1);
     }
     // `docs/spec/memory.md` §4.1's 95 scalars, then §1's five challenges.

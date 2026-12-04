@@ -2,7 +2,9 @@
 //! `guests/control` or the compact driver — proved honestly once per test, then proved again with one tamper as an honest prover would prove the
 //! tampered witness, and one shard verified through `verify_shard`, or the
 //! block through `verify_block`. Each twin asserts the class of the check that
-//! refuses it (`docs/spec/proof.md` §6).
+//! refuses it (`docs/spec/proof.md` §6). A twin the multiset refuses is the
+//! block's: the memory argument reads every shard's roots, and only
+//! `verify_block` runs it, at B5, before any shard's circuit.
 //!
 //! **`#[ignore]`d, and run by name with `--include-ignored --test-threads=1`**:
 //! the add/sub shard is `2^20` rows and a statement's proof peaks at 3.9 GB —
@@ -126,16 +128,15 @@ fn a2_a3_a4_a_semantics_a_memory_and_a_multiplicity_cell_fail_in_three_classes()
     );
 
     // A memory event: a teardown value no gate reads, pinned by the multiset
-    // alone.
+    // alone, which the block's B5 reads.
     let word = h.cell(INIT, 0, PolyAddress::Memory(1), IMAGE_ROW);
-    h.assert_rejects(
+    h.assert_block_rejects(
         &tamper(vec![at(
             INIT,
             PolyAddress::Memory(1),
             IMAGE_ROW,
             word + Fp::ONE,
         )]),
-        (INIT, 0),
         MEMORY,
     );
 
@@ -260,7 +261,8 @@ fn a11_a_cell_nothing_reads_still_verifies() {
 /// The committed result is the exit status, `x10`'s final value, and the
 /// teardown is what binds final values. A RAM teardown value or timestamp
 /// changed, and `x10`'s final value changed while the public exit status stays
-/// honest, are each refused as `MemoryArgument` — on both shards.
+/// honest, are each refused as `MemoryArgument` — by the block, at B5, the
+/// one memory argument over every shard's roots.
 #[test]
 #[ignore = "2^20 rows: one statement's proof peaks at 3.9 GB"]
 fn a13_the_teardown_binds_the_final_values() {
@@ -270,13 +272,11 @@ fn a13_the_teardown_binds_the_final_values() {
     let row = IMAGE_ROW + 5;
     let value = h.cell(INIT, 0, PolyAddress::Memory(1), row);
     let moved = tamper(vec![at(INIT, PolyAddress::Memory(1), row, value + Fp::ONE)]);
-    h.assert_rejects(&moved, (INIT, 0), MEMORY);
-    h.assert_rejects(&moved, (ADD, 0), MEMORY);
+    h.assert_block_rejects(&moved, MEMORY);
     let stamped = tamper(vec![at(INIT, PolyAddress::Memory(0), IMAGE_ROW + 3, f(5))]);
-    h.assert_rejects(&stamped, (INIT, 0), MEMORY);
-    h.assert_rejects(&stamped, (ADD, 0), MEMORY);
+    h.assert_block_rejects(&stamped, MEMORY);
     let (public, _) = h.honest();
-    // A boundary timestamp past the clock, proved under: step 10 refuses it
+    // A boundary timestamp past the clock, proved under: step 10b refuses it
     // before reconciliation. Only an in-memory statement can carry one;
     // `PublicInputs::from_bytes` refuses it first.
     let mut late = public.boundary;
@@ -286,7 +286,7 @@ fn a13_the_teardown_binds_the_final_values() {
         boundary: Some(late),
     };
     assert_eq!(
-        h.run(&late, (ADD, 0)),
+        h.run_block(&late),
         Err(VerifyError::MemoryArgument(
             "a boundary timestamp is not below 2^38"
         ))
@@ -299,12 +299,11 @@ fn a13_the_teardown_binds_the_final_values() {
         boundary: Some(finals),
     };
     assert_eq!(
-        h.run(&result, (ADD, 0)),
+        h.run_block(&result),
         Err(VerifyError::MemoryArgument(
             "x10's final low word is not the exit status"
         ))
     );
-    h.assert_rejects(&result, (INIT, 0), MEMORY);
 }
 
 /// A row's pc read is the pc write one cycle back (`docs/spec/memory.md` §2.4).
@@ -548,11 +547,12 @@ fn s17_a7_the_comparison_and_the_pc_are_pinned() {
     let next = small(get("pc_write_value", r));
     assert_eq!(get("jalr_drop", r), Fp::ONE);
     assert_eq!(next, (v - 2) & !1);
-    h.assert_rejects(&tamper(jalr_moved(r, v, next)), (JBS, 0), MEMORY);
+    h.assert_block_rejects(&tamper(jalr_moved(r, v, next)), MEMORY);
     // `addi t2, t2, 3`, the add/sub row just before the jalr, wrote `v`. Its
     // write moved too, the register's read and write pair up again, and the
     // pc's is the one imbalance left. The add/sub shard is re-proved over its
-    // broken gate, and only this family's shard is verified.
+    // broken gate, which B6 would refuse: B5's multiset refuses the block
+    // first.
     let jalr_pc = small(get("pc_read_value", r)) as u32;
     let traces = archive.family_traces();
     let adds = traces.family(ADD).expect("the add/sub buffer");
@@ -564,7 +564,7 @@ fn s17_a7_the_comparison_and_the_pc_are_pinned() {
         .expect("the add/sub row writing the jalr's rs1");
     let mut pc_only = jalr_moved(r, v, next);
     pc_only.push(cell(ADD, "rd_write_value", a, f(v + 2)));
-    h.assert_rejects(&tamper(pc_only), (JBS, 0), MEMORY);
+    h.assert_block_rejects(&tamper(pc_only), MEMORY);
 
     // The generic channel's count of the ZeroEntry.
     let m = get("mult_generic", 0);

@@ -6,10 +6,10 @@
 //! A twin is cells of one shard written as an honest prover would write the
 //! changed witness: every cell its change makes inconsistent recomputed, so
 //! that what refuses it is the one check it names. `verify_shard` reads the
-//! circuit (step 7) before the channels (9) and the opening (11) before the
-//! multiset (10b) (`docs/spec/proof.md` §6), so a twin keeps whatever an
-//! earlier step reads consistent: one the multiset refuses keeps every gate
-//! and every lookup holding. Each twin is stated twice:
+//! circuit (step 7) before the channels (9) and the opening (11), and the
+//! multiset (10b) is the block's (`docs/spec/proof.md` §6), so a twin keeps
+//! whatever an earlier step reads consistent: one the multiset refuses keeps
+//! every gate and every lookup holding. Each twin is stated twice:
 //!
 //! - **by the rows**, without a proof: each shard filled from the honest run,
 //!   the twin's cells written over it, and every row it names judged alone
@@ -20,7 +20,9 @@
 //! - **by the verifier**, `#[ignore]`d: `checker::TamperHarness` proves the
 //!   statement again with the twin applied, and `verify_shard` refuses the
 //!   twin's shard in the class it names, a `Lookup`'s channel too, never by
-//!   a panic; a cell nothing reads still verifies. Each statement's
+//!   a panic — or, for a twin the multiset refuses, `verify_block` refuses
+//!   the block at B5, the memory argument being the block's alone; a cell
+//!   nothing reads still verifies. Each statement's
 //!   cycle-owning families are at `2^20`, so a proof is the heavy path: run
 //!   by name with `--include-ignored --test-threads=1`.
 //!
@@ -1410,8 +1412,8 @@ fn same_class(e: &VerifyError, expected: &VerifyError) -> bool {
     }
 }
 
-/// What is wrong with the verdict on `twin` at shard `target`, refused in
-/// `class`'s class or, `None`, verifying.
+/// What is wrong with the verdict on `twin` at shard `target` — on its block,
+/// for a multiset twin — refused in `class`'s class or, `None`, verifying.
 fn wrong(
     h: &TamperHarness,
     twin: &Twin,
@@ -1422,7 +1424,13 @@ fn wrong(
         cells: twin.cells.clone(),
         boundary: None,
     };
-    match (h.run(&tamper, target), class) {
+    // A multiset fault is the block's: `verify_shard` runs no memory
+    // argument, which reads every shard's roots (`docs/spec/proof.md` §6).
+    let verdict = match class {
+        Some(VerifyError::MemoryArgument(_)) => h.run_block(&tamper),
+        _ => h.run(&tamper, target),
+    };
+    match (verdict, class) {
         (Ok(()), None) => None,
         (Err(e), Some(want)) if same_class(&e, want) => None,
         (got, want) => Some(format!(
@@ -1453,9 +1461,8 @@ fn rx_ops_twins_are_refused_in_their_classes() {
 
 /// `rx-chain`'s state chain crosses three `RX_ROUNDS` shards. A round state
 /// moved in shard 1 is refused there by its round's gate, `Constraint`; and
-/// shards 0 and 2, whose rows are honest, refuse the statement it leaves by
-/// the multiset, `MemoryArgument`: the moved state is written and never
-/// read.
+/// the block, whose shards 0 and 2 are honest, is refused by the multiset,
+/// `MemoryArgument`: the moved state is written and never read.
 #[test]
 #[ignore = "proves rx-chain's statement, then again with the twin: execution families at 2^20, three RX_ROUNDS shards"]
 fn rx_chain_round_state_is_refused_at_its_shard_and_by_the_multiset_at_the_others() {
