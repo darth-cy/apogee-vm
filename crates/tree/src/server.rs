@@ -1,0 +1,332 @@
+//! A server (`docs/spec/orchestration.md` §4): one deployment on one
+//! machine, its parameters held to the machine once as it starts, its
+//! workloads run one stage at a time; the real jobs ([`Work`] over the block
+//! prover and the node provers); and the final proof it answers with.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use emulator::GuestIo;
+use prover::{BatchReady, ClosingInputs, Handover, Limits, ProverError, ProverSetup, SizeOf};
+use recursion::NodeProof;
+use verifier::proof_archive::{write_final, FinalPaths};
+use verifier_core::{
+    BlockClaim, BlockProof, ProgramIdentity, PublicInputs, VerifyError, VerifyingKey,
+};
+
+use crate::claims::{ClaimStream, Claims, Storage};
+use crate::deployment::{Deployment, JobRecord};
+use crate::fixed::Join;
+use crate::queue::Halt;
+use crate::run::{
+    run, BlockDone, Closing, JobReport, NodeError, Out, RunParams, TreeError, Work,
+    MAX_WORKLOAD_BLOCKS,
+};
+use crate::sizes::{check, ServerParams, StartError};
+
+/// A server's node setups (`docs/spec/orchestration.md` §2.1, §4.4): each
+/// class's `recursion::NodeSetup`, built once as the server starts, and the
+/// admitted list.
+pub struct NodeSetup {
+    pub leaf: recursion::NodeSetup,
+    pub join: recursion::NodeSetup,
+    pub admitted: Vec<ProgramIdentity>,
+}
+
+impl NodeSetup {
+    /// The deployment's two node setups, each from its class's table: heavy.
+    pub fn new(deployment: &Deployment) -> Result<NodeSetup, recursion::ProveError> {
+        Ok(NodeSetup {
+            leaf: recursion::NodeSetup::new(deployment.leaf.table.clone())?,
+            join: recursion::NodeSetup::new(deployment.join.table.clone())?,
+            admitted: deployment.admitted(),
+        })
+    }
+}
+
+/// A server: one deployment on one machine (`docs/spec/orchestration.md`
+/// §4).
+pub struct Server {
+    deployment: Deployment,
+    params: ServerParams,
+    nodes: NodeSetup,
+    /// Where its runs keep their storage: a temporary directory of each run's
+    /// own where `None`.
+    storage: Option<PathBuf>,
+    /// Held for a workload's whole run: one stage at a time, across
+    /// workloads as within one (§4.3).
+    busy: Mutex<()>,
+}
+
+impl Server {
+    /// Start a server of `deployment` under `params` (§4.4): the machine's
+    /// memory read once, the startup check held at its pool's threads, then
+    /// the two node setups built. Refused, [`StartError`], where a stage does
+    /// not fit the machine on its own, `Q < P`, `reserve < D`, a size is not
+    /// measured where the parameters read it, the pool is larger than the
+    /// sizes', or the memory does not read.
+    pub fn start(deployment: Deployment, params: ServerParams) -> Result<Server, StartError> {
+        let memory = prover::machine_memory().ok_or(StartError::Memory)?;
+        check(
+            &deployment.sizes,
+            deployment.k,
+            &params,
+            memory,
+            rayon::current_num_threads(),
+        )?;
+        let nodes = NodeSetup::new(&deployment).map_err(|e| StartError::Nodes(e.to_string()))?;
+        Ok(Server {
+            deployment,
+            params,
+            nodes,
+            storage: None,
+            busy: Mutex::new(()),
+        })
+    }
+
+    /// It, its runs keeping their storage under `dir`.
+    pub fn with_storage(self, dir: &Path) -> Server {
+        Server {
+            storage: Some(dir.to_path_buf()),
+            ..self
+        }
+    }
+
+    pub fn deployment(&self) -> &Deployment {
+        &self.deployment
+    }
+
+    pub fn params(&self) -> &ServerParams {
+        &self.params
+    }
+
+    /// Prove `blocks` to one final proof under `record` (§4.6): the record
+    /// held to the deployment first, [`TreeError::Record`]; then the
+    /// workload's length, [`TreeError::Empty`] or [`TreeError::Workload`];
+    /// then each block's config held to the supported pairs,
+    /// [`TreeError::Unsupported`]; all before any job. Then the two stages
+    /// and `Final` ([`run`]), the workload waiting, holding nothing, while
+    /// another runs.
+    pub fn prove(
+        &self,
+        blocks: &[(&ProverSetup, &GuestIo)],
+        record: &JobRecord,
+    ) -> Result<FinalProof, TreeError> {
+        let d = &self.deployment;
+        record
+            .check(&d.admitted(), d.k, d.f)
+            .map_err(TreeError::Record)?;
+        let n = blocks.len() as u64;
+        if n == 0 {
+            return Err(TreeError::Empty);
+        }
+        if n > MAX_WORKLOAD_BLOCKS {
+            return Err(TreeError::Workload { blocks: n });
+        }
+        for (b, (setup, _)) in blocks.iter().enumerate() {
+            if let Err((family, height)) = d.supports(&setup.vk.config) {
+                return Err(TreeError::Unsupported {
+                    block: b as u64,
+                    family,
+                    height,
+                });
+            }
+        }
+        let _one_at_a_time = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        let storage = match &self.storage {
+            Some(dir) => Storage::at(dir),
+            None => Storage::temp(),
+        }
+        .map_err(|e| TreeError::Storage(e.to_string()))?;
+        let work = Proving {
+            server: self,
+            blocks,
+            record,
+        };
+        let params = RunParams {
+            b: self.params.b,
+            n_l: self.params.n_l,
+            q: self.params.q,
+            p: d.sizes.p,
+            n_j: self.params.n_j,
+            f: d.f,
+            log: false,
+        };
+        let done = run(&work, n, &params, &storage)?;
+        let mut proof = done.output;
+        proof.report = done.report;
+        proof.begun = done.begun;
+        Ok(proof)
+    }
+}
+
+/// The real jobs of a server's run.
+struct Proving<'a> {
+    server: &'a Server,
+    blocks: &'a [(&'a ProverSetup, &'a GuestIo)],
+    record: &'a JobRecord,
+}
+
+/// The block prover's hook into the run (`docs/spec/orchestration.md` §2,
+/// §4.2): it stamps each batch with its block's place, carries the
+/// deployment's `O_K` and `P`, and hands the batch to the queue.
+struct ServerHook<'o> {
+    out: &'o mut (dyn Out<BatchReady> + Send),
+    block: u64,
+    limits: Limits,
+}
+
+impl Handover for ServerHook<'_> {
+    fn limits(&self) -> Limits {
+        self.limits
+    }
+
+    fn handover(&mut self, mut batch: BatchReady) -> Result<(), ProverError> {
+        batch.block = self.block;
+        let (j, bytes) = (batch.batch, batch.bytes());
+        self.out
+            .hand_over(j, bytes, batch)
+            .map_err(|halt| match halt {
+                Halt::Sizing { size, bound } => ProverError::Sizing {
+                    batch: j,
+                    of: SizeOf::Batch,
+                    size,
+                    bound,
+                },
+                // The run set this error aside for its cause.
+                Halt::Stopped => {
+                    ProverError::Batch("the run stopped: the batch is not handed over".into())
+                }
+            })
+    }
+}
+
+impl Work for Proving<'_> {
+    type Batch = BatchReady;
+    type Closing = (ClosingInputs, ProgramIdentity);
+    type Proof = NodeProof;
+    type Final = FinalProof;
+
+    fn block(
+        &self,
+        block: u64,
+        out: &mut (dyn Out<BatchReady> + Send),
+    ) -> Result<BlockDone<Self::Closing>, ProverError> {
+        let (setup, io) = self.blocks[block as usize];
+        let d = &self.server.deployment;
+        let mut hook = ServerHook {
+            out,
+            block,
+            limits: Limits {
+                opening: Some(d.sizes.o_k),
+                batch: Some(d.sizes.p),
+            },
+        };
+        let summary =
+            prover::prove_block_streaming(setup, io, d.k, self.server.params.s, &mut hook, 0)?;
+        Ok(BlockDone {
+            closing: (summary.closing, summary.key),
+            claim: BlockClaim {
+                identity: summary.claim.0,
+                io: summary.claim.1,
+            },
+            batches: summary.batches as u64,
+            paused: summary.report.paused,
+        })
+    }
+
+    /// **Stub until K-shard stage 3**: the generic leaf over one handed-over
+    /// batch, its block's key loaded by the batch's handle, is not built.
+    fn leaf(&self, _block: u64, _batch: usize, _item: BatchReady) -> Result<NodeProof, NodeError> {
+        Err(NodeError::NotBuilt(
+            "the generic leaf over a handed-over batch (K-shard stage 3)",
+        ))
+    }
+
+    /// **Stub until K-shard stage 4b**: the join's merge of segments, its
+    /// claims link and its closings are not built.
+    fn join(
+        &self,
+        _join: &Join,
+        _children: Vec<NodeProof>,
+        _closings: Vec<Closing<Self::Closing>>,
+    ) -> Result<NodeProof, NodeError> {
+        Err(NodeError::NotBuilt(
+            "the join's merge, claims link and closings (K-shard stage 4b)",
+        ))
+    }
+
+    fn finish(&self, top: NodeProof, claims: &Arc<Claims>) -> Result<FinalProof, TreeError> {
+        let vk = self.server.nodes.join.vk().clone();
+        verifier::verify_final(
+            &self.record.admitted,
+            &vk,
+            &top.block,
+            top.public(),
+            claims.stream()?,
+        )
+        .map_err(TreeError::Final)?;
+        Ok(FinalProof {
+            vk,
+            block: top.block,
+            claims: Arc::clone(claims),
+            record: self.record.clone(),
+            report: Vec::new(),
+            begun: Instant::now(),
+        })
+    }
+}
+
+/// A final proof (`docs/spec/proof.md` §10.4), as a server's run ends: the
+/// top's key and block, and the claims by their record in storage, read in
+/// order and never held whole; the record it was proved under and what each
+/// job took.
+///
+/// It carries no admitted list to be verified under: whoever accepts it
+/// verifies it under its own ([`FinalProof::verify`]).
+pub struct FinalProof {
+    pub vk: VerifyingKey,
+    pub block: BlockProof,
+    claims: Arc<Claims>,
+    pub record: JobRecord,
+    pub report: Vec<JobReport>,
+    /// The instant its report's times count from.
+    pub begun: Instant,
+}
+
+impl FinalProof {
+    /// Its statement, the top block's own.
+    pub fn public(&self) -> &PublicInputs {
+        self.block.statement()
+    }
+
+    /// The claims, streamed from their record in submission order.
+    pub fn claims(&self) -> Result<ClaimStream, TreeError> {
+        Ok(self.claims.stream()?)
+    }
+
+    /// `verify_final` under `admitted`, the caller's trusted identities from a
+    /// channel the prover does not control, over the claims streamed from
+    /// their record: `nblocks` where it accepts.
+    pub fn verify(&self, admitted: &[ProgramIdentity]) -> Result<u32, VerifyError> {
+        let claims = self
+            .claims
+            .stream()
+            .map_err(|_| VerifyError::Statement("the claims' record does not read"))?;
+        verifier::verify_final(admitted, &self.vk, &self.block, self.public(), claims)
+    }
+
+    /// Its four files under `dir` (`verifier::proof_archive::write_final`),
+    /// the claims streamed into its `.claims`.
+    pub fn write(&self, dir: &Path, stem: &str) -> Result<FinalPaths, String> {
+        let claims = self.claims.stream().map_err(|e| e.to_string())?;
+        write_final(
+            dir,
+            stem,
+            &self.vk,
+            &self.block,
+            claims.map_while(Result::ok),
+        )
+    }
+}

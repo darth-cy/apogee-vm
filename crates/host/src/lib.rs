@@ -53,14 +53,13 @@
 //!
 //! # Many blocks, one final proof
 //!
-//! [`prove_final`] proves a list of blocks for recursion and joins them to
-//! one final proof (`docs/spec/orchestration.md` §4): `tree::prove` over the
-//! deployment's nodes, under a new job's record of its planning policy, at
-//! this machine's options, every block's job, every leaf and join, and
-//! `Final`, scheduled by `tree::Scheduler`. [`prove_final_as`] is a retry's,
-//! under the record the job began with. Each refuses with a [`FinalError`],
-//! a value a caller acts on: [`FinalError::capacity`] tells a job to retry
-//! on a larger worker from one no worker runs.
+//! [`prove_final`] proves a list of blocks and joins them to one final proof
+//! on a `tree::Server` (`docs/spec/orchestration.md` §4): stage 1's block and
+//! leaf slots around the handover queue, the barrier, stage 2's joins over
+//! the fixed tree, and `Final`, under a new job's record of the deployment's
+//! admitted list, `K` and `F`. [`prove_final_as`] is a retry's, under the
+//! record the job began with. Each refuses with a [`FinalError`], a value a
+//! caller acts on.
 //!
 //! # The proof archive
 //!
@@ -222,122 +221,68 @@ pub fn verify(vk: &VerifyingKey, block: &BlockProof) -> Result<(), VerifyError> 
     verifier::verify_block(vk, block, block.statement(), 0).map(|_| ())
 }
 
-/// Prove every block for recursion and join them to one final proof, a new
-/// job of `deployment` (`docs/spec/orchestration.md` §4): block `i` is
-/// `ios[i]` under `setups[i]`, and the blocks are submitted in that order,
-/// which the final proof's claims keep. The deployment's nodes are set up
-/// once (`tree::NodeSetup`: each class's key, heavy), then `tree::prove`
-/// runs the tree under the deployment's record (`tree::Deployment::record`:
-/// its admitted list and planning policy) at this machine's options
-/// (`tree::Options::machine`), the policy and the worker's limits apart:
-/// each block cut by its config's profiles' shapes, each batch's leaf
-/// started as soon as its inputs exist, joins formed over consecutive
-/// proofs (under the default policy, `tree::Planning::REFERENCE`, in fixed
-/// groups of at most six, the same on every machine), and `Final`, which
-/// holds the top proof to `verify_final` under the
-/// deployment's admitted list: the prover's check of its own tree. The
-/// answer carries the job's record, each block's plan and each job's wall
-/// clock, memory, shards in flight and layer, and no admitted list to verify
-/// under: whoever accepts the proof verifies it under its own trusted
-/// identities, from a channel the prover does not control,
+/// Prove every block and join them to one final proof, a new job of
+/// `server`'s deployment (`docs/spec/orchestration.md` §4.6, "Entry
+/// points"): block `i` is `ios[i]` under the program setup `setups[i]`, which
+/// the block slot that takes the block loads, and the blocks are submitted in
+/// that order, which the final proof's claims keep. It is
+/// `tree::Server::prove` under the deployment's record
+/// (`tree::Deployment::record`: its admitted list, `K` and `F`).
+///
+/// The answer carries the job's record and a report of each job — its wall
+/// clock and layer, and for a block the claims the pause rule held back and
+/// its time waiting to hand over — and no admitted list to verify under:
+/// whoever accepts the proof verifies it under its own trusted identities,
 /// [`FinalProof::verify`]`(admitted)`, as the `verifier` CLI takes
 /// `<admitted>` (`docs/tools.md` §6).
 ///
-/// Refused, [`FinalError`], where the lengths differ, the deployment's
-/// nodes are not set up, a block's config has no profile, or a job fails:
-/// the earliest in submission order, once every running job has ended. No
-/// partial final proof is returned. A job this machine cannot run even idle
-/// at one shard in flight is refused with the bytes it needs and the bytes
-/// there are (`tree::TreeError::Capacity`, [`FinalError::capacity`]): the
-/// caller may retry it on a larger machine, under the record it began with,
-/// by [`prove_final_as`].
+/// Refused, [`FinalError`], where the lengths differ, or with the tree's
+/// error: a record, a workload's length or an unsupported block before any
+/// job, then the earliest failing job in submission order. No partial final
+/// proof is returned.
 pub fn prove_final(
+    server: &tree::Server,
     setups: &[&ProverSetup],
     ios: &[GuestIo],
-    deployment: &tree::Deployment,
 ) -> Result<FinalProof, FinalError> {
-    prove_final_as(setups, ios, deployment, &deployment.record())
+    prove_final_as(server, setups, ios, &server.deployment().record())
 }
 
-/// [`prove_final`] under `record`, the record a job of `deployment` began
-/// with (`docs/spec/orchestration.md` §4, "The job's record"): a retry, which
-/// keeps the planning policy the job began under whatever the deployment
-/// sets for new jobs now, and under `tree::Planning::Pinned` makes the same
-/// plan on this machine as on any other. Refused before any node is set up
-/// where the record does not hold in the deployment
-/// (`tree::JobRecord::check`): its admitted list or its routing not the
-/// deployment's, so a job is retried only in the deployment it began in; or
-/// its planning policy forming no tree, as a record restored from storage
-/// may, refused and never a panic.
+/// [`prove_final`] under `record`, the record a job began with
+/// (`docs/spec/orchestration.md` §4.6, "The job's record"): a retry's. A
+/// record whose list, `K` or `F` is not the server's deployment's is refused
+/// before any job, `tree::TreeError::Record`: a job is retried only in the
+/// deployment it began in.
 pub fn prove_final_as(
+    server: &tree::Server,
     setups: &[&ProverSetup],
     ios: &[GuestIo],
-    deployment: &tree::Deployment,
     record: &tree::JobRecord,
 ) -> Result<FinalProof, FinalError> {
-    preflight(setups.len(), ios.len(), deployment, record)?;
-    let nodes = tree::NodeSetup::new(deployment).map_err(FinalError::Nodes)?;
+    lengths(setups.len(), ios.len())?;
     let blocks: Vec<(&ProverSetup, &GuestIo)> = setups.iter().copied().zip(ios).collect();
-    tree::prove(&nodes, &blocks, record, &tree::Options::machine()).map_err(FinalError::Tree)
+    server.prove(&blocks, record).map_err(FinalError::Tree)
 }
 
-/// What [`prove_final_as`] refuses before any node is set up, each class's
-/// key a commitment of every setup column of its image
-/// (`docs/spec/orchestration.md` §4, "The job's record"): `setups` setups
-/// for `ios` inputs, not one a block; then a record that does not hold in
-/// `deployment`, `tree::JobRecord::check` over its admitted list and its
-/// profiles, the routing. `tree::prove` refuses such a record too, but only
-/// once the keys are built.
-fn preflight(
-    setups: usize,
-    ios: usize,
-    deployment: &tree::Deployment,
-    record: &tree::JobRecord,
-) -> Result<(), FinalError> {
+/// `setups` setups for `ios` inputs: one a block, or [`FinalError::Lengths`].
+fn lengths(setups: usize, ios: usize) -> Result<(), FinalError> {
     if setups != ios {
         return Err(FinalError::Lengths { setups, ios });
     }
-    record
-        .check(&deployment.admitted(), &deployment.profiles)
-        .map_err(|reason| FinalError::Tree(tree::TreeError::Record(reason)))
+    Ok(())
 }
 
 /// Why [`prove_final`] or [`prove_final_as`] returns no final proof
-/// (`docs/spec/orchestration.md` §4): a value a caller acts on, never text
-/// it parses. Its words are those the two gave as a string before.
+/// (`docs/spec/orchestration.md` §4.6): a value a caller acts on, never text
+/// it parses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FinalError {
     /// `setups` setups for `ios` inputs: not one a block.
     Lengths { setups: usize, ios: usize },
-    /// The deployment's nodes are not set up (`tree::NodeSetup::new`).
-    Nodes(tree::NodeSetupError),
-    /// The tree's refusal (`tree::prove`, `docs/spec/orchestration.md` §4,
-    /// "Failure"): among them a record that does not hold in the deployment,
-    /// `tree::TreeError::Record`, and a job this worker cannot run even idle
-    /// at one shard in flight, `tree::TreeError::Capacity`
-    /// ([`FinalError::capacity`]).
+    /// The tree's refusal (`tree::TreeError`): a record's, an unsupported
+    /// block's and a workload's length among them. None depends on the
+    /// machine or the server's parameters: there is no capacity error.
     Tree(tree::TreeError),
-}
-
-impl FinalError {
-    /// `(required, available)`, the bytes a job needs at one shard in
-    /// flight and the bytes this worker's budget has, where the refusal is
-    /// `tree::TreeError::Capacity` (`docs/spec/orchestration.md` §4,
-    /// "Capacity and unsupported"): the caller may retry the job, under its
-    /// record, on a worker whose budget holds `required`. `None` for
-    /// any other refusal, an unsupported workload (`tree::TreeError::NoLeaf`,
-    /// a block's `ProverError::Menu`) and a refused record among them, which
-    /// no worker runs.
-    pub fn capacity(&self) -> Option<(u64, u64)> {
-        match self {
-            FinalError::Tree(tree::TreeError::Capacity {
-                required,
-                available,
-                ..
-            }) => Some((*required, *available)),
-            _ => None,
-        }
-    }
 }
 
 impl fmt::Display for FinalError {
@@ -346,7 +291,6 @@ impl fmt::Display for FinalError {
             FinalError::Lengths { setups, ios } => {
                 write!(f, "{setups} setups for {ios} inputs: one a block")
             }
-            FinalError::Nodes(e) => write!(f, "the deployment's nodes: {e}"),
             FinalError::Tree(e) => write!(f, "{e}"),
         }
     }
@@ -358,157 +302,31 @@ impl std::error::Error for FinalError {}
 mod tests {
     use super::*;
 
-    /// **A retry under another deployment's record is refused before any
-    /// node is set up** (`docs/spec/orchestration.md` §4, "The job's
-    /// record"). A deployment of no class admits no identity, and has no key
-    /// to build: a record admitting one is refused,
-    /// `RecordError::Admitted`, before `tree::NodeSetup::new`, as it would
-    /// be before a real deployment's classes' keys are built; one setup short
-    /// of the inputs is refused before that. The deployment's own record, a
-    /// new job's or a retry's of another policy, passes and meets the tree's
-    /// next refusal: no block.
+    /// **The lengths are held first, and each refusal reads as the tree's**
+    /// (`docs/spec/orchestration.md` §4.6): setups and inputs not one a block
+    /// are refused before the server is asked; the tree's errors pass through
+    /// with their own words.
     #[test]
-    fn a_retry_under_another_deployments_record_is_refused() {
-        let deployment = tree::Deployment {
-            classes: Vec::new(),
-            profiles: Vec::new(),
-            planning: tree::Planning::Eager,
-        };
-        let other = tree::JobRecord {
-            admitted: vec![verifier_core::ProgramIdentity(verifier_core::ZERO_DIGEST)],
-            routing: Vec::new(),
-            planning: tree::Planning::REFERENCE,
-        };
-        let record = FinalError::Tree(tree::TreeError::Record(tree::RecordError::Admitted));
+    fn the_lengths_are_held_and_the_trees_errors_pass_through() {
         assert_eq!(
-            prove_final_as(&[], &[], &deployment, &other).err(),
-            Some(record)
+            lengths(0, 1),
+            Err(FinalError::Lengths { setups: 0, ios: 1 })
         );
-        let io = GuestIo {
-            input: Vec::new(),
-            advice: Vec::new(),
-        };
+        assert_eq!(lengths(2, 2), Ok(()));
         assert_eq!(
-            prove_final_as(&[], &[io], &deployment, &other).err(),
-            Some(FinalError::Lengths { setups: 0, ios: 1 })
+            FinalError::Lengths { setups: 0, ios: 1 }.to_string(),
+            "0 setups for 1 inputs: one a block"
         );
-        let no_block = FinalError::Tree(tree::TreeError::NoBlock);
-        assert_eq!(
-            prove_final(&[], &[], &deployment).err(),
-            Some(no_block.clone())
-        );
-        let retry = tree::JobRecord {
-            planning: tree::Planning::REFERENCE,
-            ..deployment.record()
-        };
-        assert_eq!(
-            prove_final_as(&[], &[], &deployment, &retry).err(),
-            Some(no_block)
-        );
-    }
-
-    /// **A capacity refusal is told apart without reading text**
-    /// (`docs/spec/orchestration.md` §4, "Capacity and unsupported"): a job
-    /// this worker cannot run even idle, `tree::TreeError::Capacity`, gives
-    /// `FinalError::capacity` its bytes needed and the budget, which a caller
-    /// retries on a larger worker; a refusal of the inputs' lengths, of the
-    /// nodes, of a record, an unsupported workload and a failed block give
-    /// `None`. Each one's words are those the string error gave.
-    #[test]
-    fn a_capacity_refusal_is_told_apart_without_reading_text() {
-        let gib = 1u64 << 30;
-        let refused = tree::TreeError::Capacity {
-            job: tree::JobId(0),
-            required: 32 * gib,
-            available: 28 * gib,
-        };
-        let capacity = FinalError::Tree(refused.clone());
-        assert_eq!(capacity.capacity(), Some((32 * gib, 28 * gib)));
-        assert_eq!(capacity.to_string(), refused.to_string());
-
-        let nodes = tree::NodeSetupError::Shape {
-            class: recursion::class::Class::N20,
-        };
-        let others = [
-            (
-                FinalError::Lengths { setups: 0, ios: 1 },
-                "0 setups for 1 inputs: one a block".to_string(),
-            ),
-            (
-                FinalError::Nodes(nodes.clone()),
-                format!("the deployment's nodes: {nodes}"),
-            ),
-            (
-                FinalError::Tree(tree::TreeError::Record(tree::RecordError::Admitted)),
-                tree::RecordError::Admitted.to_string(),
-            ),
-            (
-                FinalError::Tree(tree::TreeError::NoLeaf { block: 0 }),
-                tree::TreeError::NoLeaf { block: 0 }.to_string(),
-            ),
-            (
-                FinalError::Tree(tree::TreeError::Block {
-                    block: 0,
-                    error: ProverError::NonzeroExit { status: 101 },
-                }),
-                format!("block 0: {:?}", ProverError::NonzeroExit { status: 101 }),
-            ),
-        ];
-        for (error, words) in &others {
-            assert_eq!(error.capacity(), None, "{error}");
-            assert_eq!(&error.to_string(), words);
-        }
-    }
-
-    /// **A record that does not hold in the deployment is refused before any
-    /// node is set up** (`docs/spec/orchestration.md` §4, "The job's
-    /// record"), the review's two cases, in the preflight, which builds no
-    /// key. The deployment gives the reference profile to `N20`, then to
-    /// `N22`, so its blocks route to `N20`: a record of the two in the other
-    /// order, whose blocks route to `N22`, is refused,
-    /// `RecordError::Routing`, though it admits the same list. A record
-    /// restored with `Pinned { max_children: 1 }` beside the deployment's
-    /// own list and routing is refused, `RecordError::Planning`, where it
-    /// once passed, the keys were built, and the scheduler panicked.
-    /// `prove_final_as` refuses each the same; the deployment's own record
-    /// passes the preflight, to the tree's next refusal, no block.
-    #[test]
-    fn a_record_that_does_not_hold_is_refused_before_any_node_is_set_up() {
-        use recursion::class::Class;
-        let profile = verifier_core::Profile::reference();
-        let deployment = tree::Deployment {
-            classes: Vec::new(),
-            profiles: vec![(profile.clone(), Class::N20), (profile.clone(), Class::N22)],
-            planning: tree::Planning::REFERENCE,
-        };
-        let own = deployment.record();
-        let rerouted = tree::JobRecord {
-            routing: vec![(profile.clone(), Class::N22), (profile, Class::N20)],
-            ..own.clone()
-        };
-        let restored = tree::JobRecord {
-            planning: tree::Planning::Pinned { max_children: 1 },
-            ..own.clone()
-        };
-        let refused = |reason| FinalError::Tree(tree::TreeError::Record(reason));
-        for (record, reason) in [
-            (&rerouted, tree::RecordError::Routing),
-            (&restored, tree::RecordError::Planning),
+        for e in [
+            tree::TreeError::Empty,
+            tree::TreeError::Record(tree::RecordError::Batch),
+            tree::TreeError::Unsupported {
+                block: 3,
+                family: 12,
+                height: 1 << 18,
+            },
         ] {
-            assert_eq!(
-                preflight(0, 0, &deployment, record),
-                Err(refused(reason)),
-                "{reason}"
-            );
-            assert_eq!(
-                prove_final_as(&[], &[], &deployment, record).err(),
-                Some(refused(reason))
-            );
+            assert_eq!(FinalError::Tree(e.clone()).to_string(), e.to_string());
         }
-        assert_eq!(preflight(0, 0, &deployment, &own), Ok(()));
-        assert_eq!(
-            prove_final_as(&[], &[], &deployment, &own).err(),
-            Some(FinalError::Tree(tree::TreeError::NoBlock))
-        );
     }
 }
