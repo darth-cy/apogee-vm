@@ -36,6 +36,7 @@
 
 pub mod arith;
 pub mod data;
+pub mod generic;
 pub mod run;
 pub mod terms;
 

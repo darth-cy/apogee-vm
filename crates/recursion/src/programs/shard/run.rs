@@ -280,6 +280,7 @@ pub fn begin(
     out.extend_from_slice(h_a);
     out.extend([Fp::ONE, Fp::ZERO, Fp::ONE, Fp::ZERO]);
     out.extend_from_slice(&ZERO_DIGEST);
+    out.extend([Fp::ZERO; crate::programs::opening::generic::RUNNING_LANES]);
     out.extend([Fp::ZERO; 2 * (1 + RATE)]);
     out.extend_from_slice(&ZERO_DIGEST);
     out.push(u(saved.absorbed.into()));

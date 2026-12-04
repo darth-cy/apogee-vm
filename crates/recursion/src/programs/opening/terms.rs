@@ -61,14 +61,14 @@ pub enum Open<V> {
 /// `s`, the runs of `δ` digits a `B` or `D` view's chunk of witness weights
 /// reads together: the `eq` table over the image's place coordinates past a
 /// chunk's.
-fn chunk_runs(l: &Level) -> usize {
+pub(crate) fn chunk_runs(l: &Level) -> usize {
     let places = l.places();
     1 << (log2(l.d_a * places) - CH - log2(places))
 }
 
 /// `W`, the runs a row of group `gl`'s `B` view sums to, read `s` runs of
 /// `δ` at a time, `l` the fold's shared level.
-fn b_row(l: &Level, gl: &Level) -> usize {
+pub(crate) fn b_row(l: &Level, gl: &Level) -> usize {
     slice_width(gl) / (chunk_runs(l) * l.open_digits)
 }
 
@@ -731,7 +731,7 @@ impl<'p, V: Copy> Weigh<'p, V> {
 /// and the witness's place `p·δ̂ + u`; a run's sum at `a = δ̂·h + s` is
 /// `L₀[s]·eq(ρ_{≥6+lp}, h) + L₁[s]·eq(ρ_{≥6+lp}, h + 1)`, the buckets `L_c`
 /// formed once.
-struct DigitRuns<V> {
+pub(crate) struct DigitRuns<V> {
     delta: usize,
     lp: usize,
     buckets: Vec<[V; 2]>,
@@ -739,7 +739,7 @@ struct DigitRuns<V> {
 }
 
 impl<V: Copy> DigitRuns<V> {
-    fn new<B: Builder<V = V>>(
+    pub(crate) fn new<B: Builder<V = V>>(
         b: &mut B,
         rho: &[V],
         r2: &[V],
@@ -772,7 +772,7 @@ impl<V: Copy> DigitRuns<V> {
     /// Per row `i < rows` of a view `width` wide, per group of `ys.len()`
     /// consecutive runs, the runs' sums under the chunks' witness weights:
     /// `Σ_y ys[y]·G(i·width + (k·ys.len() + y)·δ)`.
-    fn profile<B: Builder<V = V>>(
+    pub(crate) fn profile<B: Builder<V = V>>(
         &mut self,
         b: &mut B,
         rows: usize,
@@ -809,7 +809,7 @@ impl<V: Copy> DigitRuns<V> {
 
 /// `Σ_{v<2^n} eq(x, v)·eq(y, (o + v) mod 2^n)`, split by the carry
 /// `⌊(o + v)/2^n⌋` (`setup::weight`'s `shifted`).
-fn shifted<B: Builder>(b: &mut B, x: &[B::V], y: &[B::V], o: usize) -> [B::V; 2] {
+pub(crate) fn shifted<B: Builder>(b: &mut B, x: &[B::V], y: &[B::V], o: usize) -> [B::V; 2] {
     debug_assert!(x.len() == y.len() && o >> x.len() == 0);
     let mut state = [b.one(), b.zero()];
     for (t, (&xt, &yt)) in x.iter().zip(y).enumerate() {

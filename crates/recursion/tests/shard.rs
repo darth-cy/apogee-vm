@@ -590,7 +590,7 @@ fn shard_end_absorbs_the_digest_and_leaves_the_walk_pending() {
         blob[3] = Fp::from_u64((shards_before + 1).into());
         // `B.pending`: after the head, `glob`, the two chains, the products,
         // the claims and the two strings.
-        let at = 12 + 12 + 16 + 4 + 8 + 18;
+        let at = 12 + 12 + 16 + 4 + 8 + 9 + 18;
         blob[at..at + 8].copy_from_slice(&verifier_core::seal(
             constants::recursion::seal::BATCH,
             &end,
@@ -706,7 +706,7 @@ fn walk(rng: &mut Rng, string: u64, bytes: &[u8], v_shift: Fp2) -> Runner {
     let mut batch = begin(&ZERO_DIGEST, &glob, [0, 1], &ZERO_DIGEST);
     // `B.pending`: after the head, `glob`, the two chains, the products,
     // the claims and the two strings.
-    let at = 12 + 12 + 16 + 4 + 8 + 18;
+    let at = 12 + 12 + 16 + 4 + 8 + 9 + 18;
     batch[at..at + 8].copy_from_slice(&verifier_core::seal(
         constants::recursion::seal::BATCH,
         &pending,

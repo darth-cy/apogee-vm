@@ -195,6 +195,35 @@ pub mod names {
         format!("ROOT_END(s{s})")
     }
 
+    /// `OPENINGS(at, n)`, the first from the shards' end where `first`.
+    pub fn openings(at: u8, n: usize, first: bool) -> String {
+        format!("OPENINGS({at}, {n}, {first})")
+    }
+
+    /// `ROOT(μ, at)`, generic over `ρ`.
+    pub fn root_mu(mu: usize, at: u8) -> String {
+        format!("ROOT(2^{mu}, {at})")
+    }
+
+    /// `ROOT_END(μ)`.
+    pub fn root_end_mu(mu: usize) -> String {
+        format!("ROOT_END(2^{mu})")
+    }
+
+    /// The generic root's `PROFILE`, one a table.
+    pub const PROFILE: &str = "PROFILE";
+
+    /// `GROUP(κ)`, `κ = (v, |M|, |W|, |S|)`.
+    pub fn group_kind(k: &verifier_core::Kind) -> String {
+        let [m, w, s] = k.columns;
+        format!("GROUP({}, {m}, {w}, {s})", k.num_vars)
+    }
+
+    /// `OPENSLICE`, the first once every group ran where `first`.
+    pub fn openslice(first: bool) -> String {
+        format!("OPENSLICE({first})")
+    }
+
     /// `FOLD(h)` of the tail of root class `2^μ`, the batch sponge at `at`.
     pub fn fold(mu: u32, h: usize, at: u8) -> String {
         format!("FOLD(2^{mu}, {h}, {at})")
@@ -907,4 +936,69 @@ fn open_programs(t: &mut Emitted, phase: &Spec, fr: &Frame, o: &Opened) -> Resul
         }
     }
     Ok(())
+}
+
+/// Payloads an `OPENINGS` call absorbs: a power of two up to 128, so a
+/// batch's `o` payloads are its binary pieces.
+pub const OPENINGS_PIECES: [usize; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
+
+/// The generic opening's programs of a leaf (`docs/spec/recursion.md` §5.1,
+/// §6.4), emitted under `class`'s limits: `OPENINGS` at every position and
+/// piece, a `ROOT(μ)` at every position and a `ROOT_END(μ)` for each
+/// successor size `roots` gives — a plan at that `μ` and its `ρ` band —
+/// `PROFILE`, a `GROUP(κ)` a supported kind, and `OPENSLICE`. The tails,
+/// the shards and the fixed programs are [`table`]'s.
+pub fn generic_leaf(
+    class: Class,
+    g: &batch::Generic,
+    kinds: &[crate::programs::opening::generic::KindAt],
+    roots: &[(crate::programs::opening::Plan, (usize, usize))],
+) -> Result<Vec<Entry>, TableError> {
+    let layout = class.layout();
+    let ledger = layout.ledger;
+    let phase = Spec {
+        limits: class.limits(),
+        ..specs::phase(&ledger)
+    };
+    let mut t = Emitted {
+        class,
+        entries: Vec::new(),
+        index: BTreeMap::new(),
+        circuits: BTreeMap::new(),
+        rpc: 0,
+    };
+    for at in BATCH_POSITIONS {
+        for n in OPENINGS_PIECES {
+            for first in [true, false] {
+                t.add(names::openings(at, n, first), &phase, |b| {
+                    batch::openings(b, &ledger, at, n, first);
+                })?;
+            }
+        }
+    }
+    for (plan, band) in roots {
+        let mu = plan.mu();
+        for at in BATCH_POSITIONS {
+            t.add(names::root_mu(mu, at), &phase, |b| {
+                batch::root_mu_phase(b, &ledger, g, plan, at, *band);
+            })?;
+        }
+        t.add(names::root_end_mu(mu), &phase, |b| {
+            batch::root_end_generic(b, &ledger, g, mu, plan.terminal_next());
+        })?;
+    }
+    t.add(names::PROFILE.into(), &phase, |b| {
+        batch::profile_generic(b, &ledger, g);
+    })?;
+    for k in kinds {
+        t.add(names::group_kind(&k.kind), &phase, |b| {
+            batch::group_generic(b, &ledger, g, k);
+        })?;
+    }
+    for first in [true, false] {
+        t.add(names::openslice(first), &phase, |b| {
+            batch::slice_generic(b, &ledger, g, first);
+        })?;
+    }
+    Ok(t.entries)
 }

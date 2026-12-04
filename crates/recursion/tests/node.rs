@@ -381,6 +381,7 @@ fn ended(ctx: &Context<Fp2>) -> Batch<Fp2> {
         chain: d2(&digest(3)),
         products: [base(2), base(3)],
         claims: d2(&digest(9)),
+        totals: [Fp2::ZERO; recursion::programs::opening::generic::RUNNING_LANES],
         strings: [input, [Fp2::ZERO; 1 + RATE]],
         pending: [Fp2::ZERO; RATE],
         sponge: [Fp2::ZERO; 1 + WIDTH],

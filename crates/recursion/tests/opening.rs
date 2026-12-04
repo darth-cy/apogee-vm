@@ -910,6 +910,7 @@ fn root_enters_a_batch_at_its_end_with_no_walk_pending() {
         chain: [Fp2::ZERO; RATE],
         products: [Fp2::ONE; 2],
         claims: [Fp2::ZERO; RATE],
+        totals: [Fp2::ZERO; recursion::programs::opening::generic::RUNNING_LANES],
         strings: [[Fp2::ZERO; 1 + RATE]; 2],
         pending: [Fp2::ZERO; RATE],
         sponge,

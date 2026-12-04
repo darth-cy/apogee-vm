@@ -38,6 +38,8 @@
 
 pub mod run;
 
+use crate::programs::opening::generic::{self, KindAt, Running, RUNNING_LANES};
+
 use std::collections::BTreeMap;
 
 use constants::memory::{RAM_LIVE_BIT, READ_ROOT, TS_BITS, WRITE_ROOT};
@@ -135,6 +137,10 @@ pub struct Batch<V> {
     pub products: [V; 2],
     /// The claim chain, one link a shard (§3.5's producer).
     pub claims: Digest<V>,
+    /// The layout's totals, each shard's kind's part added
+    /// (`docs/spec/recursion.md` §5.1 item 1): what `ROOT(μ)` lays the root
+    /// out from and `ROOT_END(μ)` holds the groups' running offsets to.
+    pub totals: [V; RUNNING_LANES],
     /// The strings seen, input then output: 1 then the digest, or 9 zeros.
     pub strings: [[V; 1 + RATE]; 2],
     /// `seal(BATCH, P)` of the pending walk, 0 when none runs.
@@ -145,7 +151,7 @@ pub struct Batch<V> {
 
 impl<V: Copy> Batch<V> {
     pub const LANES: usize =
-        4 + RATE + 12 + 2 * RATE + 4 + RATE + 2 * (1 + RATE) + RATE + 1 + WIDTH;
+        4 + RATE + 12 + 2 * RATE + 4 + RATE + RUNNING_LANES + 2 * (1 + RATE) + RATE + 1 + WIDTH;
 
     /// Its lanes as a seal absorbs them.
     pub fn lanes(&self) -> Vec<Lane<V>> {
@@ -156,6 +162,7 @@ impl<V: Copy> Batch<V> {
         out.extend(base(&self.chain));
         out.extend(ext(&self.products));
         out.extend(base(&self.claims));
+        out.extend(base(&self.totals));
         out.extend(base(&self.strings[0]));
         out.extend(base(&self.strings[1]));
         out.extend(base(&self.pending));
@@ -172,7 +179,7 @@ impl<V: Copy> Batch<V> {
         let glob = b.load_ext(cur.take(12), 6);
         let chains = b.load(cur.take(2 * RATE), 2 * RATE);
         let products = b.load_ext(cur.take(4), 2);
-        let n = RATE + 2 * (1 + RATE) + RATE + 1 + WIDTH;
+        let n = RATE + RUNNING_LANES + 2 * (1 + RATE) + RATE + 1 + WIDTH;
         let tail = b.load(cur.take(n), n);
         Batch::assemble(&head, &glob, &chains, &products, &tail)
     }
@@ -202,7 +209,7 @@ impl<V: Copy> Batch<V> {
         let glob = b.absorb_load_ext(&mut sp, cur.take(12), 6);
         let chains = b.absorb_load(&mut sp, cur.take(2 * RATE), 2 * RATE);
         let products = b.absorb_load_ext(&mut sp, cur.take(4), 2);
-        let n = RATE + 2 * (1 + RATE) + RATE + 1 + WIDTH;
+        let n = RATE + RUNNING_LANES + 2 * (1 + RATE) + RATE + 1 + WIDTH;
         let tail = b.absorb_load(&mut sp, cur.take(n), n);
         let digest = b.digest(sp);
         b.assert_all_eq(&digest, sealed, class);
@@ -212,7 +219,8 @@ impl<V: Copy> Batch<V> {
     fn assemble(head: &[V], glob: &[V], chains: &[V], products: &[V], tail: &[V]) -> Batch<V> {
         let d = |xs: &[V]| -> Digest<V> { core::array::from_fn(|j| xs[j]) };
         let s = |xs: &[V]| -> [V; 1 + RATE] { core::array::from_fn(|j| xs[j]) };
-        let strings = RATE;
+        let totals = RATE;
+        let strings = totals + RUNNING_LANES;
         let pending = strings + 2 * (1 + RATE);
         let sponge = pending + RATE;
         Batch {
@@ -226,6 +234,7 @@ impl<V: Copy> Batch<V> {
             chain: d(&chains[RATE..]),
             products: [products[0], products[1]],
             claims: d(tail),
+            totals: core::array::from_fn(|j| tail[totals + j]),
             strings: [s(&tail[strings..]), s(&tail[strings + 1 + RATE..])],
             pending: d(&tail[pending..]),
             sponge: core::array::from_fn(|j| tail[sponge + j]),
@@ -1131,6 +1140,13 @@ pub fn shard<B: Builder>(b: &mut B, ledger: &Ledger, c: &FamilyCircuit) -> Shard
     link.extend(ext(&pass.point));
     link.extend(ext(&pass.values));
     batch.claims = seal_lanes(b, seal::LINK, &link);
+
+    // Its kind's part of the layout's totals (§5.1 item 1): a kind no root
+    // level covers has no opening, which the plan refuses before any call.
+    if let Some(ka) = KindAt::of(&Kind::of(artifact)) {
+        let (_, next) = Running::of_lanes(&batch.totals).place(b, &ka, generic::OFFSET);
+        batch.totals = next.lanes();
+    }
 
     // A public window's walk, begun: its seal pending after `SHARD_END`.
     let walk = public(f).map(|(string, slot, _)| {

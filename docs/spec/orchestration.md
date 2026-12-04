@@ -100,7 +100,7 @@ function of its statement and `K` alone; a block of at most `K` shards is one ba
 **`K` — TODO.** `K` is a parameter of the deployment with no value yet, to be chosen with the
 server sizes. A block slot, whose size grows with `K` as `2K·H + O_K` (§4.1), must fit the servers
 the deployment runs on (§4.4), and every batch of at most `K` supported shards must fit the leaf's
-capacity, its table holding every root class of its class set, which covers every such batch in
+capacity, its table holding a root for every successor size of its class set, which covers every such batch in
 any order (§1.3, §1.4); `RX_CHAL`'s `2^20` cap alone keeps `K` below about 232 at the standard
 heights ([recursion.md](recursion.md) §6.4). A larger `K` makes fewer leaves a block. `K` is chosen
 only after the gate of [recursion.md](recursion.md) §6.4 passes at it, the leaf's table emitted over
@@ -112,11 +112,11 @@ A class's table is a function of the deployment ([recursion.md](recursion.md) §
 RX family's part of it must stay below the family's height ([rx.md](rx.md) §3.2):
 
 - the **leaf**'s, of the supported pairs and `K`: `SHARD(f, h)` and `GROUP(κ)` for every supported
-  pair; `STATEMENT` at every memory commitment length a supported pair has; `ROOT(c)` and
-  `ROOT_END(c)` for every root class `c` of its class set, every class a batch of at most `K`
-  supported shards reaches in any order of its shards, or a conservative superset, since the order
-  can move a batch's class, and a tail for every successor size among them, shared by its classes
-  ([recursion.md](recursion.md) §6.4); the opening's walks; and the fixed programs. A leaf closes no
+  pair; `STATEMENT` at every memory commitment length a supported pair has; `ROOT(μ)`,
+  `ROOT_END(μ)` and a tail for every successor size `μ` of its class set, every class a batch of
+  at most `K` supported shards reaches in any order of its shards, or a conservative superset,
+  since the order can move a batch's class, each shared by the classes of its size, generic over
+  their rows' `ρ` ([recursion.md](recursion.md) §5.1, §6.4); the opening's walks; and the fixed programs. A leaf closes no
   block, so its table holds no closing;
 - the **join**'s, of the two classes' statements and the supported pairs: the programs that verify
   a node's one batch of either class, the takeover and the merge of segments, the closing's header
