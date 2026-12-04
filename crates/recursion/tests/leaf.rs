@@ -278,7 +278,9 @@ fn a_public_io_batchs_leaf_proves_and_verifies() {
     let items = [Item::Batch(
         LeafBatch::of_block(vk, &block, 0, K).expect("batch 0's handoff"),
     )];
-    let Item::Batch(batch) = &items[0];
+    let Item::Batch(batch) = &items[0] else {
+        panic!("a leaf's item is a batch")
+    };
     let started = Instant::now();
     let leaf = prove_leaf(&node, &admitted, &items, common::IN_FLIGHT)
         .unwrap_or_else(|e| panic!("the leaf: {e}"));

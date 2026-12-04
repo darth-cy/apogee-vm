@@ -40,19 +40,21 @@ use pcs_verify::SetupClaim;
 use transcript::{Digest, WIDTH};
 use verifier_core::{
     committed_groups, derive_global_phase, global_commit_bounded, key_root, public_io_words,
-    BlockProof, BoundaryState, GlobalChallenges, NodeInput, NodeJournal, NodeLists, OpeningBatch,
-    ShardProof, VerifyError, VerifyingKey,
+    BlockProof, BoundaryState, ClosingInputs, GlobalChallenges, NodeInput, NodeJournal, NodeLists,
+    OpeningBatch, ShardProof, VerifyError, VerifyingKey,
 };
 
 use super::batch as steps;
-use super::take::Seg;
+use super::take::{self, Seg};
 use super::{
     claim_lanes, finish, flip, start, Blob, Layout, Left, Sink, CLAIM_LANES, INPUT_LANES,
     JOURNAL_LANES,
 };
 use crate::builder::LANE_BYTES;
 use crate::native::{Native, Tape};
-use crate::programs::frame::{initial_node, initial_record, native_lanes, Record};
+use crate::programs::frame::{initial_node, initial_record, native_lanes, Record, BASE, NODE};
+use crate::programs::open::run as open_run;
+use crate::programs::open::Frame as OpenFrame;
 use crate::programs::opening::generic::KindAt;
 use crate::programs::opening::run::{check, lay_fold, refused, shapes, Lay};
 use crate::programs::opening::{Kind, Plan};
@@ -135,11 +137,39 @@ impl<'a> LeafBatch<'a> {
 }
 
 /// What a node verifies, in its order (`docs/spec/recursion.md` §6.2,
-/// §6.5): a leaf's one opening batch. A join's children and closings are
-/// stage 4b's.
+/// §6.5): a leaf's one opening batch, or a join's children.
 #[derive(Clone, Debug)]
+// A node's items are few and borrowed whole by the run: their sizes are
+// not worth a box.
+#[allow(clippy::large_enum_variant)]
 pub enum Item<'a> {
     Batch(LeafBatch<'a>),
+    Child(Child<'a>),
+}
+
+/// A join's child (`docs/spec/recursion.md` §4.4): its proof as the one
+/// batch of its block — its statement under its class's key, verified whole
+/// — with that statement's closing inputs, its public input and journal,
+/// and its open segments in order, each with its block's place in the
+/// workload.
+#[derive(Clone, Debug)]
+pub struct Child<'a> {
+    pub batch: LeafBatch<'a>,
+    pub closing: ClosingInputs,
+    pub input: NodeInput,
+    pub journal: NodeJournal,
+    pub segments: Vec<(u64, verifier_core::Segment)>,
+}
+
+/// A block a join closes (`docs/spec/recursion.md` §4.4): its place in the
+/// workload, its key, its closing inputs and the claims chain before its
+/// claim, which the join's first claim starts from.
+#[derive(Clone, Debug)]
+pub struct Closing<'a> {
+    pub block: u64,
+    pub vk: &'a VerifyingKey,
+    pub inputs: ClosingInputs,
+    pub h_before: Digest,
 }
 
 /// One call of the run: its program, the lanes at its data pointer as the
@@ -207,9 +237,35 @@ fn run_with(
     items: &[Item],
     watch: Option<Watch>,
 ) -> Result<Run, Refusal> {
+    run_items(layout, input, leaf, items, &[], watch)
+}
+
+/// The node of `input` over `items`, a join's closing the blocks of
+/// `closings` among its children's segments (`docs/spec/recursion.md`
+/// §4.4), natively, in [`Layout::native`].
+pub fn run_join(
+    input: &NodeInput,
+    leaf: &Leaf,
+    children: &[Item],
+    closings: &[Closing],
+) -> Result<Run, Refusal> {
+    run_items(Layout::native(), input, leaf, children, closings, None)
+}
+
+fn run_items(
+    layout: Layout,
+    input: &NodeInput,
+    leaf: &Leaf,
+    items: &[Item],
+    closings: &[Closing],
+    watch: Option<Watch>,
+) -> Result<Run, Refusal> {
     let setup = items
         .iter()
-        .map(|Item::Batch(b)| b.vk.pcs.0.clone())
+        .map(|item| match item {
+            Item::Batch(b) => b.vk.pcs.0.clone(),
+            Item::Child(c) => c.batch.vk.pcs.0.clone(),
+        })
         .next()
         .unwrap_or_else(|| Arc::from(Vec::new()));
     let node = initial_node(input.layer, &input.fam());
@@ -229,13 +285,17 @@ fn run_with(
         segments: Vec::new(),
         watch,
         laid: None,
+        ctx: [Vec::new(), Vec::new()],
+        held: None,
     };
     r.start(input)?;
     for item in items {
         match item {
             Item::Batch(batch) => r.batch(leaf, batch, Sink::Segs)?,
+            Item::Child(child) => r.child(leaf, input, child, closings)?,
         }
     }
+    r.pass()?;
     let journal = r.finish()?;
     Ok(Run {
         journal,
@@ -290,6 +350,11 @@ struct Runner {
     /// The lanes the call in progress runs on, where the watcher saw them:
     /// what its [`Call`] keeps.
     laid: Option<Vec<Fp>>,
+    /// The two block contexts' blobs, `ctx0` a child's context or its
+    /// takeover form.
+    ctx: [Vec<Fp>; 2],
+    /// The segment `ctx1` holds, merged, and its block's place.
+    held: Option<(u64, verifier_core::Segment)>,
 }
 
 impl Runner {
@@ -345,7 +410,7 @@ impl Runner {
                 Blob::Pending => self.pending = lanes,
                 Blob::Side => self.side = lanes,
                 Blob::Cursor => self.cursor = lanes,
-                Blob::Ctx(_) => unreachable!("a leaf opens no block context"),
+                Blob::Ctx(k) => self.ctx[k] = lanes,
             }
         }
     }
@@ -358,7 +423,7 @@ impl Runner {
             Blob::Pending => &self.pending,
             Blob::Side => &self.side,
             Blob::Cursor => &self.cursor,
-            Blob::Ctx(_) => &[],
+            Blob::Ctx(k) => &self.ctx[k],
         }
     }
 
@@ -738,6 +803,234 @@ impl Runner {
         }
         Ok(())
     }
+}
+
+impl Runner {
+    // -- a join ---------------------------------------------------------------------
+
+    /// `OPEN(k, kind)` of a block under `vk` from its closing inputs, a
+    /// child's at `layer`: its steps (`open::run::plan`) over the context
+    /// `ctx_k` holds, each named as the table names it.
+    fn open(
+        &mut self,
+        k: usize,
+        kind: u64,
+        vk: &VerifyingKey,
+        inputs: &ClosingInputs,
+        admitted: &[verifier_core::ProgramIdentity],
+        layer: u32,
+    ) -> Result<(), Refusal> {
+        let steps = open_run::plan(vk, inputs, admitted, kind, layer).map_err(Refusal::Plan)?;
+        let fr = OpenFrame {
+            ledger: self.layout.ledger,
+            ctx: k,
+        };
+        let mut blobs = open_run::Blobs {
+            node: self.node.clone(),
+            ctx: self.ctx[k].clone(),
+            ..open_run::Blobs::default()
+        };
+        for step in &steps {
+            let data = step.advice(&self.record, &blobs);
+            let at = open_run::positions(&blobs.walk);
+            let name = step.program(k, at);
+            let left = self.exec(&name, &data, |b| step.run(b, &fr, at))?;
+            self.record = base_record(&left.record);
+            blobs.apply(&left);
+            self.done(name, data)?;
+        }
+        self.ctx[k] = blobs.ctx;
+        Ok(())
+    }
+
+    /// The node blob's claims so far.
+    fn nblocks(&self) -> u64 {
+        super::Node::from_lanes(&self.node).nblocks.to_u64()
+    }
+
+    /// `OPEN(1, BASE)` and `CLOSE(1, BASE)` of the block `ctx1` holds, its
+    /// merge covering it.
+    fn close_base(
+        &mut self,
+        closing: &Closing,
+        admitted: &[verifier_core::ProgramIdentity],
+    ) -> Result<(), Refusal> {
+        self.open(1, BASE, closing.vk, &closing.inputs, admitted, 0)?;
+        let first = self.nblocks() == 0;
+        let data: Vec<Fp> = match first {
+            true => closing.h_before.to_vec(),
+            false => Vec::new(),
+        };
+        let ledger = self.layout.ledger;
+        self.node_call(
+            names::close(first).into(),
+            &[Blob::Ctx(1), Blob::Node],
+            &data,
+            |b| super::close(b, &ledger, first),
+        )?;
+        self.held = None;
+        Ok(())
+    }
+
+    /// `PASS` of the segment `ctx1` holds, if it holds one: up into `segs`.
+    fn pass(&mut self) -> Result<(), Refusal> {
+        let Some((_, segment)) = self.held.take() else {
+            return Ok(());
+        };
+        let ledger = self.layout.ledger;
+        self.node_call(names::PASS.into(), &[Blob::Ctx(1), Blob::Node], &[], |b| {
+            take::pass(b, &ledger)
+        })?;
+        self.segments.push(segment);
+        Ok(())
+    }
+
+    /// `TAKE_SEGMENTS` of a child's segment into `ctx1`, beginning it or
+    /// extending it by the merge; then, where the merge covers a block this
+    /// join closes, its closing.
+    fn sink(
+        &mut self,
+        block: u64,
+        segment: &verifier_core::Segment,
+        closings: &[Closing],
+        admitted: &[verifier_core::ProgramIdentity],
+    ) -> Result<(), Refusal> {
+        let ledger = self.layout.ledger;
+        let into = match self.held {
+            None => take::Into::First,
+            Some(_) => take::Into::Next,
+        };
+        let blobs: &[Blob] = match into {
+            take::Into::First => &[Blob::Ctx(0)],
+            _ => &[Blob::Ctx(0), Blob::Ctx(1)],
+        };
+        self.node_call(names::take_segments(into), blobs, &segment.lanes(), |b| {
+            take::segments(b, &ledger, into)
+        })?;
+        let merged = match self.held.take() {
+            None => segment.clone(),
+            Some((_, held)) => {
+                verifier_core::merge_segments(&held, segment).map_err(Refusal::Plan)?
+            }
+        };
+        let covering = closings.iter().find(|c| {
+            c.block == block
+                && merged.a == 0
+                && u64::from(merged.b)
+                    == c.inputs
+                        .shard_counts
+                        .iter()
+                        .map(|&n| u64::from(n))
+                        .sum::<u64>()
+        });
+        self.held = Some((block, merged));
+        if let Some(closing) = covering {
+            self.close_base(closing, admitted)?;
+        }
+        Ok(())
+    }
+
+    /// A join's child (`docs/spec/recursion.md` §4.4): `BATCH(ctx0)` of its
+    /// proof, `OPEN(0, NODE)` and `CLOSE(0, NODE)` of its block, `TAKE` and
+    /// `MERGE`, then its lists in block order — a segment from `a > 0`, its
+    /// link, a segment from `0` — closing each block its merge covers and
+    /// passing up the one before a block begins; `TAKE_END` last.
+    fn child(
+        &mut self,
+        leaf: &Leaf,
+        input: &NodeInput,
+        child: &Child,
+        closings: &[Closing],
+    ) -> Result<(), Refusal> {
+        let ledger = self.layout.ledger;
+        let admitted = &input.admitted;
+        self.batch(leaf, &child.batch, Sink::Ctx(0))?;
+        self.open(
+            0,
+            NODE,
+            child.batch.vk,
+            &child.closing,
+            admitted,
+            child.input.layer,
+        )?;
+        self.node_call(names::CLOSE_NODE.into(), &[Blob::Ctx(0)], &[], |b| {
+            take::close(b, &ledger)
+        })?;
+        let mut words = public_words(&child.input.to_bytes());
+        words.extend(public_words(&child.journal.to_bytes()));
+        self.node_call(
+            names::TAKE.into(),
+            &[Blob::Ctx(0), Blob::Node],
+            &words,
+            |b| take::take(b, &ledger),
+        )?;
+        self.take_merge(child.journal.setup)?;
+
+        let (late, from_zero): (Vec<_>, Vec<_>) = child.segments.iter().partition(|(_, s)| s.a > 0);
+        for (block, segment) in &late {
+            self.sink(*block, segment, closings, admitted)?;
+        }
+        let link = match (child.journal.nblocks, self.nblocks()) {
+            (0, _) => take::Link::None,
+            (_, 0) => take::Link::First,
+            _ => take::Link::Next,
+        };
+        self.node_call(
+            names::take_claims(link),
+            &[Blob::Ctx(0), Blob::Node],
+            &[],
+            |b| take::claims(b, &ledger, link),
+        )?;
+        for (block, segment) in &from_zero {
+            self.pass()?;
+            self.sink(*block, segment, closings, admitted)?;
+        }
+        self.node_call(names::TAKE_END.into(), &[Blob::Ctx(0)], &[], |b| {
+            take::take_end(b, &ledger)
+        })
+    }
+
+    /// The takeover's `MERGE` of a child's journal claim `next`: the node's
+    /// first claim, or merged into the running one by a merge the prover
+    /// runs (`pcs::setup::merge`).
+    fn take_merge(&mut self, next: SetupClaim) -> Result<(), Refusal> {
+        let ledger = self.layout.ledger;
+        let blobs = [Blob::Ctx(0)];
+        let mut data = claim_lanes(&next);
+        data.extend_from_slice(&self.node);
+        match self.claim {
+            None => {
+                self.node_call(names::take_merge(true).into(), &blobs, &data, |b| {
+                    take::merge(b, &ledger, true)
+                })?;
+                self.claim = Some(next);
+            }
+            Some(running) => {
+                let mut t = merge_transcript(&running, &next);
+                let (m, merged) = pcs::setup::merge(&mut t, &self.setup, &[running, next]);
+                let mut wm = Lay(claim_lanes(&running));
+                lay_merge(SETUP_VARS, &m, &mut wm)?;
+                data.extend(wm.0);
+                self.node_call(names::take_merge(false).into(), &blobs, &data, |b| {
+                    take::merge(b, &ledger, false)
+                })?;
+                self.claim = Some(merged);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The words of `bytes`, four bytes each, little-endian, as values.
+fn public_words(bytes: &[u8]) -> Vec<Fp> {
+    bytes
+        .chunks(4)
+        .map(|c| {
+            let mut w = [0u8; 4];
+            w[..c.len()].copy_from_slice(c);
+            u(u32::from_le_bytes(w).into())
+        })
+        .collect()
 }
 
 /// The class of a run's refusal, or `Ok` for a run that accepted: what check
