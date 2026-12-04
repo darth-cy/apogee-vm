@@ -1296,8 +1296,7 @@ fn the_k_shard_leaf_table_and_worst_run() {
     let old_lanes = |plan: &recursion::programs::opening::Plan| {
         2 * (3 + plan.mu() + plan.tau1()) + 1 + 46 + 18 + 8
     };
-    let extra =
-        |old: usize| sealed(2 * state_lanes(mu_top, rho_top, false).saturating_sub(old) as u64);
+    let extra = |old: usize| sealed(2 * state_lanes(mu_top, rho_top).saturating_sub(old) as u64);
     let mut groups_gen = Vec::new();
     let mut wrap_min: Option<Rows> = None;
     for (i, kd) in kinds.iter().enumerate() {
@@ -1313,7 +1312,7 @@ fn the_k_shard_leaf_table_and_worst_run() {
         });
         let gen_body = data_rows("GROUP(κ) body", &|b| {
             let mut cur = Cursor(0);
-            let mut p = GPending::load(b, &mut cur, mu_top, rho_top, false);
+            let mut p = GPending::load(b, &mut cur, mu_top, rho_top);
             let prof = b.load_ext(cur.take(2 * prof_len), prof_len);
             let mut gen = Gen::new(
                 b,
@@ -1344,7 +1343,7 @@ fn the_k_shard_leaf_table_and_worst_run() {
     let n_fd = (rank_first + rank_steps.iter().map(|s| s.1).sum::<usize>()) * 256;
     let openslice_gen = data_rows("OPENSLICE body", &|b| {
         let mut cur = Cursor(0);
-        let mut p = GPending::load(b, &mut cur, mu_top, rho_top, false);
+        let mut p = GPending::load(b, &mut cur, mu_top, rho_top);
         let fd = b.load_ext(cur.take(2 * n_fd), n_fd);
         let mut gen = Gen::new(
             b,
@@ -1450,8 +1449,8 @@ fn the_k_shard_leaf_table_and_worst_run() {
         let root1 = minus(&one, &old_body).plus(&gen_body).plus(&half);
         let end_body = data_rows("ROOT_END(μ) body", &|b| {
             let mut cur = Cursor(0);
-            let p = GPending::load(b, &mut cur, mu_top, rho_top, false);
-            let _ = root_end_mu(b, &p, mu as usize);
+            let p = GPending::load(b, &mut cur, mu_top, rho_top);
+            let _ = root_end_mu(b, &p, mu as usize, false);
         });
         roots_gen.insert(mu, (root4, root1, end_wrap.plus(&end_body)));
         if mu == *rep_of_mu.keys().next().unwrap() {

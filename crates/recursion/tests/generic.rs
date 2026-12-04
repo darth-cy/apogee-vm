@@ -574,3 +574,114 @@ fn a_band_without_the_batchs_rho_is_refused() {
         );
     }
 }
+
+// -- the generic phase programs, emitted ------------------------------------------------
+
+/// Every generic phase program of the leaf, emitted as the table would under
+/// `N22`'s limits: the RX back end refuses, as a compiler error, a program
+/// that breaks rx.md §3.3 or the ledger's rules, or that is past a call.
+#[test]
+fn the_generic_phase_programs_emit() {
+    use recursion::class::Class;
+    use recursion::classes::{kind_of, standard_pairs};
+    use recursion::emit::{self, Spec};
+    use recursion::node::batch::{self as nb, Generic};
+    use recursion::node::specs;
+    use recursion::programs::opening::data::rank_steps;
+    use recursion::programs::opening::Root;
+
+    let class = Class::N22;
+    let ledger = class.layout().ledger;
+    let phase = Spec {
+        limits: class.limits(),
+        ..specs::phase(&ledger)
+    };
+    let kinds: Vec<Kind> = standard_pairs()
+        .iter()
+        .filter_map(|&(f, h)| kind_of(f, h))
+        .collect();
+    let root = KindAt::of(&kinds[0]).unwrap().level;
+    let (first, steps) = rank_steps(&root);
+    let longest = kinds
+        .iter()
+        .max_by_key(|k| {
+            profile_len(
+                &Root::new(std::slice::from_ref(*k), Grouping::Shard)
+                    .unwrap()
+                    .plan,
+            )
+        })
+        .unwrap();
+    let plan_longest = Root::new(std::slice::from_ref(longest), Grouping::Shard)
+        .unwrap()
+        .plan;
+    let g = Generic {
+        root: root.clone(),
+        mu_max: 36,
+        rho_max: 24,
+        fold_digits: kinds
+            .iter()
+            .map(|k| KindAt::of(k).unwrap().level.fold_digits)
+            .max()
+            .unwrap(),
+        profile: profile_len(&plan_longest),
+        fd: (first + steps.iter().map(|s| s.1).sum::<usize>()) * 256,
+        plan: plan_longest,
+    };
+    let emit_ok = |name: &str, body: &dyn Fn(&mut recursion::Emit)| {
+        emit::program(name, &phase, |b| body(b)).unwrap_or_else(|e| panic!("{name}: {e}"));
+    };
+    for at in [2u8, 4, 6, 8] {
+        for n in [1usize, 128] {
+            for first in [true, false] {
+                emit_ok("OPENINGS", &|b| {
+                    nb::openings(b, &ledger, at, n, first);
+                });
+            }
+        }
+    }
+    // A ROOT(μ) and ROOT_END(μ) for each successor size a batch of up to 8
+    // supported shards reaches.
+    let mut mus = std::collections::BTreeSet::new();
+    for n in [1usize, 2, 8] {
+        for k in &kinds {
+            let batch = vec![*k; n];
+            let Some(s) = schedule(&batch) else { continue };
+            let plan = Plan::new(s.clone(), 0);
+            if !mus.insert(plan.mu()) {
+                continue;
+            }
+            let rho = log2_ceil(Layout::new(&s.parts(0)).rows());
+            for at in [2u8, 4, 6, 8] {
+                emit_ok("ROOT(μ)", &|b| {
+                    nb::root_mu_phase(
+                        b,
+                        &ledger,
+                        &g,
+                        &plan,
+                        at,
+                        (rho.saturating_sub(3).max(1), rho + 3),
+                    );
+                });
+            }
+            emit_ok("ROOT_END(μ)", &|b| {
+                nb::root_end_generic(b, &ledger, &g, plan.mu(), plan.terminal_next());
+            });
+        }
+    }
+    assert!(mus.len() >= 3, "several successor sizes");
+    emit_ok("PROFILE", &|b| {
+        nb::profile_generic(b, &ledger, &g);
+    });
+    for k in &kinds {
+        let ka = KindAt::of(k).unwrap();
+        emit_ok("GROUP(κ)", &|b| {
+            nb::group_generic(b, &ledger, &g, &ka);
+        });
+    }
+    for first in [true, false] {
+        emit_ok("OPENSLICE", &|b| {
+            nb::slice_generic(b, &ledger, &g, first);
+        });
+    }
+}

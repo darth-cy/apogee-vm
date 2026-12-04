@@ -85,6 +85,10 @@ pub mod stage {
     pub const PROFILE: u64 = 7;
     /// After `TERMINAL`: the response's walk, then the merge.
     pub const RESPONSE: u64 = 8;
+    /// After an `OPENINGS`: the opening payloads absorbed so far.
+    pub const OPENINGS: u64 = 10;
+    /// After an `OPENSLICE`: the opening slices, then `ROOT_END(μ)`.
+    pub const SLICES: u64 = 11;
 }
 
 /// `BATCH_BEGIN`'s refusal of a range no partition makes, `BlockProof::shape`'s
@@ -785,4 +789,273 @@ pub fn batch_end_to<B: Builder>(b: &mut B, ledger: &Ledger, sink: Sink) -> Left<
         Sink::Ctx(k) => batch_end(b, ledger, k),
         Sink::Segs => batch_end_segs(b, ledger),
     }
+}
+
+// -- the generic opening (docs/spec/recursion.md §4.3 item 3, §5.1) --------------------
+
+use crate::programs::opening::generic::{
+    self as gen, group_kappa, open_slice, root_end_mu, root_mu, GPending, Gen, KindAt, Running,
+};
+use pcs_verify::params::{Level, D_F2};
+
+/// What every generic root program of a table is fixed at: a root level
+/// (any supported kind's), the table's longest `μ` and `ρ`, its longest fold
+/// digits, its `B` profile's length, its largest rank's `D` profile length,
+/// and the plan whose level `PROFILE` reads (any root's).
+#[derive(Clone, Debug)]
+pub struct Generic {
+    pub root: Level,
+    pub mu_max: usize,
+    pub rho_max: usize,
+    pub fold_digits: usize,
+    pub profile: usize,
+    pub fd: usize,
+    pub plan: Plan,
+}
+
+impl Generic {
+    fn gen<B: Builder>(&self, b: &mut B, p: &GPending<B::V>) -> Gen<B::V, B::Block> {
+        Gen::new(
+            b,
+            &self.root,
+            self.mu_max,
+            self.rho_max,
+            self.fold_digits,
+            p.alpha,
+            &p.r2,
+            &p.tau1,
+            &p.claim.rho,
+        )
+    }
+}
+
+/// `P` in `OPENINGS`: the payloads absorbed and their chain.
+fn openings_p<V: Copy>(count: V, chi: &Digest<V>) -> Vec<Lane<V>> {
+    let mut out = vec![Lane::Base(count)];
+    out.extend(chi.iter().map(|&x| Lane::Base(x)));
+    out
+}
+
+/// `P` in `PROFILE`, `GROUPS` and `SLICES`: `μ`, the root's state, the
+/// consumer chain and, from `GROUPS` on, the seals of `F` and `F_D`, the
+/// side blob's two profiles.
+fn gen_p<V: Copy>(
+    mu: V,
+    p: &GPending<V>,
+    chi: &Digest<V>,
+    seals: Option<&(Digest<V>, Digest<V>)>,
+) -> Vec<Lane<V>> {
+    let mut out = vec![Lane::Base(mu)];
+    out.extend(p.lanes());
+    out.extend(chi.iter().map(|&x| Lane::Base(x)));
+    if let Some((f, fd)) = seals {
+        out.extend(f.iter().chain(fd).map(|&x| Lane::Base(x)));
+    }
+    out
+}
+
+/// [`gen_p`]'s lanes at the cursor.
+type GenP<V> = (V, GPending<V>, Digest<V>, Option<(Digest<V>, Digest<V>)>);
+
+fn load_gen_p<B: Builder>(b: &mut B, g: &Generic, cur: &mut Cursor, seals: bool) -> GenP<B::V> {
+    let mu = b.load(cur.take(1), 1)[0];
+    let p = GPending::load(b, cur, g.mu_max, g.rho_max);
+    let chi = digest_at(b, cur);
+    let seals = seals.then(|| (digest_at(b, cur), digest_at(b, cur)));
+    (mu, p, chi, seals)
+}
+
+/// `OPENINGS(at, n)`: `n` opening payloads into the batch transcript at
+/// `at`, linked into their chain; the first from the shards' end, `B.s = b`
+/// and no walk pending, the rest from `OPENINGS`. Its data: `R`, `B`, `P`
+/// but in the first, then the payloads.
+pub fn openings<B: Builder>(
+    b: &mut B,
+    ledger: &Ledger,
+    at: u8,
+    n: usize,
+    first: bool,
+) -> Left<B::V> {
+    let (r, anchor, mut batch) = resume(b, ledger, None);
+    let mut cur = Cursor(P_AT);
+    let (count, chi) = match first {
+        true => {
+            assert_is(b, batch.stage, stage::SHARDS, ORDER);
+            b.assert_eq(batch.s, batch.b, ORDER);
+            let none = zeros(b);
+            b.assert_all_eq(&batch.pending, &none, ORDER);
+            (b.zero(), zeros(b))
+        }
+        false => {
+            assert_is(b, batch.stage, stage::OPENINGS, ORDER);
+            let count = b.load(cur.take(1), 1)[0];
+            let chi = digest_at(b, &mut cur);
+            held(b, &openings_p(count, &chi), &batch);
+            (count, chi)
+        }
+    };
+    let mut sp = shard::resume(b, &batch.sponge, at);
+    let chi = gen::openings(b, &mut sp, &mut cur, chi, n, D_F2);
+    batch.sponge = shard::park(b, sp);
+    let k = b.base(n as u64);
+    let count = b.add(count, k);
+    batch.stage = set(b, stage::OPENINGS);
+    let pending = pend(b, &mut batch, Some(openings_p(count, &chi)));
+    finish(b, ledger, r, anchor, &batch, vec![pending])
+}
+
+/// `ROOT(μ, at)`, `plan` any batch's root at `μ`, `band` the class set's
+/// `ρ` at `μ`: the root fold's messages after its payloads, the layout from
+/// `B`'s totals, every payload absorbed (the count `OPENINGS` kept is the
+/// opening's slices); `P` the root's state, for `PROFILE`.
+pub fn root_mu_phase<B: Builder>(
+    b: &mut B,
+    ledger: &Ledger,
+    g: &Generic,
+    plan: &Plan,
+    at: u8,
+    band: (usize, usize),
+) -> Left<B::V> {
+    let (r, anchor, mut batch) = resume(b, ledger, Some(stage::OPENINGS));
+    let mut cur = Cursor(P_AT);
+    let count = b.load(cur.take(1), 1)[0];
+    let chi = digest_at(b, &mut cur);
+    held(b, &openings_p(count, &chi), &batch);
+    let mut sp = shard::resume(b, &batch.sponge, at);
+    let totals = Running::of_lanes(&batch.totals);
+    let mut p = root_mu(
+        b, plan, &mut sp, &mut cur, &totals, band, g.mu_max, g.rho_max,
+    );
+    b.assert_eq(count, p.starts.matrix.slices, ORDER);
+    p.opens = chi;
+    batch.sponge = shard::park(b, sp);
+    batch.stage = set(b, stage::PROFILE);
+    batch.s = batch.a;
+    let mu = b.base(plan.mu() as u64);
+    let none = zeros(b);
+    let pending = pend(b, &mut batch, Some(gen_p(mu, &p, &none, None)));
+    finish(b, ledger, r, anchor, &batch, vec![pending])
+}
+
+/// `PROFILE`: the `B` and `D` profiles at the root's `ρ` and `r₂`, once a
+/// root, sealed in `P` and laid beside it, `F` then `F_D`, as the side blob.
+pub fn profile_generic<B: Builder>(b: &mut B, ledger: &Ledger, g: &Generic) -> Left<B::V> {
+    let (r, anchor, mut batch) = resume(b, ledger, Some(stage::PROFILE));
+    let mut cur = Cursor(P_AT);
+    let (mu, p, chi, _) = load_gen_p(b, g, &mut cur, false);
+    held(b, &gen_p(mu, &p, &chi, None), &batch);
+    let f = crate::programs::opening::terms::profile(b, &g.plan, &p.claim.rho, &p.r2, g.profile);
+    let fd = g.gen(b, &p).profile_d(b);
+    assert_eq!(fd.len(), g.fd, "the D profile's length is the table's");
+    let side: Vec<Lane<B::V>> = f.iter().chain(&fd).map(|&x| Lane::Ext(x)).collect();
+    let f_seal = seal_lanes(b, seal::BATCH, &side[..f.len()]);
+    let fd_seal = seal_lanes(b, seal::BATCH, &side[f.len()..]);
+    batch.stage = set(b, stage::GROUPS);
+    batch.s = batch.a;
+    let pending = pend(
+        b,
+        &mut batch,
+        Some(gen_p(mu, &p, &chi, Some(&(f_seal, fd_seal)))),
+    );
+    finish(
+        b,
+        ledger,
+        r,
+        anchor,
+        &batch,
+        vec![pending, (Blob::Side, side)],
+    )
+}
+
+/// `GROUP(κ)`: the shard at `B.s < b`, of kind `k`, its group's terms added
+/// and its consumer link taken. Its data: `R`, `B`, `P`, `F` and `F_D` (the
+/// side blob; `F` read and held to its seal), then the group's point,
+/// values and payloads.
+pub fn group_generic<B: Builder>(
+    b: &mut B,
+    ledger: &Ledger,
+    g: &Generic,
+    k: &KindAt,
+) -> Left<B::V> {
+    let (r, anchor, mut batch) = resume(b, ledger, Some(stage::GROUPS));
+    let mut cur = Cursor(P_AT);
+    let (mu, mut p, chi, seals) = load_gen_p(b, g, &mut cur, true);
+    let seals = seals.expect("GROUPS' state holds the profiles' seals");
+    held(b, &gen_p(mu, &p, &chi, Some(&seals)), &batch);
+    let one = b.one();
+    let left = b.sub(batch.b, batch.s);
+    let left = b.sub(left, one);
+    b.bound(left, 32, ORDER);
+    let f = side_ext(b, &mut cur, g.profile, &seals.0);
+    let _ = cur.take(2 * g.fd);
+    let mut gn = g.gen(b, &p);
+    let read = group_kappa(b, k, &mut gn, &mut p, &f, &mut cur);
+    let chi = opening::claim_link(b, &chi, batch.s, &k.kind, &read);
+    batch.s = b.add(batch.s, one);
+    let pending = pend(b, &mut batch, Some(gen_p(mu, &p, &chi, Some(&seals))));
+    finish(b, ledger, r, anchor, &batch, vec![pending])
+}
+
+/// `OPENSLICE`: the next opening slice, the first once every group ran
+/// (`B.s = b` in `GROUPS`), the rest from `SLICES`. Its data: `R`, `B`, `P`,
+/// `F` and `F_D` (`F_D` read and held to its seal), then the slice's
+/// payload.
+pub fn slice_generic<B: Builder>(
+    b: &mut B,
+    ledger: &Ledger,
+    g: &Generic,
+    first: bool,
+) -> Left<B::V> {
+    let (r, anchor, mut batch) = resume(b, ledger, None);
+    match first {
+        true => {
+            assert_is(b, batch.stage, stage::GROUPS, ORDER);
+            b.assert_eq(batch.s, batch.b, ORDER);
+        }
+        false => assert_is(b, batch.stage, stage::SLICES, ORDER),
+    }
+    let mut cur = Cursor(P_AT);
+    let (mu, mut p, chi, seals) = load_gen_p(b, g, &mut cur, true);
+    let seals = seals.expect("the slices' state holds the profiles' seals");
+    held(b, &gen_p(mu, &p, &chi, Some(&seals)), &batch);
+    let _ = cur.take(2 * g.profile);
+    let fd = side_ext(b, &mut cur, g.fd, &seals.1);
+    let mut gn = g.gen(b, &p);
+    open_slice(b, &mut gn, &mut p, &fd, D_F2, &mut cur);
+    batch.stage = set(b, stage::SLICES);
+    let pending = pend(b, &mut batch, Some(gen_p(mu, &p, &chi, Some(&seals))));
+    finish(b, ledger, r, anchor, &batch, vec![pending])
+}
+
+/// `ROOT_END(μ)`: from `SLICES`, `μ` the state's, every shard grouped
+/// (`B.s = b`) and the consumer chain the producer's; the root's last
+/// checks; `P` the folds' first state for the tail of `μ`. `terminal` where
+/// the root's successor is the terminal's.
+pub fn root_end_generic<B: Builder>(
+    b: &mut B,
+    ledger: &Ledger,
+    g: &Generic,
+    mu: usize,
+    terminal: bool,
+) -> Left<B::V> {
+    let (r, anchor, mut batch) = resume(b, ledger, Some(stage::SLICES));
+    let mut cur = Cursor(P_AT);
+    let (mu_lane, p, chi, seals) = load_gen_p(b, g, &mut cur, true);
+    let seals = seals.expect("the slices' state holds the profiles' seals");
+    held(b, &gen_p(mu_lane, &p, &chi, Some(&seals)), &batch);
+    assert_is(b, mu_lane, mu as u64, ORDER);
+    b.assert_eq(batch.s, batch.b, ORDER);
+    b.assert_all_eq(&chi, &batch.claims, CLAIMS);
+    let (passed, claim) = root_end_mu(b, &p, mu, terminal);
+    batch.stage = set(b, stage::FOLDS);
+    batch.s = set(b, 1);
+    let pending = pend(b, &mut batch, Some(folds_p(1 << mu, &passed, &[claim])));
+    finish(
+        b,
+        ledger,
+        r,
+        anchor,
+        &batch,
+        vec![pending, (Blob::Side, Vec::new())],
+    )
 }

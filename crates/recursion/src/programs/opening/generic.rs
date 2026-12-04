@@ -1137,7 +1137,10 @@ pub struct GPending<V> {
     pub sigma: V,
     pub local: V,
     pub omega: V,
-    pub successor: Successor<V>,
+    /// The successor in one slot of `2·WIDTH` lanes whatever `μ`: the chain
+    /// then zeros, or the terminal's two states; only `ROOT_END(μ)`, of a
+    /// successor size, reads it back ([`GPending::successor`]).
+    pub succ: [V; 2 * WIDTH],
     pub running: Running<V>,
     pub zeta_pow: V,
     pub slice: V,
@@ -1341,7 +1344,7 @@ pub fn root_mu<B: Builder>(
         sigma,
         local: zero,
         omega: zero,
-        successor,
+        succ: slot(&successor, zero),
         running: Running::zero(b),
         zeta_pow: one,
         slice: zero,
@@ -1449,6 +1452,7 @@ pub fn root_end_mu<B: Builder>(
     b: &mut B,
     p: &GPending<B::V>,
     mu: usize,
+    terminal: bool,
 ) -> (Passed<B::V>, Claim<B::V>) {
     b.assert_all_eq(&p.running.lanes(), &p.starts.totals.lanes(), ORDER);
     b.assert_eq(p.slice, p.starts.matrix.slices, ORDER);
@@ -1460,7 +1464,7 @@ pub fn root_end_mu<B: Builder>(
         Passed {
             point: p.r2[..mu].to_vec(),
             value: p.value,
-            successor: p.successor.clone(),
+            successor: p.successor(terminal),
         },
         p.claim.clone(),
     )
@@ -1703,7 +1707,7 @@ pub fn run(
 
     // ROOT_END(μ).
     let (mut passed, claim) = call(&mut native, format!("ROOT_END({mu})"), &[], |b, _| {
-        root_end_mu(b, &p, mu)
+        root_end_mu(b, &p, mu, plan.terminal_next())
     })?;
     calls.push(format!("ROOT_END({mu})"));
     let mut claims = vec![setup_claim(&claim)];
@@ -1748,7 +1752,7 @@ impl<V: Copy> Starts<V> {
     /// The starts as base values at the cursor, each lane loaded once: what a
     /// program reads of a carried state.
     pub fn load<B: Builder<V = V>>(b: &mut B, cur: &mut Cursor) -> Starts<V> {
-        let x = b.load(cur.take(36), 36);
+        let x = b.load(cur.take(STARTS_LANES), STARTS_LANES);
         Starts {
             totals: Running::of_lanes(&x[..RUNNING_LANES]),
             matrix: OpenMatrix {
@@ -1787,13 +1791,12 @@ impl<V: Copy> GPending<V> {
         cur: &mut Cursor,
         mu_max: usize,
         rho_max: usize,
-        terminal: bool,
     ) -> GPending<V> {
         let head = b.load_ext(cur.take(2 * (3 + mu_max + rho_max)), 3 + mu_max + rho_max);
         let nonce = b.load(cur.take(1), 1)[0];
         let rho = b.load_ext(cur.take(2 * SETUP_VARS), SETUP_VARS);
-        let tail = b.load_ext(cur.take(2 * 12), 12);
-        let successor = Successor::load(b, terminal, cur);
+        let tail = b.load_ext(cur.take(2 * 11), 11);
+        let succ = b.load(cur.take(2 * WIDTH), 2 * WIDTH);
         let base = b.load(cur.take(RUNNING_LANES + 1), RUNNING_LANES + 1);
         let starts = Starts::load(b, cur);
         let chains = b.load(cur.take(2 * RATE), 2 * RATE);
@@ -1814,7 +1817,7 @@ impl<V: Copy> GPending<V> {
             local: tail[8],
             omega: tail[9],
             zeta_pow: tail[10],
-            successor,
+            succ: core::array::from_fn(|j| succ[j]),
             running: Running::of_lanes(&base[..RUNNING_LANES]),
             slice: base[RUNNING_LANES],
             starts,
@@ -1826,15 +1829,119 @@ impl<V: Copy> GPending<V> {
 
 /// A carried state's lane count: what each program of the root loads and
 /// its phase wrapper seals.
-pub fn state_lanes(mu_max: usize, rho_max: usize, terminal: bool) -> usize {
-    let successor = if terminal { 2 * WIDTH } else { RATE };
+pub fn state_lanes(mu_max: usize, rho_max: usize) -> usize {
     2 * (3 + mu_max + rho_max)
         + 1
         + 2 * SETUP_VARS
-        + 2 * 12
-        + successor
+        + 2 * 11
+        + 2 * WIDTH
         + RUNNING_LANES
         + 1
-        + 36
+        + STARTS_LANES
         + 2 * RATE
+}
+
+/// The starts' lanes.
+pub const STARTS_LANES: usize = RUNNING_LANES + 5 + 10 + 4 + 1 + 5;
+
+/// A successor in its fixed slot: the chain then zeros, or the two states.
+fn slot<V: Copy>(s: &Successor<V>, zero: V) -> [V; 2 * WIDTH] {
+    match s {
+        Successor::Chain(d) => core::array::from_fn(|j| if j < RATE { d[j] } else { zero }),
+        Successor::States(before, after) => core::array::from_fn(|j| {
+            if j < WIDTH {
+                before[j]
+            } else {
+                after[j - WIDTH]
+            }
+        }),
+    }
+}
+
+impl<V: Copy> Starts<V> {
+    /// Its lanes, base lanes, in [`Starts::load`]'s order.
+    pub fn lanes(&self) -> Vec<V> {
+        let m = &self.matrix;
+        let mut out = self.totals.lanes().to_vec();
+        out.extend([m.q, m.r, m.slices, m.width, m.rank]);
+        out.extend([
+            self.e,
+            self.t,
+            self.q_fold,
+            self.q_inner,
+            self.q_outer,
+            self.q_open,
+            self.c1,
+            self.q1,
+            self.c2,
+            self.q2,
+        ]);
+        for &(x, y) in &self.binary {
+            out.extend([x, y]);
+        }
+        out.push(self.len);
+        out.extend([
+            self.opening_rows,
+            self.first_map,
+            self.second_map,
+            self.rows,
+            self.last,
+        ]);
+        debug_assert_eq!(out.len(), STARTS_LANES);
+        out
+    }
+}
+
+impl<V: Copy> GPending<V> {
+    /// Its lanes, in [`GPending::load`]'s order.
+    pub fn lanes(&self) -> Vec<Lane<V>> {
+        let mut out: Vec<Lane<V>> = [self.alpha]
+            .iter()
+            .chain(&self.r2)
+            .chain(&self.tau1)
+            .chain([&self.zeta, &self.root])
+            .map(|&x| Lane::Ext(x))
+            .collect();
+        out.push(Lane::Base(self.nonce));
+        out.extend(self.claim.rho.iter().map(|&x| Lane::Ext(x)));
+        out.extend(
+            [
+                self.claim.s,
+                self.scan,
+                self.fused[0],
+                self.fused[1],
+                self.target,
+                self.kappa,
+                self.value,
+                self.sigma,
+                self.local,
+                self.omega,
+                self.zeta_pow,
+            ]
+            .map(Lane::Ext),
+        );
+        out.extend(self.succ.iter().map(|&x| Lane::Base(x)));
+        out.extend(self.running.lanes().map(Lane::Base));
+        out.push(Lane::Base(self.slice));
+        out.extend(self.starts.lanes().into_iter().map(Lane::Base));
+        out.extend(
+            self.opens
+                .iter()
+                .chain(&self.slices)
+                .map(|&x| Lane::Base(x)),
+        );
+        out
+    }
+
+    /// The successor of a root whose next is the terminal's where
+    /// `terminal`, from its slot.
+    pub fn successor(&self, terminal: bool) -> Successor<V> {
+        match terminal {
+            true => Successor::States(
+                core::array::from_fn(|j| self.succ[j]),
+                core::array::from_fn(|j| self.succ[WIDTH + j]),
+            ),
+            false => Successor::Chain(core::array::from_fn(|j| self.succ[j])),
+        }
+    }
 }
