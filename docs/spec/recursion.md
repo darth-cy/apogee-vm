@@ -482,15 +482,15 @@ shard, then `verify_opening_batch` ([proof.md](proof.md) §6, B6) — and makes 
    the cursor's lanes ride beside it under their seal. The opening starts at `s = b`, in the stage
    `SHARDS`, with no walk pending.
 3. The opening, step 11 over the batch's `Opening` as [pcs.md](pcs.md) §7 verifies it, by §5.1's
-   generic root: the `OPENINGS(at, n)` walk absorbs the root's opening payloads; `ROOT(c, at)`
-   holds the totals to the root class `c` and runs the root fold's messages from `ζ` to the fused
+   generic root: the `OPENINGS(at, n)` walk absorbs the root's opening payloads; `ROOT(μ, at)`
+   holds the totals to the successor size `μ`, computes the rows' `ρ` from them, and runs the root fold's messages from `ζ` to the fused
    and setup sumchecks' ends; `PROFILE` computes, once a root, the `B` view's run profile at the
    root's `ρ` and `r₂` ([pcs.md](pcs.md) §4.1, §4.2), which every `GROUP` reads (§6.4); one
    `GROUP(κ)` call a shard, in order, reads its shard's commitments' payloads, point and values
    from the advice, digests the payloads, extends the consumer claim chain with the shard's link,
    `s` the next shard and `κ` the program's, draws its blocks' challenges at their coordinates and
    adds its terms to `m_local(r₂)`, the targets and `ω̃(ρ)` at the running offsets (§5.1); one
-   `OPENSLICE` an opening slice, its terms likewise; `ROOT_END(c)` makes the root's last checks; one
+   `OPENSLICE` an opening slice, its terms likewise; `ROOT_END(μ)` makes the root's last checks; one
    `FOLD` a level of the tail, a fixed program of the root's successor size `μ` (R10); `TERMINAL`,
    then the walk
    of its response, `RESPONSE(w, n)` and `RESPONSE_END(w, r)` (§6.4), which ends with the
@@ -507,10 +507,10 @@ shard, then `verify_opening_batch` ([proof.md](proof.md) §6, B6) — and makes 
    | 1 `SHARDS`, from `BATCH_BEGIN`, `SHARD_END` or a walk's last `WORDS` | `STATEMENT(ℓ, g)` while `s < b`; at `s = b`, the first `OPENINGS` | the next position | none |
    | 9 `POSITION`, from `STATEMENT` | `SHARD(f, h)` | the position | its family, window, commitment lanes and `d_M` |
    | 6 `SHARD_END`, from `SHARD` | `SHARD_END(at)`, back to 1 `SHARDS` | the next position | the shard's digest; the seal of the walk to come, 0 for none |
-   | 10 `OPENINGS`, from `OPENINGS` | `OPENINGS(at, n)` while payloads remain, then `ROOT(c, at)` | `b` | the payloads absorbed and their chain |
+   | 10 `OPENINGS`, from `OPENINGS` | `OPENINGS(at, n)` while payloads remain, then `ROOT(μ, at)` | `b` | the payloads absorbed and their chain |
    | 7 `PROFILE`, from `ROOT` | `PROFILE` | `a` | as in `GROUPS`, the profile's seal not yet among it |
    | 2 `GROUPS`, from `PROFILE` | `GROUP(κ)` while `s < b`, then the first `OPENSLICE` | the next shard | `c`; the layout's segment starts and running offsets (§5.1); `ζ`'s power; the root fold's state, `r₂` and `τ₁` among it; the consumer claim chain; the payloads' chain; the seal of the `B` profile, beside it |
-   | 11 `SLICES`, from `OPENSLICE` | `OPENSLICE` while slices remain, then `ROOT_END(c)` | `b` | as in `GROUPS`, the next slice and the slices' consumer chain among it |
+   | 11 `SLICES`, from `OPENSLICE` | `OPENSLICE` while slices remain, then `ROOT_END(μ)` | `b` | as in `GROUPS`, the next slice and the slices' consumer chain among it |
    | 3 `FOLDS`, from `ROOT_END` | `FOLD(h)`, then `TERMINAL` | `h` | the successor size `μ`; the last fold's claim and its successor, the chain of its payloads or, from the final fold, the transcript's states around them (§6.4 item 6); the folds' setup claims |
    | 8 `RESPONSE`, from `TERMINAL` | `RESPONSE(w, n)` while the bulk of the lanes remains, then `RESPONSE_END(w, r)` | — | the walk, sealed with `w`: the next chunk, the transcript's state as it absorbs the lanes, `α_T`, `Z`, three points and their sums over the fields, `‖z‖²` so far; the seal of the deferred checks, beside it |
    | 4 `MERGE`, from `RESPONSE_END` | `MERGE` | — | the opening's claim `(ρ*, s*)` |
@@ -518,11 +518,12 @@ shard, then `verify_opening_batch` ([proof.md](proof.md) §6, B6) — and makes 
 
    A batch is grouped by shard ([pcs.md](pcs.md) §7.1, `Grouping::Shard`): one group a shard, so
    `GROUP(κ)` takes the shard at `s`. The **class** `c = (μ, ρ)`, the root's, is no lane of the
-   advice: `ROOT(c)` writes it into the state and `ROOT_END(c)` holds it to its own. The tail and
+   advice: `ROOT(μ)` writes it into the state, `ρ` computed from the totals, and `ROOT_END(μ)`
+   holds it to its own. The tail and
    the terminal are functions of `μ` alone (R10), so each program from `ROOT_END` on seals the state
    with `μ` as a constant: one tail serves every class of its successor size, and a program of
    another `μ` cannot read a state another sealed. `GROUP`, `OPENSLICE` and `PROFILE` serve every
-   class (§5.1). `ROOT_END(c)` asserts that the running
+   class (§5.1). `ROOT_END(μ)` asserts that the running
    offsets are the totals and that `s = b`, so a `GROUP` ran for every shard, and holds the
    consumer chain to the producer's, which holds the shards `a … b − 1`, in order, to the groups,
    kind by kind (§5.1): each link carries the shard's kind, point, values and commitment digests.
@@ -654,7 +655,7 @@ counters, so between `START` and `FINISH` the whole programs run only in the ord
 | `SHARD`, `SHARD_END` | `(f, h)`; position | 1, 1 a position | steps 4–9; S1–S5; O2; the cursor, `kt` |
 | `WORDS` | string, lanes a call, last | 1 a piece of a public window | 10c; `string_digest` |
 | `OPENINGS` | position, payloads a call | 1 a piece of the opening payloads | [pcs.md](pcs.md) §4's opening payloads |
-| `ROOT`, `ROOT_END` | the root class `c` (§5.1); `ROOT` also the position | 1, 1 a batch | [pcs.md](pcs.md) §7.2's root fold; its fused and setup sumchecks |
+| `ROOT`, `ROOT_END` | the successor size `μ`, generic over the rows' `ρ` (§5.1); `ROOT` also the position | 1, 1 a batch | [pcs.md](pcs.md) §7.2's root fold; its fused and setup sumchecks |
 | `PROFILE` | — | 1 a batch | `B`'s run profile |
 | `GROUP` | the kind `κ` | 1 a shard | a group's terms (R8, R9) |
 | `OPENSLICE` | — | 1 an opening slice | a `D` slice's terms |
@@ -666,9 +667,9 @@ counters, so between `START` and `FINISH` the whole programs run only in the ord
 | `PASS` | — | 1 a segment passed up | §4.4 |
 
 A parameter `(f, h)` ranges over the deployment's supported families, each at its standard height,
-and the node statements' families at theirs; `κ` over their kinds; `c` over the class set, the
-root classes their batches reach or a superset (§5.1, §6.4); and a tail's `μ` over the class set's
-successor sizes. Of `OPEN`'s programs only `HEADER` and `OPEN_END` take the
+and the node statements' families at theirs; `κ` over their kinds; and a root's and a tail's `μ`
+over the successor sizes of the class set, the root classes their batches reach or a superset
+(§5.1, §6.4). Of `OPEN`'s programs only `HEADER` and `OPEN_END` take the
 context `k` (§4.2). Every program's ops fit one call: fewer than `2^20`, its `RX_ARITH` and
 `RX_CHAL` ops within the class's heights ([rx.md](rx.md) §7); a step too large for one is split
 into calls by its blob's counters.
@@ -701,12 +702,24 @@ the list is a value the programs compute and the batch blob carries:
    `SHARD(f, h)` advances the batch's **totals** by its kind — blocks, response digits, image and
    quotient runs, rows, outer slices, chains and claims — each part at a multiple of its run, as
    [pcs.md](pcs.md) §4 lays a group after the one before it.
-2. **The class.** A batch's **root class** is `c = (μ, ⌈log₂ rows⌉)`: its successor's `2^μ`
-   entries and `τ₁`'s length, which fix every message the root fold reads and draws after its
-   opening payloads, and its tail (R10). `ROOT(c, at)` holds the totals to `c` — the layout they
-   give, [pcs.md](pcs.md) §4's segments each after the one before it at a multiple of its longest
-   run, ends at a `len` with `⌈log₂ len⌉ = μ`, and its rows' count has the `⌈log₂ rows⌉` that `c`
-   names — and computes the segments' starts.
+2. **The class.** A batch's **root class** is `c = (μ, ρ)`, `ρ = ⌈log₂ rows⌉`: its successor's
+   `2^μ` entries and `τ₁`'s length, which fix every message the root fold reads and draws after its
+   opening payloads, and its tail (R10). The programs are a successor size's, generic over `ρ`:
+   `ROOT(μ, at)` holds the totals to `μ` — the layout they give, [pcs.md](pcs.md) §4's segments
+   each after the one before it at a multiple of its longest run, ends at a `len` with
+   `⌈log₂ len⌉ = μ` — computes the segments' starts and the rows' count, and draws `τ₁` at that
+   count's `ρ`, data. `ρ` lies in the band `[ρ_lo(μ), ρ_hi(μ)]` the class set holds for `μ`
+   (§6.4): `ROOT` draws the first `ρ_lo(μ)` coordinates as any challenge and each later `j` under
+   the bit `b_j = [rows > 2^j]`, item 6's comparison. A challenge absorbs its tag and squeezes, so
+   every one leaves the batch sponge at the positions `(0, 2)` ([transcript.md](transcript.md) §3),
+   the state before a conditional draw's and the state after it alike: `ROOT` saves both, keeps
+   the second where `b_j = 1` and the first where not, lane by lane, `s + b_j·(s′ − s)`, and
+   restores the sponge from the kept lanes, and the coordinate is `b_j·c_j`. So the sponge draws
+   the native `⌈log₂ rows⌉` challenges, the transcript is `pcs_verify::verify`'s, and `τ₁` is
+   carried padded with zeros to `ρ_hi(μ)`: `eq` at a point padded with zeros is `eq` at the point
+   for every row below `2^ρ` (item 4), so one `ROOT(μ)` and one `ROOT_END(μ)` serve every `ρ` of
+   the band. A conditional draw costs its permutation and about 40 rows; the bits, `[rows > 2^j]`
+   for `j` in the band, four rows each.
 3. **Coordinates.** Block `λ`'s challenge is drawn at coordinate `λ`, the blocks numbered group by
    group ([pcs.md](pcs.md) §7.1). `GROUP(κ)` draws its `n(κ)` blocks' at `F + k`, `k < n(κ)`, `F`
    the running **first block**, the blocks of the groups before it: each at `α` and, the root being
@@ -728,7 +741,7 @@ the list is a value the programs compute and the batch blob carries:
    `eq(r₂, A + w) = eq(r₂_{<j}, w)·eq(r₂_{≥j}, X)`, `X = A/2^j` its index among runs of its length;
    with `A` data, `X` is too, and its factor is a product of six-bit digits' factors, each `READ`
    from a 64-entry table of six of `r₂`'s coordinates built once a call. A row's weight `eq(τ₁, row)` at a data row is a digit product the
-   same way. `r₂` and `τ₁`, which `ROOT(c)` draws at `c`'s lengths, are carried padded with zeros to
+   same way. `r₂` and `τ₁`, which `ROOT(μ)` draws at `μ` and at `ρ` (item 2), are carried padded with zeros to
    the table's longest: `eq` at a point padded with zeros is `eq` at the point for every index the
    point covers, so one `GROUP(κ)` serves every class.
 
@@ -778,7 +791,7 @@ the list is a value the programs compute and the batch blob carries:
    **Width and rank.** The matrix is `w = min(B, 256)` root blocks wide at rank `n_D`, the least
    the ℓ∞ table gives at `w`'s columns at the root's fixed fields ([pcs.md](pcs.md) §6), as
    `Schedule::plan` takes `open_blocks` and `n_d`: functions of the verified total `B` alone, which
-   `ROOT(c)` reads from the totals (item 1) and computes once a batch, carrying them in the state.
+   `ROOT(μ)` reads from the totals (item 1) and computes once a batch, carrying them in the state.
    `q = ⌊B/256⌋` and `r = B mod 256` are item 4's split at eight bits, `SPLIT(2^8·B)` at 16 with
    `q` held below `2^16` by a `RANGE`, `B` being at most `K·n_max` by its construction; the slice
    count is `o = q + [r ≥ 1]`, `w = B + [q ≥ 1]·(256 − B)`, and `n_D = 1 + Σ_t [w ≥ t]` over the
@@ -791,7 +804,7 @@ the list is a value the programs compute and the batch blob carries:
    comparison. `ROOT`'s part is about 20 rows and four a step of the rank.
 7. **The profile.** `PROFILE` computes the `B` view's run profile (§6.4 item 3) once a root, at the
    longest view among the table's kinds, so one `PROFILE` serves every batch.
-8. **The ends.** `ROOT_END(c)` adds the terms no group or slice holds, the scalar row's and
+8. **The ends.** `ROOT_END(μ)` adds the terms no group or slice holds, the scalar row's and
    `κ̃(r₂)`, and makes the fused and setup sumchecks' last checks; it asserts that the running
    offsets are the totals, that `s = b` and that the claim chains are equal.
 9. **Refusals.** A batch of more than `K` shards, or with a shard of a family or height its class
@@ -866,15 +879,15 @@ holds and of the fan-in `F` alone — never of a workload, a profile or a guest'
   most `MAX_BATCH_SHARDS` ([proof.md](proof.md) §5.1), and closes no block: for each supported
   family, `SHARD(f, h_f)`, the `GROUP(κ)` of its kind and the `STATEMENT`s of its memory
   commitment's length at every position; one `PROFILE`, at the longest `B` view among the
-  supported kinds; `OPENINGS` at its positions and `OPENSLICE`; for every root class `c` of its
-  **class set** (below), `ROOT(c, ·)` at its positions and `ROOT_END(c)`, and for every successor
-  size `μ` among them one tail (`FOLD`, `TERMINAL`), which every class of that `μ` shares (R10),
+  supported kinds; `OPENINGS` at its positions and `OPENSLICE`; for every successor size `μ` of
+  its **class set** (below), `ROOT(μ, ·)` at its positions, `ROOT_END(μ)` and one tail (`FOLD`,
+  `TERMINAL`), which every class of that `μ` shares (§5.1 item 2, R10),
   with the response's walk for each `w` the tails have; `WORDS` for both strings; and the fixed
   programs, `SHARD_END` at its four positions and `BATCH_END` into `segs` among them. It holds no
   `OPEN` or `CLOSE`.
 - **The join class's** verifies up to `F` node proofs and closes the base blocks they complete:
   the `NODE` path for both classes' statements — their `(f, h)` pairs' `SHARD`, `STATEMENT` and
-  `GROUP`, their batches' root classes and tails, `OPEN(0, NODE)`'s header for the two node
+  `GROUP`, their batches' successor sizes' roots and tails, `OPEN(0, NODE)`'s header for the two node
   configs and `CLOSE(0, NODE)` — the takeover, `TAKE`, `TAKE_CLAIMS`, `TAKE_SEGMENTS` into each
   sink, `TAKE_END` and `PASS`; the closing of base blocks, for each supported family its
   `IDENTITY(f, h_f)` at each position its configs give it, `HEADER`, `ADMIT` and `GLOBAL` at each
@@ -970,9 +983,9 @@ reading the ledger's record where it lies:
    fold, a load and a move to the chain's sponge, and the chain's permutations, the states take
    about 70 ops a batch.
 7. The root's parts (§5.1). `GROUP(κ)` is one program a kind, whatever the class and the kinds
-   beside it in a batch; `OPENSLICE` and `PROFILE` are one a table; only `ROOT(c, ·)` and
-   `ROOT_END(c)` are a root class's, and the tail is its successor size's, shared by the classes of
-   that size (R10). `ROOT`'s position moves its first message alone,
+   beside it in a batch; `OPENSLICE` and `PROFILE` are one a table; only `ROOT(μ, ·)`,
+   `ROOT_END(μ)` and the tail are a successor size's, each shared by every class of that size
+   (§5.1 item 2, R10). `ROOT`'s position moves its first message alone,
    `ζ`'s draw: a squeeze restarts the absorbs at lane 0 ([transcript.md](transcript.md) §2), so
    `ROOT` and each fold leave the batch sponge at one position.
 
@@ -1014,7 +1027,7 @@ refused. It also holds each class's worst run within the class's capacity — it
 slots, its advice windows and one shard of each RX family at its heights
 ([orchestration.md](orchestration.md) §1, §1.4) — by `recursion::cost::estimate` over the table
 (§6.5), each resource a sum over a run's calls: the leaf's `K` shards, each of the supported family
-that costs most in that resource, under the class of the class set whose root and tail cost most, at
+that costs most in that resource, under the successor size of the class set whose root and tail cost most, at its largest `ρ`, at
 the largest strings; the join's `F` children of the costlier node statement, each with its link and
 two segments, and `F` closings of base blocks at the largest supported config, at most one ending
 in each child (§4.4). The root classes are the class set's (below), which covers every order of a
@@ -1022,7 +1035,7 @@ batch's shards, not one: a root lays each group's response at a multiple of its 
 group before it ([pcs.md](pcs.md) §4), so the same shards in another order may end at another
 length and reach another class. The worst run bounds `K` beside the servers
 ([orchestration.md](orchestration.md) §1.2): a leaf's challenges, `258 + 12·n(κ)` `RX_CHAL` rows a
-shard beside the rows `t_c` its root class's tail draws, fill one shard of at most `2^20`
+shard beside the rows `t_c` its successor size's tail draws, fill one shard of at most `2^20`
 ([rx.md](rx.md) §4.3), so
 
 ```text
@@ -1058,13 +1071,14 @@ withdrawn: a probe of the native planner (`Schedule::plan` under shard grouping 
 geometry, without proving), over single-family batches of every length from 1 to `K` alone, the
 singleton window families once, found at least 8, 12, 15, 18, 21 and 24 classes at `K` = 1, 2, 4,
 8, 16 and 32, more at 32 than that count gave any `K` up to 256, and mixed orders may add more.
-Classes of one `μ` share a tail and still need their own `ROOT` and `ROOT_END`: two
-`JUMP_BRANCH_SLT` shards, three `ADD_SUB_LUI_AUIPC` shards and eight `FALCON_DECODE` shards share
-successor exponent 27 at row exponents 7, 8 and 9. Over the table, `P` the supported pairs and `C_K`
+Classes of one `μ` share a tail and, `ROOT` and `ROOT_END` being generic over `ρ` (§5.1 item 2),
+their root: two `JUMP_BRANCH_SLT` shards, three `ADD_SUB_LUI_AUIPC` shards and eight
+`FALCON_DECODE` shards share successor exponent 27 at row exponents 7, 8 and 9, and one `ROOT(27)`
+and one `ROOT_END(27)`, drawn at a `ρ` of 7, 8 or 9. Over the table, `P` the supported pairs and `C_K`
 the class set:
 
 ```text
-RX_ARITH  ≈  36·Σ_P n(f, h_f) + 15,000·|P| + Σ_{c ∈ C_K} (ROOT, ROOT_END) + Σ_{μ of C_K} (its tail) + 0.3M
+RX_ARITH  ≈  36·Σ_P n(f, h_f) + 15,000·|P| + Σ_{μ of C_K} (ROOT(μ), ROOT_END(μ), its tail) + 0.3M
 RX_CHAL   =  Σ_P (258 + 12·n(f, h_f)) + Σ_{μ of C_K} t_μ
 ```
 
@@ -1077,8 +1091,8 @@ height and each class's worst run against its capacity (the static check, above)
 chosen among the candidates that pass both. Where none does, the owner chooses what gives, in this
 order:
 
-1. engineering: `ROOT` and `ROOT_END` generic over `ρ`, `τ₁`'s length data as `r₂`'s padding
-   already is (§5.1 item 4), which leaves one a `μ`; the groups' blocks as a walk of block-chunk
+1. engineering (`ROOT` and `ROOT_END` generic over `ρ`, the first, is the design, §5.1 item 2):
+   the groups' blocks as a walk of block-chunk
    programs, one a root level, which takes most of the groups' part out of the table at about one
    executed `RX_CHAL` row and 0.1 permutation a block; `ROOT` split into calls of parts that classes
    share; and fold programs shared across successor sizes, a size's constants carried as data;
@@ -1098,7 +1112,7 @@ after every phase call, whose `DATA` is 0, as it reads none; and the advice's pa
 length word the executor's: the frame list, `FINISH`'s data at the pointer the image fixes, then
 each phase call's, in call order: its record and blobs, proof bytes and hints (the merges' rounds,
 the walks' entries, the paths and the cursor). A batch's `GROUP`s are its shards' kinds', in
-order, and its `ROOT` and `ROOT_END` its root class's, and §6.4's shared parts run as calls of their
+order, and its `ROOT` and `ROOT_END` its successor size's, and §6.4's shared parts run as calls of their
 own. Before any VM runs, it refuses a batch of more than `K` shards or of an unsupported pair,
 `Refusal::Unsupported` (§5.1), and items beyond the class's capacity
 ([orchestration.md](orchestration.md) §1.4), `PlanError::Capacity`: more calls than the `T − 2`
