@@ -84,11 +84,14 @@ check B1 holds them to the key's and the verifier's.
 config family; the occurrence rule (§1.2), the counts' total also the number of proofs; at most
 `2^32` rows (§1.1); the proof at position `p` naming `(order[p], i_p)`. No `(family, index)` is
 missing, repeated or extra. The same check holds the batches to a partition of the positions
-(§5.1).
+(§5.1), and each proof's outputs to its family's circuit's count, step 6's rule held here first, so
+every record B4 and B5 read has its two roots: a proof short of them is refused as `Malformed`,
+from bytes or in memory alike, never read past its end.
 
 `BlockProof::reconciliation` is the cross-shard record set, a `BlockReconciliation` of one
 `ShardRecord { family, shard_index, ts_window, roots }` per statement shard, assembled from the
-shard's proof alone: its window and its two root outputs (§4).
+shard's proof alone: its window and its two root outputs (§4), a proof without them refused as
+`Malformed { position }`.
 
 ## 2. The global transcript
 
@@ -343,7 +346,8 @@ batch `[p, p + 1)`, then the fifth: one shard's checks and its opening, with no 
 Step 10b reads only `vk.entry_pc`, the boundary, the challenges and every shard's two roots, the
 first two outputs of its proof, which that proof's step 7 binds, so a block runs it once; each
 shard enters the product by its own proof's roots, and shard-set exactness makes them exactly the
-statement's shards'. **`verify_shard_local` alone verifies no memory argument and no opening**:
+statement's shards'. Called alone, on shards in memory, `verify_global_memory` refuses a shard
+without its two root outputs as `Malformed` before it reads any, as B3 does. **`verify_shard_local` alone verifies no memory argument and no opening**:
 without `verify_global_memory` it accepts shards, each valid, whose multiset does not close, and
 without `verify_opening_batch` claims no committed column takes. `verify_shard` likewise answers
 for one shard and its opening, not for its statement's memory argument, which needs every shard's
@@ -365,7 +369,7 @@ claim and the node proof's own.
 | --- | --- | --- |
 | B1 | `Statement` | `block.config` is `vk.config`, and `block.statement` is `public` |
 | B2 | `NonzeroExit`, `Statement` | `derive_global_phase` at `layer`, once |
-| B3 | `Statement` | `BlockProof::shape` (§1.3): shard-set exactness under the occurrence rule, and the batches' partition (§5.1) |
+| B3 | `Statement`, `Malformed` | `BlockProof::shape` (§1.3): shard-set exactness under the occurrence rule, the batches' partition (§5.1), and each proof's outputs at its circuit's count, its two roots among them (`Malformed`), before B4 and B5 read them |
 | B4 | `Statement` | `check_ts_windows` over the records, each cycle-owning family's in index order (§8) |
 | B5 | `MemoryArgument` | `verify_global_memory` over every proof's two root outputs, once |
 | B6 | as `verify_shard` | per batch, in order: `verify_shard_local` on each of its shards in statement order, then `verify_opening_batch`, its setup claim kept |
@@ -715,12 +719,26 @@ A block is closed in one join, the lowest whose run covers its leaves, with thes
 batches' segments merged there ([recursion.md](recursion.md) §4.4).
 `verifier_core::close_segments(admitted, vk, public, segments)` is their native form: it merges
 `segments` in order, refusing as `merge_segments` does, and closes the merge, reading of `public`
-its header, its strings' `io_digest` and its last zero-window id; it answers with the block claim or the first check's
-refusal, and needs `admitted` for C1, which a node reads from its public input. A block cut into
-batches, each batch's segment made, the segments closed and every batch's setup claim held, is
-accepted exactly when `verify_block` accepts it, but at B4: a closed block is one `verify_block`
-accepts except at B4. A child node's block is closed the same way in the node that verifies it, at
-the child's layer and with its identity admitted ([recursion.md](recursion.md) §4.4).
+its header, its strings' `io_digest` and its last zero-window id; it answers with the block claim
+and the record's digest (below), or with the first check's refusal, and needs `admitted` for C1,
+which a node reads from its public input. A child node's block is closed the same way in the node
+that verifies it, at the child's layer and with its identity admitted
+([recursion.md](recursion.md) §4.4).
+
+**What a closing is equivalent to.** A closing authenticates a record it **reconstructs**: the
+positions its segments walked, each position's family, window and memory commitment absorbed into
+the global sponge in order, under the header it reads. It holds no caller's order or commitment
+list to compare them with, where `verify_block`'s B1 holds its block to the caller's `public`. So
+the equivalence is the reconstructed record's: on a block cut into supported batches, each batch's
+segment made, the segments closed and every batch's setup claim held, the closing accepts exactly
+when `verify_block` accepts the block whose statement is that header with the reconstructed
+positions, except at B4, which no node holds ([recursion.md](recursion.md) §7). A
+closing's claim names no record: the claim is the identity and the strings, exit 0, and the record
+is the prover's choice (§1.1). A caller that needs a particular full record — a differential test,
+or any holder of a statement — compares its **digest**: `close_segments` answers, beside the
+claim, the global state digest of `glob`, which binds every position's G6a messages, the header
+and the boundary (§2), and `derive_global_phase` of the caller's statement gives the same digest
+exactly when the two records are one, but for a collision of the digest (§11.1).
 
 ### 10.4 Claims and the final proof
 
@@ -889,15 +907,23 @@ error is the sum over its blocks and its nodes:
 
 each term at most §11.1's: a statement's memory term below `2^−89.5` at the `2^32`-row cap, a
 shard's GKR term below `2^−114`, a channel's `g` term at most `2^−98.1` and its `β` term at most
-`2^−102.8`, and a batch's `ε_int` about `2^−110` at the most. A tree of `L ≥ 2` leaves has at
-most `L − 1` joins, each of two proofs or more, whatever its shape, and at most
-`⌈(L − 1)/(F − 1)⌉` at the join's fan-in `F`; a tree of one leaf has one join, of that leaf alone,
-since every block closes in a join ([orchestration.md](orchestration.md) §3.1). The sum is the
-same at every depth up to the format's 255 layers.
+`2^−102.8`, and a batch's `ε_int` about `2^−110` at the most.
+
+**Joins, counted level by level**, as [orchestration.md](orchestration.md) §3.1 makes them: a level
+of `n > 1` proofs, `n = qF + r` with `0 ≤ r < F`, makes `q + [r ≥ 2]` joins and passes `q + [r > 0]`
+proofs up, a last group of one passed up unjoined; a tree of one leaf makes one join, of that leaf
+alone, since every block closes in a join. Five leaves at `F = 3` make a join of three and a join
+of two, then the top over those two: three joins, where `⌈(L − 1)/(F − 1)⌉`, the count of a tree
+of full joins alone, gives two and bounds nothing. Every join but the one-leaf tree's has two
+children or more, so a tree of `L ≥ 2` leaves has at most `L − 1` joins whatever its shape: the
+conservative bound. A quoted error takes the tree's actual counts, its joins level by level and its
+merges, one a claim a node takes but its first (§11.1), never the bound where the counts are known.
+The sum is the same at every depth up to the format's 255 layers.
 
 **A workload's totals.** A total is this sum at a workload's counts: its blocks' rows, shards,
-channels and batches, its leaves, joins and merges. The totals below are a retired calibration
-workload's, blocks of 43 shards in one batch at node classes and a fan-in tuned on them, **to
+channels and batches, its leaves, and its joins and merges as its tree has them at `F`, counted
+level by level. The totals below, which predate `F` and take `L − 1` joins, the bound, are a
+retired calibration workload's, blocks of 43 shards in one batch at node classes and a fan-in tuned on them, **to
 recompute from the frozen-deployment release test** ([orchestration.md](orchestration.md) §7.4),
 at its blocks, the standard heights ([circuits.md](circuits.md) §1.1), `K` and the join's fan-in:
 
@@ -966,9 +992,9 @@ collide in the sponge's 512-bit capacity, the argument §11.1's last row and
 chain are seals, a Merkle root and a chain over 512-bit digests, collision-resistant alike. The
 nodes of a block's batches hold every per-position rule the native verifier holds; the merges link
 them; and the closing anchors both ends of the walk and draws `glob` from its last state (§10.3).
-Both reconcile the roots each shard's own proof outputs (B5, C5). So a closed block is one
-`verify_block` accepts except at B4. These arguments, the occurrence rule's and the cursor's, await
-a second reader's check.
+Both reconcile the roots each shard's own proof outputs (B5, C5). So a closed block's
+reconstructed record is one `verify_block` accepts except at B4 (§10.3). These arguments, the
+occurrence rule's and the cursor's, await a second reader's check.
 
 **Error.** The order and the split closing add no challenge, so §11.1's terms stand. A batch is
 its own shards' groups and no other's, so its honest nonce fails with probability at most

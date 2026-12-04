@@ -1112,7 +1112,10 @@ computes RX's own hints (`INV`, `SPLIT`, positions) itself ([rx.md](rx.md) §4.1
    leaves, at cuts into batches of every size up to `K`, and its closing, in the join above a
    whole block's leaf or across joins — on honest blocks and on every tamper twin of
    [circuits.md](circuits.md) §3: the same acceptance and the same refusal class, but §7's
-   exceptions. A class compares by its kind, a
+   exceptions. The closing is held to `verify_block` of the record it reconstructs, the header with
+   the positions its segments walked, and that record to the block's own by the digest
+   `close_segments` answers ([proof.md](proof.md) §10.3); and a proof short of its two roots,
+   decoded and in memory, is `Malformed` at B3, never a panic. A class compares by its kind, a
    `Constraint`'s layer and a `Lookup`'s channel included; the node's `NonzeroExit` names no status
    (`u32::MAX`, a class being a program constant).
 2. **Differential, RX.** Each program's RX form, run by the emulator over the plan's advice,
@@ -1143,7 +1146,8 @@ computes RX's own hints (`INV`, `SPLIT`, positions) itself ([rx.md](rx.md) §4.1
    digits, an `x` at `64^k − 1` — the rank's steps, `w` either side of each; and batches of 255, 256
    and 257 root blocks, one slice short of full, one exactly full and a last slice of one block.
 7. **The closing across nodes.** The native closing of a block's segments, merged through leaves
-   and joins, against `verify_block`, on honest blocks of many batches and on tampered ones: a
+   and joins, against `verify_block` of the reconstructed record ([proof.md](proof.md) §10.3), on
+   honest blocks of many batches and on tampered ones: a
    segment dropped, repeated or out of order, a `g` or a `w` that does not link, a position's
    family, window or commitment changed, a cursor's values not its seal's. Each input from its
    own record alone: a batch past the first run from its handoff, the cursor's values its only

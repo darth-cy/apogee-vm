@@ -277,7 +277,9 @@ and `F`:
   from it `F` at a time, in order, from its first: group `i` holds its proofs
   `iF … min(iF + F, L) − 1`, `L` its length. A group of two or more is one join, whatever blocks
   its proofs carry, for nothing else cuts a group (bounded outputs, below); a group of one, only
-  ever a level's last, is passed up unjoined. A workload of one leaf is the exception: since every
+  ever a level's last, is passed up unjoined. So a level of `n > 1` proofs, `n = qF + r` with
+  `0 ≤ r < F`, makes `q + [r ≥ 2]` joins and passes `q + [r > 0]` proofs up, the count
+  [proof.md](proof.md) §11.2's error takes. A workload of one leaf is the exception: since every
   block closes in a join, its leaf is joined alone, a join of one child. The one proof of the last
   level is the **top**, always a join.
 - **Layers.** A leaf's layer is 1 and a join's one more than its highest child's, so the top's is
