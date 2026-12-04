@@ -709,8 +709,8 @@ pub fn rx_params() -> ProgramParams {
     heights(&executed)
 }
 
-/// `guests/rx-chain` or `guests/rx-ops`, which call `RX_RUN`
-/// (`docs/spec/rx.md`), at [`rx_params`].
+/// `guests/rx-chain`, `guests/rx-ops` or `guests/rx-data`, which call
+/// `RX_RUN` (`docs/spec/rx.md`), at [`rx_params`].
 pub fn rx_program(name: &str) -> Program {
     program_of(name, &rx_params())
 }
@@ -724,7 +724,8 @@ pub fn rx_setup(name: &str) -> ProverSetup {
 /// `rx-chain`'s 40 calls of 100 links and one of 4,200 from a seed of eight
 /// lanes, three `RX_ROUNDS` shards at `2^16`, the long call's one step
 /// handing two of them over; `rx-ops`' thirteen lanes, one shard of each RX
-/// family.
+/// family; `rx-data`'s six, `x = 2^40 + 7`, its data challenges' coordinates
+/// computed from it.
 pub fn rx_io(name: &str) -> GuestIo {
     let p = field::A64_C5;
     let lanes: Vec<u64> = match name {
@@ -744,6 +745,7 @@ pub fn rx_io(name: &str) -> GuestIo {
             0x2222,
             77,
         ],
+        "rx-data" => vec![0xabcd_1234_5678, 2, 0x1111, 0x2222, 77, (1 << 40) + 7],
         other => panic!("{other} is not an RX guest"),
     };
     let calls: &[u8] = match name {

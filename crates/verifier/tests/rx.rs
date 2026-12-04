@@ -1,5 +1,7 @@
-//! The RX guests end to end (`docs/spec/rx.md`): `guests/rx-chain` and
-//! `guests/rx-ops`, each proved as a block over `RX_RUN`'s four families,
+//! The RX guests end to end (`docs/spec/rx.md`): `guests/rx-chain`,
+//! `guests/rx-ops` and `guests/rx-data`, the last's challenges in
+//! `RX_CHAL`'s data mode (§5.4), each proved as a block over `RX_RUN`'s four
+//! families,
 //! verified by `verify_block` at layer 0, and verified again from the files
 //! `verifier::proof_archive::write_proof` dumps, the whole block with its
 //! every opening batch. Each block's journal is its execution's, which
@@ -103,6 +105,23 @@ fn rx_chain_proves_verifies_and_reads_back() {
 fn rx_ops_proves_verifies_and_reads_back() {
     proves_verifies_and_reads_back(
         "rx-ops",
+        [
+            (family::RX_IO, 1),
+            (family::RX_ARITH, 1),
+            (family::RX_CHAL, 1),
+            (family::RX_ROUNDS, 1),
+        ],
+    );
+}
+
+/// `rx-data`, two challenges in the data mode at coordinates its program
+/// computes and one at a constant coordinate, in one call: a shard of each
+/// RX family, its data `CHECK`s' coordinates read at their ports.
+#[test]
+#[ignore = "proves rx-data's statement: execution families at 2^20, a shard of each RX family"]
+fn rx_data_proves_verifies_and_reads_back() {
+    proves_verifies_and_reads_back(
+        "rx-data",
         [
             (family::RX_IO, 1),
             (family::RX_ARITH, 1),
