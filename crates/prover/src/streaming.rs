@@ -414,7 +414,7 @@ impl Collect {
                 shard_counts: header.shard_counts.clone(),
                 order,
                 windows,
-                boundary: header.boundary.clone(),
+                boundary: header.boundary,
                 memory_commitments,
             },
             shards,
