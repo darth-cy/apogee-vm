@@ -59,8 +59,8 @@ pass 1                                       pass 2, in batches of K positions
                                                  keep its proof and its held part; if it
                                                  completes its batch, open it, hand it over
   at exit: the window shards' M commitments,   at exit: the window families' shards, the
-    the statement in execution order, G1–G9,     batches they complete, the statement's roots,
-    each batch's boundary state                  the BlockProof
+    the statement in execution order, G1–G9,     batches they complete, the BlockProof
+    each batch's boundary state
 ```
 
 Each pass drives a fresh `emulator::StreamingRun`, which hands over a family's buffer as a
@@ -89,9 +89,10 @@ or threads, so it cuts the same shards in the same order; pass 2 asserts that it
 `Execution`, window list and boundary are pass 1's. Each shard gets every column, multiplicities
 included, and `prover::prove_shard_columns`: its `M` and `W` columns committed again, the shard
 transcript and the GKR proof, ending in the shard digest ([proof.md](proof.md) §4, §5). Proofs go
-to their statement positions, and `prover::public_inputs` copies each shard's two memory roots into
-the statement. Its claims follow statement order: the chunks as they arrive, in pass 1's order,
-then the window shards in rounds.
+to their statement positions, each carrying its two memory roots among its outputs; the statement
+lists no roots, so pass 1's statement is the block's whole ([proof.md](proof.md) §1.1). Its claims
+follow statement order: the chunks as they arrive, in pass 1's order, then the window shards in
+rounds.
 
 **The batches** ([proof.md](proof.md) §5.1) are runs of `K` in statement order: batch `j` is the
 positions `[jK, min((j + 1)K, n))`, `n` the statement's, `K` the caller's from 1 to
@@ -289,8 +290,8 @@ once in either pass; each pass's own peak is its `pass 1 done` or `pass 2 done` 
 `trace::TraceArchive::from_execution` holds it ([execution-trace.md](execution-trace.md) §11).
 The per-shard component reads one through `ShardSource::archived`, with the same fills and shard
 proving: `prover::statement_inputs` (counts, order, windows, boundary, every shard's memory
-commitment), `global_commit_phase`, `shard_columns`, `prove_shard`, `prove_shard_columns`,
-`open_batch` and `public_inputs`. `checker::TamperHarness` is built on it
+commitment), `global_commit_phase`, `shard_columns`, `prove_shard`, `prove_shard_columns` and
+`open_batch`. `checker::TamperHarness` is built on it
 ([circuits.md](circuits.md) §3): it writes changed cells into shards' columns, re-runs the global
 commit phase where a tamper moves the boundary, and re-proves, which needs an execution held still
 and read twice. Streaming has no such seam: pass 2 rebuilds, by re-executing, the columns pass 1
@@ -351,10 +352,10 @@ openings at the end, which `tests/block.rs` holds to the eager ones byte for byt
 
 | section | content |
 | --- | --- |
-| `PostCommit` | the layer `u32` and the key's identity `Fp[8]` it was begun under, G1's and G5's; the statement's `PublicInputs` bytes, its order and memory commitments in and its roots not; the global transcript after G9 as its `postcard` snapshot ([transcript.md](transcript.md) §3); the five memory challenges; the digest |
+| `PostCommit` | the layer `u32` and the key's identity `Fp[8]` it was begun under, G1's and G5's; the statement's `PublicInputs` bytes, its order and memory commitments in; the global transcript after G9 as its `postcard` snapshot ([transcript.md](transcript.md) §3); the five memory challenges; the digest |
 | `PostGkr` | per shard, in statement order: family `u32`, index `u32`, `ts_start` and `ts_end` `u64`, the witness commitment, the outputs, the GKR proof, the base claims' point, the shard transcript's snapshot after the GKR proof |
 | `PostOpening` | the marker `u32::MAX` and the layout's version `u32`, 2; `K` `u32`, 1 to `MAX_BATCH_SHARDS`; each shard's `ShardProof` bytes, then the batches as `BlockProof` encodes its `openings` |
-| `Final` | the complete `PublicInputs` bytes, then the proofs, then the batches |
+| `Final` | the `PublicInputs` bytes, then the proofs, then the batches |
 
 ## 7. The circuit check
 
@@ -400,7 +401,7 @@ probability about its degree over `|Fp2|`.
 | 10c, the public windows | every word of the value column, rather than one evaluation |
 | 10b, the boundary and the reconciliation | `verify_global_memory` itself, over the folded roots |
 | 3, at most `2^32` rows | the prover's own refusal once the counts exist, `Prover(ProverError::Rows)` |
-| 1, 3's lists and shapes, 5, 6, 10a, 11, B1, B3 | not checked: they read commitments, the transcript or a proof's shape, which an honest prover's columns always meet |
+| 1, 3's lists and shapes, 5, 6, 11, B1, B3 | not checked: they read commitments, the transcript or a proof's shape, which an honest prover's columns always meet |
 
 A refusal, `CheckFailure`, names what fails: `Execution(EmuError)`, `NonzeroExit { status }`,
 `Prover(ProverError)` (a column the fill refuses, such as an unassigned ecall's row),

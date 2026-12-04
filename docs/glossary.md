@@ -67,7 +67,7 @@ the literature fixes (GKR, LogUp, RISC-V) are not listed.
 | slot | `Δ` in a cycle's timestamps `4c + Δ`; a `ProgramImage` halfword; a frame position | [execution-trace.md §1](spec/execution-trace.md), [program.md §2](spec/program.md), [memory.md §2](spec/memory.md) |
 | snapshot | a guest database's digest: its tables' roots folded by `poseidon2_compress` in the schema's order | [guest-program-manual.md §3.3](guest-program-manual.md) |
 | soundness error, term | a bad set's density for one draw; a proof's error is its draws' terms summed, a tree's its proofs'. The memory argument's term leads, below `2^−89.5` a statement at its row cap, LogUp's `g` next; a workload's totals are recomputed from the frozen-deployment release test | [proof.md §11](spec/proof.md) |
-| standard height, supported pair | the one height a deployment verifies a family at, the same for every guest (proposed); a supported family at it | [circuits.md §1.1](spec/circuits.md), [orchestration.md §1.2](spec/orchestration.md) |
+| standard height, supported pair | the one height a deployment verifies a family at, the same for every guest; a supported family at it | [circuits.md §1.1](spec/circuits.md), [orchestration.md §1.2](spec/orchestration.md) |
 | statement | `PublicInputs`: input, journal, exit status and the execution's record; at most `2^32` rows, each shard at its family's height | [proof.md §1](spec/proof.md) |
 | statement shard, shard-set exactness | a `(family, index)` below its count; a block proves each once, in order | [proof.md §1](spec/proof.md) |
 | tamper twin | a forgery proved as an honest prover would, refused in its class | [circuits.md §3](spec/circuits.md) |

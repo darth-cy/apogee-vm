@@ -23,7 +23,8 @@ word it touches, or an op of the call's program ([precompiles.md](precompiles.md
 retired, never to be reassigned. 29–32 are RX's ([rx.md](rx.md)); the table below has no rows for them yet: they are filled in
 from the code at the first test run on the dev server.
 
-Shapes at the default height `2^n` (`constants::family::DEFAULT_HEIGHTS`): committed columns,
+Shapes at the earlier default height `2^n`, `DEFAULT_HEIGHTS` before the standard heights (§1.1),
+to re-measure at them: committed columns,
 enforcing gates, obligations per channel (`TIMESTAMP/RANGE16/GENERIC/DECODER`), row-wise gate
 lists (the halving ones are `n`), inner columns, artifact bytes, and a shard proof's bytes,
 [proof.md](proof.md) §9's layout over the shape:
@@ -84,20 +85,21 @@ families on one builder, `poseidon2::rounds`, keyed for a call or a hash op.
 
 ### 1.1 The standard heights
 
-**Proposed; to be approved by the owner.** A deployment's recursion verifies each family at one
-height, its **standard height**, the same for every guest program and never chosen by one: a leaf
-holds one shard verifier a family, at that height ([recursion.md](recursion.md) §6.4), and opens
-any sequence of such shards ([proof.md](proof.md) §5.1), so a guest built only from supported
-families at these heights is accepted whatever its mix, and a config with a family at any other
-height has no verifier in the deployment. The native prover and verifier stay generic over the
-menu ([program.md](program.md) §7), and tests use small heights; a deployment's recursion accepts
-only these. Once approved, `constants::family::DEFAULT_HEIGHTS` becomes this table, so
-`ProgramParams::defaults()` builds a guest the deployment accepts.
+A deployment's recursion verifies each family at one height, its **standard height**, the same for
+every guest program and never chosen by one: a leaf holds one shard verifier a family, at that
+height ([recursion.md](recursion.md) §6.4), and opens any sequence of such shards
+([proof.md](proof.md) §5.1), so a guest built only from supported families at these heights is
+accepted whatever its mix, and a config with a family at any other height has no verifier in the
+deployment. The native prover and verifier stay generic over the menu ([program.md](program.md)
+§7), and tests use small heights; a deployment's recursion accepts only these. The table below is
+the standard, as the owner approved it (2026-12-03): `constants::family::DEFAULT_HEIGHTS` is this
+table, so `ProgramParams::defaults()` builds a guest the deployment accepts. §1's shapes were
+measured at the earlier defaults and are re-measured at these heights.
 
-The table starts from `DEFAULT_HEIGHTS` and departs from it only where the default does not suit
-every guest, with the reason:
+The table starts from the earlier `DEFAULT_HEIGHTS` and departs from them only where the earlier
+default does not suit every guest, with the reason:
 
-| id | family | default | standard | why it departs |
+| id | family | earlier default | standard | why it departs |
 | --- | --- | --- | --- | --- |
 | 0 | `ADD_SUB_LUI_AUIPC` | `2^22` | `2^20` | the `TIMESTAMP` floor (§1): a block pays a whole shard of each family it runs, so the default pads a family run fewer than `2^22` times by nearly `2^22` rows; the compact `2^16` refuses `addiw`, `addw` and `subw`, which compiled RV64 code uses throughout |
 | 1 | `JUMP_BRANCH_SLT` | `2^22` | `2^20` | as family 0 |
@@ -120,8 +122,8 @@ A deployment's block slots are sized for its costliest supported shard, its pass
 held part, and `K` for a batch of the costliest ([streaming.md](streaming.md) §2), so one `2^22`
 execution family sets them at about four times a `2^20` one's, for every guest. Against that, a
 long run's leaves verify four times as many execution shards at `2^20`, a GKR pass each, though no
-more root blocks: the opening's work follows the committed entries, not the shards. To be weighed
-with `K` and the join's fan-in at the frozen-deployment release test.
+more root blocks: the opening's work follows the committed entries, not the shards. The
+frozen-deployment release test measures the trade at the deployment's `K` and the join's fan-in.
 
 ## 2. How a family circuit is assembled
 
@@ -203,16 +205,17 @@ delegation builder's selector rule (§2), or `validate`'s other construction rul
 ceiling among them.
 
 **`checker::TamperHarness`** re-proves a statement with witness cells or boundary scalars changed,
-as an honest prover would prove the changed witness — each channel's multiplicities recounted
-unless one is what changed or the changed tuple is in no table, a fresh global commit phase where
-the boundary or a memory column moved, the changed memory columns recommitted in it, every shard
-re-proved — then verifies a shard or the block and asserts the refusal's class (a `Lookup`'s
-channel too), or that a change breaking nothing verifies. A setup column cannot be recommitted, the
-key fixing it, so a twin that moves one — the image column, a generic-table row — is refused by the
-opening, `Opening`. It relies on the prover checking nothing ([gkr.md](gkr.md) §5) and runs on the
-archived path ([streaming.md](streaming.md) §6). `checker::tamper_columns` is its cell writer, the
-tamper and the recount on one shard's columns, which `host::check`'s twins write into the streamed
-witness ([streaming.md](streaming.md) §7).
+as an honest prover would prove the changed witness — each channel's multiplicities recounted unless
+one is what changed or the changed tuple is in no table, a fresh global commit phase where the
+boundary or a memory column moved, the changed memory columns recommitted in it, every shard
+re-proved — then verifies a shard or the block and asserts the refusal's class (a `Lookup`'s channel
+too), a multiset fault through the block, whose memory argument alone reads every shard's roots
+([proof.md](proof.md) §6), or that a change breaking nothing verifies. A setup column cannot be
+recommitted, the key fixing it, so a twin that moves one — the image column, a generic-table row —
+is refused by the opening, `Opening`. It relies on the prover checking nothing ([gkr.md](gkr.md) §5)
+and runs on the archived path ([streaming.md](streaming.md) §6). `checker::tamper_columns` is its
+cell writer, the tamper and the recount on one shard's columns, which `host::check`'s twins write
+into the streamed witness ([streaming.md](streaming.md) §7).
 
 **A dump** (`checker::dump`, CLI in [tools.md](../tools.md) §4) prints the columns by address and
 name, each list's gates in [gkr.md](gkr.md) §1's template with their relations, the flat relations

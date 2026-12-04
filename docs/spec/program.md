@@ -189,7 +189,8 @@ the family set, and nothing selects it:
    [precompiles.md](precompiles.md) §1).
 
 A height is a parameter (`ProgramParams::heights`, defaulting to
-`constants::family::DEFAULT_HEIGHTS`, [circuits.md](circuits.md) §1), except the public families',
+`constants::family::DEFAULT_HEIGHTS`, the standard heights of [circuits.md](circuits.md) §1.1),
+except the public families',
 pinned at `2^12` because it places their windows ([public-values.md](public-values.md) §2). Five
 things constrain it:
 
@@ -204,7 +205,7 @@ things constrain it:
   ([add-sub.md](add-sub.md) §6); `2^16` for every delegation family but `POSEIDON2_ROUNDS`, which
   reads no lookup ([lookup.md](lookup.md) §3);
 - for a block a deployment's recursion verifies, the family's **standard height**, one a family
-  for every guest ([circuits.md](circuits.md) §1.1, proposed): the native prover and verifier take
+  for every guest ([circuits.md](circuits.md) §1.1): the native prover and verifier take
   any height the others allow, a deployment's leaves that one alone.
 
 `bytecode_size_words`, `2^20` (4 MiB) by default, is a declared ceiling on the words from

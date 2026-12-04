@@ -806,11 +806,10 @@ is used before the block ends, or a lane to absorb lies off the op's base.
 
 A class's **table** is the list of programs `recursion::table(class)` emits, in a fixed order,
 concatenated into `.apogee.rx`; a program's `rpc_0` is its offset. A deployment
-([orchestration.md](orchestration.md) §1.2) names its **supported families**, each at its
-**standard height** `h_f` ([circuits.md](circuits.md) §1.1, proposed): one height a family, the
-same for every guest and never varied by one.
-A table is a function of them, of the **batch bound** `K` its `BATCH_BEGIN` holds and of the
-fan-in `F` alone — never of a workload, a profile or a guest's counts:
+([orchestration.md](orchestration.md) §1.2) names its **supported families**, each at its **standard
+height** `h_f` ([circuits.md](circuits.md) §1.1): one height a family, the same for every guest and
+never varied by one. A table is a function of them, of the **batch bound** `K` its `BATCH_BEGIN`
+holds and of the fan-in `F` alone — never of a workload, a profile or a guest's counts:
 
 - **The leaf class's** verifies one batch of at most `K` base shards, `K` the deployment's, at
   most `MAX_BATCH_SHARDS` ([proof.md](proof.md) §5.1), and closes no block: for each supported
@@ -978,14 +977,14 @@ K  ≤  ⌊(2^20 − t_c) / (258 + 12·n_max)⌋        n_max = max over the sup
 ```
 
 `n(f, h)` a pair's root blocks (`root-geometry.txt`'s `blocks`, §5.1 item 1) and `t_c` that of the
-class a batch of `K` shards of `n_max` reaches. At the proposed standard heights
+class a batch of `K` shards of `n_max` reaches. At the standard heights
 ([circuits.md](circuits.md) §1.1) `n_max` is 356, `JUMP_BRANCH_SLT`'s at `2^20`: 4,530 rows a
 shard, so `K` is below 232 less the tail's share, where `POSEIDON2` at `2^22`, of 1,176 blocks,
 held it to about 72. Both checks run when the deployment is built and never while it runs: a batch
 of at most `K` supported shards and a join of at most `F` children fit by construction, and nothing
 is priced or refused for its size at runtime.
 
-**Whether the leaf's table fits is open.** By hand (E), at the proposed standard heights
+**Whether the leaf's table fits is open.** By hand (E), at the standard heights
 ([circuits.md](circuits.md) §1.1): the registry's 23 application families, 0–14 and 21–28, one
 kind each, hold 4,050 root blocks in all (`root-geometry.txt`), from 2, `PUBLIC_OUTPUT`'s at
 `2^12`, to 356. Their `GROUP`s are exactly `Σ(258 + 12·n(κ)) = 54,534` `RX_CHAL` ops and about
@@ -1080,17 +1079,11 @@ computes RX's own hints (`INV`, `SPLIT`, positions) itself ([rx.md](rx.md) §4.1
 - **B4**, the time windows' order ([proof.md](proof.md) §8), which adds nothing to soundness: no
   segment carries a shard's time window, and a refusal at B4 alone is one place §6.6's first check
   expects `verify_block` and the node to differ.
-- **Step 10a, and B5 over the statement's roots.** The recursive path never reads the statement's
-  listed roots, `memory_roots`: a node multiplies the roots each shard's proof outputs into its
-  segment's products (§4.3) and reconciles them at `CLOSE` (C5), as `verify_block`'s 10a and B5
-  together do for roots the statement lists honestly. So a block a node closes is one
-  `verify_block` accepts except at B4 and 10a, B5 taken over the roots its proofs output
-  ([proof.md](proof.md) §10.3). A statement whose listed roots are not its proofs', which
-  `verify_block` refuses at 10a or B5 as `MemoryArgument`, a node closes when its proofs' roots
-  reconcile: the claim `(identity, io)` names no root, and the statement with its proofs' roots
-  listed is one `verify_block` accepts, so the claims the two accept are the same. A statement
-  whose roots do not reconcile, which `verify_block` refuses at B5 before any shard, the node
-  refuses at the first shard check that
+- **The memory argument before the shards.** A node multiplies the roots each shard's proof
+  outputs into its segment's products (§4.3) and reconciles them at `CLOSE` (C5), over the same
+  roots `verify_block`'s B5 reads from the same proofs, so the two accept the same blocks
+  ([proof.md](proof.md) §10.3); only the order differs. A block whose roots do not reconcile, which
+  `verify_block` refuses at B5 before any shard, the node refuses at the first shard check that
   fails, or else at `CLOSE` as `MemoryArgument` (C5). A tamper twin, its statement rebuilt from the
   tampered witness, reaches C5 as `MemoryArgument` unless a shard check refuses it first, where
   `verify_block` names B5.

@@ -24,9 +24,9 @@ prover does not control ([proof.md](spec/proof.md) §1, §3):
   ([proof.md](spec/proof.md) §7).
 
 The proof's **statement**, `PublicInputs`, carries the public input bytes, the public output bytes
-(the **journal**), the exit status, and the record of the execution's shape — shard counts, memory
-windows, the final registers and pc, and every shard's memory commitment and roots
-([proof.md](spec/proof.md) §1).
+(the **journal**), the exit status, and the record of the execution's shape — shard counts, its
+statement order, memory windows, the final registers and pc, and every shard's memory commitment —
+but no shard's memory roots, which each shard's proof outputs ([proof.md](spec/proof.md) §1).
 
 A proof that verifies is meant to establish that the program of that identity, started at its entry
 pc over its image, with the public input in its input window and some advice of the prover's

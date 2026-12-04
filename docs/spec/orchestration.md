@@ -91,7 +91,7 @@ function of its statement and `K` alone; a block of at most `K` shards is one ba
 server sizes. A block slot, whose size grows with `K` as `2K·H + O_K` (§4.1), must fit the servers
 the deployment runs on (§4.4), and every batch of at most `K` supported shards must fit the leaf's
 capacity, its table holding every root class such a batch reaches in any order (§1.3, §1.4);
-`RX_CHAL`'s `2^20` cap alone keeps `K` below about 232 at the proposed standard heights
+`RX_CHAL`'s `2^20` cap alone keeps `K` below about 232 at the standard heights
 ([recursion.md](recursion.md) §6.4). A larger `K` makes fewer leaves a block; §7's measurements
 give both sides at each candidate.
 
@@ -317,9 +317,9 @@ between them:
    every leaf of the workload has finished, so it waits for the slowest leaf.
 
 Each stage is sized against the whole machine on its own (§4.4), so a server runs one stage at a
-time: a workload's stage 1, then its stage 2, then the next workload's stage 1. What crosses the
-barrier waits in storage, the blocks' headers, keys and claims among it, from which stage 2
-computes the claims chain (§3.1).
+time, across workloads as within one (§4.3): a workload's stage 1, then its stage 2, then the next
+workload's stage 1, never two at once. What crosses the barrier waits in storage, the blocks'
+headers, keys and claims among it, from which stage 2 computes the claims chain (§3.1).
 
 | parameter | stage | |
 | --- | --- | --- |
@@ -427,6 +427,13 @@ and the claims chain before each block it closes from storage, and its proof goe
 the join taking it starts. When the top exists, `Final` runs alone, within a join slot's room
 (§3.1).
 
+**One stage at a time.** A server runs one stage at a time, across workloads as within one. A
+workload's stage 2 starts only once its stage 1 has ended, at the barrier, and the next workload's
+stage 1 starts only once that stage 2 has ended with its `Final`: a server never starts a stage 1
+while a stage 2 runs, nor a stage 2 while a stage 1 runs. A workload submitted meanwhile waits,
+holding nothing. So at any moment the machine holds one stage's slots and nothing of the other,
+which is what each stage's side of the startup check assumes (§4.4).
+
 **What storage keeps.** A node proof and its lists, from its job's end until its reader starts —
 the join taking it, or `Final`; a block's header and key, until the join closing the block has
 started; and each block's claim and the claims chain before it, from the block's pass 1 and from
@@ -437,7 +444,7 @@ holds nothing but these.
 
 `tree::Server::start(deployment, params)` builds the deployment's two node setups once (§2.1) and
 holds `params` to the machine. It refuses to start, `tree::StartError`, unless each stage fits the
-whole machine on its own:
+whole machine on its own, as one stage at a time lets it (§4.3):
 
 ```text
 stage 1    B·RAM_slot + Q + n_L·R_L(s_L) + reserve  ≤  memory
@@ -463,14 +470,14 @@ for memory, only for its inputs, a slot, the pause rule or room in the queue.
 
 ### 4.5 No deadlock
 
-A workload's waits are these: a claim, for the pause rule; a complete batch, for the batch before
-it to be handed over; a hand-over, for room in the queue; a free block slot, while a hand-over
-waits; a free leaf slot, for a batch; stage 2, for the barrier; and a join, for its children and a
-join slot. None is made on rayon's pool or under a lock — a claim waits on its worker's thread
-before it takes a shard, a window round claims before it starts, and a hand-over waits on the
-thread that opened its batch, a worker or the thread that ran a window round — so a waiting thread
-holds no shard, no lock and no thread of the pool that an opening, a shard or a leaf needs
-([streaming.md](streaming.md) §5). No wait closes a cycle:
+A workload's waits are these: a claim, for the pause rule; a complete batch, for the batch before it
+to be handed over; a hand-over, for room in the queue; a free block slot, while a hand-over waits; a
+free leaf slot, for a batch; stage 2, for the barrier; a join, for its children and a join slot; and
+a workload's stage 1, for the stage 2 before it to end (§4.3). None is made on rayon's pool or under
+a lock — a claim waits on its worker's thread before it takes a shard, a window round claims before
+it starts, and a hand-over waits on the thread that opened its batch, a worker or the thread that
+ran a window round — so a waiting thread holds no shard, no lock and no thread of the pool that an
+opening, a shard or a leaf needs ([streaming.md](streaming.md) §5). No wait closes a cycle:
 
 1. **Within a slot.** Let `h` be the oldest batch not handed over. Every batch below `h` is handed
    over, so the pause rule admits every claim in batches `h` and `h + 1`. Claims follow statement
@@ -490,7 +497,9 @@ holds no shard, no lock and no thread of the pool that an opening, a shard or a 
    node proof, and a leaf's proof goes to storage. By items 1 and 2 every block a slot takes ends,
    and a free block slot waits only while a hand-over waits, which ends; with `B ≥ 1` every block
    is taken, every batch is handed over and taken, and every leaf ends. So the barrier is reached,
-   and the one wait between the stages, stage 2's on the end of stage 1, ends.
+   and stage 2's wait on the end of stage 1 ends. The other wait between stages, a workload's
+   stage 1 on the stage 2 before it, ends with that stage 2, by item 4, which waits for nothing of
+   a later workload.
 4. **In stage 2's fixed DAG.** The joins are the fixed tree's (§3.1). A join's children are proofs
    of the level below it, so its edges point down the levels and close no cycle. A join starts
    with every input it reads already in storage, holds one join slot, and

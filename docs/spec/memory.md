@@ -296,8 +296,8 @@ R_b = T(REG, 0, t_0, 0, 0) · ∏_{r=1}^{31} T(REG, r, t_r, v_r, u_r) · T(PC, 0
 through `gkr_verify::eval_gate` on the circuits' own tuple gate, `read_tuple` of `pc` or `rs1`,
 so the boundary and the circuits cannot disagree on the parts; `gkr_verify::reconciles` is the
 equation, which `verifier_core::verify_global_memory` runs once per statement
-([proof.md](proof.md) §6). A shard's roots are its GKR outputs, held to the statement's entry by
-its own verification.
+([proof.md](proof.md) §6). A shard's roots are its GKR outputs, which its own verification binds
+and the reconciliation reads from its proof; the statement does not list them.
 
 **The count.** Read each query as an edge from its read tuple to its write tuple. Inits are only
 written and finals only read, so a balanced multiset is paths from inits to finals plus loops. A
@@ -358,7 +358,8 @@ fixed, because what is chosen after them can be solved for:
 - last, the 95 boundary scalars: a final value chosen afterwards reconciles any trace,
   `v_r = (target − γ_M − REG − α_addr·r − α_ts·t_r − α_hi·u_r)/α_val`.
 
-The roots are not absorbed: each shard's GKR proof binds its own.
+The roots are no part of the statement and are not absorbed: each shard's GKR proof outputs and
+binds its own.
 
 ### 6.2 The image column and the entry pc
 
