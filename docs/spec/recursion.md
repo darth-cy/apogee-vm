@@ -802,8 +802,13 @@ the list is a value the programs compute and the batch blob carries:
    slice: `OPENSLICE` `i` binds the blocks `[w·i, min(w·(i + 1), B))`, the last `B − w·(o − 1)`
    of them, fewer than `w` where `w` does not divide `B`, its count `min(w, B − w·i)` a data
    comparison. `ROOT`'s part is about 20 rows and four a step of the rank.
-7. **The profile.** `PROFILE` computes the `B` view's run profile (§6.4 item 3) once a root, at the
-   longest view among the table's kinds, so one `PROFILE` serves every batch.
+7. **The profiles.** `PROFILE` computes the `B` view's run profile (§6.4 item 3) once a root, at the
+   longest view among the table's kinds, so one `PROFILE` serves every batch, and the `D` view's:
+   `F_D(j)`, the sums of a block's partial runs at `j·c_D`, `c_D = d_op·δ/64` a block's elements,
+   for `j` below the table's largest rank times `OPEN_SLICE`'s 256 blocks. The batch's view is `w`
+   blocks wide, data (item 6), so row `r`'s block `k` is `F_D(r·w + k)`, a `READ` at a data index:
+   one `F_D` serves every width. `PROFILE` seals both into the state; each `GROUP` reads `F` and
+   each `OPENSLICE` reads `F_D`, held to the seal.
 8. **The ends.** `ROOT_END(μ)` adds the terms no group or slice holds, the scalar row's and
    `κ̃(r₂)`, and makes the fused and setup sumchecks' last checks; it asserts that the running
    offsets are the totals, that `s = b` and that the claim chains are equal.
@@ -953,7 +958,8 @@ reading the ledger's record where it lies:
    reads, is computed once a root, by `PROFILE` after `ROOT`: the runs' sums `F(j)` for `j` below
    the longest `n_B·W_g` among the table's kinds, so that group `g`'s row `i`, run `k`, is
    `F(i·W_g + k)`, `W_g` its view's runs a row. `PROFILE` seals `F` into the state of the stage
-   `GROUPS`, its lanes beside it; each `GROUP` reads them and holds them to the seal.
+   `GROUPS`, its lanes beside it; each `GROUP` reads them and holds them to the seal. The `D`
+   view's `F_D` likewise (§5.1 item 7), which each `OPENSLICE` reads.
 4. `OPEN`'s walk (§4.2). Its one program whose sponge the statement's positions move,
    `BOUNDARY(g)`, is a program of the walk blob alone at each of eight positions; every other is a
    body at the one position its config's family count fixes, `IDENTITY(f, h)` at each its family's
@@ -1011,6 +1017,21 @@ counts its every family and the walk takes each one's `IDENTITY`, so a config na
 it has, one of no shard at count 0. The table's rows against the heights are measured from the
 programs' records (`crates/recursion/tests/capacity.rs`); a table at or above a height is a class
 whose image does not derive (`RxTableTooShort`).
+
+**Known levers on the worst run.** Measured on the generic programs as emitted
+(`capacity.rs`'s `the_k_shard_leaf_table_and_worst_run`), the leaf's worst run is about 74,000
+`RX_ARITH` rows a shard at the standard heights, which holds `K` near 52 at `N22`; three parts of it
+are known to be reducible, none of them done:
+
+- `GROUP(κ)`'s fixed cost a call: each costs 14,000 to 29,000 `RX_ARITH`, about 12,000 of it the
+  same whatever the kind — the state's loads, the `eq` tables of `r₂`'s and `τ₁`'s high parts it
+  builds each call, and its phase wrapper. Up to about 12,000 a shard, less what carrying the
+  tables between calls costs.
+- The `D` profile, `F_D`'s 512 lanes, loaded and held to its seal by every `OPENSLICE` call: about
+  1,000 `RX_ARITH` and 2,000 `RX_ROUNDS` a slice.
+- `OPENSLICE`'s block masks, `[k < blocks]` for its 256 blocks, four rows each: about 1,000 rows a
+  slice, which a thermometer `READ` — one table of 512 entries `[j < 256]`, read at `256 + k −
+  blocks` — halves.
 
 **What a run takes** is the sum of its calls' programs (`recursion::cost`), so a part a batch runs
 counts once a batch, in every leaf and every child of a join, where the table counts it once. The
