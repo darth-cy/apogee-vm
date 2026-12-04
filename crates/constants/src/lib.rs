@@ -108,10 +108,8 @@ pub mod transcript_tags {
 
     /// **Retired** with G4 (`docs/spec/transcript.md` §4): the statement's
     /// window ids are G6a's [`SHARD_POSITION`] messages, each at its shard's
-    /// position, and no message of the native format carries 17. The number
-    /// stays named only for the recursion programs of the fixed statement
-    /// order, which still absorb it and which the K-shard stages 3–4 replace;
-    /// it is never reassigned.
+    /// position, and no message of the format carries 17. The number stays
+    /// named so that it is never reassigned.
     pub const MEMORY_WINDOWS: u64 = 17;
 
     /// Scalars. The 64 register and pc boundary scalars
@@ -215,10 +213,8 @@ pub mod transcript_tags {
     pub const ADMITTED: u64 = 36;
 
     /// **Retired** with the shard records' chain (`docs/spec/transcript.md`
-    /// §4): no message of the format carries 37. The number stays named only
-    /// for the old segments and closing (`verifier_core::node::legacy`) and
-    /// the recursion programs that still walk the record chain, which the
-    /// K-shard stage 4 replaces with the cursor and the key root; it is never
+    /// §4), which the cursor and the key root replaced: no message of the
+    /// format carries 37. The number stays named so that it is never
     /// reassigned.
     pub const SHARD_RECORD: u64 = 37;
 
@@ -246,10 +242,10 @@ pub mod transcript_tags {
     pub const CLAIM_MERGE: u64 = 41;
 
     /// **Retired** with the batch shapes (`docs/spec/transcript.md` §4): a
-    /// batch is opened as its shards stand, and no message carries 42. The
-    /// number stays named only for the recursion programs that still open
-    /// under a shape, which the K-shard stage 3 replaces; it is never
-    /// reassigned.
+    /// batch is opened as its shards stand, and no message of the format
+    /// carries 42. The number stays named for the compiled opening programs
+    /// kept as the generic opening's reference (`recursion::programs::
+    /// opening`), and is never reassigned.
     pub const BATCH_SHAPE: u64 = 42;
 
     /// Scalars. G6a, per statement position `p` in order, before the

@@ -17,8 +17,7 @@
 //! whether the class holds them ([`Cost::over`]).
 //!
 //! Without items, a run is [`estimate`]d from the table alone, each call by
-//! its name. A join's fan-in is a deployment's parameter, `F`, which its
-//! table is sized for (stage 4b).
+//! its name. A join's fan-in is a deployment's parameter, `F`.
 
 use std::sync::OnceLock;
 

@@ -28,10 +28,7 @@
 //! state; [`merge_segments`] joins adjacent ones; and [`close_segments`]
 //! holds a block's merged segment to its [`ClosingInputs`] and key, C1 to
 //! C5, answering with the block's claim and the digest of the record it
-//! reconstructed. The fixed statement order's formats, which the recursion
-//! programs verify until the K-shard stage 4b replaces them, are [`legacy`].
-
-pub mod legacy;
+//! reconstructed.
 
 use alloc::vec::Vec;
 

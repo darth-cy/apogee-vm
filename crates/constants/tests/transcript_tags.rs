@@ -61,8 +61,8 @@ fn every_number_is_a_named_tag_or_retired() {
     assert_eq!(tags::NAMES.len(), 43);
     assert_eq!(tags::NAMES[42], "SHARD_POSITION");
     assert_eq!(tags::NAMES[34], "CIRCUIT_DIGEST");
-    // The retired numbers still named for the programs K-shard stages 3–4
-    // replace are the numbers the format retired.
+    // The retired numbers, still named so that none is reassigned, are the
+    // numbers the format retired.
     assert_eq!(
         [tags::MEMORY_WINDOWS, tags::SHARD_RECORD, tags::BATCH_SHAPE],
         [17, 37, 42]

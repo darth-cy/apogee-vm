@@ -34,7 +34,7 @@ fn advice() -> Vec<u8> {
 /// and output strings' digests recorded by the batch that holds their
 /// windows, and no walk left pending.
 #[test]
-#[ignore = "K-shard stage 3/4: a 2^20 statement; run with --include-ignored --test-threads=1"]
+#[ignore = "a 2^20 statement: the dev server, --release --test-threads=1"]
 fn a_proved_blocks_shards_run_as_verify_shard_local() {
     let setup = common::public_io_setup();
     let block = common::streamed(&setup, &common::public_io_io(&advice()));

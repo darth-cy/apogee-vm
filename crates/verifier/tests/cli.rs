@@ -20,8 +20,9 @@
 //!   F4 to F6 read a journal that only a verified block proves.
 //!
 //! **Heavy**, `#[ignore]`d for the dev server:
-//! - a real final proof, `guests/public-io`'s block closed whole in one `N20`
-//!   leaf (`recursion::prove_leaf`), the top of a tree of one node: accepted
+//! - a real final proof, `guests/public-io`'s block in batches of `K = 4`, a
+//!   leaf of `N22` a batch and the join closing them, the top of a tree of
+//!   one join: accepted
 //!   from its files with its one claim on stdout; refused altered at F1, F2,
 //!   F3 and F6; and the block's own files refused as no final proof, its
 //!   key's identity admitted or not;
@@ -44,9 +45,10 @@ use verifier::{
     BlockClaim, BlockProof, NodeInput, NodeJournal, ProgramIdentity, PublicInputs, SetupClaim,
     VerifyingKey,
 };
+use verifier_core::wire::Writer;
 use verifier_core::{
-    claims_chain, BoundaryFinals, Commitment, GkrProof, Opening, OpeningBatch, ShardProof,
-    SETUP_VARS, ZERO_DIGEST,
+    claims_chain, write_claims, BoundaryFinals, Commitment, GkrProof, Opening, OpeningBatch,
+    ShardProof, SETUP_VARS, ZERO_DIGEST,
 };
 
 /// The usage line, which names the one form.
@@ -58,11 +60,7 @@ const F1: &str = "statement: the key's identity is not an admitted one";
 const F2: &str = "statement: the node's admitted identities are not the verifier's";
 const F4: &str = "statement: the journal lists an open segment";
 const F5: &str = "opening: the setup claim does not hold";
-// Kept for stage 4b's final-proof test over a leaf and its join.
-#[allow(dead_code)]
 const F6_COUNT: &str = "statement: the claims are not as many as the journal's";
-// Kept for stage 4b's final-proof test over a leaf and its join.
-#[allow(dead_code)]
 const F6_CHAIN: &str = "statement: the claims are not the journal's chain";
 
 // ---------------------------------------------------------------------------
@@ -149,8 +147,6 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-// Kept for stage 4b's final-proof test over a leaf and its join.
-#[allow(dead_code)]
 /// A claim as the CLI prints it: `<identity> <io>`, each digest's lanes'
 /// canonical bytes in order as lowercase hex, then a newline.
 fn claim_line(claim: &BlockClaim) -> String {
@@ -550,8 +546,6 @@ fn a_synthetic_final_proof_is_refused_at_f1_f2_and_f3() {
 // A real final proof
 // ---------------------------------------------------------------------------
 
-// Kept for stage 4b's final-proof test over a leaf and its join.
-#[allow(dead_code)]
 /// `guests/public-io`'s advice, as `crates/recursion/tests/leaf.rs` proves
 /// it.
 fn public_io_advice() -> Vec<u8> {
@@ -560,36 +554,49 @@ fn public_io_advice() -> Vec<u8> {
         .collect()
 }
 
+/// The join's table over the application `pairs` (`docs/spec/recursion.md`
+/// §6.4), as `tree::tables` builds it: the batch programs over `N22`'s node
+/// statement at its shard count, the closing programs over `pairs`, and a
+/// header at every family count a config of `pairs` can have, from the five
+/// window families to all of them, and for the node config.
+fn join_table_of(pairs: &[(u32, u32)]) -> recursion::Table {
+    use recursion::class::Class;
+    use recursion::programs::frame::{BASE, NODE};
+    let class = Class::N22;
+    let node_k = class.shape().expect("N22's node shape").len();
+    let nodes = recursion::table::Leaf::new(class, &class.config(), node_k)
+        .unwrap_or_else(|e| panic!("the node leaf: {e}"));
+    let mut configs: Vec<(u64, usize)> = (5..=pairs.len()).map(|m| (BASE, m)).collect();
+    configs.push((NODE, class.config().len()));
+    recursion::table::join_table(&nodes, pairs, &configs)
+        .unwrap_or_else(|e| panic!("the join's table: {e}"))
+}
+
 /// **A final proof is accepted from its files, and refused altered**
 /// (`docs/tools.md` §6, `docs/spec/proof.md` §10.4). `guests/public-io`'s
-/// block, one batch under its statement's own profile, closed whole in one
-/// `N20` leaf admitting `N20`'s identity (`recursion::prove_leaf`): the top
-/// of a tree of one node, its journal the block's claim and no open segment.
-/// Written by `write_final` and handed to the CLI with the deployment's list:
-/// exit 0, the claim alone on stdout. Then refused, exit 1: F1 and F2 by
-/// verifiers admitting another program or a longer list; F3 with a shard of
-/// the top block tampered; F6 with claims not the journal's — none, the claim
-/// twice, its `io` changed. And the block's own files, as a final proof's
-/// four, are no final proof: its key's identity is not admitted (F1), and to
-/// a verifier admitting the app, its statement is not a node's (F2).
+/// block proved at `K = 4`, a leaf of `N22` over each of its batches, and the
+/// join of `N22` over them closing the block (`recursion::prove_join`): the
+/// top of a tree of one join, its journal the block's claim and no open
+/// segment. Written by `write_final` and handed to the CLI with the
+/// deployment's list, the leaf's identity then the join's: exit 0, the claim
+/// alone on stdout. Then refused, exit 1: F1 and F2 by verifiers admitting
+/// another program or a longer list; F3 with a shard of the top block
+/// tampered; F6 with claims not the journal's — none, the claim twice, its
+/// `io` changed. And the block's own files, as a final proof's four, are no
+/// final proof: its key's identity is not admitted (F1), and to a verifier
+/// admitting the app, its statement is not a node's (F2).
 #[test]
-#[ignore = "K-shard stage 3/4: the fixed order's N20 leaf verifies no run of K. Proves guests/public-io's block (a 2^20 statement), sets up N20's image and proves an N20 leaf, about 1.5 billion cells (orchestration.md §1.4): the dev server, --release --test-threads=1"]
-#[cfg(any())]
+#[ignore = "proves guests/public-io's block, sets up N22's leaf and join, proves a leaf a batch and the join closing them: the dev server, --release --test-threads=1"]
 fn a_final_proof_is_accepted_from_its_files_and_refused_altered() {
-    use recursion::class::{Class, Menu};
-    use recursion::native::Item;
-    use recursion::{prove_leaf, NodeSetup};
-    use verifier_core::Profile;
+    use recursion::class::Class;
+    use recursion::node::run::{Child, Closing, Item, LeafBatch};
+    use recursion::{prove_join, prove_leaf, NodeSetup};
+    use verifier_core::ClosingInputs;
 
+    const K: u32 = 4;
     let setup = common::public_io_setup();
     let io = common::public_io_io(&public_io_advice());
-    let archive = common::archive_of(&setup.program, &io);
-    let counts = prover::statement_inputs(&setup, &archive)
-        .expect("the statement")
-        .shard_counts;
-    let profile = Profile::of(&setup.vk.config, &counts);
-    let shape = profile.shape().expect("the registry's circuits");
-    let block = common::streamed_k(&setup, &io, shape.len() as u32);
+    let block = common::streamed_k(&setup, &io, K);
     let vk = &setup.vk;
     let base = block.statement();
     let claim = BlockClaim {
@@ -597,31 +604,63 @@ fn a_final_proof_is_accepted_from_its_files_and_refused_altered() {
         io: transcript::io_digest(&base.input, &base.output),
     };
 
-    let menu = Menu::new(&[Class::N20], &[profile]);
-    let table =
-        recursion::table::table(Class::N20, &menu).unwrap_or_else(|e| panic!("N20's table: {e}"));
-    let node = NodeSetup::new(table).unwrap_or_else(|e| panic!("N20's image: {e}"));
-    let admitted = [node.identity()];
-    let leaf = prove_leaf(
-        &node,
-        &admitted,
-        &[Item::Block { vk, block: &block }],
-        common::IN_FLIGHT,
+    // The leaf's class and the join's, set up; the deployment's list.
+    let pairs: Vec<(u32, u32)> = vk.config.families.clone();
+    let leaf_table = recursion::table::table(
+        &recursion::table::Leaf::new(Class::N22, &pairs, K as usize)
+            .unwrap_or_else(|e| panic!("the leaf: {e}")),
     )
-    .unwrap_or_else(|e| panic!("the leaf: {e}"));
-    assert_eq!(leaf.lists.claims, [claim], "the block's claim");
-    assert_eq!(leaf.journal.nsegs, 0, "no open segment");
+    .unwrap_or_else(|e| panic!("the leaf's table: {e}"));
+    let leaf_node = NodeSetup::new(leaf_table).unwrap_or_else(|e| panic!("N22's leaf: {e}"));
+    let join_node =
+        NodeSetup::new(join_table_of(&pairs)).unwrap_or_else(|e| panic!("N22's join: {e}"));
+    let admitted = [leaf_node.identity(), join_node.identity()];
+
+    // A leaf a batch, then the join over them, closing the block.
+    let mut leaves = Vec::new();
+    while let Ok(batch) = LeafBatch::of_block(vk, &block, leaves.len(), K) {
+        let proof = prove_leaf(
+            &leaf_node,
+            &admitted,
+            &[Item::Batch(batch)],
+            common::IN_FLIGHT,
+        )
+        .unwrap_or_else(|e| panic!("leaf {}: {e}", leaves.len()));
+        leaves.push(proof);
+    }
+    assert!(leaves.len() >= 2, "a block of more than K shards");
+    let items: Vec<Item> = leaves
+        .iter()
+        .map(|p| {
+            let public = p.public();
+            Item::Child(Child {
+                batch: LeafBatch::of_node(leaf_node.vk(), &p.block, 1)
+                    .unwrap_or_else(|e| panic!("a leaf's batch: {e}")),
+                closing: ClosingInputs::of(public),
+                input: NodeInput::from_bytes(&public.input)
+                    .unwrap_or_else(|e| panic!("a leaf's input: {e}")),
+                journal: p.journal.clone(),
+                segments: p.lists.segments.clone(),
+            })
+        })
+        .collect();
+    let closings = [Closing {
+        vk,
+        inputs: ClosingInputs::of(base),
+        h_before: ZERO_DIGEST,
+    }];
+    let input = NodeInput {
+        layer: 2,
+        admitted: admitted.to_vec(),
+    };
+    let top = prove_join(&join_node, &input, &items, &closings, common::IN_FLIGHT)
+        .unwrap_or_else(|e| panic!("the join: {e}"));
+    assert_eq!(top.journal.nblocks, 1, "the join closed the block");
+    assert_eq!(top.journal.nsegs, 0, "no open segment");
 
     let dir = scratch("final");
     let deployment = admitted_file(&dir, "deployment", &admitted);
-    write_final(
-        &dir,
-        "top",
-        node.vk(),
-        &leaf.block,
-        leaf.lists.claims.iter().copied(),
-    )
-    .expect("the final proof writes");
+    write_final(&dir, "top", join_node.vk(), &top.block, [claim]).expect("the final proof writes");
 
     let accepted = final_form(&deployment, &dir, "top");
     assert_eq!(accepted.code, 0, "{}", accepted.stderr);
@@ -637,13 +676,13 @@ fn a_final_proof_is_accepted_from_its_files_and_refused_altered() {
     let other = identity(9);
     final_form(&admitted_file(&dir, "other", &[other]), &dir, "top").refused(F1);
     final_form(
-        &admitted_file(&dir, "longer", &[node.identity(), other]),
+        &admitted_file(&dir, "longer", &[admitted[0], admitted[1], other]),
         &dir,
         "top",
     )
     .refused(F2);
 
-    let mut tampered = leaf.block.clone();
+    let mut tampered = top.block.clone();
     let (i, k) = tampered
         .shards
         .iter()
@@ -657,14 +696,8 @@ fn a_final_proof_is_accepted_from_its_files_and_refused_altered() {
         })
         .expect("a shard with a final evaluation");
     tampered.shards[i].gkr.layers[k].final_evals[0] += Fp2::ONE;
-    write_final(
-        &dir,
-        "tampered",
-        node.vk(),
-        &tampered,
-        leaf.lists.claims.iter().copied(),
-    )
-    .expect("the tampered proof writes");
+    write_final(&dir, "tampered", join_node.vk(), &tampered, [claim])
+        .expect("the tampered proof writes");
     final_form(&deployment, &dir, "tampered")
         .refused(&format!("{}: ", dir.join("tampered").display()));
 
@@ -679,7 +712,7 @@ fn a_final_proof_is_accepted_from_its_files_and_refused_altered() {
         ("changed", vec![changed], F6_CHAIN),
     ] {
         let paths =
-            write_final(&dir, stem, node.vk(), &leaf.block, [claim]).expect("the proof writes");
+            write_final(&dir, stem, join_node.vk(), &top.block, [claim]).expect("the proof writes");
         let mut w = Writer::new();
         write_claims(&mut w, &claims);
         std::fs::write(&paths.claims, w.bytes).expect("the claims written over");
@@ -691,15 +724,6 @@ fn a_final_proof_is_accepted_from_its_files_and_refused_altered() {
     final_form(&admitted_file(&dir, "app", &[vk.identity]), &dir, "base")
         .refused("statement: truncated");
     std::fs::remove_dir_all(&dir).ok();
-}
-
-/// Stage 4b rewrites [`a_final_proof_is_accepted_from_its_files_and_refused_altered`]
-/// over a leaf and the join that closes its block: a leaf closes none
-/// (`docs/spec/recursion.md` §4.4), so no leaf alone is a final proof's top.
-#[test]
-#[ignore = "K-shard stage 4b: a final proof's top is a join, which closes the block a leaf leaves open"]
-fn a_final_proof_waits_for_its_join() {
-    panic!("stage 4b: the final proof over a leaf and its join");
 }
 
 // ---------------------------------------------------------------------------

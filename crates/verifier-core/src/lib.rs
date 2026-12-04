@@ -41,7 +41,7 @@ pub use reduce::{
     verify_global_memory_roots, verify_opening_batch, verify_shard_local, ColumnClaims,
     GlobalChallenges,
 };
-pub use shape::{BatchShape, Kind, Padding, Profile, MAX_KIND_COLUMNS};
+pub use shape::{Kind, Profile, MAX_KIND_COLUMNS};
 pub use statement::{
     absorb_commitment, absorb_statement_descriptor, advice_first_window, batch_transcript,
     boundary_scalars, check_memory_windows, check_order, check_statement_rows, check_window_counts,

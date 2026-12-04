@@ -1,23 +1,20 @@
-//! The node's classes and their menus, `docs/spec/orchestration.md` §1 and
+//! The node's classes, `docs/spec/orchestration.md` §1 and
 //! `docs/spec/recursion.md` §2.1, §5.1.
 //!
 //! A [`Class`] fixes a node's R-profile heights, its slot count `K`, its
 //! advice windows `k` and its window height, and so its statement's one
-//! shape, `𝔫(c)` ([`Class::shape`]). A [`Menu`] is what a class verifies: the
-//! node shapes of the deployment's classes, which it joins, and the profiles
-//! whose leaf class it is. A class's table ([`crate::table`]) is a function
-//! of the two, its image ([`crate::image`]) of its table.
+//! shape, `𝔫(c)` ([`Class::shape`]). A class's table ([`crate::table`]) is
+//! a function of the deployment's supported pairs and `K` (the leaf's) or of
+//! the node statements and the pairs (the join's), its image
+//! ([`crate::image`]) of its table.
 
 use constants::delegation::rx::MAX_OPS;
 use constants::family;
-use pcs_verify::params::GROUPING;
 use program::ProgramParams;
 use verifier_core::{Kind, Profile};
 
 use crate::emit::Limits;
-use crate::node::batch::root_class;
 use crate::node::Layout;
-use crate::programs::opening::Root;
 
 /// Every class's window families' height (`docs/spec/orchestration.md` §1):
 /// `INIT_TEARDOWN`, `ZERO_WINDOWS` and `ADVICE_WINDOWS`.
@@ -213,65 +210,4 @@ impl Class {
     pub fn layout(self) -> Layout {
         crate::image::layout(self)
     }
-}
-
-/// A class's menu (`docs/spec/orchestration.md` §1.2): the deployment's
-/// classes, whose node shapes every class joins, and the profiles whose leaf
-/// class this one is, each a base config's mix.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Menu {
-    /// Smallest first, each once.
-    pub classes: Vec<Class>,
-    /// By ascending root class, then in the order the deployment names them.
-    pub profiles: Vec<Profile>,
-}
-
-impl Menu {
-    /// The menu of `classes` and `profiles`, in §1.2's order.
-    pub fn new(classes: &[Class], profiles: &[Profile]) -> Menu {
-        let mut classes = classes.to_vec();
-        classes.sort_unstable();
-        classes.dedup();
-        let mut profiles = profiles.to_vec();
-        // Stable: equal root classes keep the deployment's order.
-        profiles.sort_by_key(|p| p.shape().as_deref().map_or(usize::MAX, class_of));
-        Menu { classes, profiles }
-    }
-
-    /// The reference deployment's (`docs/spec/orchestration.md` §1.2), which
-    /// runs `N20` and `N22` and names one profile, the reference block's,
-    /// whose leaf class is `N20`: `N20`'s menu is `𝔫(N20)`, `𝔫(N22)` and the
-    /// reference shape, `N22`'s the two node shapes.
-    pub fn reference(class: Class) -> Menu {
-        match class {
-            Class::N20 => Menu::new(&[Class::N20, Class::N22], &[Profile::reference()]),
-            Class::N22 => Menu::new(&[Class::N20, Class::N22], &[]),
-        }
-    }
-
-    /// Its shapes, in order, each once: the node shapes, then the profiles'.
-    /// `ROOT(𝔰)`, `PROFILE(𝔰)`, `GROUP(𝔰, g)` and `ROOT_END(𝔰)` are named by
-    /// a shape's index here (`crate::table::names`). A class or profile with
-    /// no shape (a family the registry has no circuit for at its height) is
-    /// left out; the table refuses it.
-    pub fn shapes(&self) -> Vec<Vec<Kind>> {
-        let mut out: Vec<Vec<Kind>> = Vec::new();
-        let all = self
-            .classes
-            .iter()
-            .map(|c| c.shape())
-            .chain(self.profiles.iter().map(Profile::shape));
-        for shape in all.flatten() {
-            if !out.contains(&shape) {
-                out.push(shape);
-            }
-        }
-        out
-    }
-}
-
-/// The root class `2^μ` of a batch of `kinds` grouped by shard, or
-/// `usize::MAX` where no table plans it.
-pub fn class_of(kinds: &[Kind]) -> usize {
-    Root::new(kinds, GROUPING).map_or(usize::MAX, |r| root_class(&r.plan.schedule))
 }

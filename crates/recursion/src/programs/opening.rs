@@ -552,7 +552,7 @@ pub fn mask_lanes(positions: usize) -> usize {
 }
 
 /// O2a (`docs/spec/proof.md` §5.2), `ROOT(𝔰)`'s first message: `BATCH_SHAPE`
-/// `[G, ⌈G/32⌉ mask lanes, 4 lanes a kind]` (`BatchShape::lanes`) of the
+/// `[G, ⌈G/32⌉ mask lanes, 4 lanes a kind]` (the retired batch shape's lanes) of the
 /// shape `root` is compiled for, into the batch transcript `sp` after O1 and
 /// every O2. `G` and the kinds are constants of the program; the mask's
 /// lanes are the call's data at the cursor, absorbed where they lie and

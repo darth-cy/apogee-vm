@@ -347,10 +347,9 @@ pub fn statement_kinds(setup: &ProverSetup, io: &GuestIo) -> Vec<Kind> {
         .collect()
 }
 
-/// Each position's memory roots, its proof's first two outputs: the fixed
-/// statement order's record chain and closing read them beside the
-/// statement, which lists none (`docs/spec/proof.md` §1.1); K-shard stage 4
-/// replaces both with the cursor's.
+/// Each position's memory roots, its proof's first two outputs, as B4 and
+/// B5 read them from the proofs: the statement lists none
+/// (`docs/spec/proof.md` §1.1).
 pub fn roots_of(block: &BlockProof) -> Vec<[field::Fp2; 2]> {
     block
         .shards
