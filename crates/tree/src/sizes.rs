@@ -179,11 +179,11 @@ pub fn check(
             measured: sizes.threads,
         });
     }
-    let r_l = sizes.leaf(params.s_l).ok_or(StartError::Unmeasured {
+    sizes.leaf(params.s_l).ok_or(StartError::Unmeasured {
         size: "R_L",
         s: params.s_l,
     })?;
-    let r_j = sizes.join(params.s_j).ok_or(StartError::Unmeasured {
+    sizes.join(params.s_j).ok_or(StartError::Unmeasured {
         size: "R_J",
         s: params.s_j,
     })?;
@@ -199,21 +199,13 @@ pub fn check(
             d: sizes.d,
         });
     }
-    let stage1 = sizes
-        .ram_slot(k, params.s)
-        .and_then(|slot| slot.checked_mul(params.b as u64))
-        .and_then(|x| x.checked_add(params.q))
-        .and_then(|x| x.checked_add(r_l.checked_mul(params.n_l as u64)?))
-        .and_then(|x| x.checked_add(params.reserve));
+    let [stage1, stage2] = stage_needs(sizes, k, params);
     if stage1.is_none_or(|need| need > memory) {
         return Err(StartError::Stage1 {
             need: stage1,
             memory,
         });
     }
-    let stage2 = r_j
-        .checked_mul(params.n_j as u64)
-        .and_then(|x| x.checked_add(params.reserve));
     if stage2.is_none_or(|need| need > memory) {
         return Err(StartError::Stage2 {
             need: stage2,
@@ -221,6 +213,26 @@ pub fn check(
         });
     }
     Ok(())
+}
+
+/// The startup check's two sides at `params` (`docs/spec/orchestration.md`
+/// §4.4): stage 1's `B·RAM_slot + Q + n_L·R_L(s_L) + reserve` and stage 2's
+/// `n_J·R_J(s_J) + reserve`, what each stage holds at the most; `None` for a
+/// side past `u64`, or whose size `sizes` has not at the parameters' `s`.
+pub fn stage_needs(sizes: &Sizes, k: u32, params: &ServerParams) -> [Option<u64>; 2] {
+    let stage1 = sizes.leaf(params.s_l).and_then(|r_l| {
+        sizes
+            .ram_slot(k, params.s)?
+            .checked_mul(params.b as u64)?
+            .checked_add(params.q)?
+            .checked_add(r_l.checked_mul(params.n_l as u64)?)?
+            .checked_add(params.reserve)
+    });
+    let stage2 = sizes.join(params.s_j).and_then(|r_j| {
+        r_j.checked_mul(params.n_j as u64)?
+            .checked_add(params.reserve)
+    });
+    [stage1, stage2]
 }
 
 /// Why a deployment's sizes are not derived.

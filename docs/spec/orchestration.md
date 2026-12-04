@@ -789,6 +789,13 @@ short batches of every length a block's last batch can have — and holds each o
 `O_K`, each handoff's bytes below `P` and each leaf's peak below `R_L`, all three derived over every
 legal batch (§7.1): a value above its bound fails the test, and the derivation is fixed.
 
+The test is `crates/host/tests/release.rs`, its openings `crates/tree/tests/release.rs`, both
+run on the dev box ([tools.md](../tools.md) §10). Each workload is held first, by pass 1 alone, to
+what it is for: its blocks' family sets distinct, its counts moved, a family of no position on the
+earlier input and of some on the later, a block of at least four batches beside one of one. A
+leaf's peak is measured as live heap over a leaf proved alone, beside its batch's bytes; the
+stages' resident memory is sampled from `/proc/self/status`, the dev box being Linux.
+
 ### 7.5 Calibration to re-derive
 
 Each is re-derived with the frozen deployment — set from its measurements and light checks

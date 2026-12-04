@@ -322,4 +322,13 @@ cargo test --release -p verifier --test final_proof --test cli -- --include-igno
 # End to end: a deployment, a server, two blocks through both stages, the final proof verified
 /usr/bin/time -v cargo test --release -p host --test prove \
   -- --include-ignored --test-threads=1 --nocapture
+
+# The release test (orchestration.md §7.4): a deployment frozen from the dev box's measured sizes
+# and server parameters, the file APOGEE_RELEASE names (crates/host/tests/release.rs lists its
+# lines); its openings against O_K and P, then its workloads end to end, the CLI built first
+cargo build --release -p verifier
+APOGEE_RELEASE=<inputs> cargo test --release -p tree --test release \
+  -- --include-ignored --test-threads=1 --nocapture
+APOGEE_RELEASE=<inputs> /usr/bin/time -v cargo test --release -p host --test release \
+  -- --include-ignored --test-threads=1 --nocapture
 ```

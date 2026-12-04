@@ -37,4 +37,4 @@ pub use run::{
     MAX_WORKLOAD_BLOCKS,
 };
 pub use server::{FinalProof, NodeSetup, Server};
-pub use sizes::{check, DeriveError, Measured, ServerParams, Sizes, StartError};
+pub use sizes::{check, stage_needs, DeriveError, Measured, ServerParams, Sizes, StartError};
