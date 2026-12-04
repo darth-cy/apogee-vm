@@ -1245,6 +1245,192 @@ fn the_k_shard_leaf_table_and_worst_run() {
         })
     };
 
+    // The generic programs (stage 3), emitted: each body over its state as
+    // a program loads it; each phase wrapper the compiled program's rows
+    // less its compiled body's; and the generic state's lanes past the
+    // compiled one's, each loaded and absorbed at the wrapper's two seals.
+    use recursion::programs::frame::Cursor;
+    use recursion::programs::opening::generic::{
+        group_kappa, open_slice, openings as openings_body, root_end_mu, root_mu, state_lanes,
+        GPending, Gen, KindAt, Running,
+    };
+    use recursion::programs::opening::terms::profile_len;
+    use recursion::programs::opening::{self as op, Pending};
+    let minus = |a: &Rows, b: &Rows| Rows {
+        io: a.io.saturating_sub(b.io),
+        arith: a.arith.saturating_sub(b.arith),
+        chal: a.chal.saturating_sub(b.chal),
+        rounds: a.rounds.saturating_sub(b.rounds),
+    };
+    let times = |r: &Rows, n: u64| Rows {
+        io: r.io * n,
+        arith: r.arith * n,
+        chal: r.chal * n,
+        rounds: r.rounds * n,
+    };
+    // Words absorbed into a seal: an op and a rate block's permutation each
+    // eight.
+    let sealed = |words: u64| Rows {
+        arith: words,
+        rounds: 16 * words.div_ceil(8),
+        ..Rows::default()
+    };
+    let rho_top = 24usize;
+    let fold_digits_max = kinds
+        .iter()
+        .map(|k| k.shape().root().unwrap().fold_digits)
+        .max()
+        .unwrap();
+    let prof_len = kinds
+        .iter()
+        .map(|k| profile_len(&Root::new(std::slice::from_ref(k), GROUPING).unwrap().plan))
+        .max()
+        .unwrap();
+    let old_lanes = |plan: &recursion::programs::opening::Plan| 2 * (3 + plan.mu() + plan.tau1()) + 1 + 46 + 18 + 8;
+    let extra = |old: usize| sealed(2 * state_lanes(mu_top, rho_top, false).saturating_sub(old) as u64);
+    let mut groups_gen = Vec::new();
+    let mut wrap_min: Option<Rows> = None;
+    for (i, kd) in kinds.iter().enumerate() {
+        let ka = KindAt::of(kd).unwrap();
+        let root = Root::new(std::slice::from_ref(kd), GROUPING).unwrap();
+        let plan = &root.plan;
+        let n = profile_len(plan);
+        let old_body = data_rows("GROUP body", &|b| {
+            let mut cur = Cursor(0);
+            let mut p = Pending::load(b, plan, &mut cur);
+            let f = b.load_ext(cur.take(2 * n), n);
+            let _ = op::group_with(b, &root, 0, &mut p, Some(&f), &mut cur);
+        });
+        let gen_body = data_rows("GROUP(κ) body", &|b| {
+            let mut cur = Cursor(0);
+            let mut p = GPending::load(b, &mut cur, mu_top, rho_top, false);
+            let prof = b.load_ext(cur.take(2 * prof_len), prof_len);
+            let mut gen = Gen::new(
+                b, &root0, mu_top, rho_top, fold_digits_max, p.alpha, &p.r2, &p.tau1, &p.claim.rho,
+            );
+            let read = group_kappa(b, &ka, &mut gen, &mut p, &prof, &mut cur);
+            let chi = b.load(cur.take(8), 8);
+            let chi: [_; 8] = core::array::from_fn(|j| chi[j]);
+            let s = b.load(cur.take(1), 1)[0];
+            let _ = op::claim_link(b, &chi, s, kd, &read);
+        });
+        let wrap = minus(&groups[i].0, &old_body).plus(&extra(old_lanes(plan)));
+        if wrap_min.map_or(true, |w| wrap.arith < w.arith) {
+            wrap_min = Some(wrap);
+        }
+        groups_gen.push(wrap.plus(&gen_body));
+    }
+    let wrap_min = wrap_min.unwrap();
+    // OPENSLICE: its body, the D profile's lanes held to their seal.
+    let (rank_first, rank_steps) = recursion::programs::opening::data::rank_steps(&root0);
+    let n_fd = (rank_first + rank_steps.iter().map(|s| s.1).sum::<usize>()) * 256;
+    let openslice_gen = data_rows("OPENSLICE body", &|b| {
+        let mut cur = Cursor(0);
+        let mut p = GPending::load(b, &mut cur, mu_top, rho_top, false);
+        let fd = b.load_ext(cur.take(2 * n_fd), n_fd);
+        let mut gen = Gen::new(
+            b, &root0, mu_top, rho_top, fold_digits_max, p.alpha, &p.r2, &p.tau1, &p.claim.rho,
+        );
+        open_slice(b, &mut gen, &mut p, &fd, 16, &mut cur);
+    })
+    .plus(&wrap_min)
+    .plus(&sealed(2 * n_fd as u64));
+    // PROFILE: the compiled B profile's program and the D profile, sealed.
+    let profile_gen = profile
+        .plus(&data_rows("PROFILE D body", &|b| {
+            let mut cur = Cursor(0);
+            let rho = b.load_ext(cur.take(44), 22);
+            let r2 = b.load_ext(cur.take(2 * mu_top), mu_top);
+            let a = b.load_ext(cur.take(2), 1)[0];
+            let mut gen = Gen::new(b, &root0, mu_top, rho_top, fold_digits_max, a, &r2, &[], &rho);
+            let _ = gen.profile_d(b);
+        }))
+        .plus(&sealed(2 * n_fd as u64));
+    // OPENINGS: a call of 128 payloads of 16 lanes, each absorbed and linked.
+    let openings_gen = data_rows("OPENINGS body", &|b| {
+        let mut cur = Cursor(0);
+        let (mut sp, _) = b.restore_load(cur.take(16), 0, 2);
+        let z = b.zero();
+        let _ = openings_body(b, &mut sp, &mut cur, [z; 8], 128, 16);
+    })
+    .plus(&wrap_min);
+    // ROOT(μ) and ROOT_END(μ), a successor size's, at its widest ρ band.
+    let wide = superset(&Bounds::new(&kinds, k_most));
+    let mut bands: BTreeMap<u32, (usize, usize)> = BTreeMap::new();
+    for &(m, r) in wide.iter() {
+        let e = bands.entry(m).or_insert((r as usize, r as usize));
+        e.0 = e.0.min(r as usize);
+        e.1 = e.1.max(r as usize);
+    }
+    let end_kind = kinds
+        .iter()
+        .min_by_key(|k| {
+            let root = Root::new(std::slice::from_ref(*k), GROUPING).unwrap();
+            rows("ROOT_END", &|b| {
+                batch::root_end(b, &ledger, &root);
+            })
+            .arith
+        })
+        .unwrap();
+    let end_root = Root::new(std::slice::from_ref(end_kind), GROUPING).unwrap();
+    let end_old_body = data_rows("ROOT_END body", &|b| {
+        let mut cur = Cursor(0);
+        let p = Pending::load(b, &end_root.plan, &mut cur);
+        let _ = op::root_end(b, &end_root, &p);
+    });
+    let end_wrap = minus(&root_end, &end_old_body).plus(&extra(old_lanes(&end_root.plan)));
+    let mut roots_gen: BTreeMap<u32, (Rows, Rows, Rows)> = BTreeMap::new();
+    for (&mu, batch) in &rep_of_mu {
+        let ks: Vec<Kind> = batch.iter().map(|&i| kinds[i]).collect();
+        let root = Root::new(&ks, GROUPING).expect("it plans");
+        let plan = &root.plan;
+        let band = bands.get(&mu).copied().unwrap_or((plan.tau1(), plan.tau1()));
+        let band = (band.0.min(plan.tau1()), band.1.max(plan.tau1()));
+        let old_body = data_rows("ROOT body", &|b| {
+            let mut cur = Cursor(0);
+            let (mut sp, _) = b.restore_load(cur.take(16), 0, 2);
+            let _ = op::root(b, &root, &mut sp, &mut cur);
+        });
+        let gen_body = data_rows("ROOT(μ) body", &|b| {
+            let mut cur = Cursor(0);
+            let (mut sp, _) = b.restore_load(cur.take(16), 0, 2);
+            let t = b.load(cur.take(9), 9);
+            let totals = Running::of_lanes(&t);
+            let _ = root_mu(b, plan, &mut sp, &mut cur, &totals, band, mu_top, rho_top);
+        });
+        let half = extra(old_lanes(plan));
+        let half = Rows {
+            arith: half.arith / 2,
+            rounds: half.rounds / 2,
+            ..half
+        };
+        let (at4, one) = roots[&mu];
+        let root4 = minus(&at4, &times(&old_body, 4)).plus(&times(&gen_body, 4)).plus(&times(&half, 4));
+        let root1 = minus(&one, &old_body).plus(&gen_body).plus(&half);
+        let end_body = data_rows("ROOT_END(μ) body", &|b| {
+            let mut cur = Cursor(0);
+            let p = GPending::load(b, &mut cur, mu_top, rho_top, false);
+            let _ = root_end_mu(b, &p, mu as usize);
+        });
+        roots_gen.insert(mu, (root4, root1, end_wrap.plus(&end_body)));
+        if mu == *rep_of_mu.keys().next().unwrap() {
+            println!(
+                "  generic bodies at μ {mu}, ρ band {band:?}: ROOT {} (compiled {}), ROOT_END {} (compiled {})",
+                gen_body.arith, old_body.arith, end_body.arith, end_old_body.arith
+            );
+        }
+    }
+    for (i, &(f, h)) in pairs.iter().enumerate() {
+        println!(
+            "  GROUP({f}, {h}): generic {} RX_ARITH, {} RX_CHAL; stand-in {} + {}",
+            groups_gen[i].arith, groups_gen[i].chal, groups[i].0.arith, groups[i].1.arith
+        );
+    }
+    println!(
+        "  generic OPENSLICE {} | PROFILE {} | OPENINGS {} | the D profile {} lanes",
+        openslice_gen.arith, profile_gen.arith, openings_gen.arith, n_fd
+    );
+
     // The fixed programs, N22's.
     let mut fixed_rows = fixed(names::START)
         .plus(&fixed(names::FINISH))
@@ -1397,6 +1583,70 @@ fn the_k_shard_leaf_table_and_worst_run() {
         println!(
             "        superset table RX_CHAL {} of {}, RX_IO {} of {}",
             table_sup.chal, heights.chal, table_sup.io, heights.io
+        );
+
+        // The generic programs' table and worst run.
+        let groups_all = sum(&mut groups_gen.iter().copied());
+        let mut table_gen = shard_rows
+            .plus(&groups_all)
+            .plus(&statements)
+            .plus(&walk_rows)
+            .plus(&fixed_rows)
+            .plus(&profile_gen)
+            .plus(&openslice_gen)
+            .plus(&openings_gen)
+            .plus(&tail_rows);
+        for m in &mus {
+            table_gen = table_gen.plus(&roots_gen[m].0).plus(&roots_gen[m].2);
+        }
+        let worst_g = (0..kinds.len())
+            .max_by_key(|&i| shards[i].arith + groups_gen[i].arith)
+            .unwrap();
+        let mut run_g = fixed(names::START).plus(&fixed(names::FINISH));
+        let mut calls_g = 0u64;
+        let mut call_g = |r: &Rows, n: u64, run: &mut Rows| {
+            for _ in 0..n {
+                *run = run.plus(r).plus(&fixed(names::FLIP));
+            }
+            calls_g += 2 * n;
+        };
+        let one_shard_g = shards[worst_g]
+            .plus(&groups_gen[worst_g])
+            .plus(&statement_most)
+            .plus(&fixed(&names::shard_end(2)));
+        call_g(&fixed(names::BATCH_BEGIN), 1, &mut run_g);
+        call_g(&one_shard_g, k as u64, &mut run_g);
+        call_g(&openings_gen, opening_calls as u64, &mut run_g);
+        call_g(&roots_gen[&mu_hi].1, 1, &mut run_g);
+        call_g(&profile_gen, 1, &mut run_g);
+        call_g(&openslice_gen, slices as u64, &mut run_g);
+        call_g(&roots_gen[&mu_hi].2, 1, &mut run_g);
+        for key in &walk_of[&mu_hi] {
+            call_g(&walks[key], 1, &mut run_g);
+        }
+        call_g(&fixed(names::merge(true)), 1, &mut run_g);
+        call_g(&fixed(&names::batch_end(Sink::Segs)), 1, &mut run_g);
+        let mut tail_calls_g = 0;
+        once(&tails[&mu_hi].0, tails[&mu_hi].1, &mut run_g, &mut tail_calls_g);
+        run_g.chal = k as u64 * (258 + 12 * n_max as u64) + tails[&mu_hi].0.chal;
+        let calls_g = calls_g + tail_calls_g;
+        let over_g = run_over(class, &heights, &run_g, calls_g);
+        println!(
+            "  GENERIC K {k:>3}: {} μ | table RX_ARITH {:>8} ({:5.1}%), RX_CHAL {} ({:5.1}%), RX_ROUNDS {} | worst run RX_ARITH {:>8} ({:5.1}%), RX_ROUNDS {:>8} ({:5.1}%), RX_CHAL {:>8} ({:5.1}%), {} calls: {}",
+            mus.len(),
+            table_gen.arith,
+            pct(table_gen.arith),
+            table_gen.chal,
+            100.0 * table_gen.chal as f64 / heights.chal as f64,
+            table_gen.rounds,
+            run_g.arith,
+            pct(run_g.arith),
+            run_g.rounds,
+            100.0 * run_g.rounds as f64 / heights.rounds as f64,
+            run_g.chal,
+            100.0 * run_g.chal as f64 / heights.chal as f64,
+            calls_g,
+            over_g.unwrap_or_else(|| "fits".into()),
         );
     }
 }

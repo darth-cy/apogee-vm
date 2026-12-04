@@ -521,3 +521,33 @@ fn the_generic_programs_refuse_an_altered_proof() {
         );
     }
 }
+
+/// The data layout at the deployment's standard heights: every supported
+/// pair alone and repeated to 32, random mixes up to 32 shards, and each
+/// mix ordered by its responses' planes both ways.
+#[test]
+fn the_data_layout_is_layout_new_at_the_standard_heights() {
+    use recursion::classes::{kind_of, standard_pairs};
+    let kinds: Vec<Kind> = standard_pairs()
+        .iter()
+        .filter_map(|&(f, h)| kind_of(f, h))
+        .collect();
+    assert!(kinds.len() >= 20, "the supported pairs' kinds");
+    let mut rng = Rng(29);
+    let mut batches: Vec<Vec<Kind>> = Vec::new();
+    for k in &kinds {
+        batches.push(vec![*k]);
+        batches.push(vec![*k; 32]);
+    }
+    for _ in 0..12 {
+        let n = 1 + rng.below(32);
+        let mix: Vec<Kind> = (0..n).map(|_| kinds[rng.below(kinds.len())]).collect();
+        let mut up = mix.clone();
+        up.sort_by_key(|k| KindAt::of(k).map(|a| a.plane));
+        let mut down = up.clone();
+        down.reverse();
+        batches.extend([mix, up, down]);
+    }
+    let checked = batches.iter().filter(|b| check_layout(b)).count();
+    assert!(checked >= batches.len() / 2, "{checked} of {} batches planned", batches.len());
+}

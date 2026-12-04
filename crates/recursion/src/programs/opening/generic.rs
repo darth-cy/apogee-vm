@@ -1741,3 +1741,95 @@ pub fn run(
         calls,
     })
 }
+
+// -- the state from lanes, as a program loads it -------------------------------------
+
+impl<V: Copy> Starts<V> {
+    /// The starts as base values at the cursor, each lane loaded once: what a
+    /// program reads of a carried state.
+    pub fn load<B: Builder<V = V>>(b: &mut B, cur: &mut Cursor) -> Starts<V> {
+        let x = b.load(cur.take(36), 36);
+        Starts {
+            totals: Running::of_lanes(&x[..RUNNING_LANES]),
+            matrix: OpenMatrix {
+                q: x[9],
+                r: x[10],
+                slices: x[11],
+                width: x[12],
+                rank: x[13],
+            },
+            e: x[14],
+            t: x[15],
+            q_fold: x[16],
+            q_inner: x[17],
+            q_outer: x[18],
+            q_open: x[19],
+            c1: x[20],
+            q1: x[21],
+            c2: x[22],
+            q2: x[23],
+            binary: [(x[24], x[25]), (x[26], x[27])],
+            len: x[28],
+            opening_rows: x[29],
+            first_map: x[30],
+            second_map: x[31],
+            rows: x[32],
+            last: x[33],
+        }
+    }
+}
+
+impl<V: Copy> GPending<V> {
+    /// The state at the cursor, each lane loaded once: `r₂` at `mu_max`,
+    /// `τ₁` at `rho_max`, the successor the terminal's where `terminal`.
+    pub fn load<B: Builder<V = V>>(
+        b: &mut B,
+        cur: &mut Cursor,
+        mu_max: usize,
+        rho_max: usize,
+        terminal: bool,
+    ) -> GPending<V> {
+        let head = b.load_ext(cur.take(2 * (3 + mu_max + rho_max)), 3 + mu_max + rho_max);
+        let nonce = b.load(cur.take(1), 1)[0];
+        let rho = b.load_ext(cur.take(2 * SETUP_VARS), SETUP_VARS);
+        let tail = b.load_ext(cur.take(2 * 12), 12);
+        let successor = Successor::load(b, terminal, cur);
+        let base = b.load(cur.take(RUNNING_LANES + 1), RUNNING_LANES + 1);
+        let starts = Starts::load(b, cur);
+        let chains = b.load(cur.take(2 * RATE), 2 * RATE);
+        GPending {
+            alpha: head[0],
+            r2: head[1..1 + mu_max].to_vec(),
+            tau1: head[1 + mu_max..1 + mu_max + rho_max].to_vec(),
+            zeta: head[1 + mu_max + rho_max],
+            root: head[2 + mu_max + rho_max],
+            nonce,
+            claim: Claim {
+                rho,
+                s: tail[0],
+            },
+            scan: tail[1],
+            fused: [tail[2], tail[3]],
+            target: tail[4],
+            kappa: tail[5],
+            value: tail[6],
+            sigma: tail[7],
+            local: tail[8],
+            omega: tail[9],
+            zeta_pow: tail[10],
+            successor,
+            running: Running::of_lanes(&base[..RUNNING_LANES]),
+            slice: base[RUNNING_LANES],
+            starts,
+            opens: core::array::from_fn(|j| chains[j]),
+            slices: core::array::from_fn(|j| chains[RATE + j]),
+        }
+    }
+}
+
+/// A carried state's lane count: what each program of the root loads and
+/// its phase wrapper seals.
+pub fn state_lanes(mu_max: usize, rho_max: usize, terminal: bool) -> usize {
+    let successor = if terminal { 2 * WIDTH } else { RATE };
+    2 * (3 + mu_max + rho_max) + 1 + 2 * SETUP_VARS + 2 * 12 + successor + RUNNING_LANES + 1 + 36 + 2 * RATE
+}
