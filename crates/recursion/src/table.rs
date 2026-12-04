@@ -434,6 +434,10 @@ pub enum TableError {
     NoCircuit { family: u32, height: u32 },
     /// A menu shape no table plans (`pcs_verify::Schedule::new`).
     NoPlan(Vec<Kind>),
+    /// A successor size of the class set's range that a schedule plans but
+    /// no template batch reaches (`recursion::classes::templates`): a leaf
+    /// without its programs would refuse a legal batch, so none is built.
+    NoTemplate { mu: u32 },
     /// The compiler refused a program, or it is beyond the class's limits.
     Emit { program: String, error: EmitError },
 }
@@ -446,6 +450,9 @@ impl fmt::Display for TableError {
             }
             TableError::NoPlan(kinds) => {
                 write!(f, "no table plans a shape of {} positions", kinds.len())
+            }
+            TableError::NoTemplate { mu } => {
+                write!(f, "no template batch reaches successor size 2^{mu}")
             }
             TableError::Emit { program, error } => write!(f, "{program}: {error}"),
         }
@@ -526,11 +533,12 @@ pub struct Leaf {
 
 impl Leaf {
     /// The leaf of `class` over `pairs` at batch bound `k`: the class set a
-    /// conservative superset of every legal batch's — each `μ` a batch of 1
-    /// to `k` shards of one supported kind reaches, and those a sample of
-    /// mixed orders reaches, each with the layout bound's band of `ρ`
-    /// (`recursion::classes::Bounds`). A pair with no registered circuit, or
-    /// a kind no root level covers, is refused.
+    /// conservative superset of every legal batch's — every `μ` of the
+    /// layout bound's range that a schedule plans, each from a template
+    /// batch (`recursion::classes::templates`), with the bound's band of `ρ`
+    /// (`recursion::classes::Bounds`), never a sample. A pair with no
+    /// registered circuit, a kind no root level covers, or a `μ` of the
+    /// range no template reaches, is refused.
     pub fn new(class: Class, pairs: &[(u32, u32)], k: usize) -> Result<Leaf, TableError> {
         assert!(k >= 1, "a batch holds a shard");
         let mut kinds = Vec::with_capacity(pairs.len());
@@ -563,27 +571,17 @@ impl Leaf {
             fd: (first + steps.iter().map(|s| s.1).sum::<usize>()) * 256,
             plan: longest,
         };
+        // Every successor size of the bound's range, each from a template:
+        // a batch of any length that plans at it (`classes::templates`).
+        let templates =
+            classes::templates(&kinds, &bounds).map_err(|mu| TableError::NoTemplate { mu })?;
         let mut roots = BTreeMap::new();
-        let mut reach = |plan: Plan| {
-            let mu = plan.mu();
-            roots.entry(mu).or_insert_with(|| {
-                let (lo, hi) = bounds.band(mu as u32);
-                (plan, (lo as usize, hi as usize))
-            });
-        };
-        for kd in &kinds {
-            for n in 1..=k {
-                if let Some(plan) = plan_of(&vec![*kd; n]) {
-                    reach(plan);
-                }
-            }
-        }
-        let sampled = classes::sampled(&kinds, k, 60, 3);
-        for batch in sampled.classes.values() {
+        for (&mu, batch) in &templates {
             let ks: Vec<Kind> = batch.iter().map(|&i| kinds[i]).collect();
-            if let Some(plan) = plan_of(&ks) {
-                reach(plan);
-            }
+            let plan = plan_of(&ks).ok_or_else(|| TableError::NoPlan(ks.clone()))?;
+            assert_eq!(plan.mu(), mu as usize, "a template plans at its μ");
+            let (lo, hi) = bounds.band(mu);
+            roots.insert(mu as usize, (plan, (lo as usize, hi as usize)));
         }
         Ok(Leaf {
             class,

@@ -1077,7 +1077,16 @@ of any length from 1 to `K` — or a conservative superset of it, never fewer. T
 `μ` from the least a single supported shard reaches to `c_K`'s, the class of the layout bound
 ([orchestration.md](orchestration.md) §7.1), and for each every `ρ` from the least one shard's rows
 give to the most `K` shards' can, each group's fold and inner rows, each outer and opening slice's
-rows and each chain's at their largest. The tails are one a `μ`. No class is chosen by a workload,
+rows and each chain's at their largest. The tails are one a `μ`. The layout bound's length is the
+lesser of each segment's most summed and `K` times the most one kind's parts and plane come to, with
+every segment's alignment run and the batch-wide segments: a shard's parts are all its own kind's.
+A `μ`'s programs read the batch's layout from its data and are compiled from `μ` alone — the
+planner lays out all past the root from the successor's class, and every root level shares the
+fields `ROOT` reads — so each is compiled from a **template**, any batch that plans at `μ`, of any
+length: `recursion::classes::templates` repeats each kind, the largest single class first, until its
+class passes the range or meets classes found, a copy moving the class by at most one, and a `μ` of
+the range that a schedule plans with no template refuses the leaf (`TableError::NoTemplate`). No
+template is sampled. No class is chosen by a workload,
 and a batch whose class the set lacked would have no program, so the set is checked against the
 planner on random and adversarial batches as the derived sizes are
 ([orchestration.md](orchestration.md) §7.2).
