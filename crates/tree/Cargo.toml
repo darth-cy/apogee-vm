@@ -5,37 +5,29 @@ edition.workspace = true
 publish.workspace = true
 
 # The proof tree (`docs/spec/orchestration.md`), `std`: a deployment's
-# classes, each with its table, its derived program and its identity, and the
-# admitted list every node takes; its nodes as they are proved; the jobs, the
-# job graph and the scheduler, and the tree proved on one machine.
+# supported pairs, `K`, `F`, its two node classes and its sizes; the fixed
+# tree, the handover queue and the claims' one record; a workload's run in two
+# stages on one server, and the server's startup check.
 [dependencies]
-# `memory::{READ_ROOT, WRITE_ROOT}`: a shard proof's roots, which a batch's
-# record chain reads.
+# The window families a deployment supports.
 constants.workspace = true
 # `GuestIo`, a block's input.
 emulator.workspace = true
-field.workspace = true
-# `Digest`, a record chain's link.
+# `Digest`, the claims chain's link.
 transcript.workspace = true
 # `verify_final`, `Final`'s; `proof_archive::write_final`.
 verifier.workspace = true
-# `load_elf`, which reads a node's image as any image.
+# `load_elf`, which a guest's diagnostics read its image by.
 loader.workspace = true
-# `decode_program` and `program_identity`: the config a node's image derives,
-# and its identity, which commits its setup columns.
+# `decode_program` at the standard heights: a guest's diagnostics.
 program.workspace = true
-# `Program`, the derived image a class's prover setup is built from.
+# `prove_block_streaming`, `BatchReady`, `Handover`: a block slot's job.
 prover.workspace = true
-# The classes and their menus, a class's table and image, and
-# `recursion::cost`.
+# A class's table and `NodeSetup`, `NodeProof`: the node jobs.
 recursion.workspace = true
-# `NodeInput`, `Profile` and `ProgramIdentity`.
+# `BlockClaim`, the claims chain, `NodeInput`, `ProgramIdentity`.
 verifier-core.workspace = true
+# The pool's thread count, held to the sizes' as a server starts.
+rayon.workspace = true
 
 [dev-dependencies]
-# `host::prove_final`, which the 64 blocks are aggregated by.
-host.workspace = true
-# The guests built from source and the executor's archive, through
-# `crates/prover/tests/common`, included by path.
-test-support.workspace = true
-trace.workspace = true
