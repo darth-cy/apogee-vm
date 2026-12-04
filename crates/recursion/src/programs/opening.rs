@@ -35,6 +35,7 @@
 //! schedule's tail).
 
 pub mod arith;
+pub mod data;
 pub mod run;
 pub mod terms;
 

@@ -24,6 +24,7 @@
 
 pub mod builder;
 pub mod class;
+pub mod classes;
 pub mod cost;
 pub mod emit;
 pub mod image;
