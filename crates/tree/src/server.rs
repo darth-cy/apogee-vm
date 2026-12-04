@@ -13,13 +13,11 @@ use std::io::{self, Read, Write};
 use prover::{BatchReady, Handover, Limits, ProverError, ProverSetup, SizeOf, StreamingReport};
 use recursion::NodeProof;
 use verifier::proof_archive::{write_final, FinalPaths};
-// `recursion::NodeProof` carries the legacy lists and journal until K-shard
-// stage 4b moves the node to the new forms.
-use verifier_core::node::legacy::{NodeJournal, NodeLists};
 use verifier_core::{
     BlockClaim, BlockProof, ClosingInputs, ProgramIdentity, PublicInputs, VerifyError,
     VerifyingKey, ZERO_DIGEST,
 };
+use verifier_core::{NodeJournal, NodeLists};
 
 use crate::claims::{get_bytes, put_bytes, ClaimStream, Claims, Storage, Stored};
 use crate::deployment::{Deployment, JobRecord};
