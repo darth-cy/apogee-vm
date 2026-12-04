@@ -58,7 +58,7 @@
 //! worker opening that one.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use emulator::{EmuError, GuestIo, ShardChunk, StreamedExecution, StreamingRun};
@@ -66,10 +66,11 @@ use rayon::prelude::*;
 use trace::{
     advice_window_count, build_boundary_finals, init_windows, plan_shards, FrameSlice, RowSlice,
 };
+use transcript::Digest;
 use verifier_core::{
-    runs_of, statement_shards, window_height, BlockProof, Boundaries, BoundaryFinals,
-    BoundaryState, Commitment, GlobalChallenges, OpeningBatch, PublicInputs, ShardProof,
-    VerifyingKey, VmConfig, MAX_BATCH_SHARDS, MAX_STATEMENT_ROWS,
+    position_window, runs_of, statement_shards, window_height, BlockProof, Boundaries,
+    BoundaryFinals, BoundaryState, Commitment, GlobalChallenges, Kind, OpeningBatch,
+    ProgramIdentity, PublicInputs, ShardProof, VmConfig, MAX_BATCH_SHARDS, MAX_STATEMENT_ROWS,
 };
 
 use constraints::PolyAddress;
@@ -83,6 +84,7 @@ use crate::eager::Eager;
 use crate::{
     check_rows, global_commit_bounded_of, memory_commitment, open_batch, shard_counts, window_of,
     GlobalCommitState, HeldShard, ProverError, ProverSetup, ProvingContext, ShardRows, ShardSource,
+    SizeOf,
 };
 
 /// What a streaming run measured about itself.
@@ -129,6 +131,13 @@ pub struct StreamingReport {
     /// soon as the batch's last shard is proved (`docs/spec/streaming.md` §2).
     /// It depends on the schedule, as the moments batches close do.
     pub held_bytes: u64,
+    /// The most proved shards held at once for the openings: at most `2K`,
+    /// the pause rule's bound (`docs/spec/streaming.md` §2).
+    pub held_shards: usize,
+    /// The claims the pause rule held back, each counted once: a claim of a
+    /// shard in batch `m` waits until batch `m − 2` has been opened and
+    /// handed over (`docs/spec/streaming.md` §2).
+    pub paused: u64,
     /// The openings' wall clock, every batch's summed: they run one at a time,
     /// beside the shards in flight. A part of `pass2_ns`.
     pub open_ns: u64,
@@ -148,87 +157,310 @@ pub struct StreamingReport {
     pub pass2_execute_ns: u64,
 }
 
-/// One opening batch as the streaming prover opens it: what a recursion leaf
-/// verifies of batch `[a, b)` (`docs/spec/orchestration.md` §2).
-/// [`prove_block_streaming_events`] hands one over a batch, as the batch is
-/// opened, before the block is done.
+/// A statement position as a handed-over batch carries it
+/// (`docs/spec/orchestration.md` §2): its family, its window — G6a's second
+/// lane, a window family's shard's window and 0 for any other
+/// ([`verifier_core::position_window`]) — and its memory commitment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Position {
+    pub family: FamilyId,
+    pub window: u32,
+    pub memory: Commitment,
+}
+
+/// The block's strings a batch carries: the input where the batch holds the
+/// `PUBLIC_INPUT` shard, the output where it holds the `PUBLIC_OUTPUT` one,
+/// each the whole string its public window's columns are checked against
+/// (`docs/spec/orchestration.md` §2).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Strings {
+    pub input: Option<Vec<u8>>,
+    pub output: Option<Vec<u8>>,
+}
+
+/// One opening batch as the streaming prover hands it over: what a
+/// recursion leaf needs of batch `[a, b)`, and nothing else
+/// (`docs/spec/orchestration.md` §2).
 ///
-/// What every batch of a block shares, pass 1's statement and the key, is
-/// shared and not copied; the shard proofs and the opening are copies of the
-/// block's own.
+/// It **owns everything it holds** and shares nothing with its block's slot
+/// or another batch: its proofs and its opening, its part of the statement,
+/// its boundary state with the cursor's values, the strings it holds the
+/// windows of, and its key by handle — the key's identity, under which
+/// storage holds the block's key, which a leaf loads into its own slot. Each
+/// buffer is allocated at its final length, so [`BatchReady::bytes`], what it
+/// holds at allocated capacity, is the length a deployment's bound `P`
+/// counts. No closing input or claim rides in it: no leaf reads them.
 #[derive(Clone, Debug)]
 pub struct BatchReady {
+    /// Its block's place in submission order. The prover proves one block
+    /// and knows no other: it hands the batch over at 0, and a server's hook
+    /// stamps the block's place before its queue admits the batch.
+    pub block: u64,
     /// The batch's place in batch order.
     pub batch: usize,
     /// The block's batch count.
     pub batches: usize,
-    /// The batch's shard proofs, statement positions `opening.start` to
-    /// `opening.end`, in order.
+    /// The batch's shard proofs, statement positions `a` to `b − 1`.
     pub shards: Vec<ShardProof>,
-    /// Its opening: its range and the one Akita proof of its shards' claims.
+    /// Its opening: `a`, `b` and the one Akita proof of its shards' claims.
     pub opening: OpeningBatch,
+    /// Its positions `a … b − 1`: each one's family, window and memory
+    /// commitment, the statement's.
+    pub positions: Vec<Position>,
     /// `glob`: the five memory challenges and the global state digest every
     /// shard of the block and its opening were proved under
     /// (`docs/spec/proof.md` §2, G8–G9).
     pub glob: GlobalChallenges,
-    /// Its **boundary state**, pass 1's at its first position `a`
-    /// (`docs/spec/proof.md` §10.1): `g_a`, the cursor's values and their
-    /// seal `w_a`, computed in one pass for every batch, which a recursion
-    /// leaf of the batch starts its statement walk from.
+    /// Its **boundary state**, pass 1's at `a` (`docs/spec/proof.md` §10.1):
+    /// `g_a`, and the cursor's values — the 33 counts and `z_a` — beside
+    /// their seal `w_a`, which a leaf holds them to.
     pub start: BoundaryState,
-    /// The statement as pass 1 fixed it: the strings, the shard counts, the
-    /// order, the window list, the boundary and the memory commitments. It
-    /// lists no roots: each shard proof carries its own.
-    pub statement: Arc<PublicInputs>,
-    /// The key the block is proved under.
-    pub vk: Arc<VerifyingKey>,
-    /// The layer it is proved at (`docs/spec/proof.md` §2).
+    /// The strings, where it holds their public windows.
+    pub strings: Strings,
+    /// The key's handle: its identity.
+    pub key: ProgramIdentity,
+    /// The layer the block is proved at (`docs/spec/proof.md` §2).
     pub layer: u32,
 }
 
-/// The hook a proof hands its batches to: called one batch at a time, so a
-/// `FnMut` behind a lock no opening contends for.
-type Hook<'h> = Mutex<dyn FnMut(BatchReady) + Send + 'h>;
-
-/// A proof's hook and what every batch it hands over shares, built once pass
-/// 1 has fixed the statement.
-struct Events<'h> {
-    on_batch: &'h Hook<'h>,
-    /// Every batch's boundary state, in batch order: one at each first
-    /// position.
-    starts: Vec<BoundaryState>,
-    glob: GlobalChallenges,
-    statement: Arc<PublicInputs>,
-    vk: Arc<VerifyingKey>,
-    layer: u32,
+impl BatchReady {
+    /// What it holds, in bytes, at allocated capacity: itself, its proofs,
+    /// its opening, its positions, its strings — every buffer at its
+    /// capacity (`docs/spec/orchestration.md` §2, §7.1).
+    pub fn bytes(&self) -> u64 {
+        let positions: u64 = self
+            .positions
+            .iter()
+            .map(|p| held::commitment(&p.memory))
+            .sum();
+        let strings = [&self.strings.input, &self.strings.output]
+            .into_iter()
+            .flatten()
+            .map(held::vec)
+            .sum::<u64>();
+        std::mem::size_of::<BatchReady>() as u64
+            + held::vec(&self.shards)
+            + self.shards.iter().map(held::shard).sum::<u64>()
+            + held::opening(&self.opening.opening)
+            + held::vec(&self.positions)
+            + positions
+            + strings
+    }
 }
 
-impl Events<'_> {
-    /// Hand over the batch just opened, `shards` its proofs and `opening` its
-    /// opening. The caller is the batch's opener, before the next opening
-    /// begins (`crate::eager`), so the calls come one at a time, in the order
-    /// the batches open.
-    fn raise(&self, shards: &[ShardProof], opening: &OpeningBatch) {
-        let batch = self
-            .starts
-            .binary_search_by_key(&opening.start, |s| s.position)
-            .expect("an opened batch is one of the statement's runs");
-        let ready = BatchReady {
-            batch,
-            batches: self.starts.len(),
-            shards: shards.to_vec(),
-            opening: opening.clone(),
-            glob: self.glob,
-            start: self.starts[batch],
-            statement: Arc::clone(&self.statement),
-            vk: Arc::clone(&self.vk),
-            layer: self.layer,
-        };
-        // A poisoned hook is one that panicked in another opener, and that
-        // panic is what the caller re-raises.
-        let mut on_batch = self.on_batch.lock().unwrap_or_else(PoisonError::into_inner);
-        (*on_batch)(ready);
+/// The allocated bytes of a handed-over batch's parts, each buffer at its
+/// capacity: what [`BatchReady::bytes`] sums.
+mod held {
+    use pcs::proof::{Fold, Response, Scan, Tensor, Terminal};
+    use verifier_core::{Commitment, Opening, ShardProof};
+
+    /// A buffer's heap, at its capacity.
+    pub(super) fn vec<T>(v: &Vec<T>) -> u64 {
+        (v.capacity() * std::mem::size_of::<T>()) as u64
     }
+
+    /// A buffer of buffers: its own and each one's.
+    fn nested<T>(v: &Vec<Vec<T>>) -> u64 {
+        vec(v) + v.iter().map(vec).sum::<u64>()
+    }
+
+    pub(super) fn commitment(c: &Commitment) -> u64 {
+        nested(&c.0)
+    }
+
+    /// A shard proof's heap: its outputs, its witness commitment and its GKR
+    /// proof's layers, each layer's rounds and final evaluations.
+    pub(super) fn shard(p: &ShardProof) -> u64 {
+        vec(&p.outputs)
+            + commitment(&p.witness_commitment)
+            + vec(&p.gkr.layers)
+            + p.gkr
+                .layers
+                .iter()
+                .map(|l| vec(&l.rounds) + vec(&l.final_evals))
+                .sum::<u64>()
+    }
+
+    fn tensor(t: &Tensor) -> u64 {
+        nested(&t.rounds)
+    }
+
+    fn scan(s: &Scan) -> u64 {
+        nested(&s.rounds)
+    }
+
+    fn fold(f: &Fold) -> u64 {
+        f.tensor.as_ref().map_or(0, tensor)
+            + nested(&f.opening)
+            + nested(&f.successor)
+            + vec(&f.range)
+            + f.range
+                .iter()
+                .map(|s| nested(&s.rounds) + vec(&s.claims))
+                .sum::<u64>()
+            + nested(&f.fused)
+            + scan(&f.setup)
+    }
+
+    fn terminal(t: &Terminal) -> u64 {
+        let response = match &t.response {
+            Response::Rice(bytes) => vec(bytes),
+            Response::Lanes(lanes) => vec(lanes),
+        };
+        tensor(&t.tensor)
+            + nested(&t.partials)
+            + response
+            + nested(&t.quotients)
+            + scan(&t.setup)
+            + nested(&t.merge.rounds)
+    }
+
+    /// An opening's heap: its folds and its terminal.
+    pub(super) fn opening(p: &Opening) -> u64 {
+        vec(&p.folds) + p.folds.iter().map(fold).sum::<u64>() + terminal(&p.terminal)
+    }
+}
+
+/// The sizes a handed-over batch is held to (`docs/spec/orchestration.md`
+/// §4.6, §7.1): its deployment's derived bounds, which a server's hook
+/// carries ([`Handover::limits`]) and a standalone [`Collect`] does not.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Limits {
+    /// `O_K`: the most a batch's opening allowance ([`crate::opening_allowance`])
+    /// may be, held before the batch is opened.
+    pub opening: Option<u64>,
+    /// `P`: the most a [`BatchReady::bytes`] may be, held before the batch is
+    /// handed over.
+    pub batch: Option<u64>,
+}
+
+/// Where a block's opened batches go (`docs/spec/streaming.md` §1, §2): one
+/// call a batch, in batch order, on the thread that opened it, before the
+/// next opening begins.
+pub trait Handover: Send {
+    /// The limits each batch is held to; none unless the hook carries them.
+    fn limits(&self) -> Limits {
+        Limits::default()
+    }
+
+    /// Hand `batch` over, returning once it is admitted: a queue bounded in
+    /// bytes may block until a leaf takes an older batch, and the block's
+    /// next opening waits for it. An error is the block's: the prover stops,
+    /// every wait ending.
+    fn handover(&mut self, batch: BatchReady) -> Result<(), ProverError>;
+}
+
+/// A standalone caller's hook (`docs/spec/streaming.md` §1): it keeps every
+/// batch it is handed and assembles the block from them
+/// ([`Collect::into_block`]). It carries no limits.
+#[derive(Debug, Default)]
+pub struct Collect {
+    batches: Vec<BatchReady>,
+}
+
+impl Handover for Collect {
+    fn handover(&mut self, batch: BatchReady) -> Result<(), ProverError> {
+        assert_eq!(
+            batch.batch,
+            self.batches.len(),
+            "Collect: batches are handed over in batch order"
+        );
+        self.batches.push(batch);
+        Ok(())
+    }
+}
+
+impl Collect {
+    /// The batches handed over so far, in batch order.
+    pub fn batches(&self) -> &[BatchReady] {
+        &self.batches
+    }
+
+    /// The `BlockProof` of `summary`'s header and the batches collected, in
+    /// batch order: their positions spell the statement's order, its zero
+    /// windows and its memory commitments, and their proofs and openings are
+    /// the block's. The same bytes as a block assembled whole.
+    ///
+    /// Panics on batches that are not every batch of `summary`'s block.
+    pub fn into_block(self, summary: &BlockSummary) -> BlockProof {
+        assert_eq!(
+            self.batches.len(),
+            summary.batches,
+            "Collect: every batch of the block is handed over before it is assembled"
+        );
+        let header = &summary.closing.header;
+        let mut order = Vec::new();
+        let mut windows = Vec::new();
+        let mut memory_commitments = Vec::new();
+        let mut shards = Vec::new();
+        let mut openings = Vec::with_capacity(self.batches.len());
+        for batch in self.batches {
+            for position in batch.positions {
+                order.push(position.family);
+                if position.family == constants::family::ZERO_WINDOWS {
+                    windows.push(position.window);
+                }
+                memory_commitments.push(position.memory);
+            }
+            shards.extend(batch.shards);
+            openings.push(batch.opening);
+        }
+        BlockProof {
+            config: header.config.clone(),
+            statement: PublicInputs {
+                input: header.input.clone(),
+                output: header.output.clone(),
+                exit_status: header.exit_status,
+                shard_counts: header.shard_counts.clone(),
+                order,
+                windows,
+                boundary: header.boundary.clone(),
+                memory_commitments,
+            },
+            shards,
+            openings,
+        }
+    }
+}
+
+/// A block's **header** (`docs/spec/orchestration.md` §2): its statement but
+/// its positions — its config and counts, its strings, its exit status and
+/// its boundary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockHeader {
+    pub config: VmConfig,
+    pub input: Vec<u8>,
+    pub output: Vec<u8>,
+    pub exit_status: u32,
+    pub shard_counts: Vec<u32>,
+    pub boundary: BoundaryFinals,
+}
+
+/// A block's **closing inputs** (`docs/spec/orchestration.md` §2): what its
+/// closing reads of its statement once the positions are gone — its header,
+/// and `z_n`, its last `ZERO_WINDOWS` window id, 0 where it has none, which
+/// the final cursor seals beside the counts (`docs/spec/proof.md` §10.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClosingInputs {
+    pub header: BlockHeader,
+    pub z_n: u32,
+}
+
+/// What [`prove_block_streaming`] returns of a block whose batches it handed
+/// over (`docs/spec/streaming.md` §1): never the block, which a server never
+/// assembles.
+#[derive(Clone, Debug)]
+pub struct BlockSummary {
+    /// Its closing inputs.
+    pub closing: ClosingInputs,
+    /// Its key's handle: the key's identity.
+    pub key: ProgramIdentity,
+    /// Its claim, `(identity, io)`: the program's identity and the
+    /// `io_digest` of its input and journal (`docs/spec/public-values.md`).
+    pub claim: (ProgramIdentity, Digest),
+    /// How many batches it handed over.
+    pub batches: usize,
+    pub report: StreamingReport,
 }
 
 /// The shards in flight every proving path in this repository uses: 8, the
@@ -260,121 +492,68 @@ pub(crate) fn check_batch(k: u32, max_in_flight: usize) -> Result<(), ProverErro
 }
 
 /// Prove one execution of `setup`'s program over `io` as a block, streaming,
-/// in batches of `K = k` positions (`docs/spec/streaming.md` §1, §2).
+/// in batches of `K = k` positions, handing each batch to `handover` once it
+/// is opened (`docs/spec/streaming.md` §1, §2), and return the block's
+/// [`BlockSummary`]: a server's entry point, which never assembles the
+/// block. A standalone caller collects the batches with [`Collect`] and
+/// [`Collect::into_block`].
 ///
 /// **The batches are runs of `K`** in statement order: batch `j` the positions
 /// `[jK, min((j + 1)K, n))`, `n` the statement's (`verifier_core::runs_of`). The
 /// statement's order is the execution's: the shards the executor fills, in
 /// the order it fills them, then the window families' shards, which exist
 /// only at exit, by ascending family id and each by index
-/// (`docs/spec/proof.md` §1.2). So a batch closes as soon as the execution has
-/// filled its shards and pass 2 proved them, mid-run, but for the batches
+/// (`docs/spec/proof.md` §1.2). So a batch completes as soon as the execution
+/// has filled its shards and pass 2 proved them, mid-run, but for the batches
 /// holding a shard that exists only at exit. The partition is a function of
 /// `n` and `K` alone: no machine, schedule or shard's size moves it.
 ///
+/// **The batches open in batch order, one at a time**, each once it is
+/// complete and every batch before it has been opened and handed over; the
+/// thread that opens a batch hands it to `handover`, a [`BatchReady`] that
+/// owns what it holds, and opens the next complete one after it. The hook may
+/// block, as a queue bounded in bytes does, and the next opening waits for
+/// it. **The pause rule** bounds what is held: a claim of a shard in batch `m`
+/// waits until batch `m − 2` has been opened and handed over, so at most `2K`
+/// proved shards' held parts are held at once (`docs/spec/streaming.md` §2).
+///
+/// **The sizing invariants** (`docs/spec/orchestration.md` §4.6): where the
+/// hook carries limits ([`Handover::limits`]), each batch's opening allowance
+/// is held to `O_K` before it is opened, and its bytes to `P` before it is
+/// handed over; a batch past either is [`ProverError::Sizing`], the block
+/// stops, and every wait ends — a defect of the derivation, never a wait.
+///
 /// `max_in_flight` is the backpressure: the number of workers, each holding at
-/// most one shard at a time, and therefore what bounds the work in flight; the
-/// columns held for the openings, and an opening's own tables, are beside it
-/// (`docs/spec/streaming.md` §1). It is an argument and not a constant
-/// because the caller is the only one that knows the machine,
-/// [`DEFAULT_MAX_IN_FLIGHT`] the default. The work inside each shard runs on
-/// rayon's pool, so `RAYON_NUM_THREADS` is the cores the shards share and
-/// `max_in_flight` is how many shards share them.
-///
-/// A worker claims a shard **before** anything heavier than its rows exists: it
-/// steps the executor itself, and only when no filled shard is waiting. So the
-/// shards no worker holds are rows, at most one per family — at exit every
-/// family's partial buffer becomes a shard at once — and those are the buffers
-/// the executor held anyway.
-///
-/// The block does not depend on `max_in_flight`: shards are placed by their
-/// statement position, each proof is a function of the global state and its
-/// own columns alone, the opening batches are runs of `K`, and
-/// `tests/streaming.rs` proves the bytes equal at `max_in_flight` 1, 4 and 8.
-///
-/// **Each batch opens as soon as it closes.** Each proved shard's committed
-/// columns and openers are held until the last shard of its batch is proved;
-/// the worker, or the window round's task, that proved that one opens the
-/// batch before it takes its next shard, beside the shards still in flight,
-/// and the batch's columns go with its opening. One opening runs at a time; a
-/// batch that closes meanwhile waits for it, and batches waiting together open
-/// lowest first. No batch's opening reads another's, so the order reaches no
-/// byte (`docs/spec/streaming.md` §2). [`crate::OPEN_DELAY_VAR`], a
-/// measurement switch read before pass 1, delays each opening, in its turn, to
-/// make closed batches back up; one that does not parse is
-/// [`ProverError::OpenDelay`] before any work.
+/// most one shard at a time; the shards held for the openings, and an
+/// opening's own tables, are beside it (`docs/spec/streaming.md` §1). The
+/// work inside each shard runs on rayon's pool, so `RAYON_NUM_THREADS` is the
+/// cores the shards share and `max_in_flight` is how many shards share them.
+/// No byte of a batch depends on it, on `K`'s schedule or on the hook.
 ///
 /// **Only an execution that exits 0 is proved.** Any other status is
 /// [`ProverError::NonzeroExit`], the moment pass 1's execution ends and before
-/// any shard is proven — but after pass 1 has committed the `M` columns of
-/// every shard the execution filled, since the status exists only at the exit.
-/// **And only a statement of at most `2^32` rows**: pass 1 holds its running
-/// padded-row total to the cap before it keeps each filled shard's commitment,
-/// the window shards the exit will add counted as far as the run knows them,
-/// and refuses the first shard past it, [`ProverError::Rows`].
+/// any shard is proven. **And only a statement of at most `2^32` rows**: pass
+/// 1 holds its running padded-row total to the cap before it keeps each
+/// filled shard's commitment, and refuses the first shard past it,
+/// [`ProverError::Rows`].
 ///
 /// **The block is proved at `layer`**, the caller's (`docs/spec/proof.md`
 /// §2): 0 for an app's block, `ℓ` for a recursion node's proof at layer `ℓ`.
-/// G1 absorbs it, so the block verifies at that layer and no other. One above
-/// `constants::MAX_LAYER`, 256, is [`ProverError::Layer`], and a `k` outside
-/// 1 to `MAX_BATCH_SHARDS` or a `max_in_flight` of 0 [`ProverError::Batch`],
-/// before any work.
-pub fn prove_block_streaming(
+/// One above `constants::MAX_LAYER`, 256, is [`ProverError::Layer`], and a `k`
+/// outside 1 to `MAX_BATCH_SHARDS` or a `max_in_flight` of 0
+/// [`ProverError::Batch`], before any work. [`crate::OPEN_DELAY_VAR`], a
+/// measurement switch read before pass 1, delays each opening in its turn;
+/// one that does not parse is [`ProverError::OpenDelay`] before any work.
+pub fn prove_block_streaming<H: Handover>(
     setup: &ProverSetup,
     io: &GuestIo,
     k: u32,
     max_in_flight: usize,
+    handover: &mut H,
     layer: u32,
-) -> Result<(BlockProof, StreamingReport), ProverError> {
+) -> Result<BlockSummary, ProverError> {
     crate::check_layer(layer)?;
     check_batch(k, max_in_flight)?;
-    stream(setup, io, k, max_in_flight, None, layer)
-}
-
-/// [`prove_block_streaming`], handing each opening batch to `on_batch` as it
-/// is opened (`docs/spec/orchestration.md` §2): the hook a recursion tree
-/// starts a batch's leaf from while the block is still being proved.
-///
-/// `on_batch` gets one [`BatchReady`] a batch, on the thread that opened the
-/// batch, a pass-2 worker or a window round's task, before the next opening
-/// begins: its calls come one at a time, in the order the batches open, which
-/// is batch order but where a later batch closes first. It should hand the
-/// batch over and return, since the next opening, and its caller's next
-/// shard, wait for it. A panic in it reaches the caller as itself, as a
-/// shard's does.
-///
-/// The block is [`prove_block_streaming`]'s at the same `K`, byte for byte:
-/// the hook copies proofs and openings out of the block and puts nothing in.
-/// At `layer`, the caller's (`docs/spec/proof.md` §2), last as at every entry
-/// point.
-pub fn prove_block_streaming_events<F>(
-    setup: &ProverSetup,
-    io: &GuestIo,
-    k: u32,
-    max_in_flight: usize,
-    on_batch: F,
-    layer: u32,
-) -> Result<(BlockProof, StreamingReport), ProverError>
-where
-    F: FnMut(BatchReady) + Send,
-{
-    crate::check_layer(layer)?;
-    check_batch(k, max_in_flight)?;
-    let on_batch = Mutex::new(on_batch);
-    stream(setup, io, k, max_in_flight, Some(&on_batch), layer)
-}
-
-/// Both passes at `max_in_flight`, the batches runs of `k`, handing each
-/// batch to `on_batch` as it is opened if there is one, at `layer`; the
-/// caller has checked `k`, `max_in_flight` and `layer`.
-fn stream<'h>(
-    setup: &ProverSetup,
-    io: &GuestIo,
-    k: u32,
-    max_in_flight: usize,
-    on_batch: Option<&'h Hook<'h>>,
-    layer: u32,
-) -> Result<(BlockProof, StreamingReport), ProverError> {
     // The measurement switch that delays pass 2's openings, read once, here,
     // so one that does not parse is refused before any work
     // (`docs/spec/streaming.md` §2, "The opening delay").
@@ -408,40 +587,42 @@ fn stream<'h>(
             false => format!("delay_ms={}", delay.as_millis()),
         }
     );
-    // What every batch handed over shares, fixed now: pass 1's statement,
-    // `glob`, the key and each batch's boundary state.
-    let events = on_batch.map(|on_batch| Events {
-        on_batch,
-        starts: boundaries.starts.clone(),
-        glob: GlobalChallenges {
-            memory: global.memory_challenges,
-            digest: global.digest,
-        },
-        statement: Arc::new(global.statement.clone()),
-        vk: Arc::new(setup.vk.clone()),
-        layer,
-    });
-    let (proofs, openings) = pass2(
+    let hook = Mutex::new(handover);
+    pass2(
         setup,
         io,
         &global,
         &done,
         max_in_flight,
-        batches,
-        delay,
-        events.as_ref(),
+        Pass2 {
+            batches,
+            boundaries: &boundaries,
+            delay,
+            hook: &hook,
+            layer,
+        },
         &mut report,
     )?;
-    let block = BlockProof {
-        config: setup.program.config.clone(),
-        statement: global.statement,
-        shards: proofs,
-        openings,
-    };
-    block
-        .shape()
-        .map_err(|e| ProverError::Trace(format!("the streamed block is not well shaped: {e}")))?;
-    Ok((block, report))
+    let statement = global.statement;
+    let io_digest = verifier_core::io_digest(&statement.input, &statement.output);
+    let identity = setup.vk.identity;
+    Ok(BlockSummary {
+        closing: ClosingInputs {
+            header: BlockHeader {
+                config: setup.program.config.clone(),
+                input: statement.input,
+                output: statement.output,
+                exit_status: statement.exit_status,
+                shard_counts: statement.shard_counts,
+                boundary: statement.boundary,
+            },
+            z_n: boundaries.end.cursor.last_zero,
+        },
+        key: identity,
+        claim: (identity, io_digest),
+        batches: report.batches,
+        report,
+    })
 }
 
 /// Which shard of which family.
@@ -727,6 +908,16 @@ fn chunk_source<'a>(
     }
 }
 
+/// What pass 2 hands its batches over by: the runs of `K`, pass 1's boundary
+/// states, the opening delay, the hook and the layer.
+struct Pass2<'a, 'h, H> {
+    batches: Vec<[u32; 2]>,
+    boundaries: &'a Boundaries,
+    delay: Duration,
+    hook: &'a Mutex<&'h mut H>,
+    layer: u32,
+}
+
 /// PASS 2: execute the identical guest again and prove each shard as it fills.
 ///
 /// The executor is a pure function of `(image, io)` — no clock, no randomness,
@@ -737,29 +928,29 @@ fn chunk_source<'a>(
 /// this pass's columns to pass 1's memory commitments, so a pass which built
 /// different columns produces a proof that fails verification.
 ///
-/// Its claims follow statement order: the chunks as they arrive, in pass 1's
-/// order, then the window shards in rounds. Each proved shard is held — its
-/// committed columns and openers ([`HeldShard`]) — until its batch of
-/// `batches`, the runs of `K`, closes: the worker or round task whose shard
-/// closes a batch opens it at once, one opening at a time ([`Eager`]), and the
-/// batch's shards go with its opening. The proofs and the batches come back in
-/// statement order.
+/// Its claims follow statement order, under **the pause rule**: a claim of a
+/// shard in batch `m` waits until batch `m − 2` has been opened and handed
+/// over ([`PauseRule`]), so at most `2K` proved shards are held. Each proved
+/// shard is held — its committed columns and openers ([`HeldShard`]) — until
+/// its batch is opened: the worker whose shard completes a batch opens it once
+/// every batch before it is handed over, hands it over and opens the next
+/// complete one ([`Eager`]); the window shards come in rounds, each the next
+/// shards the rule admits at once, at most `max_in_flight`, and the round's
+/// own thread opens and hands over what the round completes once its tasks
+/// have ended (`docs/spec/streaming.md` §2).
 ///
 /// Each opening sleeps `delay` first, in its turn: the measurement switch
 /// [`crate::OPEN_DELAY_VAR`], zero where it is unset
 /// (`docs/spec/streaming.md` §2, "The opening delay").
-#[allow(clippy::too_many_arguments)]
-fn pass2(
+fn pass2<H: Handover>(
     setup: &ProverSetup,
     io: &GuestIo,
     global: &GlobalCommitState,
     pass1: &StreamedExecution,
     max_in_flight: usize,
-    batches: Vec<[u32; 2]>,
-    delay: Duration,
-    events: Option<&Events<'_>>,
+    args: Pass2<'_, '_, H>,
     report: &mut StreamingReport,
-) -> Result<(Vec<ShardProof>, Vec<OpeningBatch>), ProverError> {
+) -> Result<(), ProverError> {
     let started = Instant::now();
     let config = &setup.program.config;
     let order = statement_shards(config, &global.statement);
@@ -768,43 +959,62 @@ fn pass2(
         setup,
         global: global.clone(),
     };
-    report.batches = batches.len();
+    let k = report.k;
+    report.batches = args.batches.len();
+    let handoff = Handoff {
+        setup,
+        statement: &global.statement,
+        order: &order,
+        boundaries: args.boundaries,
+        glob: GlobalChallenges {
+            memory: global.memory_challenges,
+            digest: global.digest,
+        },
+        layer: args.layer,
+        batches: args.batches.len(),
+        k,
+        limits: args
+            .hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .limits(),
+        hook: args.hook,
+    };
 
     // Each proved shard is placed by its statement position; the call that
-    // places a batch's last shard opens it — or, while another opening runs,
-    // leaves it to that one's caller — before it returns (`crate::eager`).
-    // An opening takes its shards' held columns and passes their proofs
-    // through, handing the batch to the caller's hook, if there is one,
-    // before the next opening may begin.
-    let eager: Eager<(ShardProof, HeldShard), (Vec<ShardProof>, OpeningBatch)> =
-        Eager::new(batches, order.len());
-    let open = |start: u32, shards: Vec<(ShardProof, HeldShard)>| {
+    // places a batch's last shard opens it once every batch before it is
+    // handed over — or leaves it to the opener of the batch before it — and
+    // hands it over before it returns (`crate::eager`).
+    let eager: Eager<(ShardProof, HeldShard), ()> =
+        Eager::bounded(args.batches, order.len(), Some(2 * k as usize));
+    let delay = args.delay;
+    let open = |start: u32, shards: Vec<(ShardProof, HeldShard)>| -> Result<(), ProverError> {
         // The opening delay, in this opening's turn, so the batches that
-        // close meanwhile wait behind it, held: a measurement's backlog.
+        // complete meanwhile wait behind it, held: a measurement's backlog.
         if !delay.is_zero() {
             std::thread::sleep(delay);
         }
         let (proofs, held): (Vec<ShardProof>, Vec<HeldShard>) = shards.into_iter().unzip();
+        handoff.check_opening(start, &held)?;
         let opening = open_batch(&ctx, start, held).0;
-        if let Some(events) = events {
-            events.raise(&proofs, &opening);
-        }
-        (proofs, opening)
+        handoff.hand_over(start, proofs, opening)
     };
-    let place = |family: FamilyId, index: u32, proof: ShardProof, held: HeldShard| {
-        let bytes = held.bytes(setup) as u64;
-        let position = *at.get(&(family, index)).unwrap_or_else(|| {
+    let position = |family: FamilyId, index: u32| -> usize {
+        *at.get(&(family, index)).unwrap_or_else(|| {
             panic!(
                 "streaming: the statement has no shard ({}, {index})",
                 program::family_name(family)
             )
-        });
-        eager.place(position, (proof, held), bytes, &open);
+        })
     };
 
     let run = StreamingRun::new(&setup.program.image, io, &setup.program.tables, config)
         .map_err(|e| ProverError::Trace(e.to_string()))?;
-    let piped = pipeline(2, run, max_in_flight, &Open, None, |chunk| {
+    let gate = PauseRule {
+        eager: &eager,
+        at: &at,
+    };
+    let piped = pipeline(2, run, max_in_flight, &gate, None, |chunk| {
         let (family, index) = (chunk.family, chunk.index);
         let height = setup.registration(family).height;
         // The fill takes the chunk, so the shard's rows go as soon as its
@@ -813,10 +1023,11 @@ fn pass2(
         let (proof, held) = prove_filled(&ctx, family, index, move || {
             crate::shard_columns_of(setup, family, &chunk_source(setup, io, &chunk, height))
         })?;
-        // The worker opens what its shard closes before it gives the shard
-        // back: an opening holds the worker's place in the window.
-        place(family, index, proof, held);
-        Ok(())
+        // The worker opens and hands over what its shard lets open before it
+        // gives the shard back: an opening holds the worker's place in the
+        // window.
+        let bytes = held.bytes(setup) as u64;
+        eager.place_or(position(family, index), (proof, held), bytes, &open)
     })?;
     report.pass2_execute_ns = piped.execute_ns;
     let mut peak = piped.peak_in_flight;
@@ -859,10 +1070,24 @@ fn pass2(
     );
 
     // The window families last, in statement order, over pass 2's own final
-    // state, in rounds under the same bound; a round's task opens what its
-    // shard closes, as a worker does.
+    // state, in rounds under the pause rule: each round the next shards the
+    // rule admits at once, at most `max_in_flight` and at least one — every
+    // batch before its first shard's is handed over, the round before it
+    // having ended with its openings — proved on rayon's pool, whose tasks
+    // open nothing; then the round's own thread opens and hands over, in batch
+    // order, what the round completed (`docs/spec/streaming.md` §2).
     let windows = global.statement.windows.clone();
-    for round in order[piped.order.len()..].chunks(max_in_flight) {
+    let mut next = piped.order.len();
+    while next < order.len() {
+        assert!(
+            eager.admits(next),
+            "streaming: a window round's first shard waits on the pause rule"
+        );
+        let mut end = next + 1;
+        while end < order.len() && end - next < max_in_flight && eager.admits(end) {
+            end += 1;
+        }
+        let round = &order[next..end];
         peak = peak.max(round.len());
         first_error(
             round
@@ -872,11 +1097,14 @@ fn pass2(
                         let source = window_source(setup, io, &done, &windows, family, index);
                         crate::shard_columns_of(setup, family, &source)
                     })?;
-                    place(family, index, proof, held);
+                    let bytes = held.bytes(setup) as u64;
+                    eager.place_held(position(family, index), (proof, held), bytes);
                     Ok(())
                 })
                 .collect(),
         )?;
+        eager.open_ready(&open)?;
+        next = end;
     }
     report.peak_in_flight = report.peak_in_flight.max(peak);
 
@@ -887,26 +1115,24 @@ fn pass2(
             program::family_name(family)
         )));
     }
-    // Every shard is placed, so every batch has closed and been opened; the
-    // proofs come back batch by batch, which is statement order.
-    let (opened, measured) = eager.finish();
-    let mut proofs = Vec::with_capacity(order.len());
-    let mut openings = Vec::with_capacity(opened.len());
-    for (batch, opening) in opened {
-        proofs.extend(batch);
-        openings.push(opening);
-    }
+    // Every shard is placed, so every batch is complete and was opened and
+    // handed over, in batch order.
+    let (_, measured) = eager.finish();
     report.held_bytes = measured.held_peak;
+    report.held_shards = measured.held_shards;
+    report.paused = measured.paused;
     report.open_ns = measured.open_ns;
     report.open_tail_ns = measured.tail_ns;
     report.pass2_ns = started.elapsed().as_nanos() as u64;
     dlog!(
         Phase,
-        "apogee stream   pass 2 done shards={} batches={} held_bytes={} open_ms={:.1} \
-         tail_ms={:.1} ms={:.1} execute_ms={:.1} peak_in_flight={}/{}",
-        proofs.len(),
-        openings.len(),
+        "apogee stream   pass 2 done shards={} batches={} held_bytes={} held_shards={} \
+         paused={} open_ms={:.1} tail_ms={:.1} ms={:.1} execute_ms={:.1} peak_in_flight={}/{}",
+        order.len(),
+        report.batches,
         report.held_bytes,
+        report.held_shards,
+        report.paused,
         report.open_ns as f64 / 1e6,
         report.open_tail_ns as f64 / 1e6,
         report.pass2_ns as f64 / 1e6,
@@ -914,7 +1140,140 @@ fn pass2(
         peak,
         max_in_flight
     );
-    Ok((proofs, openings))
+    Ok(())
+}
+
+/// **The pause rule** as pass 2's pipeline gate (`docs/spec/streaming.md`
+/// §2): a claim of the shard at statement position `p`, of batch `m`, is
+/// admitted once batch `m − 2` has been opened and handed over; refused, its
+/// worker waits outside the pipeline's lock, the shard left unclaimed and the
+/// executor unstepped, until a hand-over or a stop.
+struct PauseRule<'e> {
+    eager: &'e Eager<(ShardProof, HeldShard), ()>,
+    at: &'e HashMap<ShardId, usize>,
+}
+
+impl Gate for PauseRule<'_> {
+    fn reserve(&self, id: ShardId) -> Result<(), u64> {
+        let at = self.at[&id];
+        match self.eager.admits(at) {
+            true => Ok(()),
+            false => Err(at as u64),
+        }
+    }
+    fn wait(&self, ticket: u64) {
+        self.eager.wait_admitted(ticket as usize);
+    }
+    fn stop(&self) {
+        self.eager.stop();
+    }
+}
+
+/// What every batch of a block hands over shares, fixed once pass 1 has fixed
+/// the statement, and the hook it hands them to.
+struct Handoff<'a, 'h, H> {
+    setup: &'a ProverSetup,
+    statement: &'a PublicInputs,
+    /// The statement's shards, `(family, index)` a position.
+    order: &'a [ShardId],
+    boundaries: &'a Boundaries,
+    glob: GlobalChallenges,
+    layer: u32,
+    batches: usize,
+    k: u32,
+    limits: Limits,
+    hook: &'a Mutex<&'h mut H>,
+}
+
+impl<H: Handover> Handoff<'_, '_, H> {
+    /// Hold the opening allowance of the batch at `start`, of shards `held`,
+    /// to the hook's `O_K`, before it opens (`docs/spec/orchestration.md`
+    /// §4.6, §7.1).
+    fn check_opening(&self, start: u32, held: &[HeldShard]) -> Result<(), ProverError> {
+        let Some(bound) = self.limits.opening else {
+            return Ok(());
+        };
+        let kinds: Vec<Kind> = held
+            .iter()
+            .map(|s| {
+                Kind::of_family(&self.setup.vk, s.family)
+                    .expect("a held shard's family is the key's")
+            })
+            .collect();
+        let size = crate::opening_allowance(&kinds);
+        match size > bound {
+            true => Err(ProverError::Sizing {
+                batch: (start / self.k) as usize,
+                of: SizeOf::Opening,
+                size,
+                bound,
+            }),
+            false => Ok(()),
+        }
+    }
+
+    /// Hand over the batch at `start` just opened, `proofs` its proofs and
+    /// `opening` its opening: its [`BatchReady`], its bytes held to the hook's
+    /// `P`, to the hook.
+    fn hand_over(
+        &self,
+        start: u32,
+        proofs: Vec<ShardProof>,
+        opening: OpeningBatch,
+    ) -> Result<(), ProverError> {
+        let ready = self.ready(start, &proofs, &opening);
+        if let Some(bound) = self.limits.batch {
+            let size = ready.bytes();
+            if size > bound {
+                return Err(ProverError::Sizing {
+                    batch: ready.batch,
+                    of: SizeOf::Batch,
+                    size,
+                    bound,
+                });
+            }
+        }
+        // The openings run one at a time, so the hook's lock is never
+        // contended; a poisoned one is a panic in another opener, which the
+        // caller re-raises.
+        let mut hook = self.hook.lock().unwrap_or_else(PoisonError::into_inner);
+        hook.handover(ready)
+    }
+
+    /// The batch at `start`, its proofs `proofs` and its opening `opening`, as
+    /// it is handed over: every buffer its own, at its final length.
+    fn ready(&self, start: u32, proofs: &[ShardProof], opening: &OpeningBatch) -> BatchReady {
+        let batch = (start / self.k) as usize;
+        let config = &self.setup.program.config;
+        let positions: Vec<Position> = (opening.start as usize..opening.end as usize)
+            .map(|p| {
+                let (family, index) = self.order[p];
+                Position {
+                    family,
+                    window: position_window(config, &self.statement.windows, family, index),
+                    memory: self.statement.memory_commitments[p].clone(),
+                }
+            })
+            .collect();
+        let holds = |family: FamilyId| positions.iter().any(|p| p.family == family);
+        let strings = Strings {
+            input: holds(constants::family::PUBLIC_INPUT).then(|| self.statement.input.clone()),
+            output: holds(constants::family::PUBLIC_OUTPUT).then(|| self.statement.output.clone()),
+        };
+        BatchReady {
+            block: 0,
+            batch,
+            batches: self.batches,
+            shards: proofs.to_vec(),
+            opening: opening.clone(),
+            positions,
+            glob: self.glob,
+            start: self.boundaries.starts[batch],
+            strings,
+            key: self.setup.vk.identity,
+            layer: self.layer,
+        }
+    }
 }
 
 /// The fill's view of window shard `(family, index)`: the execution's final

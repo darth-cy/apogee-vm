@@ -560,17 +560,16 @@ fn a_layer_above_256_or_a_k_off_its_range_is_refused_before_any_work() {
         0,
     ));
     for (refused, layer, k, in_flight) in refusals {
+        let mut batches = prover::Collect::default();
         assert_eq!(
-            prover::prove_block_streaming(&setup, &io, k, in_flight, layer).unwrap_err(),
-            refused
-        );
-        let mut handed = 0;
-        assert_eq!(
-            prover::prove_block_streaming_events(&setup, &io, k, in_flight, |_| handed += 1, layer)
+            prover::prove_block_streaming(&setup, &io, k, in_flight, &mut batches, layer)
                 .unwrap_err(),
             refused
         );
-        assert_eq!(handed, 0, "{refused:?}: no batch was handed over");
+        assert!(
+            batches.batches().is_empty(),
+            "{refused:?}: no batch was handed over"
+        );
         if in_flight == 0 {
             continue;
         }
@@ -1056,22 +1055,18 @@ fn opened_at_the_end(setup: &ProverSetup, archive: &TraceArchive, k: u32) -> Blo
 fn each_handed_over_batch_carries_its_boundary_state() {
     let setup = common::shards_setup();
     let io = common::empty_io();
-    let mut handed: Vec<BatchReady> = Vec::new();
-    let (block, report) = prover::prove_block_streaming_events(
-        &setup,
-        &io,
-        2,
-        common::IN_FLIGHT,
-        |ready| handed.push(ready),
-        0,
-    )
-    .expect("the block proves");
-    assert_eq!(report.k, 2);
+    let mut batches = prover::Collect::default();
+    let summary = prover::prove_block_streaming(&setup, &io, 2, common::IN_FLIGHT, &mut batches, 0)
+        .expect("the block proves");
+    assert_eq!(summary.report.k, 2);
+    let handed: Vec<BatchReady> = batches.batches().to_vec();
+    let block = batches.into_block(&summary);
     let (_, boundaries) = global_commit_bounded(&setup.vk, block.statement(), 0, 2);
     assert_eq!(handed.len(), 3, "three runs of two");
-    handed.sort_by_key(|r| r.batch);
+    assert_eq!(summary.closing.z_n, boundaries.end.cursor.last_zero);
+    assert_eq!(summary.key, setup.vk.identity);
     for (j, ready) in handed.iter().enumerate() {
-        assert_eq!(ready.batch, j);
+        assert_eq!(ready.batch, j, "handed over in batch order");
         assert_eq!(ready.batches, 3);
         assert_eq!(ready.opening, block.openings[j], "batch {j}");
         assert_eq!(
@@ -1079,7 +1074,21 @@ fn each_handed_over_batch_carries_its_boundary_state() {
             "batch {j}'s boundary state"
         );
         assert_eq!(ready.start.position, 2 * j as u32);
-        assert_eq!(*ready.statement, *block.statement());
+        assert_eq!(ready.key, setup.vk.identity, "the key by its handle");
+        let [a, b] = [ready.opening.start as usize, ready.opening.end as usize];
+        assert_eq!(
+            ready.positions.iter().map(|p| p.family).collect::<Vec<_>>(),
+            block.statement().order[a..b],
+            "batch {j}'s positions are the statement's"
+        );
+        assert_eq!(
+            ready
+                .positions
+                .iter()
+                .map(|p| p.memory.clone())
+                .collect::<Vec<_>>(),
+            block.statement().memory_commitments[a..b],
+        );
     }
     // Batch 1 starts past both add/sub shards: its cursor counts them.
     assert_eq!(handed[1].start.cursor.counts[ADD as usize], 2);
