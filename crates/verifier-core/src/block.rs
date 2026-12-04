@@ -19,11 +19,13 @@
 use alloc::vec::Vec;
 
 use constants::family;
+use constants::memory::{READ_ROOT, WRITE_ROOT};
 use field::Fp2;
 
-use crate::shape::{read_batch_shape, write_batch_shape, BatchShape, Kind};
-use crate::statement::{check_statement_rows, statement_shards, VmConfig};
-use crate::types::{read_opening, write_opening, Opening, PublicInputs, ShardProof, VerifyingKey};
+use crate::statement::{check_order, check_statement_rows, statement_shards, VmConfig};
+use crate::types::{
+    read_opening, write_opening, Opening, PublicInputs, ShardProof, VerifyError, VerifyingKey,
+};
 use crate::wire::{Read, Reader, Writer};
 
 /// The most shards one opening batch holds, `docs/spec/proof.md` §5.1: 256
@@ -33,43 +35,50 @@ use crate::wire::{Read, Reader, Writer};
 ///
 /// What bounds it: every batch within it plans — the planner plans a root
 /// successor's class of at most `2^36` entries, past which the root
-/// terminal's Euclidean bound leaves the rank table, and 256 of the menu's
-/// costliest shard are 3.3·10^10 entries at one group a shard and 4.4·10^10
-/// at three (`tests/plan.rs`); one batch's verification draws at most about
-/// 3·10^5 root challenges; and the recursion design's largest leaf verifies
-/// about that many shards.
+/// terminal's Euclidean bound leaves the rank table, and 256 of the costliest
+/// shard a registered family makes are 3.3·10^10 entries at one group a shard
+/// and 4.4·10^10 at three (`tests/plan.rs`); and one batch's verification
+/// draws at most about 3·10^5 root challenges. A deployment's batch size `K`
+/// is at most it (`docs/spec/proof.md` §5.1).
 pub const MAX_BATCH_SHARDS: u32 = 256;
 
 /// An opening batch, `docs/spec/proof.md` §5.1: the statement positions
-/// `[start, end)`, the batch shape it is opened under if it has one (§5.3),
-/// and the one opening of every column claim of their shards, and of its
-/// padding shards, made in the batch's own transcript (§5.2).
+/// `[start, end)` and the one opening of every column claim of their shards,
+/// made in the batch's own transcript (§5.2). A batch is opened as its
+/// shards stand, any sequence of kinds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpeningBatch {
     /// `a`, the batch's first statement position.
     pub start: u32,
     /// `b`, one past its last.
     pub end: u32,
-    /// The shape and mask the batch is opened under: its shards at the marked
-    /// positions, a padding shard at every other, all absorbed at O2a. `None`
-    /// for a batch opened as its shards alone, `verify_shard`'s among them.
-    pub shape: Option<BatchShape>,
     pub opening: Opening,
 }
 
+/// The **runs of `K`** a statement of `n` positions is cut into
+/// (`docs/spec/proof.md` §5.1): batch `j` the positions
+/// `[jK, min((j + 1)K, n))`. The prover's partition; a function of `n` and
+/// `K` alone. `k` is from 1 to [`MAX_BATCH_SHARDS`]; anything else is a
+/// caller error and panics.
+pub fn runs_of(n: u32, k: u32) -> Vec<[u32; 2]> {
+    assert!(
+        (1..=MAX_BATCH_SHARDS).contains(&k),
+        "a batch size is from 1 to MAX_BATCH_SHARDS, not {k}"
+    );
+    (0..n.div_ceil(k))
+        .map(|j| [j * k, ((j + 1) * k).min(n)])
+        .collect()
+}
+
 /// A block's `openings` on the wire, `docs/spec/proof.md` §9: a count, then
-/// per batch `start` and `end` as `u32`s, its shape as an `opt<BatchShape>`,
-/// and its `Opening` as a length-prefixed byte string. What
-/// [`BlockProof::to_bytes`] writes, and the prover's archive with it.
+/// per batch `start` and `end` as `u32`s and its `Opening` as a
+/// length-prefixed byte string. What [`BlockProof::to_bytes`] writes, and the
+/// prover's archive with it.
 pub fn write_openings(w: &mut Writer, openings: &[OpeningBatch]) {
     w.count(openings.len());
     for batch in openings {
         w.u32(batch.start);
         w.u32(batch.end);
-        w.flag(batch.shape.is_some());
-        if let Some(shape) = &batch.shape {
-            write_batch_shape(w, shape);
-        }
         let mut opening = Writer::new();
         write_opening(&mut opening, &batch.opening);
         w.bytes(&opening.bytes);
@@ -79,16 +88,11 @@ pub fn write_openings(w: &mut Writer, openings: &[OpeningBatch]) {
 /// [`write_openings`]' inverse, each opening's bytes read whole by its own
 /// reader. It holds the batches to nothing: [`BlockProof::shape`] does.
 pub fn read_openings(r: &mut Reader) -> Read<Vec<OpeningBatch>> {
-    // A batch is two `u32`s, its shape's presence byte and its opening's
-    // length at least.
-    let n = r.count(4 + 4 + 1 + 4)?;
+    // A batch is two `u32`s and its opening's length at least.
+    let n = r.count(4 + 4 + 4)?;
     (0..n)
         .map(|_| {
             let (start, end) = (r.u32()?, r.u32()?);
-            let shape = match r.flag()? {
-                true => Some(read_batch_shape(r)?),
-                false => None,
-            };
             // The opening is a byte string of its own: its reader must
             // consume all of it.
             let mut bytes = Reader::new(r.bytes()?);
@@ -97,7 +101,6 @@ pub fn read_openings(r: &mut Reader) -> Read<Vec<OpeningBatch>> {
             Ok(OpeningBatch {
                 start,
                 end,
-                shape,
                 opening,
             })
         })
@@ -117,8 +120,8 @@ pub struct ShardRecord {
 }
 
 /// The cross-shard record set: every shard's record in statement order,
-/// `verifier_core::statement_shards`'. Its serialization is
-/// `docs/spec/proof.md` §9's.
+/// `verifier_core::statement_shards`', each from its proof alone. Its
+/// serialization is `docs/spec/proof.md` §9's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockReconciliation {
     pub records: Vec<ShardRecord>,
@@ -134,8 +137,9 @@ pub struct BlockReconciliation {
 /// `verify_block` holds the carried copy to the key's. The statement is
 /// carried for the same reason and held to the one the verifier was given.
 ///
-/// The prover chooses the batches; [`BlockProof::shape`] holds them to a
-/// partition of the shards, and no shard proof depends on it.
+/// The prover cuts the batches, runs of its `K` ([`runs_of`]);
+/// [`BlockProof::shape`] holds them to a partition of the positions, any
+/// partition, and no shard proof depends on it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockProof {
     pub config: VmConfig,
@@ -182,36 +186,41 @@ impl BlockProof {
         &self.openings
     }
 
-    /// The cross-shard record set, in statement order.
+    /// The cross-shard record set, in statement order, `docs/spec/proof.md`
+    /// §1.3: each shard's from its proof alone, its window and its two root
+    /// outputs, its first two (§4), a proof without them refused as
+    /// `Malformed` rather than read past its end.
     ///
     /// Well-shaped by construction for a block [`BlockProof::from_bytes`]
     /// decoded or a prover assembled. A hand-built block whose statement
     /// and proofs disagree is a caller error and panics, as
-    /// `statement_shards` does on counts that are not its config's.
-    pub fn reconciliation(&self) -> BlockReconciliation {
-        let shards = statement_shards(&self.config, &self.statement.shard_counts);
+    /// `statement_shards` does on an order that is not its config's.
+    pub fn reconciliation(&self) -> Result<BlockReconciliation, VerifyError> {
+        let shards = statement_shards(&self.config, &self.statement);
         assert!(
-            shards.len() == self.shards.len() && shards.len() == self.statement.memory_roots.len(),
+            shards.len() == self.shards.len(),
             "BlockProof::reconciliation: the statement and the proofs are different shard sets"
         );
         let records = shards
             .iter()
-            .enumerate()
-            .map(|(i, &(family, shard_index))| ShardRecord {
-                family,
-                shard_index,
-                ts_window: self.shards[i].ts_window,
-                roots: self.statement.memory_roots[i],
+            .zip(&self.shards)
+            .map(|(&(family, shard_index), proof)| {
+                Ok(ShardRecord {
+                    family,
+                    shard_index,
+                    ts_window: proof.ts_window,
+                    roots: roots_of(proof)?,
+                })
             })
-            .collect();
-        BlockReconciliation { records }
+            .collect::<Result<Vec<_>, VerifyError>>()?;
+        Ok(BlockReconciliation { records })
     }
 
     /// The wire form, `docs/spec/proof.md` §9: the `VmConfig`
     /// encoding, the `PublicInputs` encoding, then each `ShardProof`
     /// encoding, each as a length-prefixed byte string; then each opening
-    /// batch, `start` and `end` as `u32`s, its shape if it has one and its
-    /// `Opening` as a length-prefixed byte string ([`write_openings`]).
+    /// batch, `start` and `end` as `u32`s and its `Opening` as a
+    /// length-prefixed byte string ([`write_openings`]).
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = Writer::new();
         w.bytes(&self.config.to_bytes());
@@ -248,81 +257,111 @@ impl BlockProof {
         Ok(block)
     }
 
-    /// The structural rule every decoded block keeps: one shard count per
-    /// config family, one root pair and one proof per statement shard, at
-    /// most `2^32` rows ([`check_statement_rows`]), the proofs naming the
-    /// statement's shards in its order, the opening batches a partition of
-    /// the shards, and each batch's shape, where it has one, of at most
-    /// [`MAX_BATCH_SHARDS`] positions, every kind bounded ([`Kind::bounded`])
-    /// and a mask of one bit a shard of its batch, `docs/spec/proof.md` §1.1,
-    /// §1.3, §5.1 and §5.3. Checked at decode and
-    /// again by `verify_block`, which takes blocks built in memory too, and
-    /// before anything is sized from a shape; [`BlockProof::check_shapes`]
-    /// holds the shapes' marked kinds to the shards', which takes the key.
+    /// The structural rule every decoded block keeps, **shard-set
+    /// exactness** (`docs/spec/proof.md` §1.3): one shard count per config
+    /// family; the occurrence rule ([`check_order`]), the counts' total, summed
+    /// in `u64` first, also the number of proofs; at most `2^32` rows
+    /// ([`check_statement_rows`]); the proof at position `p` naming
+    /// `(order[p], i_p)`; every proof with its two root outputs, so every
+    /// record B4 and B5 read has them; and the opening batches a partition of
+    /// the positions (§5.1). Checked at decode and again by `verify_block`,
+    /// which takes blocks built in memory too ([`BlockProof::check`]).
     ///
-    /// The partition: the batches run consecutively from shard 0 to the last
-    /// shard, each nonempty and of at most [`MAX_BATCH_SHARDS`] shards. So no
-    /// shard is skipped or opened twice, a batch indexes only shards the block
-    /// has, and a block of no shard has no batch.
+    /// The partition: the batches run consecutively from position 0 to the
+    /// last, each nonempty and of at most [`MAX_BATCH_SHARDS`] positions. So
+    /// no position is skipped or opened twice, a batch indexes only shards the
+    /// block has, and a block of no shard has no batch.
     pub fn shape(&self) -> Result<(), &'static str> {
+        self.exactness().map_err(|e| match e {
+            VerifyError::Statement(why) | VerifyError::Malformed(why) => why,
+            _ => unreachable!("shard-set exactness refuses as Statement or Malformed"),
+        })
+    }
+
+    /// [`BlockProof::shape`] with its classes: `Statement` for the
+    /// statement's and the partition's rules, `Malformed` for a proof without
+    /// its two root outputs.
+    fn exactness(&self) -> Result<(), VerifyError> {
+        let statement = VerifyError::Statement;
         let counts = &self.statement.shard_counts;
         if counts.len() != self.config.families.len() {
-            return Err("the block has not one shard count per config family");
+            return Err(statement(
+                "the block has not one shard count per config family",
+            ));
         }
-        // Bounded before statement_shards builds the list: counts are data.
-        let total: u64 = counts.iter().map(|c| *c as u64).sum();
-        if total != self.shards.len() as u64 || total != self.statement.memory_roots.len() as u64 {
-            return Err("the block has not one proof and root pair per shard");
+        // Bounded before anything is built from the counts: they are data.
+        check_order(&self.config, counts, &self.statement.order).map_err(statement)?;
+        if self.statement.order.len() != self.shards.len() {
+            return Err(statement(
+                "the block has not one proof per statement position",
+            ));
         }
-        check_statement_rows(&self.config, counts)?;
-        let shards = statement_shards(&self.config, counts);
+        check_statement_rows(&self.config, counts).map_err(statement)?;
+        let shards = statement_shards(&self.config, &self.statement);
         if shards
             .iter()
             .zip(&self.shards)
             .any(|(&(f, i), p)| (p.family, p.shard_index) != (f, i))
         {
-            return Err("the block's proofs are not the statement's shards, in statement order");
+            return Err(statement(
+                "the block's proofs are not the statement's shards, in statement order",
+            ));
         }
         let mut next: u64 = 0;
         for batch in &self.openings {
             if u64::from(batch.start) != next {
-                return Err("the opening batches are not consecutive from shard 0");
+                return Err(statement(
+                    "the opening batches are not consecutive from position 0",
+                ));
             }
             if batch.end <= batch.start || batch.end - batch.start > MAX_BATCH_SHARDS {
-                return Err("an opening batch is empty or longer than MAX_BATCH_SHARDS");
-            }
-            if let Some(shape) = &batch.shape {
-                shape.holds(batch.end - batch.start)?;
+                return Err(statement(
+                    "an opening batch is empty or longer than MAX_BATCH_SHARDS",
+                ));
             }
             next = u64::from(batch.end);
         }
         if next != self.shards.len() as u64 {
-            return Err("the opening batches do not end at the last shard");
+            return Err(statement(
+                "the opening batches do not end at the last position",
+            ));
+        }
+        for proof in &self.shards {
+            roots_of(proof)?;
         }
         Ok(())
     }
 
-    /// B3's rest, `docs/spec/proof.md` §5.3: every batch opened under a shape
-    /// is embedded in it — the kinds at its marked positions, in order, are
-    /// its shards' kinds, each its family's circuit's in `vk`
-    /// ([`Kind::of_family`]). [`BlockProof::shape`] has held the shapes'
-    /// sizes and masks and the batches to a partition; a block it refuses is
-    /// refused here too, never indexed by.
-    pub fn check_shapes(&self, vk: &VerifyingKey) -> Result<(), &'static str> {
-        for batch in &self.openings {
-            let Some(shape) = &batch.shape else { continue };
-            let shards = self
-                .shards
-                .get(batch.start as usize..batch.end as usize)
-                .ok_or("an opening batch indexes shards the block has not")?;
-            let kinds = shards
-                .iter()
-                .map(|p| Kind::of_family(vk, p.family))
-                .collect::<Option<Vec<Kind>>>()
-                .ok_or("an opening batch's proof is of no config family")?;
-            shape.embeds(&kinds)?;
+    /// B3, `docs/spec/proof.md` §6: [`BlockProof::shape`]'s rules, as
+    /// `Statement` or, for a proof short of its two roots, `Malformed`; then
+    /// each proof's outputs at its family's circuit's count in `vk`, step 6's
+    /// rule held here first, as `Malformed` — so B4 and B5 read every shard's
+    /// two roots and nothing past a proof's end, whether the block was decoded
+    /// or built in memory.
+    pub fn check(&self, vk: &VerifyingKey) -> Result<(), VerifyError> {
+        self.exactness()?;
+        for proof in &self.shards {
+            let circuit = vk.circuit(proof.family).ok_or(VerifyError::Statement(
+                "the block's proofs are not the statement's shards, in statement order",
+            ))?;
+            if proof.outputs.len() != circuit.artifact.outputs.len() {
+                return Err(VerifyError::Malformed(
+                    "the outputs are not the circuit's output map",
+                ));
+            }
         }
         Ok(())
+    }
+}
+
+/// A proof's two roots, `[read_root, write_root]`: its first two outputs
+/// (`docs/spec/proof.md` §4), or `Malformed` for a proof short of them.
+pub(crate) fn roots_of(proof: &ShardProof) -> Result<[Fp2; 2], VerifyError> {
+    match (proof.outputs.get(READ_ROOT), proof.outputs.get(WRITE_ROOT)) {
+        (Some(read), Some(write)) => Ok([*read, *write]),
+        _ => Err(VerifyError::Malformed(
+            "a shard proof has not its two root outputs",
+        )),
     }
 }
 
@@ -363,9 +402,9 @@ impl BlockReconciliation {
 }
 
 /// The block's time-window rule, `docs/spec/proof.md` §8: **within each
-/// cycle-owning family**, the shards' windows are non-empty, ordered and
-/// pairwise disjoint — `ts_end` of shard `i` is at or below `ts_start` of
-/// shard `i + 1`.
+/// cycle-owning family**, its shards taken in index order, the windows are
+/// non-empty, ordered and pairwise disjoint — `ts_end` of shard `i` is at or
+/// below `ts_start` of shard `i + 1`.
 ///
 /// Per family, because cycle numbers are global and two families interleave:
 /// `ADD_SUB_LUI_AUIPC` may own cycles 1 and 3 while `JUMP_BRANCH_SLT` owns 2,
@@ -374,10 +413,13 @@ impl BlockReconciliation {
 /// rows are words — is exempt: its window is not a slice of the execution
 /// (`constants::family::CYCLE_OWNING`).
 ///
-/// `records` is in statement order, so a family's records are consecutive and
-/// ascending by shard index; that is what makes checking neighbours enough.
-/// Each record's window is already `[start, end)` inside the clock: step 4 of
-/// `docs/spec/proof.md` §6 holds every shard's to that.
+/// `records` is in statement order, which lists a family's shards in index
+/// order but not together, other families' between them
+/// (`docs/spec/proof.md` §1.2): so the rule follows each family's own
+/// sequence, holding each shard to the last one of its family before it, not
+/// to the statement's neighbours. Each record's window is already
+/// `[start, end)` inside the clock: step 4 of `docs/spec/proof.md` §6 holds
+/// every shard's to that.
 ///
 /// **What this does and does not bind.** It is a check on the *plan*: nothing
 /// in a family's circuit ties a claimed window to the rows committed under it,
@@ -396,14 +438,15 @@ pub fn check_ts_windows(records: &[ShardRecord]) -> Result<(), &'static str> {
             return Err("a cycle-owning shard's time window is empty");
         }
     }
-    for pair in records.windows(2) {
-        let (prev, next) = (&pair[0], &pair[1]);
-        if prev.family != next.family || !owns_cycles(prev) {
-            continue;
-        }
-        if prev.ts_window[1] > next.ts_window[0] {
+    // Each cycle-owning family's last window so far, by family id: a record
+    // is held to its family's previous one, wherever that stands.
+    let mut last: [Option<u64>; family::COUNT as usize] = [None; family::COUNT as usize];
+    for r in records.iter().filter(|r| owns_cycles(r)) {
+        let end = &mut last[r.family as usize];
+        if end.is_some_and(|end| end > r.ts_window[0]) {
             return Err("a family's shard time windows are not ordered and disjoint");
         }
+        *end = Some(r.ts_window[1]);
     }
     Ok(())
 }
@@ -458,6 +501,48 @@ mod tests {
             check_ts_windows(&empty),
             Err("a cycle-owning shard's time window is empty")
         );
+    }
+
+    /// A family's shards need not be neighbours: execution order interleaves
+    /// them, and each is held to its family's last one before it, wherever
+    /// that stands.
+    #[test]
+    fn the_window_rule_follows_each_familys_own_sequence() {
+        let interleaved = vec![
+            record(family::ADD_SUB_LUI_AUIPC, 0, [4, 100]),
+            record(family::JUMP_BRANCH_SLT, 0, [8, 180]),
+            record(family::ADD_SUB_LUI_AUIPC, 1, [100, 200]),
+            record(family::JUMP_BRANCH_SLT, 1, [180, 260]),
+            record(family::ADD_SUB_LUI_AUIPC, 2, [200, 300]),
+        ];
+        assert_eq!(check_ts_windows(&interleaved), Ok(()));
+
+        // An overlap across another family's record is still an overlap.
+        let mut overlapping = interleaved.clone();
+        overlapping[2].ts_window[0] = 99;
+        assert_eq!(
+            check_ts_windows(&overlapping),
+            Err("a family's shard time windows are not ordered and disjoint")
+        );
+        let mut late = interleaved.clone();
+        late[4].ts_window[0] = 150;
+        assert_eq!(
+            check_ts_windows(&late),
+            Err("a family's shard time windows are not ordered and disjoint")
+        );
+    }
+
+    /// The runs of `K`: batch `j` is `[jK, min((j + 1)K, n))`, the last one
+    /// short, at `n` one less than, equal to and one more than `K`.
+    #[test]
+    fn the_runs_of_k_cut_n_positions() {
+        assert_eq!(runs_of(0, 4), Vec::<[u32; 2]>::new());
+        assert_eq!(runs_of(3, 4), vec![[0, 3]]);
+        assert_eq!(runs_of(4, 4), vec![[0, 4]]);
+        assert_eq!(runs_of(5, 4), vec![[0, 4], [4, 5]]);
+        assert_eq!(runs_of(9, 4), vec![[0, 4], [4, 8], [8, 9]]);
+        assert_eq!(runs_of(3, 1), vec![[0, 1], [1, 2], [2, 3]]);
+        assert_eq!(runs_of(300, MAX_BATCH_SHARDS), vec![[0, 256], [256, 300]]);
     }
 
     /// A RAM window family owns no cycles: its shards claim the trivial

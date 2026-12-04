@@ -120,12 +120,8 @@ pub fn jbs_statement() -> PublicInputs {
     // One add/sub, one jump, one init, no zero window, then the public pair
     // and advice.
     s.shard_counts = vec![1, 1, 1, 0, 1, 1, 0];
-    // Statement order is INIT, ZERO, then ascending, so the jump family's
-    // root pair goes before the two public ones this pushes back on at the end.
-    let roots = s.memory_roots.split_off(2);
-    s.memory_roots
-        .push([Fp2::from(Fp::from_u64(5)), Fp2::from(Fp::from_u64(6))]);
-    s.memory_roots.extend(roots);
+    // The jump shard after the add/sub one, before the public pair.
+    s.order = vec![INIT, ADD, JBS, PIN, POUT];
     let commitments = s.memory_commitments.split_off(2);
     s.memory_commitments.push(memory_zeros(JBS, 20));
     s.memory_commitments.extend(commitments);
@@ -145,16 +141,18 @@ pub fn finals(status: u32) -> BoundaryFinals {
 }
 
 /// One `INIT_TEARDOWN` shard, one `ADD_SUB_LUI_AUIPC` shard and the two public
-/// windows', in statement order, each with its root pair. Its run exits 0, the
-/// only status a statement can have past step 0.
+/// windows', in statement order. Its run exits 0, the only status a statement
+/// can have past step 0. Any interleaving is a statement
+/// (`docs/spec/proof.md` §1.2): this one leads with the init window's.
 pub fn statement() -> PublicInputs {
     PublicInputs {
         input: vec![1, 2, 3],
         output: vec![],
         exit_status: 0,
-        // One init shard, no zero window, one add/sub shard, then the window
+        // One add/sub shard, one init shard, no zero window, then the window
         // families: one public input, one journal, no advice window.
         shard_counts: vec![1, 1, 0, 1, 1, 0],
+        order: vec![INIT, ADD, PIN, POUT],
         windows: vec![],
         boundary: finals(0),
         memory_commitments: vec![
@@ -163,13 +161,22 @@ pub fn statement() -> PublicInputs {
             memory_zeros(PIN, PUB_VARS),
             memory_zeros(POUT, PUB_VARS),
         ],
-        memory_roots: vec![
-            [Fp2::from(Fp::from_u64(1)), Fp2::from(Fp::from_u64(2))],
-            [Fp2::from(Fp::from_u64(3)), Fp2::from(Fp::from_u64(4))],
-            [Fp2::from(Fp::from_u64(7)), Fp2::from(Fp::from_u64(8))],
-            [Fp2::from(Fp::from_u64(9)), Fp2::from(Fp::from_u64(10))],
-        ],
     }
+}
+
+/// Position `i`'s root pair in the synthetic blocks: `[2i + 1, 2i + 2]`.
+pub fn root(i: u64) -> [Fp2; 2] {
+    [
+        Fp2::from(Fp::from_u64(2 * i + 1)),
+        Fp2::from(Fp::from_u64(2 * i + 2)),
+    ]
+}
+
+/// `proof` with its two root outputs, its first two, set to `roots`.
+pub fn with_roots(mut proof: ShardProof, roots: [Fp2; 2]) -> ShardProof {
+    proof.outputs[0] = roots[0];
+    proof.outputs[1] = roots[1];
+    proof
 }
 
 /// A proof of the `ADD_SUB_LUI_AUIPC` shard with the right digest and the
@@ -195,7 +202,6 @@ pub fn batch(start: u32, end: u32) -> OpeningBatch {
     OpeningBatch {
         start,
         end,
-        shape: None,
         opening: Default::default(),
     }
 }
@@ -207,8 +213,9 @@ pub fn batches(ranges: &[[u32; 2]]) -> Vec<OpeningBatch> {
 
 /// A block of [`statement`]: its four shards' shells in statement order —
 /// `INIT_TEARDOWN`'s, `ADD_SUB_LUI_AUIPC`'s with a plausible window, and the
-/// two public windows' — cut into the batches `ranges`, whether or not they
-/// partition the shards.
+/// two public windows' — position `i`'s roots [`root`]`(i)` save the public
+/// pair's, `root(3)` and `root(4)`, cut into the batches `ranges`, whether or
+/// not they partition the shards.
 pub fn block(ranges: &[[u32; 2]]) -> BlockProof {
     let vk = vk();
     let public = statement();
@@ -228,7 +235,12 @@ pub fn block(ranges: &[[u32; 2]]) -> BlockProof {
     BlockProof {
         config: vk.config.clone(),
         statement: public,
-        shards: vec![init, add, input, journal],
+        shards: vec![
+            with_roots(init, root(0)),
+            with_roots(add, root(1)),
+            with_roots(input, root(3)),
+            with_roots(journal, root(4)),
+        ],
         openings: batches(ranges),
     }
 }
@@ -238,8 +250,8 @@ pub fn block(ranges: &[[u32; 2]]) -> BlockProof {
 pub fn shardless_block(ranges: &[[u32; 2]]) -> BlockProof {
     let mut b = block(ranges);
     b.statement.shard_counts = vec![0; b.config.families.len()];
+    b.statement.order.clear();
     b.statement.memory_commitments.clear();
-    b.statement.memory_roots.clear();
     b.shards.clear();
     b
 }
@@ -252,24 +264,24 @@ pub fn wide_block(adds: u32, ranges: &[[u32; 2]]) -> BlockProof {
     let vk = vk();
     let mut public = statement();
     public.shard_counts[0] = adds;
+    public.order = [INIT]
+        .into_iter()
+        .chain((0..adds).map(|_| ADD))
+        .chain([PIN, POUT])
+        .collect();
     public.memory_commitments = [memory_zeros(INIT, 16)]
         .into_iter()
         .chain((0..adds).map(|_| memory_zeros(ADD, 20)))
         .chain([memory_zeros(PIN, PUB_VARS), memory_zeros(POUT, PUB_VARS)])
         .collect();
-    public.memory_roots = (0..adds as u64 + 3)
-        .map(|i| {
-            [
-                Fp2::from(Fp::from_u64(2 * i + 1)),
-                Fp2::from(Fp::from_u64(2 * i + 2)),
-            ]
-        })
-        .collect();
     let digest = global_commit(&vk, &public, 0).digest;
-    let shards = verifier_core::statement_shards(&vk.config, &public.shard_counts)
+    let shards = verifier_core::statement_shards(&vk.config, &public)
         .into_iter()
-        .map(|(family, shard_index)| {
+        .enumerate()
+        .map(|(i, (family, shard_index))| {
             let circuit = vk.circuit(family).expect("a config family's circuit");
+            let mut outputs = vec![Fp2::ZERO; circuit.artifact.outputs.len()];
+            outputs[..2].copy_from_slice(&root(i as u64));
             ShardProof {
                 family,
                 shard_index,
@@ -280,7 +292,7 @@ pub fn wide_block(adds: u32, ranges: &[[u32; 2]]) -> BlockProof {
                 },
                 global_digest: digest,
                 witness_commitment: zeros(circuit, 1),
-                outputs: vec![Fp2::ZERO; circuit.artifact.outputs.len()],
+                outputs,
                 gkr: GkrProof { layers: vec![] },
             }
         })
@@ -317,6 +329,12 @@ pub fn tall_block(advice: u32) -> BlockProof {
     let mut public = statement();
     // Config order: add/sub, init, zero windows, the public pair, advice.
     public.shard_counts = vec![adds, 1, 0, 1, 1, advice];
+    public.order = [INIT]
+        .into_iter()
+        .chain((0..adds).map(|_| ADD))
+        .chain([PIN, POUT])
+        .chain((0..advice).map(|_| ADV))
+        .collect();
     let add = memory_zeros(ADD, 22);
     let adv = memory_zeros(ADV, 16);
     public.memory_commitments = [memory_zeros(INIT, 16)]
@@ -326,26 +344,21 @@ pub fn tall_block(advice: u32) -> BlockProof {
         .chain((0..advice).map(|_| adv.clone()))
         .collect();
     let n = public.memory_commitments.len() as u32;
-    public.memory_roots = (0..n as u64)
-        .map(|i| {
-            [
-                Fp2::from(Fp::from_u64(2 * i + 1)),
-                Fp2::from(Fp::from_u64(2 * i + 2)),
-            ]
-        })
-        .collect();
     let digest = global_commit(&vk, &public, 0).digest;
-    let shards = verifier_core::statement_shards(&vk.config, &public.shard_counts)
+    let shards = verifier_core::statement_shards(&vk.config, &public)
         .into_iter()
-        .map(|(family, shard_index)| {
+        .enumerate()
+        .map(|(i, (family, shard_index))| {
             let circuit = vk.circuit(family).expect("a config family's circuit");
+            let mut outputs = vec![Fp2::ZERO; circuit.artifact.outputs.len()];
+            outputs[..2].copy_from_slice(&root(i as u64));
             ShardProof {
                 family,
                 shard_index,
                 ts_window: TRIVIAL_TS_WINDOW,
                 global_digest: digest,
                 witness_commitment: zeros(circuit, 1),
-                outputs: vec![Fp2::ZERO; circuit.artifact.outputs.len()],
+                outputs,
                 gkr: GkrProof { layers: vec![] },
             }
         })

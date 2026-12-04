@@ -403,6 +403,11 @@ mod tests {
             output: vec![4, 5],
             exit_status: 0,
             shard_counts: vec![0, 1, 0, 1, 1, 0],
+            order: vec![
+                constants::family::INIT_TEARDOWN,
+                constants::family::PUBLIC_INPUT,
+                constants::family::PUBLIC_OUTPUT,
+            ],
             windows: vec![],
             boundary: BoundaryFinals {
                 reg_ts: [0; 32],
@@ -410,10 +415,9 @@ mod tests {
                 reg_values: [0; 31],
             },
             memory_commitments: crate::tests::memory_zeros(),
-            memory_roots: vec![[field::Fp2::ONE, field::Fp2::ONE]; 3],
         };
-        // Three shells, because `BlockProof::from_bytes` requires one proof and
-        // one root pair per shard and the statement
+        // Three shells, because `BlockProof::from_bytes` requires one proof a
+        // position, each with its two roots, and the statement
         // above counts three — `INIT_TEARDOWN` and the two public windows,
         // which every statement carries.
         let shell = |family: u32| ShardProof {
@@ -422,7 +426,8 @@ mod tests {
             ts_window: [0, 0],
             global_digest: field::Fp2::ZERO,
             witness_commitment: verifier_core::Commitment(vec![]),
-            outputs: vec![],
+            // Its two roots, which a block's reader holds every proof to.
+            outputs: vec![field::Fp2::ONE; 2],
             gkr: GkrProof { layers: vec![] },
         };
         let mut openings = crate::tests::batches(&[[0, 1], [1, 3]]);
@@ -519,6 +524,11 @@ mod tests {
             output: journal.to_bytes(),
             exit_status: 0,
             shard_counts: vec![0, 1, 0, 1, 1, 0],
+            order: vec![
+                constants::family::INIT_TEARDOWN,
+                constants::family::PUBLIC_INPUT,
+                constants::family::PUBLIC_OUTPUT,
+            ],
             windows: vec![],
             boundary: BoundaryFinals {
                 reg_ts: [0; 32],
@@ -526,7 +536,6 @@ mod tests {
                 reg_values: [0; 31],
             },
             memory_commitments: crate::tests::memory_zeros(),
-            memory_roots: vec![[field::Fp2::ONE, field::Fp2::ONE]; 3],
         };
         let shell = |family: u32| ShardProof {
             family,
@@ -534,7 +543,8 @@ mod tests {
             ts_window: [0, 0],
             global_digest: field::Fp2::ZERO,
             witness_commitment: verifier_core::Commitment(vec![]),
-            outputs: vec![],
+            // Its two roots, which a block's reader holds every proof to.
+            outputs: vec![field::Fp2::ONE; 2],
             gkr: GkrProof { layers: vec![] },
         };
         let block = BlockProof {

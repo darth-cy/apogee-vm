@@ -94,21 +94,28 @@ impl fmt::Display for VerifyError {
 /// What a statement is about, `docs/spec/proof.md` §1.1: the two public
 /// payloads and the exit status the outside world asserts, 0 being the only
 /// one a verifier accepts, then the record the prover's global phase fixed —
-/// every shard's memory commitment and roots, the boundary, the counts and the
-/// window list. Every shard of a statement is verified against one
-/// `PublicInputs`.
+/// the counts, the order its execution filled the shards in, the window list,
+/// the boundary and every position's memory commitment. Every shard of a
+/// statement is verified against one `PublicInputs`.
+///
+/// A shard's read and write roots are no field of it: they depend on the
+/// challenges, and each shard's proof outputs its own (`docs/spec/proof.md`
+/// §4), which every verifier takes from there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PublicInputs {
     pub input: Vec<u8>,
     pub output: Vec<u8>,
     pub exit_status: u32,
     pub shard_counts: Vec<u32>,
+    /// One config family per statement position, in statement order, which is
+    /// execution order (`docs/spec/proof.md` §1.2): position `p` is the shard
+    /// `(order[p], i_p)`, `i_p` its family's positions before `p`.
+    pub order: Vec<u32>,
     pub windows: Vec<u32>,
     pub boundary: BoundaryFinals,
-    /// Per shard, in statement order, the commitment to its `M` columns.
+    /// Per statement position, in statement order, the commitment to its
+    /// shard's `M` columns.
     pub memory_commitments: Vec<Commitment>,
-    /// Per shard, in statement order, `[read_root, write_root]`.
-    pub memory_roots: Vec<[Fp2; 2]>,
 }
 
 impl PublicInputs {
@@ -118,6 +125,7 @@ impl PublicInputs {
         w.bytes(&self.output);
         w.u32(self.exit_status);
         w.u32s(&self.shard_counts);
+        w.u32s(&self.order);
         w.u32s(&self.windows);
         for x in crate::statement::boundary_scalars(&self.boundary) {
             w.fp(x);
@@ -125,11 +133,6 @@ impl PublicInputs {
         w.count(self.memory_commitments.len());
         for c in &self.memory_commitments {
             write_commitment(&mut w, c);
-        }
-        w.count(self.memory_roots.len());
-        for [read, write] in &self.memory_roots {
-            w.fp2(*read);
-            w.fp2(*write);
         }
         w.bytes
     }
@@ -143,6 +146,7 @@ impl PublicInputs {
         let output = r.bytes()?.to_vec();
         let exit_status = r.u32()?;
         let shard_counts = r.u32s()?;
+        let order = r.u32s()?;
         let windows = r.u32s()?;
         let mut boundary = BoundaryFinals {
             reg_ts: [0; 32],
@@ -173,20 +177,16 @@ impl PublicInputs {
         let memory_commitments = (0..commitments)
             .map(|_| read_commitment(&mut r))
             .collect::<Read<Vec<_>>>()?;
-        let roots = r.count(32)?;
-        let memory_roots = (0..roots)
-            .map(|_| Ok([r.fp2()?, r.fp2()?]))
-            .collect::<Result<Vec<_>, _>>()?;
         r.finish()?;
         Ok(PublicInputs {
             input,
             output,
             exit_status,
             shard_counts,
+            order,
             windows,
             boundary,
             memory_commitments,
-            memory_roots,
         })
     }
 }

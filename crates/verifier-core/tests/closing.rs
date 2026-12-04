@@ -5,10 +5,16 @@
 //! stands for, in order. `segment_of_batch` is held to the same hand-made
 //! segment over a real opening of one batch, the public input window's, and
 //! refuses what step 11 refuses. Light: no shard is proved.
+//!
+//! These are the fixed statement order's segments and closing, which the
+//! K-shard stage 4 replaces with segments carrying the global sponge, the
+//! cursor and the key root (`docs/spec/proof.md` §10). The statement lists no
+//! roots now: each position's are its proof's, which [`Rooted`] carries
+//! beside the statement for the old record chain and closing to read.
 
 mod common;
 
-use common::{statement, vk, wide_block, PIN, POUT};
+use common::{vk, wide_block, PIN, POUT};
 use constants::{guest_memory, transcript_tags as tags};
 use field::{Fp, Fp2};
 use gkr_verify::boundary_factors;
@@ -18,12 +24,108 @@ use poly::{MultilinearPoly, PolyBacking};
 use transcript::{io_digest, Digest};
 use verifier_core::node::closing;
 use verifier_core::{
-    batch_transcript, check_setup_claim, close_segments, derive_global_phase, memory_slots,
-    opening_shape, record_chain, segment_of_batch, statement_shards, string_digest,
-    verify_global_memory, verify_opening_batch, BlockClaim, ColumnClaims, Commitment, GkrProof,
-    OpeningBatch, ProgramIdentity, PublicInputs, Segment, Setup, ShardProof, VerifyError,
-    VerifyingKey, TRIVIAL_TS_WINDOW, ZERO_DIGEST,
+    batch_transcript, check_setup_claim, derive_global_phase, memory_slots, opening_shape,
+    statement_shards, string_digest, verify_opening_batch, BlockClaim, ColumnClaims, Commitment,
+    GkrProof, GlobalChallenges, OpeningBatch, ProgramIdentity, PublicInputs, Segment, Setup,
+    SetupClaim, ShardProof, VerifyError, VerifyingKey, TRIVIAL_TS_WINDOW, ZERO_DIGEST,
 };
+
+/// A statement and its positions' roots, each its shard proof's first two
+/// outputs, which the statement no longer lists: what the old record chain
+/// and closing read beside it. It reads as the statement it holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Rooted {
+    public: PublicInputs,
+    memory_roots: Vec<[Fp2; 2]>,
+}
+
+impl std::ops::Deref for Rooted {
+    type Target = PublicInputs;
+    fn deref(&self) -> &PublicInputs {
+        &self.public
+    }
+}
+
+impl std::ops::DerefMut for Rooted {
+    fn deref_mut(&mut self) -> &mut PublicInputs {
+        &mut self.public
+    }
+}
+
+/// A block's statement, its roots its proofs'.
+fn rooted(block: &verifier_core::BlockProof) -> Rooted {
+    Rooted {
+        public: block.statement.clone(),
+        memory_roots: block
+            .shards
+            .iter()
+            .map(|p| [p.outputs[0], p.outputs[1]])
+            .collect(),
+    }
+}
+
+/// The synthetic statement, its roots the synthetic block's.
+fn statement() -> Rooted {
+    rooted(&common::block(&[[0, 4]]))
+}
+
+/// `verifier_core::close_segments` over a statement and its roots.
+fn close_segments(
+    admitted: &[ProgramIdentity],
+    vk: &VerifyingKey,
+    public: &Rooted,
+    segments: &[Segment],
+) -> Result<BlockClaim, VerifyError> {
+    verifier_core::close_segments(admitted, vk, &public.public, &public.memory_roots, segments)
+}
+
+/// `verifier_core::record_chain` over a statement and its roots.
+fn record_chain(vk: &VerifyingKey, public: &Rooted) -> Vec<Digest> {
+    verifier_core::record_chain(vk, &public.public, &public.memory_roots)
+}
+
+/// `verifier_core::segment_of_batch` over a statement and its roots.
+fn segment_of_batch(
+    vk: &VerifyingKey,
+    global: &GlobalChallenges,
+    public: &Rooted,
+    shards: &[ShardProof],
+    claims: &[ColumnClaims],
+    batch: &OpeningBatch,
+) -> Result<(Segment, SetupClaim), VerifyError> {
+    verifier_core::segment_of_batch(
+        vk,
+        global,
+        &public.public,
+        &public.memory_roots,
+        shards,
+        claims,
+        batch,
+    )
+}
+
+/// Step 10b over a statement's roots, as `verify_block` runs it over its
+/// proofs' (B5): stand-in proofs carrying the roots and nothing else.
+fn verify_global_memory(
+    vk: &VerifyingKey,
+    global: &GlobalChallenges,
+    public: &Rooted,
+) -> Result<(), VerifyError> {
+    let proofs: Vec<ShardProof> = public
+        .memory_roots
+        .iter()
+        .map(|r| ShardProof {
+            family: 0,
+            shard_index: 0,
+            ts_window: TRIVIAL_TS_WINDOW,
+            global_digest: global.digest,
+            witness_commitment: Commitment(vec![]),
+            outputs: r.to_vec(),
+            gkr: GkrProof { layers: vec![] },
+        })
+        .collect();
+    verifier_core::verify_global_memory(vk, global, &public.public, &proofs)
+}
 
 /// Eight distinct nonzero lanes, apart for every seed.
 fn identity(seed: u64) -> ProgramIdentity {
@@ -35,7 +137,7 @@ fn identity(seed: u64) -> ProgramIdentity {
 /// `public` with its last position's write root set so that its roots
 /// reconcile under `vk` (`docs/spec/memory.md` §4.2). No challenge absorbs a
 /// root, so the factors do not move with it.
-fn reconciled(vk: &VerifyingKey, mut public: PublicInputs) -> PublicInputs {
+fn reconciled(vk: &VerifyingKey, mut public: Rooted) -> Rooted {
     let glob = derive_global_phase(vk, &public, 0).expect("the statement is the key's");
     let (w_b, r_b) = boundary_factors(&memory_slots(&glob.memory), vk.entry_pc, &public.boundary);
     let n = public.memory_roots.len();
@@ -53,10 +155,10 @@ fn reconciled(vk: &VerifyingKey, mut public: PublicInputs) -> PublicInputs {
 /// statement's challenges at layer 0, the record chain at each end, the
 /// products of the range's roots, and a string's digest where the range holds
 /// its window.
-fn segments(vk: &VerifyingKey, public: &PublicInputs, ranges: &[[u32; 2]]) -> Vec<Segment> {
+fn segments(vk: &VerifyingKey, public: &Rooted, ranges: &[[u32; 2]]) -> Vec<Segment> {
     let glob = derive_global_phase(vk, public, 0).expect("the statement is the key's");
     let chain = record_chain(vk, public);
-    let shards = statement_shards(&vk.config, &public.shard_counts);
+    let shards = statement_shards(&vk.config, public);
     ranges
         .iter()
         .map(|&[a, b]| {
@@ -90,7 +192,7 @@ fn claim(vk: &VerifyingKey, public: &PublicInputs) -> BlockClaim {
 
 /// The synthetic statement with an output, reconciled: four positions,
 /// `INIT_TEARDOWN`, add/sub, the input window and the output window.
-fn small(vk: &VerifyingKey) -> PublicInputs {
+fn small(vk: &VerifyingKey) -> Rooted {
     let mut public = statement();
     public.output = vec![7, 7, 7, 1];
     reconciled(vk, public)
@@ -137,7 +239,7 @@ fn every_cut_of_an_honest_block_closes_to_its_claim() {
         }
     }
 
-    let mut wide = wide_block(9, &[]).statement;
+    let mut wide = rooted(&wide_block(9, &[]));
     wide.output = vec![3; 100];
     let wide = reconciled(&vk, wide);
     let twelve: Vec<[u32; 2]> = (0..12).map(|i| [i, i + 1]).collect();
@@ -205,7 +307,7 @@ fn c1_is_the_global_phase_at_layer_0_the_identity_recomputed_and_not_admitted() 
         (
             "a root pair short",
             short,
-            statement("the statement has not one root pair per shard"),
+            statement("the statement has not one root pair per position"),
         ),
     ] {
         assert_eq!(close_segments(&[], &vk, &p, &s), Err(want), "{name}");
@@ -620,7 +722,7 @@ fn segment_of_batch_is_step_11_then_the_batch_s_segment() {
         outputs: vec![],
         gkr: GkrProof { layers: vec![] },
     };
-    let mut t = batch_transcript(global.digest, start, end, &[digest], None);
+    let mut t = batch_transcript(global.digest, start, end, &[digest]);
     let opening = open(
         &mut t,
         &prefix,
@@ -633,7 +735,6 @@ fn segment_of_batch_is_step_11_then_the_batch_s_segment() {
     let batch = OpeningBatch {
         start,
         end,
-        shape: None,
         opening,
     };
     let shards = core::slice::from_ref(&proof);
@@ -679,7 +780,6 @@ fn segment_of_batch_is_step_11_then_the_batch_s_segment() {
     let moved = OpeningBatch {
         start: end,
         end: end + 1,
-        shape: None,
         opening: batch.opening.clone(),
     };
     assert_eq!(

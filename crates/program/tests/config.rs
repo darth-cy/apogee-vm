@@ -34,21 +34,23 @@ fn with_height(config: &VmConfig, families: &[u32], height: u32) -> VmConfig {
 fn the_vm_config_wire_form_is_frozen_and_round_trips() {
     let config = fib_config();
     let mut want: Vec<u32> = vec![11];
+    // The standard heights (`docs/spec/circuits.md` §1.1): every execution
+    // family at 2^20 and the window families at the window height, 2^18.
     for (f, h) in [
-        (family::ADD_SUB_LUI_AUIPC, 1 << 22),
-        (family::JUMP_BRANCH_SLT, 1 << 22),
-        (family::BITWISE, 1 << 22),
+        (family::ADD_SUB_LUI_AUIPC, 1 << 20),
+        (family::JUMP_BRANCH_SLT, 1 << 20),
+        (family::BITWISE, 1 << 20),
         (family::MUL_DIV, 1 << 20),
-        (family::MEM_WORD, 1 << 22),
-        (family::MEM_SUBWORD, 1 << 22),
-        (family::INIT_TEARDOWN, 1 << 22),
-        (family::ZERO_WINDOWS, 1 << 22),
+        (family::MEM_WORD, 1 << 20),
+        (family::MEM_SUBWORD, 1 << 20),
+        (family::INIT_TEARDOWN, 1 << 18),
+        (family::ZERO_WINDOWS, 1 << 18),
         // The three value window families, in every config: the two public
         // value families at their pinned height and the advice windows at the
         // window height (`docs/spec/public-values.md` §4).
         (family::PUBLIC_INPUT, family::PUBLIC_WINDOW_HEIGHT),
         (family::PUBLIC_OUTPUT, family::PUBLIC_WINDOW_HEIGHT),
-        (family::ADVICE_WINDOWS, 1 << 22),
+        (family::ADVICE_WINDOWS, 1 << 18),
     ] {
         want.extend([f, h]);
     }
@@ -132,17 +134,17 @@ fn a_config_of_every_family_round_trips() {
     }
 }
 
-/// The statement descriptor is three adjacent typed messages: the `VmConfig`
-/// under `VM_CONFIG`, one shard count per family under `SHARD_COUNTS`, and the
-/// RAM window list under `MEMORY_WINDOWS`.
+/// The statement descriptor, G2–G3, is two adjacent typed messages: the
+/// `VmConfig` under `VM_CONFIG` and one shard count per family under
+/// `SHARD_COUNTS`. The window list is no part of it: G6a absorbs each id with
+/// its position's family (`docs/spec/proof.md` §2).
 #[test]
-fn the_statement_descriptor_is_three_adjacent_messages() {
+fn the_statement_descriptor_is_two_adjacent_messages() {
     let config = fib_config();
     let counts = [3, 1, 1, 0, 2, 1, 1, 1, 1, 1, 0];
-    let windows = [127];
 
     let mut tr = Transcript::new();
-    absorb_statement_descriptor(&mut tr, &config, &counts, &windows);
+    absorb_statement_descriptor(&mut tr, &config, &counts);
     assert_eq!(
         tr.event_log(),
         &[
@@ -154,14 +156,10 @@ fn the_statement_descriptor_is_three_adjacent_messages() {
                 tag: tags::SHARD_COUNTS,
                 n: 11,
             },
-            TranscriptEvent::Absorb {
-                tag: tags::MEMORY_WINDOWS,
-                n: 1,
-            },
         ]
     );
 
-    // The same three messages, written out from the definition.
+    // The same two messages, written out from the definition.
     let fp = |x: u32| Fp::from_u64(x as u64);
     let mut vm: Vec<Fp> = config.families.iter().map(|(f, _)| fp(*f)).collect();
     vm.extend(config.families.iter().map(|(_, h)| fp(*h)));
@@ -169,40 +167,18 @@ fn the_statement_descriptor_is_three_adjacent_messages() {
     let mut replay = Transcript::new();
     replay.append_scalars(tags::VM_CONFIG, &vm);
     replay.append_scalars(tags::SHARD_COUNTS, &counts.map(fp));
-    replay.append_scalars(tags::MEMORY_WINDOWS, &windows.map(fp));
     assert_eq!(tr.snapshot(), replay.snapshot());
 
     // Shard counts are per proof: changing one moves the sponge.
     let mut other = Transcript::new();
-    absorb_statement_descriptor(
-        &mut other,
-        &config,
-        &[3, 1, 1, 0, 2, 1, 1, 2, 1, 1, 0],
-        &windows,
-    );
+    absorb_statement_descriptor(&mut other, &config, &[3, 1, 1, 0, 2, 1, 1, 2, 1, 1, 0]);
     assert_ne!(tr.snapshot(), other.snapshot());
-
-    // So is the window list: one id differs.
-    let mut moved = Transcript::new();
-    absorb_statement_descriptor(&mut moved, &config, &counts, &[126]);
-    assert_ne!(tr.snapshot(), moved.snapshot());
-
-    // An execution touching no window above 0 still absorbs the message, empty.
-    let mut empty = Transcript::new();
-    absorb_statement_descriptor(&mut empty, &config, &[3, 1, 1, 0, 2, 1, 1, 0, 1, 1, 0], &[]);
-    assert_eq!(
-        empty.event_log()[2],
-        TranscriptEvent::Absorb {
-            tag: tags::MEMORY_WINDOWS,
-            n: 0,
-        }
-    );
 }
 
 #[test]
 #[should_panic(expected = "one shard count per family")]
 fn the_descriptor_needs_one_shard_count_per_family() {
-    absorb_statement_descriptor(&mut Transcript::new(), &fib_config(), &[1, 2], &[]);
+    absorb_statement_descriptor(&mut Transcript::new(), &fib_config(), &[1, 2]);
 }
 
 /// Derivation puts `INIT_TEARDOWN` and `ZERO_WINDOWS` in every config at one
@@ -263,8 +239,9 @@ fn a_config_without_both_init_families_at_one_height_is_refused() {
 }
 
 /// `docs/spec/memory.md` §3.5, rule by rule, each refused at its boundary and
-/// accepted just inside it. fib at the defaults has both init families at
-/// 2^22 rows, so there are `2^29 / 2^22 = 128` windows and ids run 1 to 127.
+/// accepted just inside it. fib at the defaults has its window families at
+/// the window height, 2^18 rows, so there are `2^29 / 2^18 = 2048` windows
+/// and ids run 1 to 2047.
 #[test]
 fn the_window_rules_hold_at_their_boundaries() {
     let config = fib_config();
@@ -278,17 +255,17 @@ fn the_window_rules_hold_at_their_boundaries() {
     let refused = |rule| Err(ProgramError::WindowRule { rule });
 
     assert_eq!(check(counts(1, 0), &[]), Ok(()), "no window above 0");
-    assert_eq!(check(counts(1, 1), &[127]), Ok(()));
+    assert_eq!(check(counts(1, 1), &[2047]), Ok(()));
 
     let one = "INIT_TEARDOWN proves exactly one shard";
-    assert_eq!(check(counts(0, 1), &[127]), refused(one));
-    assert_eq!(check(counts(2, 1), &[127]), refused(one));
+    assert_eq!(check(counts(0, 1), &[2047]), refused(one));
+    assert_eq!(check(counts(2, 1), &[2047]), refused(one));
 
     let length = "the window list has one id per ZERO_WINDOWS shard";
-    assert_eq!(check(counts(1, 2), &[127]), refused(length));
-    assert_eq!(check(counts(1, 0), &[127]), refused(length));
+    assert_eq!(check(counts(1, 2), &[2047]), refused(length));
+    assert_eq!(check(counts(1, 0), &[2047]), refused(length));
     assert_eq!(check(counts(1, 1), &[]), refused(length));
-    assert_eq!(check(counts(1, 2), &[1, 127]), Ok(()));
+    assert_eq!(check(counts(1, 2), &[1, 2047]), Ok(()));
 
     let increasing = "the window ids are strictly increasing";
     assert_eq!(check(counts(1, 2), &[5, 5]), refused(increasing));
@@ -298,9 +275,9 @@ fn the_window_rules_hold_at_their_boundaries() {
     let range = "every window id is in [1, 2^29 / h - 1]";
     assert_eq!(check(counts(1, 1), &[0]), refused(range));
     assert_eq!(check(counts(1, 1), &[1]), Ok(()));
-    assert_eq!(check(counts(1, 1), &[128]), refused(range));
+    assert_eq!(check(counts(1, 1), &[2048]), refused(range));
     assert_eq!(check(counts(1, 2), &[0, 1]), refused(range));
-    assert_eq!(check(counts(1, 2), &[126, 128]), refused(range));
+    assert_eq!(check(counts(1, 2), &[2046, 2048]), refused(range));
 
     // At 2^16 rows there are 8,192 windows.
     let short = with_height(

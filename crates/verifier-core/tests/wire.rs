@@ -14,8 +14,8 @@ use pcs_verify::proof::{Fold, Merge, Scan};
 use pcs_verify::SETUP_LEN;
 use verifier_core::wire::{Reader, Writer};
 use verifier_core::{
-    identity_digest, read_opening, write_opening, BatchShape, BlockProof, Commitment, Kind,
-    Opening, PublicInputs, Response, Setup, ShardProof, VerifyingKey, VmConfig,
+    identity_digest, read_opening, write_opening, BlockProof, Commitment, Opening, PublicInputs,
+    Response, Setup, ShardProof, VerifyingKey, VmConfig,
 };
 
 /// A commitment's bytes: its count, then each payload's count and lanes.
@@ -179,30 +179,40 @@ fn the_layouts_are_the_specs() {
     public.exit_status = 42;
     public.boundary.reg_values[9] = 42;
     let b = public.to_bytes();
-    // input (4 + 3), output (4), status, counts (4 + 24 — six families),
-    // windows (4), then the 95 boundary scalars of 8 bytes: x10's low word is
-    // scalar 33 + 9.
-    let boundary = 7 + 4 + 4 + (4 + 4 * 6) + 4;
+    // input (4 + 3), output (4), status, counts (4 + 24 — six families), the
+    // order (4 + 16 — four positions), windows (4), then the 95 boundary
+    // scalars of 8 bytes: x10's low word is scalar 33 + 9.
+    let order = 7 + 4 + 4 + (4 + 4 * 6);
+    let boundary = order + (4 + 4 * 4) + 4;
     assert_eq!(u32::from_le_bytes(b[11..15].try_into().unwrap()), 42);
+    let u32_of = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+    assert_eq!(u32_of(order), 4, "one order entry a position");
+    assert_eq!(
+        (0..4)
+            .map(|i| u32_of(order + 4 + 4 * i))
+            .collect::<Vec<_>>(),
+        public.order,
+        "each position's family, in statement order"
+    );
     assert_eq!(
         &b[boundary + 8 * 42..boundary + 8 * 43],
         &Fp::from_u64(42).to_bytes()
     );
-    // Four shards' memory commitments, then their root pairs of two 16-byte
-    // `Fp2` values: the init window, add/sub, and the two public windows.
+    // Four positions' memory commitments, and nothing after them: the roots
+    // are each shard proof's, no field of the statement.
     let commitments = boundary + 95 * 8;
     assert_eq!(
         u32::from_le_bytes(b[commitments..commitments + 4].try_into().unwrap()),
         4
     );
-    let roots = commitments
+    let end = commitments
         + 4
         + public
             .memory_commitments
             .iter()
             .map(commitment_bytes)
             .sum::<usize>();
-    assert_eq!(b.len(), roots + 4 + 4 * 32);
+    assert_eq!(b.len(), end);
 
     // The key: the header up to the setup commitments, one per family, then
     // the circuits.
@@ -239,37 +249,13 @@ fn the_layouts_are_the_specs() {
 }
 
 /// A block's openings, `docs/spec/proof.md` §9, after its shards: the batch
-/// count, then per batch `a`, `b`, its shape's presence byte, the shape if it
-/// has one — its count, then per position `v`, `|M|`, `|W|`, `|S|` and the
-/// mask byte, `4 + 17·G` bytes — and its opening as a byte string,
-/// `write_opening`'s bytes. The empty opening is a terminal and no fold.
+/// count, then per batch `a`, `b` and its opening as a byte string,
+/// `write_opening`'s bytes, 12 bytes and the opening's. No batch carries a
+/// shape. The empty opening is a terminal and no fold.
 #[test]
 fn a_block_s_openings_are_the_specs_layout() {
     let mut block = common::block(&[[0, 1], [1, 4]]);
     block.openings[1].opening = one_fold_opening();
-    // Its three shards and a padding position, every number distinct; this
-    // test reads the bytes and never decodes them.
-    block.openings[1].shape = Some(BatchShape {
-        kinds: vec![
-            Kind {
-                num_vars: 13,
-                columns: [5, 6, 7],
-            },
-            Kind {
-                num_vars: 14,
-                columns: [8, 9, 10],
-            },
-            Kind {
-                num_vars: 15,
-                columns: [11, 0, 12],
-            },
-            Kind {
-                num_vars: 16,
-                columns: [17, 18, 19],
-            },
-        ],
-        mask: vec![true, true, false, true],
-    });
     let b = block.to_bytes();
     let u32_at = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
 
@@ -291,25 +277,12 @@ fn a_block_s_openings_are_the_specs_layout() {
     }
     assert_eq!(at, without_openings(&block).len());
 
-    // Two batches, each `a`, `b`, its shape's presence byte and the shape if
-    // present, then its opening's length and bytes.
+    // Two batches, each `a` and `b`, then its opening's length and bytes.
     assert_eq!(u32_at(at), 2, "two batches");
     at += 4;
-    for (batch, ([a, end], present)) in block.openings.iter().zip([([0, 1], 0), ([1, 4], 1)]) {
+    for (batch, [a, end]) in block.openings.iter().zip([[0, 1], [1, 4]]) {
         assert_eq!((u32_at(at), u32_at(at + 4)), (a, end));
-        assert_eq!(b[at + 8], present, "the shape's presence byte");
-        at += 9;
-        if let Some(shape) = &batch.shape {
-            assert_eq!(u32_at(at) as usize, shape.len(), "the shape's count");
-            at += 4;
-            for (kind, &marked) in shape.kinds.iter().zip(&shape.mask) {
-                let [m, w, s] = kind.columns.map(|c| c as u32);
-                let fields = [0, 4, 8, 12].map(|k| u32_at(at + k));
-                assert_eq!(fields, [kind.num_vars, m, w, s]);
-                assert_eq!(b[at + 16], u8::from(marked), "the mask byte");
-                at += 17;
-            }
-        }
+        at += 8;
         let opening = opening_bytes(&batch.opening);
         assert_eq!(u32_at(at) as usize, opening.len());
         assert_eq!(&b[at + 4..at + 4 + opening.len()], &opening);
@@ -326,10 +299,10 @@ fn a_block_s_openings_are_the_specs_layout() {
 }
 
 /// The block reader refuses, `docs/spec/proof.md` §9: a batch count past the
-/// bytes left, a batch cut short, a shape's presence byte other than 0 or 1,
-/// an opening with a byte after it, and the encodings of the format before
-/// opening batches — a block with no `openings`, and shard proofs with their
-/// opening inside — each by name.
+/// bytes left, a batch cut short, a batch with a shape's presence byte after
+/// its range — the batch shapes' format — an opening with a byte after it,
+/// and the encodings of the format before opening batches — a block with no
+/// `openings`, and shard proofs with their opening inside — each by name.
 #[test]
 fn the_block_reader_refuses_what_is_not_a_batch() {
     let block = common::block(&[[0, 1], [1, 4]]);
@@ -356,18 +329,19 @@ fn the_block_reader_refuses_what_is_not_a_batch() {
         );
     }
 
-    // Either batch's shape presence byte, after its `a` and `b`, at 2.
-    let second = head + 4 + 13 + opening_bytes(&block.openings[0].opening).len();
-    for at in [head + 4 + 8, second + 8] {
-        let mut b = bytes.clone();
-        assert_eq!(b[at], 0, "byte {at} is a presence byte");
-        b[at] = 2;
-        assert_eq!(
-            BlockProof::from_bytes(&b),
-            Err("a presence byte is not 0 or 1"),
-            "byte {at}"
-        );
+    // The batch shapes' format: a presence byte, 0, after each batch's `a`
+    // and `b`. Read as this format, it shifts every opening's length, and the
+    // block does not decode.
+    let mut w = Writer::new();
+    w.raw(&without_openings(&block));
+    w.count(2);
+    for batch in &block.openings {
+        w.u32(batch.start);
+        w.u32(batch.end);
+        w.flag(false);
+        w.bytes(&opening_bytes(&batch.opening));
     }
+    assert!(BlockProof::from_bytes(&w.bytes).is_err());
 
     // An opening with a byte after it, inside its own length.
     let mut w = Writer::new();
@@ -376,7 +350,6 @@ fn the_block_reader_refuses_what_is_not_a_batch() {
     for batch in &block.openings {
         w.u32(batch.start);
         w.u32(batch.end);
-        w.flag(false);
         let mut opening = opening_bytes(&batch.opening);
         opening.push(0);
         w.bytes(&opening);
@@ -418,9 +391,10 @@ fn the_block_reader_refuses_what_is_not_a_batch() {
 
     // A flipped byte inside an opening is refused or decodes to another
     // opening — which only its verification judges — and never panics. The
-    // second batch's opening starts after its `a`, `b`, presence byte and
-    // length.
-    let opening_at = second + 13;
+    // second batch starts after the count and the first batch's `a`, `b`,
+    // length and opening; its opening after its own `a`, `b` and length.
+    let second = head + 4 + 12 + opening_bytes(&block.openings[0].opening).len();
+    let opening_at = second + 12;
     assert_eq!(
         &bytes[opening_at..],
         &opening_bytes(&block.openings[1].opening)[..]
@@ -700,7 +674,7 @@ fn the_readers_refuse_rather_than_panic() {
     }
 
     // A boundary timestamp of 2^38 and a boundary value of 2^32.
-    let boundary = 7 + 4 + 4 + (4 + 4 * 6) + 4;
+    let boundary = 7 + 4 + 4 + (4 + 4 * 6) + (4 + 4 * 4) + 4;
     let mut ts = public.clone();
     ts[boundary..boundary + 8].copy_from_slice(&Fp::from_u64(1 << 38).to_bytes());
     assert_eq!(
@@ -894,4 +868,34 @@ fn a_key_that_breaks_a_load_rule_is_refused() {
     };
     let e = k.check().unwrap_err();
     assert!(e.contains("the circuit is not the protocol's"), "{e}");
+}
+
+/// **A statement of an earlier format does not decode** (`docs/spec/proof.md`
+/// §9): the fixed statement order's, with no `order` and its roots listed
+/// after its commitments, reads its window list where the order stands and
+/// is refused, never read as this format's statement.
+#[test]
+fn a_statement_of_the_fixed_order_does_not_decode() {
+    let public = statement();
+    let mut w = Writer::new();
+    w.bytes(&public.input);
+    w.bytes(&public.output);
+    w.u32(public.exit_status);
+    w.u32s(&public.shard_counts);
+    w.u32s(&public.windows);
+    for x in verifier_core::boundary_scalars(&public.boundary) {
+        w.fp(x);
+    }
+    w.count(public.memory_commitments.len());
+    for c in &public.memory_commitments {
+        verifier_core::write_commitment(&mut w, c);
+    }
+    w.count(public.memory_commitments.len());
+    for _ in &public.memory_commitments {
+        w.fp2(Fp2::from(Fp::from_u64(3)));
+        w.fp2(Fp2::from(Fp::from_u64(4)));
+    }
+    assert!(PublicInputs::from_bytes(&w.bytes).is_err());
+    // And this format's reads back.
+    assert_eq!(PublicInputs::from_bytes(&public.to_bytes()), Ok(public));
 }

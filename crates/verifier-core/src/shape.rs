@@ -1,8 +1,15 @@
-//! Batch shapes and padding, `docs/spec/proof.md` §5.3: a shard's [`Kind`],
-//! a [`BatchShape`] a batch may be opened under with the mask of its shards,
-//! its wire form and O2a's message (§5.2, §9), and a deployment's [`Profile`],
-//! whose shape a block bound for recursion is cut by
-//! (`docs/spec/orchestration.md` §1.2).
+//! A shard's [`Kind`] (`docs/spec/proof.md` §5.1): its trace variables and its
+//! circuit's `M`, `W` and `S` column counts, which alone fix its commitments'
+//! shapes and root level, and whose sequence fixes a batch's groups and
+//! schedule.
+//!
+//! **And the retired batch shapes**: a [`BatchShape`] a batch was opened
+//! under with the mask of its shards, its [`Padding`] shards and a
+//! deployment's [`Profile`]. The format has none — a batch is opened as its
+//! shards stand, and no block carries a shape (`docs/spec/proof.md` §5.1,
+//! §9). They stay here only for the recursion classes, menus and programs of
+//! the fixed statement order, which the K-shard stages 3 and 5 replace; no
+//! native prover or verifier path reads them.
 //!
 //! A batch `[a, b)` opened under a shape of `G` positions runs its opening
 //! over all `G`: each marked position is the batch's next shard, and every
@@ -25,7 +32,6 @@ use pcs_verify::{Commitment, Schedule, Shape, GROUPING};
 
 use crate::block::MAX_BATCH_SHARDS;
 use crate::types::{committed_groups, VerifyingKey};
-use crate::wire::{Read, Reader, Writer};
 
 /// The most committed columns a kind has, `|M| + |W| + |S|`
 /// (`docs/spec/proof.md` §5.3): Akita's widest commitment at `2^22` rows,
@@ -301,46 +307,6 @@ impl Padding {
     }
 }
 
-/// A [`BatchShape`]'s wire form (`docs/spec/proof.md` §9):
-/// `list<(v u32, m u32, w u32, s u32, marked u8)>`. A column count is a
-/// `u32`: a kind of a wider group is a caller's error and panics.
-pub fn write_batch_shape(w: &mut Writer, shape: &BatchShape) {
-    w.count(shape.len());
-    for (kind, &marked) in shape.kinds.iter().zip(&shape.mask) {
-        w.u32(kind.num_vars);
-        for c in kind.columns {
-            w.u32(u32::try_from(c).expect("a kind's column count is a u32"));
-        }
-        w.u8(u8::from(marked));
-    }
-}
-
-/// [`write_batch_shape`]'s inverse: a count the bytes left cannot hold is
-/// refused, and so is one above [`MAX_BATCH_SHARDS`], before anything is
-/// reserved; and a mask bit other than 0 or 1. Every kind's bounds and the
-/// mask's count are `BlockProof::shape`'s, after decoding
-/// ([`BatchShape::holds`]), before anything is sized from them.
-pub fn read_batch_shape(r: &mut Reader) -> Read<BatchShape> {
-    // A position is four `u32`s and its mask byte.
-    let n = r.count(4 * 4 + 1)?;
-    if n > MAX_BATCH_SHARDS as usize {
-        return Err("a batch shape has more than MAX_BATCH_SHARDS positions");
-    }
-    let mut kinds = Vec::with_capacity(n);
-    let mut mask = Vec::with_capacity(n);
-    for _ in 0..n {
-        let num_vars = r.u32()?;
-        let columns = [r.u32()? as usize, r.u32()? as usize, r.u32()? as usize];
-        kinds.push(Kind { num_vars, columns });
-        mask.push(match r.u8()? {
-            0 => false,
-            1 => true,
-            _ => return Err("a batch shape's mask bit is not 0 or 1"),
-        });
-    }
-    Ok(BatchShape { kinds, mask })
-}
-
 /// A deployment's **profile** (`docs/spec/orchestration.md` §1.2): an app
 /// config's families, each at its height with a count, a family of no shard
 /// at 0. Its [`Profile::shape`] is its statement order at those counts, each
@@ -545,45 +511,6 @@ mod tests {
             Err("a batch shape has more than MAX_BATCH_SHARDS positions")
         );
         assert_eq!(BatchShape::whole(vec![a, b]).embeds(&[a, b]), Ok(()));
-    }
-
-    /// The wire form reads back what it wrote, `4 + 17·G` bytes, and a mask
-    /// byte other than 0 or 1 is refused; so are a count past the bytes
-    /// left, `u32::MAX` among them, and one of `MAX_BATCH_SHARDS + 1`
-    /// positions whose bytes are all there, before anything is reserved.
-    #[test]
-    fn the_wire_form_reads_back() {
-        let shape = BatchShape {
-            kinds: vec![kind(16, 3, 0, 1), kind(22, 40, 70, 0)],
-            mask: vec![false, true],
-        };
-        let mut w = Writer::new();
-        write_batch_shape(&mut w, &shape);
-        assert_eq!(w.bytes.len(), 4 + 17 * 2);
-        let mut r = Reader::new(&w.bytes);
-        assert_eq!(read_batch_shape(&mut r), Ok(shape));
-        assert_eq!(r.finish(), Ok(()));
-        let mut bad = w.bytes.clone();
-        bad[4 + 16] = 2;
-        assert_eq!(
-            read_batch_shape(&mut Reader::new(&bad)),
-            Err("a batch shape's mask bit is not 0 or 1")
-        );
-        assert!(read_batch_shape(&mut Reader::new(&w.bytes[..20])).is_err());
-
-        let mut huge = w.bytes.clone();
-        huge[..4].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert_eq!(
-            read_batch_shape(&mut Reader::new(&huge)),
-            Err("a count is longer than the bytes left")
-        );
-        let wide = BatchShape::whole(vec![kind(16, 3, 0, 1); MAX_BATCH_SHARDS as usize + 1]);
-        let mut w = Writer::new();
-        write_batch_shape(&mut w, &wide);
-        assert_eq!(
-            read_batch_shape(&mut Reader::new(&w.bytes)),
-            Err("a batch shape has more than MAX_BATCH_SHARDS positions")
-        );
     }
 
     /// **A kind is bounded** (`docs/spec/proof.md` §5.3): `v` from 12 to

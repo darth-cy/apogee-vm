@@ -18,9 +18,9 @@ use verifier_core::{
     absorb_commitment, absorb_statement_descriptor, batch_transcript, boundary_scalars,
     check_statement_rows, committed_groups, derive_global_phase, global_commit, identity_digest,
     memory_slots, reduce_shard, shard_challenges, shard_transcript, statement_rows,
-    statement_shards, verify_global_memory, verify_opening_batch, BatchShape, BlockProof,
-    ColumnClaims, Commitment, Kind, Opening, OpeningBatch, VerifyError, VmConfig, MAX_BATCH_SHARDS,
-    MAX_KIND_COLUMNS, MAX_STATEMENT_ROWS, TRIVIAL_TS_WINDOW,
+    statement_shards, verify_global_memory, verify_opening_batch, BlockProof, ColumnClaims,
+    Commitment, Opening, OpeningBatch, VerifyError, VmConfig, MAX_BATCH_SHARDS, MAX_STATEMENT_ROWS,
+    TRIVIAL_TS_WINDOW,
 };
 
 fn refusal(
@@ -35,9 +35,9 @@ fn refusal(
 }
 
 /// G1 to G9, event for event: the suite's version and layer, the
-/// descriptor's three messages, the identity's 8 lanes, the I/O digest's 8
-/// lanes, every shard's memory commitment, the boundary, five memory
-/// challenges, the digest.
+/// descriptor's two messages, the identity's 8 lanes, the I/O digest's 8
+/// lanes, per position its family and window and then its memory commitment,
+/// the boundary, five memory challenges, the digest.
 #[test]
 fn the_global_transcript_is_the_frozen_order() {
     let (key, public) = (vk(), statement());
@@ -51,12 +51,13 @@ fn the_global_transcript_is_the_frozen_order() {
         // advice.
         absorb(tags::VM_CONFIG, 2 * 6 + 1),
         absorb(tags::SHARD_COUNTS, 6),
-        absorb(tags::MEMORY_WINDOWS, 0),
         absorb(tags::PROGRAM_IDENTITY, 8),
         absorb(tags::PUBLIC_INPUTS, 8),
     ];
-    // One message per statement shard, in statement order: its payloads.
+    // G6a, per statement position in order: `[family, window]`, then its
+    // memory commitment's payloads.
     for c in &public.memory_commitments {
+        want.push(absorb(tags::SHARD_POSITION, 2));
         want.push(absorb(tags::MEMORY_COMMITMENT, c.0.concat().len()));
     }
     want.push(absorb(tags::MEMORY_BOUNDARY, 95));
@@ -70,13 +71,13 @@ fn the_global_transcript_is_the_frozen_order() {
     });
     assert_eq!(log, want);
     assert_eq!(
-        statement_shards(&key.config, &public.shard_counts),
+        statement_shards(&key.config, &public),
         vec![(INIT, 0), (ADD, 0), (common::PIN, 0), (common::POUT, 0)]
     );
 
-    // Every statement field moves the digest but two: the roots, computed
-    // after it and bound by each shard's own proof, and the exit status, held
-    // to 0 at step 0 and to x10's final value at step 10b.
+    // Every statement field moves the digest but the exit status, held to 0
+    // at step 0 and to x10's final value at step 10b: the order and the
+    // window ids among them, at G6a.
     let digest = g.digest;
     let moved = |edit: fn(&mut verifier_core::PublicInputs)| {
         let mut p = statement();
@@ -90,11 +91,26 @@ fn the_global_transcript_is_the_frozen_order() {
     assert!(moved(|p| p.boundary.reg_values[0] += 1));
     assert!(moved(|p| {
         p.shard_counts[2] = 1;
+        p.order.push(ZERO);
         p.windows.push(1);
+        p.memory_commitments.push(common::memory_zeros(ZERO, 16));
     }));
-    assert!(moved(|p| p.windows.push(1)));
+    // A zero window's id, at its position: G6a's second lane.
+    let windowed = |id: u32| {
+        let mut p = statement();
+        p.shard_counts[2] = 1;
+        p.order.push(ZERO);
+        p.windows.push(id);
+        p.memory_commitments.push(common::memory_zeros(ZERO, 16));
+        global_commit(&key, &p, 0).digest
+    };
+    assert_ne!(windowed(1), windowed(2));
+    // Two positions swapped: another order, another statement.
+    assert!(moved(|p| {
+        p.order.swap(0, 1);
+        p.memory_commitments.swap(0, 1);
+    }));
     assert!(moved(|p| p.memory_commitments[1].0[0][0] += Fp::ONE));
-    assert!(!moved(|p| p.memory_roots[0][0] += Fp2::ONE));
     assert!(!moved(|p| p.exit_status += 1));
     let mut k = vk();
     k.identity.0[0] += Fp::ONE;
@@ -168,13 +184,31 @@ fn g1_absorbs_the_layer() {
                 Fp::from_u64(layer as u64),
             ],
         );
-        absorb_statement_descriptor(&mut t, &key.config, &public.shard_counts, &public.windows);
+        absorb_statement_descriptor(&mut t, &key.config, &public.shard_counts);
         t.append_scalars(tags::PROGRAM_IDENTITY, &key.identity.0);
-        t.append_scalars(
-            tags::PUBLIC_INPUTS,
-            &io_digest(&public.input, &public.output),
-        );
-        for c in &public.memory_commitments {
+        // G6, the two-level digest of the strings' digests.
+        let mut io = Transcript::new();
+        let strings: Vec<Fp> = [
+            transcript::string_digest(tags::PUBLIC_INPUT_STREAM, &public.input),
+            transcript::string_digest(tags::PUBLIC_OUTPUT_STREAM, &public.output),
+        ]
+        .concat();
+        io.append_scalars(tags::PUBLIC_INPUTS, &strings);
+        let io = io.digest();
+        assert_eq!(io, io_digest(&public.input, &public.output));
+        t.append_scalars(tags::PUBLIC_INPUTS, &io);
+        // G6a: each position's family and window — none of this statement's
+        // is a zero window, and its init window is 0 — then its commitment.
+        for (&family, c) in public.order.iter().zip(&public.memory_commitments) {
+            let window = match family {
+                common::PIN => constants::family::PUBLIC_INPUT_WINDOW,
+                common::POUT => constants::family::PUBLIC_OUTPUT_WINDOW,
+                _ => 0,
+            };
+            t.append_scalars(
+                tags::SHARD_POSITION,
+                &[Fp::from_u64(family.into()), Fp::from_u64(window.into())],
+            );
             absorb_commitment(&mut t, tags::MEMORY_COMMITMENT, c);
         }
         t.append_scalars(tags::MEMORY_BOUNDARY, &boundary_scalars(&public.boundary));
@@ -445,19 +479,52 @@ fn a_statement_the_key_does_not_describe_is_refused_as_statement() {
         p,
         proof.clone(),
     ));
+    // Step 3, the occurrence rule: the counts' total, then each entry a
+    // config family occurring its count; then one commitment a position.
     let mut p = honest.clone();
     p.shard_counts[0] = 2;
-    cases.push(("not one root pair per shard", key.clone(), p, proof.clone()));
+    cases.push((
+        "not one entry per shard the counts give",
+        key.clone(),
+        p,
+        proof.clone(),
+    ));
     let mut p = honest.clone();
     p.shard_counts[0] = u32::MAX;
-    cases.push(("not one root pair per shard", key.clone(), p, proof.clone()));
+    cases.push((
+        "not one entry per shard the counts give",
+        key.clone(),
+        p,
+        proof.clone(),
+    ));
     let mut p = honest.clone();
-    p.memory_roots.pop();
-    cases.push(("not one root pair per shard", key.clone(), p, proof.clone()));
+    p.order.pop();
+    cases.push((
+        "not one entry per shard the counts give",
+        key.clone(),
+        p,
+        proof.clone(),
+    ));
+    let mut p = honest.clone();
+    p.order[1] = common::JBS;
+    cases.push((
+        "an order entry is not a family of the config",
+        key.clone(),
+        p,
+        proof.clone(),
+    ));
+    let mut p = honest.clone();
+    p.order[0] = ADD;
+    cases.push((
+        "a family does not occur in the order exactly its count",
+        key.clone(),
+        p,
+        proof.clone(),
+    ));
     let mut p = honest.clone();
     p.memory_commitments.pop();
     cases.push((
-        "not one memory commitment per shard",
+        "not one memory commitment per position",
         key.clone(),
         p,
         proof.clone(),
@@ -637,7 +704,7 @@ fn garbage_is_refused_and_never_panics() {
         match next() % 6 {
             0 => p.shard_counts[(next() % 3) as usize] = next() as u32,
             1 => p.windows = (0..next() % 4).map(|_| next() as u32).collect(),
-            2 => p.memory_roots.truncate((next() % 3) as usize),
+            2 => p.order.truncate((next() % 3) as usize),
             3 => q.family = (next() % 12) as u32,
             4 => q.shard_index = next() as u32,
             _ => q.outputs.truncate((next() % 9) as usize),
@@ -716,22 +783,25 @@ fn a_layer_above_256_is_refused() {
     );
 }
 
-/// **Step 10b reads the statement and the key, and no `ShardProof` at all**,
-/// `docs/spec/proof.md` §6: it is `verify_global_memory`, and a block
-/// runs it once however many shards it has. Its own three checks run in order
-/// — the boundary's range, then the exit status, then the product — so a
-/// statement broken two ways answers with the first. The status itself is 0,
-/// step 0's, so what breaks the second check is `x10`'s final value.
+/// **Step 10b reads the statement, the key and every shard's two root
+/// outputs**, `docs/spec/proof.md` §6: it is `verify_global_memory`, and a
+/// block runs it once however many shards it has (B5). Its own three checks
+/// run in order — the boundary's range, then the exit status, then the
+/// product — so a statement broken two ways answers with the first. The
+/// status itself is 0, step 0's, so what breaks the second check is `x10`'s
+/// final value. A proof short of its two roots is `Malformed` before any is
+/// read.
 #[test]
-fn the_statement_half_of_the_memory_argument_is_one_check_for_a_statement() {
+fn the_memory_argument_is_one_check_over_every_proofs_roots() {
     let key = vk();
+    let shards = common::block(&[[0, 4]]).shards;
     let answer = |edit: fn(&mut verifier_core::PublicInputs)| {
         let mut p = statement();
         edit(&mut p);
-        // Every edit but the roots moves the digest, so each statement is
-        // judged against challenges of its own.
+        // Every edit moves the digest, so each statement is judged against
+        // challenges of its own.
         let g = derive_global_phase(&key, &p, 0).expect("a statement the key describes");
-        verify_global_memory(&key, &g, &p)
+        verify_global_memory(&key, &g, &p, &shards)
     };
     let memory = VerifyError::MemoryArgument;
     let late = memory("a boundary timestamp is not below 2^38");
@@ -750,20 +820,23 @@ fn the_statement_half_of_the_memory_argument_is_one_check_for_a_statement() {
         }),
         Err(late)
     );
-    // The synthetic roots are 1, 2, 3 and 4, which no boundary reconciles.
+    // The synthetic roots, which no boundary reconciles.
     assert_eq!(
         answer(|_| ()),
         Err(memory("the statement's roots do not reconcile"))
     );
-    // And the product is what refuses them: the roots move it, though they
-    // move no challenge — the digest test above pins that they do not.
-    let mut p = statement();
-    p.memory_roots[0][0] += Fp2::ONE;
-    let g = derive_global_phase(&key, &p, 0).expect("a statement the key describes");
-    assert_eq!(
-        verify_global_memory(&key, &g, &p),
-        Err(memory("the statement's roots do not reconcile"))
-    );
+    // A proof short of its roots: refused as `Malformed`, read past nothing.
+    let g = derive_global_phase(&key, &statement(), 0).expect("a statement the key describes");
+    for keep in [0, 1] {
+        let mut short = shards.clone();
+        short[2].outputs.truncate(keep);
+        assert_eq!(
+            verify_global_memory(&key, &g, &statement(), &short),
+            Err(VerifyError::Malformed(
+                "a shard proof has not its two root outputs"
+            ))
+        );
+    }
 }
 
 /// Eight lanes from `seed`: a stand-in shard digest.
@@ -781,7 +854,7 @@ fn a_batch_transcript_is_its_range_then_its_shards_digests() {
         c1: Fp::from_u64(70),
     };
     let shards = [lanes(1), lanes(2), lanes(3)];
-    let t = batch_transcript(digest, 5, 8, &shards, None);
+    let t = batch_transcript(digest, 5, 8, &shards);
     let mut want = vec![Absorb {
         tag: tags::OPENING_BATCH,
         n: 4,
@@ -824,7 +897,7 @@ fn the_batch_transcript_moves_with_everything_it_absorbs() {
         c1: Fp::from_u64(70),
     };
     let shards = [lanes(1), lanes(2), lanes(3)];
-    let state = |d: Fp2, a: u32, b: u32, s: &[Digest]| batch_transcript(d, a, b, s, None).digest();
+    let state = |d: Fp2, a: u32, b: u32, s: &[Digest]| batch_transcript(d, a, b, s).digest();
     let honest = state(digest, 5, 8, &shards);
     assert_eq!(
         state(digest, 5, 8, &shards),
@@ -961,7 +1034,6 @@ fn an_opening_batch_not_of_its_shards_is_refused_as_statement() {
         let batch = OpeningBatch {
             start,
             end,
-            shape: None,
             opening: Opening::default(),
         };
         verify_opening_batch(&key, &global, &public, shards, claims, &batch).expect_err("refused")
@@ -1005,7 +1077,7 @@ fn an_opening_batch_not_of_its_shards_is_refused_as_statement() {
     assert_eq!(
         verify_opening_batch(&key, &global, &short, &shards, &claims, &batch),
         Err(VerifyError::Statement(
-            "the statement has not one memory commitment per shard"
+            "the statement has not one memory commitment per position"
         ))
     );
 
@@ -1022,47 +1094,4 @@ fn an_opening_batch_not_of_its_shards_is_refused_as_statement() {
         ),
         Err(VerifyError::Opening("the proof has the wrong folds"))
     );
-}
-
-/// **Under a shape, the opening's kinds are bounded before anything is
-/// sized from them** (`docs/spec/proof.md` §5.3): the four-shard batch under
-/// a shape of its four kinds and one padding position. A padding kind of
-/// `2^28` columns at `2^12`, whose root the planner would lay out in
-/// 8,388,608 outer slices before refusing it, of `2^30` rows, which it
-/// would plan, or of 373 columns is refused as `Statement` by name, as B3
-/// refuses it, before `Padding::new` runs: in microseconds. Under a bounded
-/// padding kind, the public input's or the widest at `2^12`, the batch
-/// reaches its opening, which refuses the empty one by its folds.
-#[test]
-fn a_shape_out_of_bounds_is_refused_before_the_opening_sizes_it() {
-    let (key, public, shards, claims) = four_shard_batch();
-    let global = derive_global_phase(&key, &public, 0).expect("the statement is the key's");
-    let marked: Vec<Kind> = shards
-        .iter()
-        .map(|p| Kind::of_family(&key, p.family).expect("a key family"))
-        .collect();
-    let under = |padding: Kind| {
-        let mut kinds = marked.clone();
-        kinds.push(padding);
-        let mut mask = vec![true; marked.len()];
-        mask.push(false);
-        let batch = OpeningBatch {
-            start: 0,
-            end: 4,
-            shape: Some(BatchShape { kinds, mask }),
-            opening: Opening::default(),
-        };
-        verify_opening_batch(&key, &global, &public, &shards, &claims, &batch)
-    };
-    let kind = |num_vars: u32, columns: [usize; 3]| Kind { num_vars, columns };
-    let rows =
-        VerifyError::Statement("a batch shape's kind has fewer rows than 2^12 or more than 2^22");
-    let columns =
-        VerifyError::Statement("a batch shape's kind has more than MAX_KIND_COLUMNS columns");
-    assert_eq!(under(kind(12, [1 << 28, 0, 0])), Err(columns));
-    assert_eq!(under(kind(30, [1, 0, 0])), Err(rows));
-    assert_eq!(under(kind(12, [MAX_KIND_COLUMNS + 1, 0, 0])), Err(columns));
-    let folds = Err(VerifyError::Opening("the proof has the wrong folds"));
-    assert_eq!(under(marked[2]), folds);
-    assert_eq!(under(kind(12, [MAX_KIND_COLUMNS, 0, 0])), folds);
 }

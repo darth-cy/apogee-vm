@@ -7,17 +7,61 @@
 
 mod common;
 
-use common::{memory_zeros, statement, vk, ADD, ADV, INIT, PIN, POUT, PUB_VARS, ZERO};
+use common::{memory_zeros, vk, ADD, ADV, INIT, PIN, POUT, PUB_VARS, ZERO};
 use constants::recursion::{seal as kind, FAM_MAX, NODE_INPUT_BYTES, NODE_JOURNAL_BYTES};
 use constants::{family, transcript_tags as tags};
 use field::{Fp, Fp2, A64_C5};
 use transcript::{Digest, Transcript};
 use verifier_core::{
-    advice_first_window, blocks_chain, blocks_link, commitment_digest, fam_digest, record_chain,
-    record_link, seal, segment_link, segments_chain, statement_records, string_digest, BlockClaim,
-    Commitment, GlobalChallenges, NodeInput, NodeJournal, NodeLists, ProgramIdentity, PublicInputs,
-    Record, Segment, SetupClaim, VerifyingKey, ZERO_DIGEST,
+    advice_first_window, blocks_chain, blocks_link, commitment_digest, fam_digest, record_link,
+    seal, segment_link, segments_chain, string_digest, BlockClaim, Commitment, GlobalChallenges,
+    NodeInput, NodeJournal, NodeLists, ProgramIdentity, PublicInputs, Record, Segment, SetupClaim,
+    VerifyingKey, ZERO_DIGEST,
 };
+
+/// A statement and its positions' roots, each its shard proof's, which the
+/// statement no longer lists: what the fixed order's record chain reads
+/// beside it (K-shard stage 4 replaces the chain with the cursor). It reads
+/// as the statement it holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Rooted {
+    public: PublicInputs,
+    memory_roots: Vec<[Fp2; 2]>,
+}
+
+impl std::ops::Deref for Rooted {
+    type Target = PublicInputs;
+    fn deref(&self) -> &PublicInputs {
+        &self.public
+    }
+}
+
+impl std::ops::DerefMut for Rooted {
+    fn deref_mut(&mut self) -> &mut PublicInputs {
+        &mut self.public
+    }
+}
+
+/// The synthetic statement, its roots the synthetic block's.
+fn statement() -> Rooted {
+    let block = common::block(&[[0, 4]]);
+    Rooted {
+        public: block.statement.clone(),
+        memory_roots: block
+            .shards
+            .iter()
+            .map(|p| [p.outputs[0], p.outputs[1]])
+            .collect(),
+    }
+}
+
+fn statement_records(vk: &VerifyingKey, public: &Rooted) -> Vec<Record> {
+    verifier_core::statement_records(vk, &public.public, &public.memory_roots)
+}
+
+fn record_chain(vk: &VerifyingKey, public: &Rooted) -> Vec<Digest> {
+    verifier_core::record_chain(vk, &public.public, &public.memory_roots)
+}
 
 // ---------------------------------------------------------------------------
 // Values
@@ -622,10 +666,11 @@ fn a_record_link_moves_with_every_field() {
 /// a zero window at window 40, two add/sub shards, the public pair and an
 /// advice window, in statement order. The window rules are not the record
 /// chain's: nothing here asks whether 40 is a window they admit.
-fn every_family() -> PublicInputs {
+fn every_family() -> Rooted {
     let mut s = statement();
     // Config order: ADD, INIT, ZERO, PIN, POUT, ADV.
     s.shard_counts = vec![2, 1, 1, 1, 1, 1];
+    s.order = vec![INIT, ZERO, ADD, ADD, PIN, POUT, ADV];
     s.windows = vec![40];
     s.memory_commitments = vec![
         memory_zeros(INIT, 16),
@@ -691,26 +736,29 @@ fn the_record_chain_links_every_record_from_zero() {
 
 /// `h_n` moves with every field a record reads of the statement and the key:
 /// a memory commitment, a setup commitment, a root, the window list, a
-/// family's height, and the counts, which move families, indices and
+/// family's height, and the order, which moves families, indices and
 /// positions. A setup commitment of a family with no shard is read by no
 /// record.
 #[test]
 fn the_record_chain_moves_with_every_field_of_a_record() {
-    let h_n = |vk: &VerifyingKey, public: &PublicInputs| *record_chain(vk, public).last().unwrap();
+    let h_n = |vk: &VerifyingKey, public: &Rooted| *record_chain(vk, public).last().unwrap();
     let (vk, public) = (vk(), every_family());
     let base = h_n(&vk, &public);
 
     let one = || Commitment(vec![vec![Fp::ONE]]);
-    let statements: [Tamper<PublicInputs>; 5] = [
+    let statements: [Tamper<Rooted>; 5] = [
         ("d_M", |s| {
             s.memory_commitments[3] = Commitment(vec![vec![Fp::ONE]])
         }),
         ("read_root", |s| s.memory_roots[6][0].c0 += Fp::ONE),
         ("write_root", |s| s.memory_roots[0][1].c1 += Fp::ONE),
         ("window", |s| s.windows[0] += 1),
-        // One add/sub shard fewer and one advice window more: positions 3 to
-        // 6 change family, and index.
-        ("counts", |s| s.shard_counts = vec![1, 1, 1, 1, 1, 2]),
+        // One add/sub shard fewer and one advice window more: position 3
+        // changes family, and position 6 index.
+        ("order", |s| {
+            s.shard_counts = vec![1, 1, 1, 1, 1, 2];
+            s.order[3] = ADV;
+        }),
     ];
     for (name, tamper) in statements {
         let mut s = public.clone();

@@ -14,12 +14,13 @@ use alloc::vec::Vec;
 
 use constants::memory::TS_BITS;
 use constants::{
-    challenge_slot, family, guest_memory, transcript_tags as tags, MAX_LAYER, PROTOCOL_VERSION,
+    challenge_slot, family, guest_memory, recursion, transcript_tags as tags, MAX_LAYER,
+    PROTOCOL_VERSION,
 };
 use field::{Fp, Fp2};
 use gkr_verify::{window_challenges, BoundaryFinals, ExternalChallenges};
 use pcs_verify::Commitment;
-use transcript::{io_digest, Digest, Tag, Transcript};
+use transcript::{io_digest, Digest, Tag, Transcript, TranscriptSnapshot, WIDTH};
 
 use crate::{PublicInputs, VerifyingKey};
 
@@ -206,25 +207,19 @@ fn absorb_vm_config(tr: &mut Transcript, config: &VmConfig) {
     tr.append_scalars(tags::VM_CONFIG, &message);
 }
 
-/// The statement descriptor: the static `VmConfig`, the per-proof shard count
-/// of each of its families, and the RAM window list, as three adjacent typed
-/// messages.
+/// The statement descriptor, G2–G3 (`docs/spec/proof.md` §2): the static
+/// `VmConfig` and the per-proof shard count of each of its families, as two
+/// adjacent typed messages.
 ///
 /// The first is exactly the `VmConfig` message program identity absorbs; the
 /// second is one count per family, in the same ascending order, under
 /// `SHARD_COUNTS`. A family present in the config and run zero times has count
 /// 0 — it still has a slot, so the counts line up with the families by
-/// position and by nothing else. The third is `ZERO_WINDOWS`' window ids
-/// `[w_1 … w_k]` under `MEMORY_WINDOWS`, empty when `k = 0`: its length varies
-/// per execution exactly as the counts do. Absorbing checks nothing;
-/// [`check_memory_windows`] is the rule over the same three.
+/// position and by nothing else. The window ids are no part of it: G6a absorbs
+/// each with its position's family ([`global_commit`]). Absorbing checks
+/// nothing; [`check_memory_windows`] and [`check_order`] are the rules.
 /// `docs/spec/memory.md` §6.1.
-pub fn absorb_statement_descriptor(
-    tr: &mut Transcript,
-    config: &VmConfig,
-    shard_counts: &[u32],
-    windows: &[u32],
-) {
+pub fn absorb_statement_descriptor(tr: &mut Transcript, config: &VmConfig, shard_counts: &[u32]) {
     assert_eq!(
         shard_counts.len(),
         config.families.len(),
@@ -236,8 +231,6 @@ pub fn absorb_statement_descriptor(
         .map(|c| Fp::from_u64(*c as u64))
         .collect();
     tr.append_scalars(tags::SHARD_COUNTS, &counts);
-    let ids: Vec<Fp> = windows.iter().map(|w| Fp::from_u64(*w as u64)).collect();
-    tr.append_scalars(tags::MEMORY_WINDOWS, &ids);
 }
 
 /// The verifier's window rules over the statement, checked before the memory
@@ -390,8 +383,7 @@ pub const TRIVIAL_TS_WINDOW: [u64; 2] = [0, 1 << TS_BITS];
 /// most 85 a row and 66 more (`docs/spec/memory.md` §4.2, §9), so the rows
 /// bound it: below `2^−89.5` here, where the format alone, `u32` counts
 /// over 27 families at `2^22`, admitted `2^65` tuples and `2^−63`. The cap
-/// is 338 times the reference block's rows and 4 times a batch of 256 shards
-/// at `2^22`. It bounds a statement's summed LogUp `g` terms too, below
+/// is 4 times a batch of 256 shards at `2^22`. It bounds a statement's summed LogUp `g` terms too, below
 /// `2^−88` (`docs/spec/proof.md` §11.1).
 pub const MAX_STATEMENT_ROWS: u64 = 1 << 32;
 
@@ -431,38 +423,89 @@ pub fn check_statement_rows(config: &VmConfig, shard_counts: &[u32]) -> Result<u
     Ok(rows)
 }
 
-/// A statement's shards in statement order, `docs/spec/proof.md` §1.2:
-/// `INIT_TEARDOWN`'s, then `ZERO_WINDOWS`', then every other family's,
-/// ascending, each family's shards ascending. `(family, shard index)`.
+/// The **occurrence rule**, `docs/spec/proof.md` §1.2: `order` has one entry
+/// per shard the counts give, their total summed in `u64` before anything is
+/// built from them; every entry is a family of `config`; and each family
+/// occurs exactly its count. Then the positions are exactly the
+/// `(family, index)` with `index` below the family's count, each once, and
+/// each family's in index order, however the families interleave: any
+/// interleaving is a statement, and the rule checks nothing more.
 ///
 /// `shard_counts` holds one count per family of `config`; anything else is a
-/// caller error and panics. The caller bounds the total first: a statement's
-/// counts are data.
-pub fn statement_shards(config: &VmConfig, shard_counts: &[u32]) -> Vec<(u32, u32)> {
+/// caller error and panics. Nothing `order` carries makes this panic.
+pub fn check_order(
+    config: &VmConfig,
+    shard_counts: &[u32],
+    order: &[u32],
+) -> Result<(), &'static str> {
     assert_eq!(
         shard_counts.len(),
         config.families.len(),
-        "statement_shards: one shard count per family in the VmConfig"
+        "check_order: one shard count per family in the VmConfig"
     );
-    let mut out = Vec::new();
-    for (family, count) in groups(config, shard_counts) {
-        out.extend((0..count).map(|i| (family, i)));
+    let total: u64 = shard_counts.iter().map(|c| u64::from(*c)).sum();
+    if total != order.len() as u64 {
+        return Err("the order has not one entry per shard the counts give");
     }
-    out
-}
-
-/// `(family, count)` per family of `config`, in statement order:
-/// `INIT_TEARDOWN`, `ZERO_WINDOWS`, then every other family ascending.
-pub(crate) fn groups(config: &VmConfig, shard_counts: &[u32]) -> Vec<(u32, u32)> {
-    let pairs = config
-        .families
+    let mut seen = alloc::vec![0u64; config.families.len()];
+    for f in order {
+        let at = config
+            .families
+            .iter()
+            .position(|(family, _)| family == f)
+            .ok_or("an order entry is not a family of the config")?;
+        seen[at] += 1;
+    }
+    if seen
         .iter()
         .zip(shard_counts)
-        .map(|((f, _), c)| (*f, *c));
-    let init = pairs.clone().filter(|(f, _)| *f == family::INIT_TEARDOWN);
-    let zero = pairs.clone().filter(|(f, _)| *f == family::ZERO_WINDOWS);
-    let rest = pairs.filter(|(f, _)| *f != family::INIT_TEARDOWN && *f != family::ZERO_WINDOWS);
-    init.chain(zero).chain(rest).collect()
+        .any(|(seen, count)| *seen != u64::from(*count))
+    {
+        return Err("a family does not occur in the order exactly its count");
+    }
+    Ok(())
+}
+
+/// A statement's shards in statement order, `docs/spec/proof.md` §1.2:
+/// position `p` is the shard `(order[p], i_p)`, `i_p` the number of
+/// positions before `p` of its family, so each family's shards are in index
+/// order however the families interleave. `(family, shard index)`.
+///
+/// `statement`'s order holds to [`check_order`] under `config`; an entry of
+/// no config family is a caller error and panics. The caller bounds the
+/// length first: a statement's order is data.
+pub fn statement_shards(config: &VmConfig, statement: &PublicInputs) -> Vec<(u32, u32)> {
+    order_shards(config, &statement.order)
+}
+
+/// [`statement_shards`] over an order alone.
+pub fn order_shards(config: &VmConfig, order: &[u32]) -> Vec<(u32, u32)> {
+    let mut next = alloc::vec![0u32; config.families.len()];
+    order
+        .iter()
+        .map(|f| {
+            let at = config
+                .families
+                .iter()
+                .position(|(family, _)| family == f)
+                .expect("statement_shards: every order entry is a config family");
+            let index = next[at];
+            next[at] += 1;
+            (*f, index)
+        })
+        .collect()
+}
+
+/// The statement position of shard `(family, index)`: the position of
+/// `family`'s `index`-th entry in `order` (`docs/spec/proof.md` §1.2, §6
+/// step 6), or `None` where `order` has fewer.
+pub fn shard_position(order: &[u32], family: u32, index: u32) -> Option<usize> {
+    order
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| **f == family)
+        .nth(index as usize)
+        .map(|(p, _)| p)
 }
 
 /// The 95 boundary scalars in `MEMORY_BOUNDARY`'s order,
@@ -497,35 +540,87 @@ pub struct GlobalTranscript {
 
 /// The global transcript, `docs/spec/proof.md` §2: run identically by the
 /// prover's global phase and by the verifier. Every field of `statement` is
-/// absorbed but two: `memory_roots`, computed after the challenges and bound by
-/// each shard's own proof, and `exit_status`, which step 0 requires to be 0
-/// and step 10b, `verify_global_memory`, holds to `x10`'s final value in the
-/// boundary absorbed here. A caller that skips step 10b has not bound `x10`
-/// to it. Every shard's memory commitment precedes the memory challenges, so
-/// no `M` column can be chosen after them.
+/// absorbed but one, `exit_status`, which step 0 requires to be 0 and step
+/// 10b, `verify_global_memory`, holds to `x10`'s final value in the boundary
+/// absorbed here; a caller that skips step 10b has not bound `x10` to it. G6a
+/// absorbs, position by position in statement order, `[order[p], w_p]` under
+/// `SHARD_POSITION`, `w_p` its window ([`position_window`]), then the
+/// position's memory commitment: so the order, the window ids and every `M`
+/// commitment precede the memory challenges, and no `M` column can be chosen
+/// after them. The shards' roots are no part of the statement: each shard's
+/// proof outputs its own.
 ///
 /// `layer` is the proof's, its caller's to give (`docs/spec/proof.md` §2): 0
 /// for an app's block, `ℓ` for a recursion node's proof at layer `ℓ`. G1
 /// absorbs it beside the version, `[PROTOCOL_VERSION, layer]`, so a proof made
 /// at one layer is refused at any other: every challenge moves from G1 on.
 ///
-/// `statement` must be consistent with `vk`: one shard count per config family;
-/// and `layer` at most `MAX_LAYER`, 256. The verifier checks both first and
-/// refuses as `Statement`; a broken one here is a caller error and panics.
+/// `statement` must be consistent with `vk`: one shard count per config
+/// family, its order holding to [`check_order`], one memory commitment and,
+/// for each `ZERO_WINDOWS` position, one window id per position; and `layer`
+/// at most `MAX_LAYER`, 256. The verifier checks them first and refuses as
+/// `Statement`; a broken one here is a caller error and panics.
 pub fn global_commit(vk: &VerifyingKey, statement: &PublicInputs, layer: u32) -> GlobalTranscript {
-    global_transcript(&vk.config, vk.identity, statement, layer)
+    global_transcript(&vk.config, vk.identity, statement, layer, None).0
 }
 
-/// [`global_commit`] over the two things it reads of a key.
+/// [`global_commit`] and, in the same pass over the positions, the
+/// **boundary state** at each batch's first position `jK` and at the
+/// statement's end (`docs/spec/proof.md` §10.1, `docs/spec/streaming.md` §2):
+/// the global sponge there, the cursor's values and their seal. What a
+/// recursion leaf of batch `j` starts its statement walk from, and what a
+/// block's closing ends at, `z_n` among it, computed once for every batch,
+/// never by a replay of the statement a batch.
+///
+/// `k`, the batch size, is from 1 to `crate::MAX_BATCH_SHARDS`; anything
+/// else is a caller error and panics, as are the statements
+/// [`global_commit`] refuses.
+pub fn global_commit_bounded(
+    vk: &VerifyingKey,
+    statement: &PublicInputs,
+    layer: u32,
+    k: u32,
+) -> (GlobalTranscript, Boundaries) {
+    assert!(
+        (1..=crate::MAX_BATCH_SHARDS).contains(&k),
+        "global_commit_bounded: a batch size is from 1 to MAX_BATCH_SHARDS, not {k}"
+    );
+    let (global, boundaries) =
+        global_transcript(&vk.config, vk.identity, statement, layer, Some(k));
+    (
+        global,
+        boundaries.expect("boundaries are recorded at a batch size"),
+    )
+}
+
+/// Position `p`'s window `w_p`, G6a's second lane (`docs/spec/proof.md` §2):
+/// [`shard_window`]'s for a window family's shard, the `ZERO_WINDOWS` entry of
+/// its index among them, and 0 for every other family's.
+pub fn position_window(config: &VmConfig, windows: &[u32], family: u32, index: u32) -> u32 {
+    let trace_vars = config
+        .height(family)
+        .expect("a position's family is a config family")
+        .trailing_zeros();
+    shard_window(family, index, windows, trace_vars).unwrap_or(0)
+}
+
+/// [`global_commit`] over the two things it reads of a key, and, at batch
+/// size `k`, the boundary states it passes.
 pub(crate) fn global_transcript(
     config: &VmConfig,
     identity: ProgramIdentity,
     statement: &PublicInputs,
     layer: u32,
-) -> GlobalTranscript {
+    k: Option<u32>,
+) -> (GlobalTranscript, Option<Boundaries>) {
     assert!(
         layer <= MAX_LAYER,
         "a proof's layer is at most MAX_LAYER, and {layer} is above it"
+    );
+    assert_eq!(
+        statement.order.len(),
+        statement.memory_commitments.len(),
+        "the global transcript reads one memory commitment per statement position"
     );
     let mut t = Transcript::new();
     t.append_scalars(
@@ -535,15 +630,38 @@ pub(crate) fn global_transcript(
             Fp::from_u64(layer as u64),
         ],
     );
-    absorb_statement_descriptor(&mut t, config, &statement.shard_counts, &statement.windows);
+    absorb_statement_descriptor(&mut t, config, &statement.shard_counts);
     t.append_scalars(tags::PROGRAM_IDENTITY, &identity.0);
     t.append_scalars(
         tags::PUBLIC_INPUTS,
         &io_digest(&statement.input, &statement.output),
     );
-    for c in &statement.memory_commitments {
+    // G6a, position by position, the cursor walking beside it: what each
+    // batch's boundary state records where a batch begins.
+    let mut cursor = Cursor::ZERO;
+    let mut starts = Vec::new();
+    for (p, ((family, index), c)) in order_shards(config, &statement.order)
+        .into_iter()
+        .zip(&statement.memory_commitments)
+        .enumerate()
+    {
+        if let Some(k) = k {
+            if (p as u64).is_multiple_of(u64::from(k)) {
+                starts.push(BoundaryState::at(p, &t, &cursor));
+            }
+        }
+        let window = position_window(config, &statement.windows, family, index);
+        t.append_scalars(
+            tags::SHARD_POSITION,
+            &[Fp::from_u64(family.into()), Fp::from_u64(window.into())],
+        );
         absorb_commitment(&mut t, tags::MEMORY_COMMITMENT, c);
+        cursor.take(family, window);
     }
+    let boundaries = k.map(|_| Boundaries {
+        end: BoundaryState::at(statement.order.len(), &t, &cursor),
+        starts,
+    });
     t.append_scalars(
         tags::MEMORY_BOUNDARY,
         &boundary_scalars(&statement.boundary),
@@ -554,11 +672,133 @@ pub(crate) fn global_transcript(
         *slot = t.challenge(tags::MEMORY_CHALLENGE);
     }
     let digest = t.challenge(tags::GLOBAL_STATE_DIGEST);
-    GlobalTranscript {
-        transcript: t,
-        memory,
-        digest,
+    (
+        GlobalTranscript {
+            transcript: t,
+            memory,
+            digest,
+        },
+        boundaries,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// The boundary states: the global sponge and the cursor at a position
+// ---------------------------------------------------------------------------
+
+/// The **global sponge** `g_p` at statement position `p`
+/// (`docs/spec/proof.md` §10.1): the global transcript after G6 and the G6a
+/// messages of positions `0 … p − 1`, its 16 lanes and its absorb position.
+/// From G1 to G7 the sponge only absorbs, so its squeeze position is the
+/// rate's throughout and is not carried.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GlobalSponge {
+    /// The sponge's 16 lanes, the rate's 8 first.
+    pub lanes: [Fp; WIDTH],
+    /// Its absorb position: the rate lanes written since the last
+    /// permutation, 0 to 8.
+    pub at: u32,
+}
+
+impl GlobalSponge {
+    /// The sponge a transcript's snapshot holds, which only absorbed.
+    pub fn of(snapshot: &TranscriptSnapshot) -> GlobalSponge {
+        GlobalSponge {
+            lanes: snapshot.lanes(),
+            at: snapshot.absorbed() as u32,
+        }
     }
+}
+
+/// The **cursor** at statement position `p` (`docs/spec/proof.md` §10.1): the
+/// count of each family id's positions before `p`, one for each of
+/// `constants::family::COUNT` ids, a retired id's and an absent family's 0;
+/// and `z_p`, the window id of the last `ZERO_WINDOWS` position before `p`, 0
+/// before the first. A position's shard index is its family's count before
+/// it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cursor {
+    /// Per family id, its positions before `p`.
+    pub counts: [u32; family::COUNT as usize],
+    /// `z_p`: the last `ZERO_WINDOWS` id taken, 0 before the first.
+    pub last_zero: u32,
+}
+
+impl Cursor {
+    /// The cursor at position 0.
+    pub const ZERO: Cursor = Cursor {
+        counts: [0; family::COUNT as usize],
+        last_zero: 0,
+    };
+
+    /// Its lanes, `[c_0, …, c_32, z_p]`: 34.
+    pub const LANES: usize = family::COUNT as usize + 1;
+
+    /// Its lanes in order: the counts by family id, then `z_p`.
+    pub fn lanes(&self) -> [Fp; Cursor::LANES] {
+        let mut out = [Fp::ZERO; Cursor::LANES];
+        for (lane, c) in out.iter_mut().zip(&self.counts) {
+            *lane = Fp::from_u64((*c).into());
+        }
+        out[Cursor::LANES - 1] = Fp::from_u64(self.last_zero.into());
+        out
+    }
+
+    /// Its seal `w_p = seal(CURSOR, [c_0, …, c_32, z_p])`
+    /// (`docs/spec/proof.md` §10.1): what a segment and a node's records hold
+    /// in place of the 34 values, which travel beside it.
+    pub fn seal(&self) -> Digest {
+        crate::node::seal(recursion::seal::CURSOR, &self.lanes())
+    }
+
+    /// The cursor past one more position, of `family` at window `window`:
+    /// its family's count one more, and for a `ZERO_WINDOWS` position its
+    /// window the last id taken.
+    pub fn take(&mut self, family: u32, window: u32) {
+        self.counts[family as usize] += 1;
+        if family == family::ZERO_WINDOWS {
+            self.last_zero = window;
+        }
+    }
+}
+
+/// A **boundary state** at statement position `p` (`docs/spec/proof.md`
+/// §10.1, `docs/spec/streaming.md` §2): `g_p`, the cursor's values and their
+/// seal `w_p`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoundaryState {
+    /// `p`.
+    pub position: u32,
+    /// `g_p`.
+    pub global: GlobalSponge,
+    /// The cursor's values at `p`.
+    pub cursor: Cursor,
+    /// `w_p`, their seal.
+    pub seal: Digest,
+}
+
+impl BoundaryState {
+    fn at(p: usize, t: &Transcript, cursor: &Cursor) -> BoundaryState {
+        BoundaryState {
+            position: u32::try_from(p).expect("a statement has fewer than 2^32 positions"),
+            global: GlobalSponge::of(&t.snapshot()),
+            cursor: *cursor,
+            seal: cursor.seal(),
+        }
+    }
+}
+
+/// Every batch's boundary state and the statement's end
+/// ([`global_commit_bounded`]): one pass over the statement for all of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Boundaries {
+    /// At each batch's first position `jK`, in batch order: one a batch.
+    pub starts: Vec<BoundaryState>,
+    /// At `n`, the statement's positions: `g_n`, which precedes G7, the
+    /// shard counts by family id and `z_n`, the last `ZERO_WINDOWS` id,
+    /// which a block's closing inputs keep once the positions are gone, and
+    /// their seal `w_n`.
+    pub end: BoundaryState,
 }
 
 /// A shard transcript through its lookup challenges, `docs/spec/proof.md`
@@ -595,37 +835,23 @@ pub fn shard_transcript(
 /// Opening batch `[start, end)`'s transcript up to its opening,
 /// `docs/spec/proof.md` §5.2: a fresh sponge, O1 the global state digest and
 /// the range, then O2 each shard's digest (S5), `shards` holding the digests
-/// of positions `start` to `end − 1` in that order, then, for a batch opened
-/// under a shape, O2a its shape and mask under `BATCH_SHAPE`
-/// ([`crate::BatchShape::lanes`]). The opening (O3) runs in what this
-/// returns, run alike by the prover and the verifier.
+/// of positions `start` to `end − 1` in that order. The opening (O3) runs in
+/// what this returns, run alike by the prover and the verifier.
 ///
 /// Every commitment and claim the opening reads precedes its first challenge
 /// through these messages: a shard's digest binds its `W` commitment, its GKR
 /// messages and so its point and values, and the global digest it was seeded
 /// with, which binds its `M` commitment and, through the identity, its
-/// family's `S` commitment; a padding shard's commitments, point and values
-/// are constants of its kind, which O2a binds with its position. O1 binds the
-/// batch to one statement and one range, O2 each shard to its place in it,
-/// O2a its shape and padding.
+/// family's `S` commitment. O1 binds the batch to one statement and one range,
+/// O2 each shard to its place in it, and with its seed `(family, index)` to
+/// its family's circuit in the key and so to its kind.
 ///
-/// `start ≤ end`, `shards` holds one digest per position of the range, and a
-/// shape marks one position per shard; anything else is a caller error and
-/// panics.
-pub fn batch_transcript(
-    digest: Fp2,
-    start: u32,
-    end: u32,
-    shards: &[Digest],
-    shape: Option<&crate::BatchShape>,
-) -> Transcript {
+/// `start ≤ end` and `shards` holds one digest per position of the range;
+/// anything else is a caller error and panics.
+pub fn batch_transcript(digest: Fp2, start: u32, end: u32, shards: &[Digest]) -> Transcript {
     assert!(
         start <= end && shards.len() as u64 == u64::from(end - start),
         "batch_transcript: one shard digest per position of [start, end)"
-    );
-    assert!(
-        shape.is_none_or(|s| s.marked() == shards.len()),
-        "batch_transcript: the shape marks one position per shard"
     );
     let mut t = Transcript::new();
     t.append_scalars(
@@ -639,9 +865,6 @@ pub fn batch_transcript(
     );
     for d in shards {
         t.append_scalars(tags::SHARD_DIGEST, d);
-    }
-    if let Some(shape) = shape {
-        t.append_scalars(tags::BATCH_SHAPE, &shape.lanes());
     }
     t
 }
@@ -735,23 +958,94 @@ mod tests {
         }
     }
 
-    /// The init families lead, then every other family ascending, each
-    /// family's shards ascending; a family with count 0 has no entry.
+    fn statement(counts: &[u32], order: &[u32]) -> PublicInputs {
+        PublicInputs {
+            input: vec![],
+            output: vec![],
+            exit_status: 0,
+            shard_counts: counts.to_vec(),
+            order: order.to_vec(),
+            windows: vec![],
+            boundary: empty_finals(),
+            memory_commitments: vec![],
+        }
+    }
+
+    /// Statement order is the order's: each position its family's next
+    /// index, whatever the families interleave; a family with count 0 has no
+    /// position.
     #[test]
-    fn the_statement_order_puts_the_init_families_first() {
+    fn the_statement_order_is_the_orders() {
+        let order = [
+            family::ADD_SUB_LUI_AUIPC,
+            family::ZERO_WINDOWS,
+            family::ADD_SUB_LUI_AUIPC,
+            family::INIT_TEARDOWN,
+            family::PUBLIC_OUTPUT,
+            family::ZERO_WINDOWS,
+            family::PUBLIC_INPUT,
+        ];
+        let counts = [2, 0, 1, 2, 1, 1, 0];
+        assert_eq!(check_order(&config(), &counts, &order), Ok(()));
         assert_eq!(
-            statement_shards(&config(), &[2, 0, 1, 2, 1, 1, 0]),
+            statement_shards(&config(), &statement(&counts, &order)),
             vec![
-                (family::INIT_TEARDOWN, 0),
-                (family::ZERO_WINDOWS, 0),
-                (family::ZERO_WINDOWS, 1),
                 (family::ADD_SUB_LUI_AUIPC, 0),
+                (family::ZERO_WINDOWS, 0),
                 (family::ADD_SUB_LUI_AUIPC, 1),
-                // The public pair, in the same ascending tail as any other
-                // family; `ADVICE_WINDOWS` has no shard here.
-                (family::PUBLIC_INPUT, 0),
+                (family::INIT_TEARDOWN, 0),
                 (family::PUBLIC_OUTPUT, 0),
+                (family::ZERO_WINDOWS, 1),
+                (family::PUBLIC_INPUT, 0),
             ]
+        );
+        assert_eq!(shard_position(&order, family::ZERO_WINDOWS, 1), Some(5));
+        assert_eq!(
+            shard_position(&order, family::ADD_SUB_LUI_AUIPC, 1),
+            Some(2)
+        );
+        assert_eq!(shard_position(&order, family::ADD_SUB_LUI_AUIPC, 2), None);
+        assert_eq!(shard_position(&order, family::MEM_WORD, 0), None);
+    }
+
+    /// The occurrence rule: one entry per shard, each a config family, each
+    /// family exactly its count — refused otherwise, and nothing else.
+    #[test]
+    fn the_occurrence_rule_holds_the_order_to_the_counts() {
+        let counts = [1, 1, 1, 1, 1, 1, 0];
+        let order = [
+            family::MEM_WORD,
+            family::ADD_SUB_LUI_AUIPC,
+            family::PUBLIC_OUTPUT,
+            family::ZERO_WINDOWS,
+            family::PUBLIC_INPUT,
+            family::INIT_TEARDOWN,
+        ];
+        assert_eq!(check_order(&config(), &counts, &order), Ok(()));
+        let short = &order[..5];
+        assert_eq!(
+            check_order(&config(), &counts, short),
+            Err("the order has not one entry per shard the counts give")
+        );
+        let mut foreign = order;
+        foreign[0] = family::BITWISE;
+        assert_eq!(
+            check_order(&config(), &counts, &foreign),
+            Err("an order entry is not a family of the config")
+        );
+        let mut twice = order;
+        twice[0] = family::ADD_SUB_LUI_AUIPC;
+        assert_eq!(
+            check_order(&config(), &counts, &twice),
+            Err("a family does not occur in the order exactly its count")
+        );
+        // Counts past `u32` in sum are refused before anything is built.
+        let mut huge = counts;
+        huge[0] = u32::MAX;
+        huge[1] = u32::MAX;
+        assert_eq!(
+            check_order(&config(), &huge, &order),
+            Err("the order has not one entry per shard the counts give")
         );
     }
 

@@ -6,11 +6,11 @@
 
 mod common;
 
-use common::{statement, vk, wide_block, ADD, INIT, JBS, PIN, POUT, ZERO};
+use common::{root, statement, vk, wide_block, ADD, INIT, JBS, PIN, POUT, ZERO};
 use field::{Fp, Fp2};
 use verifier_core::{
-    check_ts_windows, BatchShape, BlockProof, BlockReconciliation, Kind, ShardRecord,
-    MAX_BATCH_SHARDS, MAX_KIND_COLUMNS, TRIVIAL_TS_WINDOW,
+    check_ts_windows, BlockProof, BlockReconciliation, ShardRecord, VerifyError, MAX_BATCH_SHARDS,
+    TRIVIAL_TS_WINDOW,
 };
 
 /// A block of the synthetic statement — its `INIT_TEARDOWN` shard, its
@@ -21,22 +21,148 @@ fn block() -> BlockProof {
 }
 
 /// The record list is statement order, and each record is §1.3's layout read
-/// off the statement and the shard's own proof.
+/// off the shard's own proof: its window and its two root outputs.
 #[test]
-fn the_reconciliation_is_the_statement_and_the_proofs() {
+fn the_reconciliation_is_the_proofs() {
     let block = block();
-    let records = block.reconciliation().records;
+    let records = block
+        .reconciliation()
+        .expect("every proof has its roots")
+        .records;
     assert_eq!(records.len(), 4);
     assert_eq!(
         (records[0].family, records[0].shard_index),
         (INIT, 0),
-        "the init family leads statement order"
+        "the init family leads this statement's order"
     );
     assert_eq!((records[1].family, records[1].shard_index), (ADD, 0));
     for (i, r) in records.iter().enumerate() {
         assert_eq!(r.ts_window, block.shards[i].ts_window);
-        assert_eq!(r.roots, block.statement.memory_roots[i]);
+        assert_eq!(
+            r.roots,
+            [block.shards[i].outputs[0], block.shards[i].outputs[1]]
+        );
     }
+    assert_eq!(records[1].roots, root(1));
+    // A proof short of its two roots is no record: refused, not read past.
+    let mut short = block.clone();
+    short.shards[2].outputs.truncate(1);
+    assert_eq!(
+        short.reconciliation(),
+        Err(VerifyError::Malformed(
+            "a shard proof has not its two root outputs"
+        ))
+    );
+}
+
+/// **Statement order is execution order** (`docs/spec/proof.md` §1.2): a
+/// block whose order interleaves the families — the public pair between the
+/// add/sub shards, the init window last — is a block, each family's shards in
+/// index order wherever they stand; a proof at the wrong position, an order
+/// entry of no config family, or a family a shard short or over is refused,
+/// at decode and in memory alike.
+#[test]
+fn any_interleaving_is_a_statement_and_the_occurrence_rule_holds() {
+    let mut b = wide_block(2, &[[0, 5]]);
+    // Positions: ADD 0, PIN, ADD 1, POUT, INIT.
+    let at = |b: &BlockProof, family, index| {
+        b.shards
+            .iter()
+            .position(|p| (p.family, p.shard_index) == (family, index))
+            .unwrap()
+    };
+    let wanted = [(ADD, 0), (PIN, 0), (ADD, 1), (POUT, 0), (INIT, 0)];
+    let shards: Vec<_> = wanted
+        .iter()
+        .map(|&(f, i)| b.shards[at(&b, f, i)].clone())
+        .collect();
+    let commitments: Vec<_> = wanted
+        .iter()
+        .map(|&(f, i)| b.statement.memory_commitments[at(&b, f, i)].clone())
+        .collect();
+    b.shards = shards;
+    b.statement.memory_commitments = commitments;
+    b.statement.order = wanted.iter().map(|&(f, _)| f).collect();
+    assert_eq!(b.shape(), Ok(()));
+    assert_eq!(BlockProof::from_bytes(&b.to_bytes()), Ok(b.clone()));
+    assert_eq!(
+        verifier_core::statement_shards(&b.config, &b.statement),
+        wanted.to_vec()
+    );
+
+    let refused = |b: &BlockProof, want: &str| {
+        assert_eq!(b.shape(), Err(want));
+        assert_eq!(BlockProof::from_bytes(&b.to_bytes()), Err(want));
+    };
+    // The two add/sub proofs swapped: each family's in index order.
+    let mut swapped = b.clone();
+    swapped.shards.swap(0, 2);
+    refused(
+        &swapped,
+        "the block's proofs are not the statement's shards, in statement order",
+    );
+    // The order alone swapped against its proofs.
+    let mut moved = b.clone();
+    moved.statement.order.swap(0, 1);
+    refused(
+        &moved,
+        "the block's proofs are not the statement's shards, in statement order",
+    );
+    let mut foreign = b.clone();
+    foreign.statement.order[0] = JBS;
+    refused(&foreign, "an order entry is not a family of the config");
+    let mut twice = b.clone();
+    twice.statement.order[1] = ADD;
+    refused(
+        &twice,
+        "a family does not occur in the order exactly its count",
+    );
+    let mut short = b.clone();
+    short.statement.order.pop();
+    refused(
+        &short,
+        "the order has not one entry per shard the counts give",
+    );
+}
+
+/// **B3 holds every proof to its two roots before B4 and B5 read them**
+/// (`docs/spec/proof.md` §1.3, §6): a proof short of them is refused at
+/// decode, and by `BlockProof::check` as `Malformed`, in memory too; and a
+/// proof with outputs other than its circuit's count is `Malformed` at B3.
+#[test]
+fn a_proof_short_of_its_roots_is_malformed_before_anything_reads_them() {
+    let key = vk();
+    let honest = block();
+    assert_eq!(honest.check(&key), Ok(()));
+    let mut short = honest.clone();
+    short.shards[1].outputs.truncate(1);
+    assert_eq!(
+        BlockProof::from_bytes(&short.to_bytes()),
+        Err("a shard proof has not its two root outputs")
+    );
+    assert_eq!(
+        short.check(&key),
+        Err(VerifyError::Malformed(
+            "a shard proof has not its two root outputs"
+        ))
+    );
+    let mut none = honest.clone();
+    none.shards[0].outputs.clear();
+    assert_eq!(
+        none.check(&key),
+        Err(VerifyError::Malformed(
+            "a shard proof has not its two root outputs"
+        ))
+    );
+    let mut long = honest.clone();
+    long.shards[1].outputs.push(Fp2::ZERO);
+    assert_eq!(long.shape(), Ok(()));
+    assert_eq!(
+        long.check(&key),
+        Err(VerifyError::Malformed(
+            "the outputs are not the circuit's output map"
+        ))
+    );
 }
 
 /// The public-data API: the descriptor, the counts and a family's count, read
@@ -88,7 +214,7 @@ fn a_block_whose_statement_and_proofs_disagree_is_refused() {
     };
     assert_eq!(
         BlockProof::from_bytes(&extra_proof.to_bytes()),
-        Err("the block has not one proof and root pair per shard")
+        Err("the block has not one proof per statement position")
     );
     let missing_proof = {
         let mut b = block();
@@ -97,7 +223,7 @@ fn a_block_whose_statement_and_proofs_disagree_is_refused() {
     };
     assert_eq!(
         BlockProof::from_bytes(&missing_proof.to_bytes()),
-        Err("the block has not one proof and root pair per shard")
+        Err("the block has not one proof per statement position")
     );
     let out_of_order = {
         let mut b = block();
@@ -147,7 +273,7 @@ fn the_block_reader_refuses_everything_it_did_not_write() {
 /// ts_end, read root, write root.
 #[test]
 fn the_reconciliation_round_trips_in_its_frozen_layout() {
-    let records = block().reconciliation();
+    let records = block().reconciliation().expect("every proof has its roots");
     let bytes = records.to_bytes();
     let back = BlockReconciliation::from_bytes(&bytes).expect("it round-trips");
     assert_eq!(back, records);
@@ -187,9 +313,12 @@ fn the_reconciliation_round_trips_in_its_frozen_layout() {
 /// the honest ones keeps it.
 #[test]
 fn the_honest_block_keeps_the_window_rule() {
-    assert_eq!(check_ts_windows(&block().reconciliation().records), Ok(()));
+    let records = block()
+        .reconciliation()
+        .expect("every proof has its roots")
+        .records;
+    assert_eq!(check_ts_windows(&records), Ok(()));
     // The init shard's trivial window sits inside add/sub's and is exempt.
-    let records = block().reconciliation().records;
     assert_eq!(records[0].ts_window, TRIVIAL_TS_WINDOW);
     assert!(records[1].ts_window[1] < TRIVIAL_TS_WINDOW[1]);
 }
@@ -201,9 +330,9 @@ fn the_honest_block_keeps_the_window_rule() {
 /// shards, and one of no shard.
 #[test]
 fn opening_batches_that_do_not_partition_the_shards_are_refused() {
-    let consecutive = "the opening batches are not consecutive from shard 0";
+    let consecutive = "the opening batches are not consecutive from position 0";
     let bounded = "an opening batch is empty or longer than MAX_BATCH_SHARDS";
-    let covering = "the opening batches do not end at the last shard";
+    let covering = "the opening batches do not end at the last position";
     let none = common::shardless_block;
     const MAX: u32 = MAX_BATCH_SHARDS;
     let cases: Vec<(&str, BlockProof, &str)> = vec![
@@ -302,96 +431,5 @@ fn a_batch_bound_moved_alone_is_refused() {
                 );
             }
         }
-    }
-}
-
-/// **A shape's kinds are bounded before anything is sized from them**
-/// (`docs/spec/proof.md` §5.3, §9): the four-shard block, its one batch
-/// under a shape of its four kinds marked and padding after them. A padding
-/// kind outside 12 to 22 variables — `2^11`, `2^23` or `2^40` rows,
-/// `u32::MAX` variables — or of more than `MAX_KIND_COLUMNS` columns — 373,
-/// `2^40`, `u32::MAX` — is refused by `BlockProof::shape` by name, and so at
-/// decode where the wire can carry it; so are 252 padding positions of
-/// `2^28` columns at `2^12`, for whose root layout the planner would ask
-/// about 64 GiB. Each is a check of the shape's lists, in microseconds; the
-/// widest kinds at the bounds are admitted and read back.
-#[test]
-fn a_shape_out_of_bounds_is_refused_before_anything_is_sized() {
-    let key = vk();
-    let marked: Vec<Kind> = [INIT, ADD, PIN, POUT]
-        .map(|f| Kind::of_family(&key, f).expect("a key family"))
-        .to_vec();
-    let honest = common::block(&[[0, 4]]);
-    let shaped = |padding: &[Kind]| {
-        let mut b = honest.clone();
-        let mut kinds = marked.clone();
-        kinds.extend_from_slice(padding);
-        let mut mask = vec![true; marked.len()];
-        mask.resize(kinds.len(), false);
-        b.openings[0].shape = Some(BatchShape { kinds, mask });
-        b
-    };
-    let kind = |num_vars: u32, columns: [usize; 3]| Kind { num_vars, columns };
-    let rows = "a batch shape's kind has fewer rows than 2^12 or more than 2^22";
-    let columns = "a batch shape's kind has more than MAX_KIND_COLUMNS columns";
-    let wide = MAX_KIND_COLUMNS + 1;
-    let wire = u32::MAX as usize;
-    let cases = [
-        ("2^11 rows", vec![kind(11, [3, 0, 0])], rows, true),
-        ("2^23 rows", vec![kind(23, [3, 0, 0])], rows, true),
-        ("2^40 rows", vec![kind(40, [1, 0, 0])], rows, true),
-        (
-            "u32::MAX variables",
-            vec![kind(u32::MAX, [1, 0, 0])],
-            rows,
-            true,
-        ),
-        ("373 columns", vec![kind(12, [wide, 0, 0])], columns, true),
-        (
-            "373 over three groups",
-            vec![kind(22, [124, 124, 125])],
-            columns,
-            true,
-        ),
-        (
-            "u32::MAX columns",
-            vec![kind(12, [wire, 0, 0])],
-            columns,
-            true,
-        ),
-        (
-            "u32::MAX columns a group",
-            vec![kind(22, [wire; 3])],
-            columns,
-            true,
-        ),
-        (
-            "2^40 columns",
-            vec![kind(12, [1 << 40, 0, 0])],
-            columns,
-            false,
-        ),
-        (
-            "252 positions of 2^28 columns",
-            vec![kind(12, [1 << 28, 0, 0]); MAX_BATCH_SHARDS as usize - 4],
-            columns,
-            true,
-        ),
-    ];
-    for (name, padding, want, on_the_wire) in cases {
-        let b = shaped(&padding);
-        assert_eq!(b.shape(), Err(want), "{name}");
-        if on_the_wire {
-            assert_eq!(BlockProof::from_bytes(&b.to_bytes()), Err(want), "{name}");
-        }
-    }
-
-    for padding in [
-        vec![kind(12, [MAX_KIND_COLUMNS, 0, 0])],
-        vec![kind(22, [124, 124, 124]), marked[2]],
-    ] {
-        let b = shaped(&padding);
-        assert_eq!(b.shape(), Ok(()), "{padding:?}");
-        assert_eq!(BlockProof::from_bytes(&b.to_bytes()), Ok(b));
     }
 }

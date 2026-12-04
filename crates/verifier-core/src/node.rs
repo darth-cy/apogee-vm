@@ -20,6 +20,13 @@
 //! (`docs/spec/proof.md` §10.2, §10.3): [`segment_of_batch`] is what verifying
 //! one opening batch establishes, and [`close_segments`] holds a block's
 //! segments to its statement, C1 to C5, answering with the block's claim.
+//!
+//! **The segments, the record chain and the closing here are the fixed
+//! statement order's**, which `docs/spec/proof.md` §10 retires for segments
+//! carrying the global sponge, the cursor and the key root, and a closing
+//! split across nodes; the K-shard stage 4 replaces them. Until then they
+//! read each position's roots from its proof (`roots`), since the statement
+//! lists none, and its family and index from the statement's order.
 
 use alloc::vec::Vec;
 
@@ -28,7 +35,7 @@ use constants::recursion::{FAM_MAX, NODE_INPUT_BYTES, NODE_JOURNAL_BYTES};
 use constants::{family, guest_memory, transcript_tags as tags, MAX_LAYER};
 use field::{Fp, Fp2};
 use pcs_verify::{Commitment, SetupClaim, SETUP_VARS};
-use transcript::{io_digest, Digest, Tag, Transcript};
+use transcript::{io_digest, string_digest, Digest, Tag, Transcript};
 
 use crate::block::OpeningBatch;
 use crate::reduce::{
@@ -179,7 +186,7 @@ pub struct Record {
     pub d_m: Digest,
     /// `d_S`: the digest of its family's setup commitment, the key's.
     pub d_s: Digest,
-    /// `[read_root, write_root]`, the statement's.
+    /// `[read_root, write_root]`, its proof's first two outputs.
     pub roots: [Fp2; 2],
 }
 
@@ -305,17 +312,6 @@ pub fn commitment_digest(tag: Tag, c: &Commitment) -> Digest {
     t.digest()
 }
 
-/// A public string's digest, `docs/spec/proof.md` §10.2: `digest()` of a
-/// fresh sponge after `append_bytes(tag, bytes)`, `PUBLIC_INPUT_STREAM` and
-/// the input or `PUBLIC_OUTPUT_STREAM` and the output. A segment carries it
-/// where its range holds that string's window shard, and closing holds it to
-/// the statement's string (C4).
-pub fn string_digest(tag: Tag, bytes: &[u8]) -> Digest {
-    let mut t = Transcript::new();
-    t.append_bytes(tag, bytes);
-    t.digest()
-}
-
 impl Record {
     /// A record's lanes.
     pub const LANES: usize = 25;
@@ -354,17 +350,22 @@ pub fn record_link(h: &Digest, record: &Record) -> Digest {
 }
 
 /// Every position's record, in statement order (`docs/spec/proof.md` §1.2,
-/// §10.1): its family and index from the counts, `trace_vars` from the
+/// §10.1): its family and index from the order, `trace_vars` from the
 /// family's height, the window [`shard_window`] gives a window family, `d_M`
 /// of the statement's memory commitment, `d_S` of the key's setup commitment
-/// for the family, and the statement's roots.
+/// for the family, and `roots[i]`, position `i`'s proof's two roots.
 ///
 /// `public` must be a statement `derive_global_phase` accepts under `vk`, and
 /// `vk` a key that loaded: one count, one setup commitment per config family,
-/// one commitment and root pair per position, a window per zero window.
-/// Anything else is a caller error and panics, as `statement_shards` does.
-pub fn statement_records(vk: &VerifyingKey, public: &PublicInputs) -> Vec<Record> {
-    records(vk, public).collect()
+/// one commitment per position, a window per zero window. Anything else is a
+/// caller error and panics, as `statement_shards` does. A record is made for
+/// each position `roots` reaches, and no further.
+pub fn statement_records(
+    vk: &VerifyingKey,
+    public: &PublicInputs,
+    roots: &[[Fp2; 2]],
+) -> Vec<Record> {
+    records(vk, public, roots).collect()
 }
 
 /// [`statement_records`], a position at a time: a batch's segment reads the
@@ -372,6 +373,7 @@ pub fn statement_records(vk: &VerifyingKey, public: &PublicInputs) -> Vec<Record
 fn records<'a>(
     vk: &'a VerifyingKey,
     public: &'a PublicInputs,
+    roots: &'a [[Fp2; 2]],
 ) -> impl Iterator<Item = Record> + 'a {
     let families = &vk.config.families;
     // `d_S` once a family: a statement has many shards of one.
@@ -380,10 +382,11 @@ fn records<'a>(
         .iter()
         .map(|c| commitment_digest(tags::SETUP_COMMITMENT, c))
         .collect();
-    statement_shards(&vk.config, &public.shard_counts)
+    statement_shards(&vk.config, public)
         .into_iter()
+        .zip(roots)
         .enumerate()
-        .map(move |(i, (family, index))| {
+        .map(move |(i, ((family, index), roots))| {
             let j = families
                 .iter()
                 .position(|(f, _)| *f == family)
@@ -397,7 +400,7 @@ fn records<'a>(
                 window: shard_window(family, index, &public.windows, trace_vars).unwrap_or(0),
                 d_m: commitment_digest(tags::MEMORY_COMMITMENT, &public.memory_commitments[i]),
                 d_s: setup[j],
-                roots: public.memory_roots[i],
+                roots: *roots,
             }
         })
 }
@@ -408,13 +411,12 @@ fn chain_over(h: Digest, records: &[Record]) -> Digest {
     records.iter().fold(h, |h, r| record_link(&h, r))
 }
 
-/// The record chain of statement `public` under `vk`, `docs/spec/proof.md`
-/// §10.1: `h_0 = 0` and `h_{i+1} = record_link(h_i, record_i)`, all `n + 1`
+/// The record chain of statement `public` under `vk`, its positions' roots
+/// `roots`: `h_0 = 0` and `h_{i+1} = record_link(h_i, record_i)`, all `n + 1`
 /// of them, so that a batch `[a, b)`'s segment runs from `h_a` to `h_b` and
-/// closing ends at `h_n`, a function of the statement and the key alone.
-/// Panics as [`statement_records`] does.
-pub fn record_chain(vk: &VerifyingKey, public: &PublicInputs) -> Vec<Digest> {
-    let records = statement_records(vk, public);
+/// closing ends at `h_n`. Panics as [`statement_records`] does.
+pub fn record_chain(vk: &VerifyingKey, public: &PublicInputs, roots: &[[Fp2; 2]]) -> Vec<Digest> {
+    let records = statement_records(vk, public, roots);
     let mut chain = Vec::with_capacity(records.len() + 1);
     let mut h = ZERO_DIGEST;
     chain.push(h);
@@ -442,22 +444,24 @@ pub fn record_chain(vk: &VerifyingKey, public: &PublicInputs) -> Vec<Digest> {
 /// What a node establishes when it lists a segment, this establishes from the
 /// statement: a node holds no statement, and takes the chain's start, the
 /// commitments' digests and `glob` from its advice, its records' roots from
-/// the shard proofs (`docs/spec/recursion.md` §4.3). Here the roots are the
-/// statement's, which step 10a has held each shard's to.
+/// the shard proofs (`docs/spec/recursion.md` §4.3). Here `roots` are every
+/// position's to `b` at least, each its proof's first two outputs.
 ///
 /// `shards` and `claims` are as [`verify_opening_batch`] takes them:
 /// `claims[i]` is [`crate::verify_shard_local`]'s answer for `shards[i]`, at
-/// position `batch.start + i`, and the caller owes steps 4 to 10c that way.
-/// `global` is [`derive_global_phase`]`(vk, public, layer)`, so `public` is a
-/// statement it accepted under `vk`, a key that loaded; anything else is a
-/// caller error and panics, as [`statement_records`] does. Nothing `shards`,
-/// `claims` or `batch` carries makes this panic: a batch the partition does
-/// not make, or proofs and claims that are not its shards', in order, are
-/// refused at step 11 as `Statement`.
+/// position `batch.start + i`, and the caller owes steps 4 to 9 and 10c that
+/// way. `global` is [`derive_global_phase`]`(vk, public, layer)`, so `public`
+/// is a statement it accepted under `vk`, a key that loaded; anything else is
+/// a caller error and panics, as [`statement_records`] does. Nothing
+/// `roots`, `shards`, `claims` or `batch` carries makes this panic: a batch
+/// the partition does not make, or proofs and claims that are not its
+/// shards', in order, are refused at step 11 as `Statement`, and `roots`
+/// short of `b` as `Statement` too.
 pub fn segment_of_batch(
     vk: &VerifyingKey,
     global: &GlobalChallenges,
     public: &PublicInputs,
+    roots: &[[Fp2; 2]],
     shards: &[ShardProof],
     claims: &[ColumnClaims],
     batch: &OpeningBatch,
@@ -468,10 +472,10 @@ pub fn segment_of_batch(
 
     // The records to `b`: the chain to `a`, then the range's.
     let (a, b) = (batch.start as usize, batch.end as usize);
-    let records: Vec<Record> = records(vk, public).take(b).collect();
+    let records: Vec<Record> = records(vk, public, roots).take(b).collect();
     if records.len() != b {
         return Err(VerifyError::Statement(
-            "the statement has not one memory commitment per shard",
+            "the statement has not one memory commitment and root pair per position",
         ));
     }
     let chain_a = chain_over(ZERO_DIGEST, &records[..a]);
@@ -525,12 +529,15 @@ pub fn segment_of_batch(
 /// segment made, the segments closed and every batch's setup claim held, is
 /// accepted exactly when `verify_block` accepts it, but at B4.
 ///
-/// `vk` has passed its load; nothing `admitted`, `public` or `segments`
-/// carries makes this panic.
+/// `roots` are every position's, each its proof's first two outputs, from
+/// which the statement's `h_n` is computed. `vk` has passed its load;
+/// nothing `admitted`, `public`, `roots` or `segments` carries makes this
+/// panic: `roots` not one pair a position are refused as `Statement`.
 pub fn close_segments(
     admitted: &[ProgramIdentity],
     vk: &VerifyingKey,
     public: &PublicInputs,
+    roots: &[[Fp2; 2]],
     segments: &[Segment],
 ) -> Result<BlockClaim, VerifyError> {
     // C1. The statement's checks and its global phase at an app's layer; the
@@ -563,7 +570,12 @@ pub fn close_segments(
 
     // C3. A cursor from `(0, h_0)`: each segment begins at it and moves it to
     //     its end, and the last leaves it at `(n, h_n)`.
-    let chain = record_chain(vk, public);
+    if roots.len() != public.order.len() {
+        return Err(VerifyError::Statement(
+            "the statement has not one root pair per position",
+        ));
+    }
+    let chain = record_chain(vk, public, roots);
     let n = chain.len() - 1;
     let mut at = (0u64, ZERO_DIGEST);
     for s in segments {
