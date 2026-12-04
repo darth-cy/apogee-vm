@@ -17,11 +17,11 @@ use emulator::GuestIo;
 use loader::LoaderError;
 use program::ProgramError;
 use prover::{Program, ProverError, ProverSetup, StreamingReport};
-use verifier_core::node::legacy::{NodeJournal, NodeLists};
 use verifier_core::{
     BlockProof, Kind, NodeInput, ProgramIdentity, PublicInputs, SetupClaim, VerifyError,
     VerifyingKey,
 };
+use verifier_core::{NodeJournal, NodeLists};
 
 use crate::class::{Class, Rows};
 use crate::node::run::Item;

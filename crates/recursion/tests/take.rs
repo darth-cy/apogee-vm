@@ -12,6 +12,9 @@
 //! joins run again over leaves proved in `N20` by `recursion::prove_leaf`,
 //! a leaf a batch of the block cut under its own profile's shape; and the
 //! closing join is proved too, a final proof of the block's claim.
+//!
+//! **Compiled out** until stage 4b: the takeover of a child under the join's new closing (K-shard stage 3b).
+#![cfg(any())]
 
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;

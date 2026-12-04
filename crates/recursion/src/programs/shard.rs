@@ -75,6 +75,20 @@ pub const OUTPUT: Class =
     VerifyError::MemoryArgument("the public output window is not the statement's output");
 
 /// Step 7's class at transition `k`: `LayerInconsistency { layer: k }`.
+/// `SHARD(f, h)`'s refusal of a position of another family: the advice
+/// picks the program, and the position names its family.
+pub const FAMILY: Class =
+    VerifyError::Malformed("the proof names a shard the statement does not have");
+/// A position whose memory commitment is not its family's `M` shape.
+pub const MEMORY_SHAPE: Class =
+    VerifyError::Malformed("the memory commitment is not the circuit's memory columns' shape");
+/// A position's window that is not its shard's: for `ZERO_WINDOWS` an id
+/// not above the cursor's last or past the address space, for another
+/// window family not `shard_window`'s, for any other family not 0.
+pub const WINDOW: Class = VerifyError::Statement("a position's window is not its shard's");
+/// A key entry its path does not hold to the key root `kt`.
+pub const KEY: Class = VerifyError::Statement("a shard's key entry is not under the key root");
+
 pub fn constraint(k: usize) -> Class {
     VerifyError::Constraint { layer: k }
 }
@@ -89,7 +103,20 @@ pub mod stage {
     pub const SHARDS: u64 = 1;
     /// After `SHARD`: its O2, `SHARD_END`, which returns to `SHARDS`.
     pub const SHARD_END: u64 = 6;
+    /// After `STATEMENT`: the position's `SHARD`, its pending state the
+    /// position's family, window, commitment lanes and `d_M`.
+    pub const POSITION: u64 = 9;
 }
+
+/// `STATEMENT`'s pending state for `SHARD`: `f_s`, `w_s`, `ℓ`, then `d_M`.
+pub const POSITION_LANES: usize = 3 + RATE;
+
+/// The cursor's lanes beside `B` (`docs/spec/recursion.md` §4.1): one count
+/// a family id, then the last `ZERO_WINDOWS` id.
+pub const CURSOR_LANES: usize = family::COUNT as usize + 1;
+
+/// A key root's depth: 64 slots (`docs/spec/proof.md` §10.1).
+pub const KEY_DEPTH: usize = 6;
 
 /// `SHARD_END`'s pending state: the shard's digest, then the seal of the
 /// public window's walk to come, 0 for none.
@@ -115,8 +142,9 @@ const PENDING_AT: u32 = SHARD_DATA_AT;
 const WORDS_DATA_AT: u32 = PENDING_AT + LANE_BYTES * Pending::<()>::LANES as u32;
 
 /// The batch blob `B` while its shards run, `docs/spec/recursion.md` §4.3:
-/// `R.batch = seal(BATCH, B)`. `glob` and the products are `Fp2` values, two
-/// lanes each; every other field is base lanes.
+/// `R.batch = seal(BATCH, B)`, its **shard form**. `glob` and the products
+/// are `Fp2` values, two lanes each; every other field is base lanes. The
+/// cursor's 34 lanes ride beside it under `w_s`, their seal (§4.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Batch<V> {
     pub stage: V,
@@ -124,15 +152,17 @@ pub struct Batch<V> {
     pub a: V,
     pub b: V,
     pub s: V,
-    /// The block's identity, as `BATCH_BEGIN` read it.
+    /// The block's identity and key root, as `BATCH_BEGIN` read them.
     pub identity: Digest<V>,
+    pub kt: Digest<V>,
     /// The five memory challenges, then the global state digest.
     pub glob: [V; 6],
-    /// The record chain at `a`, `h_a`: the segment's start, which
-    /// `BATCH_END` holds to its sink.
-    pub chain_a: Digest<V>,
-    /// The record chain at `s`: `h_s`.
-    pub chain: Digest<V>,
+    /// The global sponge at `a` and at `s`: its position, then its 16 lanes.
+    pub g_a: [V; 1 + WIDTH],
+    pub g_s: [V; 1 + WIDTH],
+    /// The cursor's seal at `a` and at `s`.
+    pub w_a: Digest<V>,
+    pub w_s: Digest<V>,
     /// `P_read`, `P_write` over the batch's shards so far.
     pub products: [V; 2],
     /// The claim chain, one link a shard (§3.5's producer).
@@ -143,23 +173,34 @@ pub struct Batch<V> {
     pub totals: [V; RUNNING_LANES],
     /// The strings seen, input then output: 1 then the digest, or 9 zeros.
     pub strings: [[V; 1 + RATE]; 2],
-    /// `seal(BATCH, P)` of the pending walk, 0 when none runs.
+    /// `seal(BATCH, P)` of the pending state, 0 when none.
     pub pending: Digest<V>,
     /// The batch transcript: its `absorbed` count, then its 16 lanes.
     pub sponge: [V; 1 + WIDTH],
 }
 
+/// Where `g_s`'s position lies in `B`'s lanes.
+pub const G_S_AT: usize = HEAD_LANES + 12 + 1 + WIDTH;
+/// The lanes of `B` before `glob`: the stage, `a`, `b`, `s`, `identity`, `kt`.
+const HEAD_LANES: usize = 4 + 2 * RATE;
+/// The lanes between `glob` and the products: `g_a`, `g_s`, `w_a`, `w_s`.
+const WALK_LANES: usize = 2 * (1 + WIDTH) + 2 * RATE;
+/// The lanes past the products.
+const TAIL_LANES: usize = RATE + RUNNING_LANES + 2 * (1 + RATE) + RATE + 1 + WIDTH;
+
 impl<V: Copy> Batch<V> {
-    pub const LANES: usize =
-        4 + RATE + 12 + 2 * RATE + 4 + RATE + RUNNING_LANES + 2 * (1 + RATE) + RATE + 1 + WIDTH;
+    pub const LANES: usize = HEAD_LANES + 12 + WALK_LANES + 4 + TAIL_LANES;
 
     /// Its lanes as a seal absorbs them.
     pub fn lanes(&self) -> Vec<Lane<V>> {
         let mut out = base(&[self.stage, self.a, self.b, self.s]);
         out.extend(base(&self.identity));
+        out.extend(base(&self.kt));
         out.extend(ext(&self.glob));
-        out.extend(base(&self.chain_a));
-        out.extend(base(&self.chain));
+        out.extend(base(&self.g_a));
+        out.extend(base(&self.g_s));
+        out.extend(base(&self.w_a));
+        out.extend(base(&self.w_s));
         out.extend(ext(&self.products));
         out.extend(base(&self.claims));
         out.extend(base(&self.totals));
@@ -175,13 +216,12 @@ impl<V: Copy> Batch<V> {
     /// the caller's to check.
     pub fn load<B: Builder<V = V>>(b: &mut B, at: u32) -> Batch<V> {
         let mut cur = Cursor(at);
-        let head = b.load(cur.take(4 + RATE), 4 + RATE);
+        let head = b.load(cur.take(HEAD_LANES), HEAD_LANES);
         let glob = b.load_ext(cur.take(12), 6);
-        let chains = b.load(cur.take(2 * RATE), 2 * RATE);
+        let walk = b.load(cur.take(WALK_LANES), WALK_LANES);
         let products = b.load_ext(cur.take(4), 2);
-        let n = RATE + RUNNING_LANES + 2 * (1 + RATE) + RATE + 1 + WIDTH;
-        let tail = b.load(cur.take(n), n);
-        Batch::assemble(&head, &glob, &chains, &products, &tail)
+        let tail = b.load(cur.take(TAIL_LANES), TAIL_LANES);
+        Batch::assemble(&head, &glob, &walk, &products, &tail)
     }
 
     /// [`Batch::load`], held to `sealed = seal(BATCH, ·)` of its lanes: the
@@ -205,20 +245,20 @@ impl<V: Copy> Batch<V> {
             ],
         );
         let mut cur = Cursor(at);
-        let head = b.absorb_load(&mut sp, cur.take(4 + RATE), 4 + RATE);
+        let head = b.absorb_load(&mut sp, cur.take(HEAD_LANES), HEAD_LANES);
         let glob = b.absorb_load_ext(&mut sp, cur.take(12), 6);
-        let chains = b.absorb_load(&mut sp, cur.take(2 * RATE), 2 * RATE);
+        let walk = b.absorb_load(&mut sp, cur.take(WALK_LANES), WALK_LANES);
         let products = b.absorb_load_ext(&mut sp, cur.take(4), 2);
-        let n = RATE + RUNNING_LANES + 2 * (1 + RATE) + RATE + 1 + WIDTH;
-        let tail = b.absorb_load(&mut sp, cur.take(n), n);
+        let tail = b.absorb_load(&mut sp, cur.take(TAIL_LANES), TAIL_LANES);
         let digest = b.digest(sp);
         b.assert_all_eq(&digest, sealed, class);
-        Batch::assemble(&head, &glob, &chains, &products, &tail)
+        Batch::assemble(&head, &glob, &walk, &products, &tail)
     }
 
-    fn assemble(head: &[V], glob: &[V], chains: &[V], products: &[V], tail: &[V]) -> Batch<V> {
+    fn assemble(head: &[V], glob: &[V], walk: &[V], products: &[V], tail: &[V]) -> Batch<V> {
         let d = |xs: &[V]| -> Digest<V> { core::array::from_fn(|j| xs[j]) };
         let s = |xs: &[V]| -> [V; 1 + RATE] { core::array::from_fn(|j| xs[j]) };
+        let g = |xs: &[V]| -> [V; 1 + WIDTH] { core::array::from_fn(|j| xs[j]) };
         let totals = RATE;
         let strings = totals + RUNNING_LANES;
         let pending = strings + 2 * (1 + RATE);
@@ -229,9 +269,12 @@ impl<V: Copy> Batch<V> {
             b: head[2],
             s: head[3],
             identity: d(&head[4..]),
+            kt: d(&head[4 + RATE..]),
             glob: core::array::from_fn(|j| glob[j]),
-            chain_a: d(chains),
-            chain: d(&chains[RATE..]),
+            g_a: g(walk),
+            g_s: g(&walk[1 + WIDTH..]),
+            w_a: d(&walk[2 * (1 + WIDTH)..]),
+            w_s: d(&walk[2 * (1 + WIDTH) + RATE..]),
             products: [products[0], products[1]],
             claims: d(tail),
             totals: core::array::from_fn(|j| tail[totals + j]),
@@ -254,14 +297,14 @@ impl Batch<Fp2> {
         let base = |xs: &[Fp]| -> Vec<Fp2> { xs.iter().map(|&x| Fp2::from(x)).collect() };
         let ext =
             |xs: &[Fp]| -> Vec<Fp2> { xs.chunks(2).map(|c| Fp2 { c0: c[0], c1: c[1] }).collect() };
-        let (head, rest) = lanes.split_at(4 + RATE);
+        let (head, rest) = lanes.split_at(HEAD_LANES);
         let (glob, rest) = rest.split_at(12);
-        let (chains, rest) = rest.split_at(2 * RATE);
+        let (walk, rest) = rest.split_at(WALK_LANES);
         let (products, tail) = rest.split_at(4);
         Batch::assemble(
             &base(head),
             &ext(glob),
-            &base(chains),
+            &base(walk),
             &ext(products),
             &base(tail),
         )
@@ -349,6 +392,9 @@ fn ext<V: Copy>(xs: &[V]) -> Vec<Lane<V>> {
 /// circuit's, step 6).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shape {
+    /// The `M` commitment's lanes, `ℓ_M`: its slices times their length, 0
+    /// for a shape with no root level, as `verifier_core::key_entry` has it.
+    pub memory_lanes: usize,
     /// The `W` commitment's lanes: its slices times their length, 0 for no
     /// witness column.
     pub witness_lanes: usize,
@@ -370,8 +416,14 @@ impl Shape {
                 slices * len
             }
         };
+        let opening = opening_shape(artifact);
+        let memory_lanes = opening.root().map_or(0, |_| {
+            let (slices, len) = opening.commitment_shape(committed_groups(artifact)[0]);
+            slices * len
+        });
         let depth = artifact.depth();
         Shape {
+            memory_lanes,
             witness_lanes,
             outputs: artifact.outputs.len(),
             rounds: (0..depth)
@@ -920,6 +972,8 @@ pub struct Left<V> {
     pub record: Record<V>,
     pub batch: Vec<Lane<V>>,
     pub pending: Option<Vec<Lane<V>>>,
+    /// The cursor's lanes past a `SHARD`, which ride beside `B` under `w_s`.
+    pub cursor: Option<Vec<V>>,
 }
 
 /// The values a `SHARD` call computed, beside what it left: the shard digest
@@ -978,6 +1032,7 @@ fn finish<B: Builder>(
         record,
         batch: lanes,
         pending,
+        cursor: None,
     }
 }
 
@@ -1003,21 +1058,19 @@ pub fn park<B: Builder>(b: &mut B, sp: B::Sponge) -> [B::V; 1 + WIDTH] {
     core::array::from_fn(|j| if j == 0 { p } else { saved.lanes[j - 1] })
 }
 
-/// The window `shard_window` gives shard `index` of `f` at `2^h` rows, as
-/// `POSITION` computes it: a `ZERO_WINDOWS` id from the data, `None` for a
-/// family whose rows are not a window.
+/// The window `shard_window` gives shard `index` of `f` at `2^h` rows for
+/// a window family but `ZERO_WINDOWS`, whose ids the cursor holds; `None`
+/// for a family whose rows are not a window.
 fn window<B: Builder>(
     b: &mut B,
     lit: &mut Literals<B::V>,
     f: u32,
     h: u32,
     index: B::V,
-    cur: &mut Cursor,
 ) -> Option<B::V> {
     let constant = |b: &mut B, lit: &mut Literals<B::V>, x: u32| lit.get(b, Fp::from_u64(x.into()));
     match f {
         family::INIT_TEARDOWN => Some(b.zero()),
-        family::ZERO_WINDOWS => Some(b.load(cur.take(1), 1)[0]),
         family::PUBLIC_INPUT => Some(constant(b, lit, family::PUBLIC_INPUT_WINDOW)),
         family::PUBLIC_OUTPUT => Some(constant(b, lit, family::PUBLIC_OUTPUT_WINDOW)),
         family::ADVICE_WINDOWS => {
@@ -1028,36 +1081,129 @@ fn window<B: Builder>(
     }
 }
 
-/// `SHARD(f, h)`: the next shard of the batch, of the circuit `c` (its
-/// family and height), one program a `(f, h)` (§4.3 item 2, §6.4 item 1).
+/// Where a `STATEMENT` call's data and a `SHARD` call's cursor lie past `B`
+/// and its pending state.
+const STATEMENT_DATA_AT: u32 = SHARD_DATA_AT;
+const CURSOR_AT: u32 = PENDING_AT + LANE_BYTES * POSITION_LANES as u32;
+const SHARD_PROOF_AT: u32 = CURSOR_AT + LANE_BYTES * CURSOR_LANES as u32;
+
+/// `STATEMENT(ℓ, g)`: G6a of the position `s < b` into the global sponge
+/// carried in `B.g_s`, resumed at its position `g` (§4.3 item 2, §3.5): the
+/// message `SHARD_POSITION [f_s, w_s]` of the position's family and window
+/// from the data, then its memory commitment of `ℓ` lanes, whose digest
+/// `d_M` it takes. Its data: `R`, `B`, then `f_s`, `w_s` and the
+/// commitment's lanes. In the stage `SHARDS` with no walk pending; it
+/// leaves `[f_s, w_s, ℓ, d_M]` pending for the position's `SHARD`, the stage
+/// `POSITION`.
+pub fn statement<B: Builder>(b: &mut B, ledger: &Ledger, ell: usize, g: u8) -> Left<B::V> {
+    let (record, anchor, mut batch) = resume_batch(b, ledger, stage::SHARDS);
+    for x in batch.pending {
+        b.assert_zero(x, ORDER);
+    }
+    // s < b.
+    let one = b.one();
+    let left = b.sub(batch.b, batch.s);
+    let left = b.sub(left, one);
+    b.bound(left, 32, ORDER);
+
+    let mut cur = Cursor(STATEMENT_DATA_AT);
+    let mut sp = resume(b, &batch.g_s, g);
+    let fw = b.append_load(&mut sp, tags::SHARD_POSITION, cur.take(2), 2);
+    let lanes = b.append_load(&mut sp, tags::MEMORY_COMMITMENT, cur.take(ell), ell);
+    batch.g_s = park(b, sp);
+    let mut dsp = b.fresh();
+    b.append_scalars(&mut dsp, tags::MEMORY_COMMITMENT, &lanes);
+    let d_m = b.digest(dsp);
+
+    let ell_v = b.base(ell as u64);
+    let mut p = base(&[fw[0], fw[1], ell_v]);
+    p.extend(base(&d_m));
+    batch.pending = seal_lanes(b, seal::BATCH, &p);
+    batch.stage = b.base(stage::POSITION);
+    finish(b, ledger, record, anchor, &batch, Some(p))
+}
+
+/// `SHARD(f, h)`: the position's shard, of the circuit `c` (its family and
+/// height), one program a `(f, h)` (§4.3 item 2, §6.4 item 1).
 ///
-/// Steps 4, 5, S1–S3, the GKR pass, S5, step 9; then the record
-/// `[s, f, h, index, window, d_M, d_S, roots]` extends the chain, the roots
-/// the products, and `seal(LINK, χ ++ [s, κ, d_M, d_W, d_S, u, values])` the
-/// claim chain, `κ` the kind of `(f, h)`, its circuit's (§5.1 item 4), four
-/// constant lanes. S5's digest is left to [`shard_end`], the stage
-/// `SHARD_END`'s pending state the digest and the seal of a public window's
-/// walk, 0 for none: its claim `(u, v)` pending for [`words`], its string's
-/// sponge begun with `len` and its sum `len·eq(u, 0)`.
+/// In the stage `POSITION`, its pending state `[f_s, w_s, ℓ, d_M]` held to
+/// `B.pending`: `f_s = f` and `ℓ = ℓ_M`, the circuit's `M` lanes. The
+/// cursor's lanes beside it, held to `B.w_s`, give the shard's index, its
+/// family's count, which advances; `w_s` is held to its window — for
+/// `ZERO_WINDOWS` an id above the cursor's last and at most `2^29/h − 1`,
+/// which becomes the last, for another window family `shard_window`'s, for
+/// any other family 0 — and the key entry `(f, h, ℓ_M, d_S)`, `d_S` from the
+/// data, to `B.kt` by its path. Then steps 4, 5, S1–S3, the GKR pass, S5,
+/// step 9; the roots into the products, and `seal(LINK, χ ++ [s, κ, d_M,
+/// d_W, d_S, u, values])` into the claim chain, `κ` the kind of `(f, h)`,
+/// four constant lanes, and its kind's part of the layout's totals. S5's
+/// digest is left to [`shard_end`], the stage `SHARD_END`'s pending state
+/// the digest and the seal of a public window's walk, 0 for none: its claim
+/// `(u, v)` pending for [`words`], its string's sponge begun with `len` and
+/// its sum `len·eq(u, 0)`.
 pub fn shard<B: Builder>(b: &mut B, ledger: &Ledger, c: &FamilyCircuit) -> Shard<B::V> {
     let artifact = &c.artifact;
     let (f, h) = (c.family, artifact.trace_vars);
     let shape = Shape::of(artifact);
     let mut lit = Literals::new();
 
-    let (record, anchor, mut batch) = resume_batch(b, ledger, stage::SHARDS);
-    for x in batch.pending {
-        b.assert_zero(x, ORDER);
-    }
-    // s < b.
-    let one = lit.one(b);
-    let left = b.sub(batch.b, batch.s);
-    let left = b.sub(left, one);
-    b.bound(left, 32, ORDER);
+    let (record, anchor, mut batch) = resume_batch(b, ledger, stage::POSITION);
+    let p = b.load(Cursor(PENDING_AT).take(POSITION_LANES), POSITION_LANES);
+    let held = seal_lanes(b, seal::BATCH, &base(&p));
+    b.assert_all_eq(&held, &batch.pending, BLOB);
+    let (f_s, w_s, ell) = (p[0], p[1], p[2]);
+    let d_m: Digest<B::V> = core::array::from_fn(|j| p[3 + j]);
+    assert_is(b, f_s, f.into(), FAMILY);
+    assert_is(b, ell, shape.memory_lanes as u64, MEMORY_SHAPE);
 
-    let mut cur = Cursor(SHARD_DATA_AT);
-    let index = b.load(cur.take(1), 1)[0];
-    let window = window(b, &mut lit, f, h, index, &mut cur);
+    // The cursor: the shard's index, its window, the count past it.
+    let mut cursor = b.load(Cursor(CURSOR_AT).take(CURSOR_LANES), CURSOR_LANES);
+    let held = seal_lanes(b, seal::CURSOR, &base(&cursor));
+    b.assert_all_eq(&held, &batch.w_s, BLOB);
+    let index = cursor[f as usize];
+    let one = lit.one(b);
+    cursor[f as usize] = b.add(index, one);
+    let window = match f {
+        family::ZERO_WINDOWS => {
+            let last = cursor[CURSOR_LANES - 1];
+            let above = b.sub(w_s, last);
+            let above = b.sub(above, one);
+            b.bound(above, 32, WINDOW);
+            let most = lit.get(b, Fp::from_u64((1u64 << 29 >> h) - 1));
+            let room = b.sub(most, w_s);
+            b.bound(room, 32, WINDOW);
+            cursor[CURSOR_LANES - 1] = w_s;
+            Some(w_s)
+        }
+        _ => {
+            let w = window(b, &mut lit, f, h, index);
+            let expected = w.unwrap_or_else(|| b.zero());
+            b.assert_eq(w_s, expected, WINDOW);
+            w
+        }
+    };
+    batch.w_s = seal_lanes(b, seal::CURSOR, &base(&cursor));
+
+    // The key entry, held to kt by its path: `f`'s bits turn it.
+    let mut cur = Cursor(SHARD_PROOF_AT);
+    let d_s = b.load(cur.take(RATE), RATE);
+    let mut entry = vec![
+        Lane::Const(Fp::from_u64(f.into())),
+        Lane::Const(Fp::from_u64(1u64 << h)),
+        Lane::Const(Fp::from_u64(shape.memory_lanes as u64)),
+    ];
+    entry.extend(base(&d_s));
+    let mut node = seal_lanes(b, seal::KEY, &entry);
+    for depth in 0..KEY_DEPTH {
+        let sibling = b.load(cur.take(RATE), RATE);
+        let pair: Vec<B::V> = match (f >> depth) & 1 {
+            0 => node.iter().chain(&sibling).copied().collect(),
+            _ => sibling.iter().chain(&node).copied().collect(),
+        };
+        node = seal_lanes(b, seal::KEY, &base(&pair));
+    }
+    b.assert_all_eq(&node, &batch.kt, KEY);
+
     let seeded = b.load_ext(cur.take(2), 1)[0];
 
     // S1, S2 and step 4, step 5.
@@ -1100,31 +1246,9 @@ pub fn shard<B: Builder>(b: &mut B, ledger: &Ledger, c: &FamilyCircuit) -> Shard
         b.inv(pass.outputs[3 + 2 * j], class);
     }
 
-    // The record, its chain, the products (10a at closing).
-    let d_m = b.load(cur.take(RATE), RATE);
-    let d_s = b.load(cur.take(RATE), RATE);
+    // The products (10a at closing).
     let roots = [pass.outputs[READ_ROOT], pass.outputs[WRITE_ROOT]];
     let zero = b.zero();
-    let mut message = base(&batch.chain);
-    message.extend([
-        Lane::Base(batch.s),
-        Lane::Const(Fp::from_u64(f.into())),
-        Lane::Const(Fp::from_u64(h.into())),
-        Lane::Base(index),
-        Lane::Base(window.unwrap_or(zero)),
-    ]);
-    message.extend(base(&d_m));
-    message.extend(base(&d_s));
-    message.extend(ext(&roots));
-    let mut rsp = b.fresh();
-    let width: usize = message.iter().map(Lane::width).sum();
-    b.begin(
-        &mut rsp,
-        tags::SHARD_RECORD,
-        Lane::Const(Fp::from_u64(width as u64)),
-    );
-    b.absorb(&mut rsp, &message);
-    batch.chain = b.digest(rsp);
     batch.products = [
         b.mul(batch.products[0], roots[0]),
         b.mul(batch.products[1], roots[1]),
@@ -1199,7 +1323,8 @@ pub fn shard<B: Builder>(b: &mut B, ledger: &Ledger, c: &FamilyCircuit) -> Shard
     batch.stage = lit.get(b, Fp::from_u64(stage::SHARD_END));
     let next = b.add(batch.s, one);
     batch.s = next;
-    let left = finish(b, ledger, record, anchor, &batch, Some(base(&end)));
+    let mut left = finish(b, ledger, record, anchor, &batch, Some(base(&end)));
+    left.cursor = Some(cursor);
     Shard {
         left,
         digest,

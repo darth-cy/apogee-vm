@@ -37,11 +37,12 @@ pub mod run;
 pub mod take;
 
 use constants::guest_memory::{PUBLIC_INPUT_ORIGIN, PUBLIC_OUTPUT_ORIGIN, RAM_ORIGIN};
+use constants::recursion::NODE_JOURNAL_BYTES;
 use constants::recursion::{phase, seal, FAM_MAX, NODE_INPUT_BYTES};
 use constants::transcript_tags as tags;
 use field::Fp;
 use transcript::RATE;
-use verifier_core::node::legacy::{closing, NODE_JOURNAL_BYTES};
+use verifier_core::node::legacy::closing;
 use verifier_core::VerifyError;
 
 use crate::builder::{At, Builder, Class, Lane, Ledger, LANE_BYTES};
@@ -61,6 +62,10 @@ pub const COUNT: Class = VerifyError::Statement("a node's count is not from 1 to
 pub const PAST_COUNT: Class = VerifyError::Statement("an identity past a node's count is not zero");
 /// `FINISH` of a node that took nothing: no journal claims anything.
 pub const NOTHING: Class = VerifyError::Statement("the node verified nothing");
+/// `FINISH` of a node with more open segments than a journal lists.
+pub const OPEN_SEGMENTS: Class = VerifyError::Statement("a node has more than two open segments");
+/// `FINISH` of a node whose claims are not counted below `2^32`.
+pub const BLOCKS: Class = VerifyError::Statement("a node's block claims are not below 2^32");
 
 // -- where the image puts things ----------------------------------------------
 
@@ -149,8 +154,9 @@ pub mod specs {
 /// 16 identities' 128 lanes, `(count, 0)` (`docs/spec/recursion.md` §1.1).
 pub const INPUT_LANES: usize = 2 + RATE * FAM_MAX;
 /// The public output window's lanes `FINISH` writes: `(length, layer)`,
-/// `fam`, the claim's 46, `(nblocks, nsegs)`, `blocks`, `segs` (§1.2).
-pub const JOURNAL_LANES: usize = 1 + RATE + CLAIM_LANES + 1 + 2 * RATE;
+/// `fam`, the claim's 46, `(nblocks, nsegs)`, `h_start`, `h_end`, `segs`
+/// (§1.2): 80.
+pub const JOURNAL_LANES: usize = 1 + RATE + CLAIM_LANES + 1 + 3 * RATE;
 /// A setup claim's lanes: `ρ`'s 22 values and `s`, two lanes each.
 pub const CLAIM_LANES: usize = 2 * (pcs_verify::SETUP_VARS + 1);
 
@@ -163,7 +169,7 @@ pub(crate) const RECORD_BYTES: u32 = LANE_BYTES * Record::<()>::LANES as u32;
 
 // -- the node blob ----------------------------------------------------------------
 
-/// The node blob `N`, 36 lanes (`docs/spec/recursion.md` §3.4), sealed in
+/// The node blob `N`, 44 lanes (`docs/spec/recursion.md` §3.4), sealed in
 /// `R.node`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Node<V> {
@@ -173,8 +179,11 @@ pub struct Node<V> {
     pub items: V,
     /// `seal(CLAIM, ρ, s)` of the running setup claim, 0 before the first.
     pub claim: Digest<V>,
+    /// The block claims under the node and its piece of the claims chain,
+    /// `h_start` to `h_end`, both 0 where it has none (§1.2).
     pub nblocks: V,
-    pub blocks: Digest<V>,
+    pub h_start: Digest<V>,
+    pub h_end: Digest<V>,
     pub nsegs: V,
     pub segs: Digest<V>,
 }
@@ -190,15 +199,16 @@ impl<V: Copy> Node<V> {
         out.push(self.items);
         out.extend_from_slice(&self.claim);
         out.push(self.nblocks);
-        out.extend_from_slice(&self.blocks);
+        out.extend_from_slice(&self.h_start);
+        out.extend_from_slice(&self.h_end);
         out.push(self.nsegs);
         out.extend_from_slice(&self.segs);
         out
     }
 
-    /// The blob of these 36 lanes.
+    /// The blob of these 44 lanes.
     pub fn from_lanes(x: &[V]) -> Node<V> {
-        assert_eq!(x.len(), Self::LANES, "a node blob is 36 lanes");
+        assert_eq!(x.len(), Self::LANES, "a node blob is 44 lanes");
         let d = |at: usize| -> Digest<V> { core::array::from_fn(|j| x[at + j]) };
         Node {
             layer: x[0],
@@ -206,9 +216,10 @@ impl<V: Copy> Node<V> {
             items: x[1 + RATE],
             claim: d(2 + RATE),
             nblocks: x[2 + 2 * RATE],
-            blocks: d(3 + 2 * RATE),
-            nsegs: x[3 + 3 * RATE],
-            segs: d(4 + 3 * RATE),
+            h_start: d(3 + 2 * RATE),
+            h_end: d(3 + 3 * RATE),
+            nsegs: x[3 + 4 * RATE],
+            segs: d(4 + 4 * RATE),
         }
     }
 
@@ -243,6 +254,9 @@ pub enum Blob {
     Batch,
     Pending,
     Side,
+    /// The cursor's 34 lanes, which ride beside the batch blob under its
+    /// `w_s` (§4.1).
+    Cursor,
 }
 
 /// What a phase program leaves: `R′`, whose seal it stored, and each blob it
@@ -315,7 +329,8 @@ pub fn start<B: Builder>(b: &mut B, layout: &Layout) {
         items: z,
         claim: [z; RATE],
         nblocks: z,
-        blocks: [z; RATE],
+        h_start: [z; RATE],
+        h_end: [z; RATE],
         nsegs: z,
         segs: [z; RATE],
     };
@@ -343,9 +358,11 @@ pub fn flip<B: Builder>(b: &mut B, ledger: &Ledger) {
 /// the node blob, the running claim's 46 lanes.
 ///
 /// The ledger check; the phase `IDLE`, no context or batch open; `items`
-/// nonzero; the running claim held to `N.claim`. Then the journal (§1.2)
-/// behind its length word, every lane through the anchor: `(572, layer)`,
-/// `fam`, the claim, `(nblocks, nsegs)`, `blocks`, `segs`.
+/// nonzero and `nsegs` at most 2; `nblocks` below `2^32`, before it packs
+/// it beside `nsegs` into one lane; the running claim held to `N.claim`.
+/// Then the journal (§1.2) behind its length word, every lane through the
+/// anchor: `(636, layer)`, `fam`, the claim, `(nblocks, nsegs)`, `h_start`,
+/// `h_end`, `segs`.
 pub fn finish<B: Builder>(b: &mut B, ledger: &Ledger) {
     let e = enter(b, ledger);
     let r = e.record;
@@ -357,6 +374,10 @@ pub fn finish<B: Builder>(b: &mut B, ledger: &Ledger) {
     let node = Node::load(b, cur.offset(), &r.node);
     cur.take(Node::<()>::LANES);
     b.inv(node.items, NOTHING);
+    let two = b.base(u64::from(verifier_core::MAX_OPEN_SEGMENTS));
+    let room = b.sub(two, node.nsegs);
+    b.bound(room, 2, OPEN_SEGMENTS);
+    b.range(node.nblocks, 32, BLOCKS);
     // The claim's lanes, sealed as `seal_lanes` seals its values.
     let claim = b.load(cur.take(CLAIM_LANES), CLAIM_LANES);
     let sealed = b.seal(tags::NODE_SEAL, seal::CLAIM, &claim);
@@ -368,7 +389,8 @@ pub fn finish<B: Builder>(b: &mut B, ledger: &Ledger) {
     lanes.extend_from_slice(&node.fam);
     lanes.extend_from_slice(&claim);
     lanes.push(b.muladd(node.nsegs, k32, node.nblocks));
-    lanes.extend_from_slice(&node.blocks);
+    lanes.extend_from_slice(&node.h_start);
+    lanes.extend_from_slice(&node.h_end);
     lanes.extend_from_slice(&node.segs);
     debug_assert_eq!(lanes.len(), JOURNAL_LANES);
     let stored: Vec<B::V> = lanes.iter().map(|&x| b.add(x, e.anchor)).collect();
@@ -392,11 +414,11 @@ pub fn close<B: Builder>(b: &mut B, ledger: &Ledger, k: usize) -> Left<B::V> {
     // The block claim, appended.
     let mut node = Node::load(b, cur.offset(), &r.node);
     let mut sp = b.fresh();
-    let mut message = node.blocks.to_vec();
+    let mut message = node.h_end.to_vec();
     message.extend_from_slice(&ctx.identity);
     message.extend_from_slice(&ctx.io);
     b.append_scalars(&mut sp, tags::BLOCK_CLAIM, &message);
-    node.blocks = b.digest(sp);
+    node.h_end = b.digest(sp);
     let one = b.one();
     node.nblocks = b.add(node.nblocks, one);
     node.items = b.add(node.items, one);

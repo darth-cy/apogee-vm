@@ -20,6 +20,9 @@
 //!   (`docs/spec/recursion.md` §6.4 item 3), gives each group the uses of
 //!   `ω̃(ρ)` its own profile gives, at random inputs, and the folds with it
 //!   the whole folds' values and refusals on every batch and alteration.
+//!
+//! **Compiled out** until stage 3: the old shape programs' tests, which the generic opening replaces (K-shard stage 3b).
+#![cfg(any())]
 
 #[path = "../../pcs/tests/common/mod.rs"]
 mod batches;

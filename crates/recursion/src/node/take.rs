@@ -21,9 +21,9 @@
 use constants::recursion::{phase, seal};
 use constants::transcript_tags as tags;
 use field::{Fp, Fp2};
-use transcript::{Tag, RATE};
-use verifier_core::node::legacy::{closing, Segment, NODE_JOURNAL_BYTES};
-use verifier_core::{GlobalChallenges, ProgramIdentity, VerifyError};
+use transcript::{Tag, RATE, WIDTH};
+use verifier_core::node::legacy::{closing, NODE_JOURNAL_BYTES};
+use verifier_core::{GlobalChallenges, GlobalSponge, ProgramIdentity, Segment, VerifyError};
 
 use super::{Blob, Left, Node, Sink, CLAIM_LANES, RECORD_BYTES};
 use crate::builder::{Builder, Class, Lane, Ledger, LANE_BYTES};
@@ -75,17 +75,24 @@ pub mod stage {
 
 // -- a segment ------------------------------------------------------------------
 
-/// A segment as values (`docs/spec/proof.md` §10.2): what `BATCH_END` makes
-/// of a batch at its end, and what `TAKE_SEGMENTS` reads of a child's list.
+/// A segment as values (`docs/spec/proof.md` §10.2,
+/// `verifier_core::Segment`): the block's `identity`, key root `kt` and
+/// `glob`, `[a, b)`, the global sponge and the cursor's seal at both ends,
+/// the products and the strings carried.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Seg<V> {
     pub identity: Digest<V>,
+    pub kt: Digest<V>,
     /// The five memory challenges, then the global state digest.
     pub glob: [V; 6],
     pub a: V,
     pub b: V,
-    pub chain_a: Digest<V>,
-    pub chain_b: Digest<V>,
+    /// The global sponge at `a` and at `b`: its position, then its 16 lanes,
+    /// as the batch blob carries it.
+    pub g_a: [V; 1 + WIDTH],
+    pub g_b: [V; 1 + WIDTH],
+    pub w_a: Digest<V>,
+    pub w_b: Digest<V>,
     /// `read`, `write`.
     pub products: [V; 2],
     /// The input's and the output's: 1 then the digest, or 0 then 8 zeros.
@@ -93,31 +100,40 @@ pub struct Seg<V> {
 }
 
 impl<V: Copy> Seg<V> {
-    /// Its lanes as a chain's entry.
-    pub const LANES: usize = 60;
+    /// Its lanes as a chain's entry, `verifier_core::Segment::LANES`.
+    pub const LANES: usize = 102;
 
-    /// The segment of a batch at its end.
+    /// The segment of a batch at its end: `g_b` and `w_b` the walk's at `b`.
     pub fn of(batch: &Batch<V>) -> Seg<V> {
         Seg {
             identity: batch.identity,
+            kt: batch.kt,
             glob: batch.glob,
             a: batch.a,
             b: batch.b,
-            chain_a: batch.chain_a,
-            chain_b: batch.chain,
+            g_a: batch.g_a,
+            g_b: batch.g_s,
+            w_a: batch.w_a,
+            w_b: batch.w_s,
             products: batch.products,
             strings: batch.strings,
         }
     }
 
-    /// Its 60 lanes in §10.2's order, `glob` and the products two each.
+    /// Its 102 lanes in §10.2's order, `glob` and the products two each, a
+    /// global state its 16 lanes then its position.
     pub fn lanes(&self) -> Vec<Lane<V>> {
         let base = |xs: &[V]| xs.iter().map(|&x| Lane::Base(x)).collect::<Vec<_>>();
         let mut out = base(&self.identity);
+        out.extend(base(&self.kt));
         out.extend(self.glob.iter().map(|&x| Lane::Ext(x)));
         out.extend(base(&[self.a, self.b]));
-        out.extend(base(&self.chain_a));
-        out.extend(base(&self.chain_b));
+        for g in [&self.g_a, &self.g_b] {
+            out.extend(base(&g[1..]));
+            out.push(Lane::Base(g[0]));
+        }
+        out.extend(base(&self.w_a));
+        out.extend(base(&self.w_b));
         out.extend(self.products.iter().map(|&x| Lane::Ext(x)));
         out.extend(base(&self.strings[0]));
         out.extend(base(&self.strings[1]));
@@ -125,22 +141,29 @@ impl<V: Copy> Seg<V> {
         out
     }
 
-    /// The segment whose 60 lanes lie at the cursor, each read once.
+    /// The segment whose 102 lanes lie at the cursor, each read once.
     pub fn load<B: Builder<V = V>>(b: &mut B, cur: &mut Cursor) -> Seg<V> {
         let d = |xs: &[V]| -> Digest<V> { core::array::from_fn(|j| xs[j]) };
         let s = |xs: &[V]| -> [V; 1 + RATE] { core::array::from_fn(|j| xs[j]) };
-        let identity = b.load(cur.take(RATE), RATE);
+        let g = |xs: &[V]| -> [V; 1 + WIDTH] {
+            core::array::from_fn(|j| if j == 0 { xs[WIDTH] } else { xs[j - 1] })
+        };
+        let head = b.load(cur.take(2 * RATE), 2 * RATE);
         let glob = b.load_ext(cur.take(12), 6);
-        let mid = b.load(cur.take(2 + 2 * RATE), 2 + 2 * RATE);
+        let n = 2 + 2 * (1 + WIDTH) + 2 * RATE;
+        let mid = b.load(cur.take(n), n);
         let products = b.load_ext(cur.take(4), 2);
         let strings = b.load(cur.take(2 * (1 + RATE)), 2 * (1 + RATE));
         Seg {
-            identity: d(&identity),
+            identity: d(&head),
+            kt: d(&head[RATE..]),
             glob: core::array::from_fn(|j| glob[j]),
             a: mid[0],
             b: mid[1],
-            chain_a: d(&mid[2..]),
-            chain_b: d(&mid[2 + RATE..]),
+            g_a: g(&mid[2..]),
+            g_b: g(&mid[3 + WIDTH..]),
+            w_a: d(&mid[4 + 2 * WIDTH..]),
+            w_b: d(&mid[4 + 2 * WIDTH + RATE..]),
             products: [products[0], products[1]],
             strings: [s(&strings), s(&strings[1 + RATE..])],
         }
@@ -155,16 +178,23 @@ impl Seg<Fp2> {
         let string = |s: &[Fp2; 1 + RATE]| {
             (lane(s[0]) == Fp::ONE).then(|| core::array::from_fn(|j| lane(s[1 + j])))
         };
+        let sponge = |g: &[Fp2; 1 + WIDTH]| GlobalSponge {
+            lanes: core::array::from_fn(|j| lane(g[1 + j])),
+            at: lane(g[0]).to_u64() as u32,
+        };
         Segment {
             identity: ProgramIdentity(digest(&self.identity)),
+            kt: digest(&self.kt),
             glob: GlobalChallenges {
                 memory: core::array::from_fn(|j| self.glob[j]),
                 digest: self.glob[5],
             },
             a: lane(self.a).to_u64() as u32,
             b: lane(self.b).to_u64() as u32,
-            chain_a: digest(&self.chain_a),
-            chain_b: digest(&self.chain_b),
+            g_a: sponge(&self.g_a),
+            g_b: sponge(&self.g_b),
+            w_a: digest(&self.w_a),
+            w_b: digest(&self.w_b),
             read: self.products[0],
             write: self.products[1],
             input: string(&self.strings[0]),
@@ -215,10 +245,12 @@ pub fn sink<B: Builder>(b: &mut B, ctx: &mut Context<B::V>, seg: &Seg<B::V>) {
     b.assert_all_eq(&seg.identity, &ctx.identity, closing::IDENTITY);
     b.assert_all_eq(&seg.glob, &ctx.glob, closing::GLOB);
     // C3.
+    // The cursor's seal stands where the record chain stood, until stage
+    // 4b's context carries a merged segment (§4.1).
     b.assert_eq(seg.a, ctx.next, closing::RANGE);
-    b.assert_all_eq(&seg.chain_a, &ctx.chain, closing::CHAIN);
+    b.assert_all_eq(&seg.w_a, &ctx.chain, closing::CHAIN);
     ctx.next = seg.b;
-    ctx.chain = seg.chain_b;
+    ctx.chain = seg.w_b;
     // C4, each string: carried at most once, as its digest.
     let wants = [ctx.d_in, ctx.d_out];
     let classes = [
@@ -509,7 +541,7 @@ pub fn claims<B: Builder>(b: &mut B, ledger: &Ledger, n: usize, last: bool) -> L
         let claim = b.load(cur.take(2 * RATE), 2 * RATE);
         t.chain = claim_link(b, &t.chain, &claim);
         t.taken = b.add(t.taken, one);
-        node.blocks = claim_link(b, &node.blocks, &claim);
+        node.h_end = claim_link(b, &node.h_end, &claim);
         node.nblocks = b.add(node.nblocks, one);
     }
     if last {
