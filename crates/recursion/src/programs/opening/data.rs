@@ -129,11 +129,40 @@ pub struct Joined<V, Bl> {
     _b: core::marker::PhantomData<Bl>,
 }
 
+/// The tables a joined run over `r` reads, built once a call and shared by
+/// every part whose runs have `r`'s coordinates: `T` of `r[..6]`, and the
+/// high factors over `r[6..]` at `k − 1` digits.
+pub struct RunTables<V, Bl> {
+    t: Vec<V>,
+    high: Factors<V, Bl>,
+}
+
+impl<V: Copy, Bl> RunTables<V, Bl> {
+    /// `r`'s tables, low first, padded with zeros to `6k` coordinates.
+    pub fn new<B: Builder<V = V, Block = Bl>>(b: &mut B, r: &[V], k: usize) -> RunTables<V, Bl> {
+        assert!(k >= 2, "a high digit");
+        let zero = b.zero();
+        let low: Vec<V> = (0..DIGIT_BITS)
+            .map(|j| r.get(j).copied().unwrap_or(zero))
+            .collect();
+        let t = eq_table(b, &low);
+        let high: Vec<V> = r.iter().skip(DIGIT_BITS).copied().collect();
+        RunTables {
+            t,
+            high: Factors::new(b, &high, k - 1),
+        }
+    }
+
+    /// The digits an index takes: one low, the high factors' rest.
+    pub fn k(&self) -> usize {
+        1 + self.high.k()
+    }
+}
+
 impl<V: Copy, Bl> Joined<V, Bl> {
     /// The table of `U` runs from `x` over the run coordinates `r`, low
-    /// first, padded with zeros to `6k`: `T` of `r[..6]`, and `⌈(U + 63)/64⌉`
-    /// high factors over `r[6..]`, `E_0` from `x`'s own digits and each
-    /// later `E_c` from `DIGITS(H + c, k − 1)`.
+    /// first, padded with zeros to `6k`: [`RunTables`] of `r`, then
+    /// [`Joined::over`] them.
     pub fn new<B: Builder<V = V, Block = Bl>>(
         b: &mut B,
         r: &[V],
@@ -142,27 +171,36 @@ impl<V: Copy, Bl> Joined<V, Bl> {
         k: usize,
         class: Class,
     ) -> Joined<V, Bl> {
-        assert!(runs >= 1 && k >= 2, "a run, and a high digit");
-        let zero = b.zero();
-        let low: Vec<V> = (0..DIGIT_BITS)
-            .map(|j| r.get(j).copied().unwrap_or(zero))
-            .collect();
-        let t = eq_table(b, &low);
-        let high: Vec<V> = r.iter().skip(DIGIT_BITS).copied().collect();
-        let factors = Factors::new(b, &high, k - 1);
-        let (d, highs) = digits(b, x, k, class);
+        let tables = RunTables::new(b, r, k);
+        Joined::over(b, &tables, x, runs, class)
+    }
+
+    /// The table of `U` runs from `x` over `tables`' coordinates:
+    /// `⌈(U + 63)/64⌉` high factors, `E_0` from `x`'s own digits and each
+    /// later `E_c` from `DIGITS(H + c, k − 1)`, then the `U + 63` entries.
+    pub fn over<B: Builder<V = V, Block = Bl>>(
+        b: &mut B,
+        tables: &RunTables<V, Bl>,
+        x: V,
+        runs: usize,
+        class: Class,
+    ) -> Joined<V, Bl> {
+        assert!(runs >= 1, "a run");
+        let (d, highs) = digits(b, x, tables.k(), class);
         let (a, h) = (d[0], highs[0]);
         let n = runs + RADIX - 1;
         let tops = n.div_ceil(RADIX);
         let mut e = Vec::with_capacity(tops);
-        e.push(factors.at(b, &d[1..], class));
+        e.push(tables.high.at(b, &d[1..], class));
         for c in 1..tops {
             let k_c = b.base(c as u64);
             let hc = b.add(h, k_c);
-            e.push(factors.of(b, hc, class));
+            e.push(tables.high.of(b, hc, class));
         }
         // The entries last, consecutive: each window of 64 a block.
-        let j: Vec<V> = (0..n).map(|i| b.mul(t[i % RADIX], e[i / RADIX])).collect();
+        let j: Vec<V> = (0..n)
+            .map(|i| b.mul(tables.t[i % RADIX], e[i / RADIX]))
+            .collect();
         Joined {
             j,
             a,

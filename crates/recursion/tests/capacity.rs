@@ -946,3 +946,459 @@ fn what_other_menus_take() {
         );
     }
 }
+
+// -- the K-shard leaf (docs/spec/recursion.md §6.4's gate) -----------------------
+
+/// The K-shard leaf's table and worst run against `N22`'s heights, at each
+/// candidate `K` (`docs/spec/recursion.md` §6.4, "Whether the leaf's table
+/// fits is open, and a gate decides it"), from what stage 3a builds:
+///
+/// - **exact, emitted**: each `μ`'s tail (every `FOLD`, the `TERMINAL`) and
+///   the response walks, once a field width; `SHARD(f, h_f)` at every
+///   supported pair; a statement absorb (`COMMITMENT`, standing in for
+///   `STATEMENT`) at every memory-commitment length and position; the fixed
+///   programs, `N22`'s;
+/// - **compiled stand-ins, emitted**: `ROOT` at four positions and `ROOT_END`
+///   of a sampled batch of each `μ`, the generic `ROOT(c)`'s parts the same
+///   but its layout check, added as emitted data arithmetic, and `ROOT_END(c)`
+///   at a single shard's, its slices' terms `GROUP`'s and `OPENSLICE`'s; a
+///   single shard's compiled `GROUP` of each kind, plus the tables and joined
+///   runs its data offsets build, emitted with `programs::opening::data`;
+/// - the class set: the superset (sound) and the sampled classes (a lower
+///   bound), and the first fallback, `ROOT` and `ROOT_END` generic over `ρ`,
+///   one of each a `μ`.
+#[test]
+#[ignore = "the K-shard table-fit probe: emits every tail, root, group and shard program"]
+fn the_k_shard_leaf_table_and_worst_run() {
+    use pcs_verify::params::Schedule;
+    use recursion::classes::{kind_of, sampled, standard_pairs, superset, Bounds, Parts};
+    use recursion::node::batch;
+    use recursion::programs::open::{self as openp, Circuit};
+    use recursion::programs::opening::data::{open_matrix, Factors, Joined, RunTables};
+    use recursion::programs::shard;
+    use recursion::Emit;
+    use std::collections::BTreeSet;
+
+    let class = Class::N22;
+    let heights = class.heights();
+    let layout = class.layout();
+    let ledger = layout.ledger;
+    let phase = Spec {
+        limits: class.limits(),
+        ..specs::phase(&ledger)
+    };
+    let rows = |name: &str, body: &dyn Fn(&mut Emit)| -> Rows {
+        let p = emit::program(name, &phase, |b| body(b)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        Rows::of(&p.counts)
+    };
+    // A body of data arithmetic alone, which stores nothing.
+    let bare = Spec {
+        limits: class.limits(),
+        ..Spec::new(recursion::Stores::None)
+    };
+    let data_rows = |name: &str, body: &dyn Fn(&mut Emit)| -> Rows {
+        let p = emit::program(name, &bare, |b| body(b)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        Rows::of(&p.counts)
+    };
+    let fixed_table = table::table(class, &Menu::reference(class)).expect("N22's table");
+    let fixed = |name: &str| fixed_table.get(name).expect("a fixed program").rows();
+
+    let pairs = standard_pairs();
+    let kinds: Vec<Kind> = pairs.iter().map(|&(f, h)| kind_of(f, h).unwrap()).collect();
+    let parts: Vec<Parts> = kinds.iter().map(|k| Parts::of(k).unwrap()).collect();
+
+    // Exact: each pair's SHARD, and the statement absorbs.
+    let mut shards = Vec::new();
+    let mut lengths = BTreeSet::new();
+    for &(f, h) in &pairs {
+        let fc = constraints::family_circuit(f, h.trailing_zeros()).unwrap();
+        lengths.insert(Circuit::of(&fc).memory_lanes);
+        shards.push(rows(&format!("SHARD({f}, {h})"), &|b| {
+            shard::shard(b, &ledger, &fc);
+        }));
+    }
+    let mut statements = Rows::default();
+    let mut statement_most = Rows::default();
+    for &lanes in &lengths {
+        for g in 1..=8u8 {
+            let r = rows("STATEMENT", &|b| {
+                openp::commitment(b, &ledger, lanes, g);
+            });
+            statements = statements.plus(&r);
+            if r.arith > statement_most.arith {
+                statement_most = r;
+            }
+        }
+    }
+
+    // The classes every candidate reaches, sampled once at the largest.
+    let k_most = 231usize;
+    let all = sampled(&kinds, k_most, 600, 5);
+    let mut rep_of_mu: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    for (c, batch) in &all.classes {
+        let e = rep_of_mu.entry(c.0).or_insert_with(|| batch.clone());
+        if batch.len() < e.len() {
+            *e = batch.clone();
+        }
+    }
+
+    // Exact: each μ's tail, and the walks once a width.
+    let mut tails: BTreeMap<u32, (Rows, u64)> = BTreeMap::new();
+    let mut walks: BTreeMap<(u32, usize, bool), Rows> = BTreeMap::new();
+    let mut walk_of: BTreeMap<u32, Vec<(u32, usize, bool)>> = BTreeMap::new();
+    // Stand-ins: each μ's ROOT at four positions and its ROOT_END.
+    let mut roots: BTreeMap<u32, (Rows, Rows)> = BTreeMap::new();
+    for (&mu, batch) in &rep_of_mu {
+        let ks: Vec<Kind> = batch.iter().map(|&i| kinds[i]).collect();
+        let shapes: Vec<_> = ks.iter().map(Kind::shape).collect();
+        let schedule = Schedule::plan(&shapes, GROUPING).expect("it plans");
+        let mut t = Rows::default();
+        let mut calls = 0;
+        for h in 1..schedule.folds() {
+            t = t.plus(&rows("FOLD", &|b| {
+                batch::fold(b, &ledger, &schedule, h, TAIL_AT);
+            }));
+            calls += 1;
+        }
+        t = t.plus(&rows("TERMINAL", &|b| {
+            batch::terminal(b, &ledger, &schedule, TAIL_AT);
+        }));
+        calls += 1;
+        tails.insert(mu, (t, calls));
+        let term = Term::new(&schedule);
+        let (bits, k, _) = term.lanes();
+        let (bulk, r) = pieces(term.tm.m, k);
+        let mut keys = Vec::new();
+        for n in bulk {
+            keys.push((bits, n, false));
+            walks.entry((bits, n, false)).or_insert_with(|| {
+                rows("RESPONSE", &|b| {
+                    batch::response(b, &ledger, bits, n);
+                })
+            });
+        }
+        keys.push((bits, r, true));
+        walks.entry((bits, r, true)).or_insert_with(|| {
+            rows("RESPONSE_END", &|b| {
+                batch::response_end(b, &ledger, bits, r);
+            })
+        });
+        walk_of.insert(mu, keys);
+        let root = Root::new(&ks, GROUPING).expect("it plans");
+        let mut at4 = Rows::default();
+        let mut one = Rows::default();
+        for at in table::BATCH_POSITIONS {
+            let r = rows("ROOT", &|b| {
+                batch::root(b, &ledger, &root, at);
+            });
+            at4 = at4.plus(&r);
+            if r.arith > one.arith {
+                one = r;
+            }
+        }
+        roots.insert(mu, (at4, one));
+    }
+    // ROOT_END(c) at a single shard's, the least over the kinds; its slices'
+    // terms are GROUP's and OPENSLICE's in the generic opening.
+    let root_end = kinds
+        .iter()
+        .map(|k| {
+            let root = Root::new(std::slice::from_ref(k), GROUPING).unwrap();
+            rows("ROOT_END", &|b| {
+                batch::root_end(b, &ledger, &root);
+            })
+        })
+        .min_by_key(|r| r.arith)
+        .unwrap();
+    // The generic ROOT's layout from the totals: the open matrix, twelve
+    // segment starts rounded up and the two log₂ checks, as data arithmetic.
+    let root0 = kinds[0].shape().root().unwrap();
+    let layout_check = data_rows("ROOT layout", &|b| {
+        let x = b.base(1000);
+        let m = open_matrix(b, x, &root0, CLASS);
+        let mut acc = m.rank;
+        for _ in 0..12 + 4 {
+            let s = b.split(acc, 16, CLASS);
+            acc = b.add(s, x);
+        }
+        b.assert_zero(acc, CLASS);
+    });
+
+    // Stand-ins: each kind's single-shard compiled GROUP, plus its data
+    // offsets' tables and joined runs, emitted.
+    let mu_top = 36usize;
+    let mut groups = Vec::new();
+    for (kd, p) in kinds.iter().zip(&parts) {
+        let root = Root::new(std::slice::from_ref(kd), GROUPING).unwrap();
+        let compiled = rows("GROUP", &|b| {
+            batch::group(b, &ledger, &root, 0);
+        });
+        let l = kd.shape().root().unwrap();
+        let places = l.places();
+        // Each run family: its run's log₂ length and its runs.
+        let fold = l.d_op() * places;
+        let image = l.d_a * places;
+        let plane = l.m * l.src_digits * l.d_a;
+        let families: Vec<(usize, usize)> = vec![
+            (fold.trailing_zeros() as usize, p.blocks), // partials
+            (fold.trailing_zeros() as usize, 1),        // fold quotient
+            (plane.trailing_zeros() as usize, l.fold_digits), // response planes
+            (image.trailing_zeros() as usize, p.blocks * l.n_a), // images
+            (image.trailing_zeros() as usize, l.n_a),   // inner quotients
+            (fold.trailing_zeros() as usize, p.blocks), // scalar row
+            (image.trailing_zeros() as usize, p.blocks * l.n_a), // B uses
+            (plane.trailing_zeros() as usize, l.fold_digits), // A use
+            ((64 * places).trailing_zeros() as usize, p.outer), // outer quotients
+            (6, p.outer * 64),                          // chains' digits
+            (6, p.slices),                              // gadgets
+            (6, p.slices),                              // first-map quotients
+            (6, p.slices),                              // second-map quotients
+        ];
+        let overhead = data_rows("GROUP data", &|b| {
+            let r2: Vec<_> = (0..mu_top).map(|i| b.base(3 + i as u64)).collect();
+            let tau1: Vec<_> = (0..16).map(|i| b.base(5 + i as u64)).collect();
+            let x = b.base(1);
+            let mut acc = b.zero();
+            // The rows: one table set over τ₁, a joined run each family.
+            for runs in [1 + l.n_a, p.outer, p.slices, p.slices] {
+                if runs > 0 {
+                    let j = Joined::new(b, &tau1, x, runs, 3, CLASS);
+                    for u in 0..runs {
+                        let w = j.weight(b, u, CLASS);
+                        acc = b.add(acc, w);
+                    }
+                }
+            }
+            // One table set a run length, shared by its families.
+            let mut tables: BTreeMap<usize, RunTables<_, _>> = BTreeMap::new();
+            for (j, runs) in &families {
+                if *runs == 0 {
+                    continue;
+                }
+                if !tables.contains_key(j) {
+                    let k = (mu_top - j).div_ceil(6).max(2);
+                    let t = RunTables::new(b, &r2[*j..], k);
+                    tables.insert(*j, t);
+                }
+                let jt = Joined::over(b, &tables[j], x, *runs, CLASS);
+                for u in 0..*runs {
+                    let w = jt.weight(b, u, CLASS);
+                    acc = b.add(acc, w);
+                }
+            }
+            // ζ^a's power carried, the running offsets advanced.
+            let f = Factors::new(b, &r2[..6], 1);
+            let one = f.of(b, x, CLASS);
+            acc = b.add(acc, one);
+            b.assert_zero(acc, CLASS);
+        });
+        // Each block's coordinate, F + k, and its two OUT1s.
+        let challenges = Rows {
+            arith: 3 * p.blocks as u64,
+            ..Rows::default()
+        };
+        groups.push((compiled, overhead.plus(&challenges)));
+    }
+    let profile = {
+        let longest = kinds
+            .iter()
+            .max_by_key(|k| Parts::of(k).unwrap().outer)
+            .unwrap();
+        let root = Root::new(std::slice::from_ref(longest), GROUPING).unwrap();
+        rows("PROFILE", &|b| {
+            batch::profile(b, &ledger, &root);
+        })
+    };
+    // OPENSLICE: its blocks' D view at data offsets, 256 runs of n_D rows,
+    // and its payload and chain; OPENINGS: a call of 2048 payloads' absorbs.
+    let rank_most = recursion::programs::opening::data::rank_at(&root0, 256);
+    let openslice = data_rows("OPENSLICE", &|b| {
+        let r2: Vec<_> = (0..mu_top).map(|i| b.base(3 + i as u64)).collect();
+        let tau1: Vec<_> = (0..16).map(|i| b.base(5 + i as u64)).collect();
+        let x = b.base(1);
+        let ws = Joined::new(b, &tau1, x, rank_most + 4, 3, CLASS);
+        let jt = Joined::new(b, &r2[11..], x, 256, 5, CLASS);
+        let mut acc = b.zero();
+        for u in 0..256 {
+            let w = jt.weight(b, u, CLASS);
+            for r in 0..rank_most {
+                let wr = ws.weight(b, r, CLASS);
+                acc = b.muladd(w, wr, acc);
+            }
+        }
+        b.assert_zero(acc, CLASS);
+    });
+    let openings_call = {
+        let n = 2048 / 8;
+        data_rows("OPENINGS", &|b| {
+            let mut sp = b.fresh();
+            for i in 0..n {
+                b.append_ram(
+                    &mut sp,
+                    constants::transcript_tags::PCS_MESSAGE,
+                    recursion::At::Dp(64 * i as u32),
+                    8,
+                );
+            }
+            let d = b.digest(sp);
+            b.assert_zero(d[0], CLASS);
+        })
+    };
+
+    // The fixed programs, N22's.
+    let mut fixed_rows = fixed(names::START)
+        .plus(&fixed(names::FINISH))
+        .plus(&fixed(names::FLIP))
+        .plus(&fixed(names::BATCH_BEGIN))
+        .plus(&fixed(names::merge(true)))
+        .plus(&fixed(names::merge(false)))
+        .plus(&fixed(&names::batch_end(Sink::Segs)));
+    for at in table::BATCH_POSITIONS {
+        fixed_rows = fixed_rows.plus(&fixed(&names::shard_end(at)));
+    }
+    for e in fixed_table.programs() {
+        if e.name.starts_with("WORDS(") {
+            fixed_rows = fixed_rows.plus(&Rows::of(&e.counts));
+        }
+    }
+
+    let sum = |xs: &mut dyn Iterator<Item = Rows>| xs.fold(Rows::default(), |a, r| a.plus(&r));
+    let shard_rows = sum(&mut shards.iter().copied());
+    let group_rows = sum(&mut groups.iter().map(|(c, o)| c.plus(o)));
+    let walk_rows = sum(&mut walks.values().copied());
+    let pct = |n: u64| 100.0 * n as f64 / heights.arith as f64;
+    println!(
+        "per part: SHARDs {} | GROUPs {} | statements {} | walks {} | fixed {} | PROFILE {} | OPENSLICE {} | ROOT_END {} | layout {}",
+        shard_rows.arith, group_rows.arith, statements.arith, walk_rows.arith, fixed_rows.arith,
+        profile.arith, openslice.arith, root_end.arith, layout_check.arith
+    );
+    for (mu, (t, calls)) in &tails {
+        println!(
+            "  μ {mu}: tail {} ({calls} calls), ROOT×4 {}",
+            t.arith, roots[mu].0.arith
+        );
+    }
+
+    for k in [1usize, 2, 4, 8, 16, 32, 64, 128, 184, 231] {
+        let b = Bounds::new(&kinds, k);
+        let sup = superset(&b);
+        let mus: Vec<u32> = (b.mu.0..=b.mu.1).collect();
+        let sampled_k: BTreeSet<(u32, u32)> = all
+            .classes
+            .iter()
+            .filter(|(_, batch)| batch.len() <= k)
+            .map(|(c, _)| *c)
+            .collect();
+        let tail_rows = sum(&mut mus.iter().map(|m| tails[m].0));
+        let per_class = |c: &(u32, u32)| {
+            roots[&c.0].0.plus(&root_end).plus(
+                &layout_check
+                    .plus(&layout_check)
+                    .plus(&layout_check)
+                    .plus(&layout_check),
+            )
+        };
+        let base_rows = shard_rows
+            .plus(&group_rows)
+            .plus(&statements)
+            .plus(&walk_rows)
+            .plus(&fixed_rows)
+            .plus(&profile)
+            .plus(&openslice)
+            .plus(&openings_call)
+            .plus(&tail_rows);
+        let with = |cs: &mut dyn Iterator<Item = (u32, u32)>| {
+            cs.fold(base_rows, |a, c| a.plus(&per_class(&c)))
+        };
+        let table_sup = with(&mut sup.iter().copied());
+        let table_sam = with(&mut sampled_k.iter().copied());
+        let table_fb = with(&mut mus.iter().map(|&m| (m, 0)));
+
+        // The worst run: K shards of the costliest kind in RX_ARITH, its
+        // blocks, its slices and the costliest tail it may reach.
+        let worst = (0..kinds.len())
+            .max_by_key(|&i| shards[i].arith + groups[i].0.arith + groups[i].1.arith)
+            .unwrap();
+        let n_max = parts.iter().map(|p| p.blocks).max().unwrap();
+        let blocks = k * n_max;
+        let slices = blocks.div_ceil(256);
+        let opening_calls = blocks.div_ceil(2048);
+        let mu_hi = b.mu.1;
+        let mut run = fixed(names::START).plus(&fixed(names::FINISH));
+        let mut calls = 0u64;
+        // `n` calls whose rows are `r` each; or, `once`, `n` calls whose rows
+        // together are `r`.
+        let mut call = |r: &Rows, n: u64, run: &mut Rows| {
+            for _ in 0..n {
+                *run = run.plus(r).plus(&fixed(names::FLIP));
+            }
+            calls += 2 * n;
+        };
+        let once = |r: &Rows, n: u64, run: &mut Rows, calls: &mut u64| {
+            *run = run.plus(r);
+            for _ in 0..n {
+                *run = run.plus(&fixed(names::FLIP));
+            }
+            *calls += 2 * n;
+        };
+        if k == 1 {
+            println!(
+                "  the worst shard, ({}, {}): SHARD {} GROUP {} + {} data, statement {}",
+                pairs[worst].0,
+                pairs[worst].1,
+                shards[worst].arith,
+                groups[worst].0.arith,
+                groups[worst].1.arith,
+                statement_most.arith
+            );
+        }
+        let one_shard = shards[worst]
+            .plus(&groups[worst].0)
+            .plus(&groups[worst].1)
+            .plus(&statement_most)
+            .plus(&fixed(&names::shard_end(2)));
+        call(&fixed(names::BATCH_BEGIN), 1, &mut run);
+        call(&one_shard, k as u64 * 4 / 4, &mut run);
+        call(&openings_call, opening_calls as u64, &mut run);
+        call(&roots[&mu_hi].1, 1, &mut run);
+        call(&profile, 1, &mut run);
+        call(&openslice, slices as u64, &mut run);
+        call(&root_end, 1, &mut run);
+        let mut tail_calls = 0;
+        once(&tails[&mu_hi].0, tails[&mu_hi].1, &mut run, &mut tail_calls);
+        for key in &walk_of[&mu_hi] {
+            call(&walks[key], 1, &mut run);
+        }
+        call(&fixed(names::merge(true)), 1, &mut run);
+        call(&fixed(&names::batch_end(Sink::Segs)), 1, &mut run);
+        // Its RX_CHAL rows: each shard's challenges and the tail's.
+        let chal = k as u64 * (258 + 12 * n_max as u64) + tails[&mu_hi].0.chal;
+        run.chal = chal;
+        let calls = calls + tail_calls;
+        let over = run_over(class, &heights, &run, calls);
+        println!(
+            "K {k:>3}: classes {:>3} superset / {:>3} sampled / {:>2} μ | table RX_ARITH {:>8} ({:5.1}%) superset, {:>8} ({:5.1}%) sampled, {:>8} ({:5.1}%) fallback | worst run RX_ARITH {:>8} ({:5.1}%), RX_ROUNDS {:>8}, RX_CHAL {:>8}, {} calls: {}",
+            sup.len(),
+            sampled_k.len(),
+            mus.len(),
+            table_sup.arith,
+            pct(table_sup.arith),
+            table_sam.arith,
+            pct(table_sam.arith),
+            table_fb.arith,
+            pct(table_fb.arith),
+            run.arith,
+            pct(run.arith),
+            run.rounds,
+            run.chal,
+            calls,
+            over.unwrap_or_else(|| "fits".into()),
+        );
+        println!(
+            "        superset table RX_CHAL {} of {}, RX_IO {} of {}",
+            table_sup.chal, heights.chal, table_sup.io, heights.io
+        );
+    }
+}
+
+const CLASS: verifier_core::VerifyError = verifier_core::VerifyError::Constraint { layer: 1 };

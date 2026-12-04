@@ -327,7 +327,11 @@ pub fn sampled(kinds: &[Kind], k: usize, random: usize, seed: u64) -> Sampled {
         match class_of(&ks) {
             Ok(c) => {
                 out.planned += 1;
-                out.classes.entry(c).or_insert(batch);
+                // The shortest batch found for each class.
+                let e = out.classes.entry(c).or_insert_with(|| batch.clone());
+                if batch.len() < e.len() {
+                    *e = batch;
+                }
             }
             Err(e) => out.refused.push((batch, e.to_string())),
         }
