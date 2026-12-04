@@ -1333,7 +1333,7 @@ fn the_k_shard_leaf_table_and_worst_run() {
             let _ = op::claim_link(b, &chi, s, kd, &read);
         });
         let wrap = minus(&groups[i].0, &old_body).plus(&extra(old_lanes(plan)));
-        if wrap_min.map_or(true, |w| wrap.arith < w.arith) {
+        if wrap_min.is_none_or(|w| wrap.arith < w.arith) {
             wrap_min = Some(wrap);
         }
         groups_gen.push(wrap.plus(&gen_body));
