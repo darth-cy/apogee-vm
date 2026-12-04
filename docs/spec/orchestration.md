@@ -388,10 +388,11 @@ handed over by the thread that ran it once its tasks have ended, so no task of r
 handed over and holds nothing in the slot, and a claimed shard's batch `m` has `m − 2 < h`: only
 the shards of batches `h` and `h + 1` are held, at most `2K`. With §7.1's ceilings — `E`, the rest
 of a block slot: its block's program setup, the executor at the VM's largest memory image with one
-filled shard's rows a supported family waiting, and the block's statement, header and boundary
-states; `W₁` and `W`, the largest pass-1 and pass-2 peak of one supported shard, `W` its held part
-included; `H`, the largest held part of one supported shard: its committed columns, its `M` and
-`W` openers, and its proof, point, values and digest; and `O_K`, the most an opening of at most
+filled shard's rows a supported family waiting, however many one call fills, since emission is
+incremental ([streaming.md](streaming.md) §4), and the block's statement, closing inputs and
+boundary states; `W₁` and `W`, the largest pass-1 and pass-2 peak of one supported shard, `W` its
+held part included; `H`, the largest held part of one supported shard: its committed columns, its
+`M` and `W` openers, and its proof, point, values and digest; and `O_K`, the most an opening of at most
 `K` supported shards, in any mix and order, holds beside their held parts, its proof included,
 derived over every such batch (§7.1) —
 
@@ -403,7 +404,9 @@ bounds the slot in either pass: pass 1 holds no shard past its commitment, and p
 flight, two batches' held parts and one opening. While `h` waits to be handed over, its columns
 are gone and its proofs and opening, within its held parts and `O_K`, wait in their place. Nothing
 in it grows with the block: `E` counts the block's statement at the statement's row cap, `2^32`
-rows ([proof.md](proof.md) §1.1), and a setup of every supported family.
+rows ([proof.md](proof.md) §1.1), which pass 1 holds before it keeps each commitment, the exit's
+window shards counted as far as the run knows them ([streaming.md](streaming.md) §2), and a setup
+of every supported family.
 
 ### 4.2 The handover queue
 
@@ -687,6 +690,11 @@ Run locally, without proving at full heights:
   `O_K` (§7.1);
 - the pause rule's model, a random simulation of claims, proofs, openings and hand-overs: at most
   two batches' shards held, every wait ends, batches opened and handed over in order;
+- the emitter at its bursts, at small heights: a raw `MPT_ROOT` call that fills many shards of its
+  families, run through both passes with at most one filled shard a family waiting
+  (`Source::admit`) and the chunks a run straight through makes; and a run past the row cap
+  refused as its running total passes it, with no more commitments kept than the cap's
+  ([streaming.md](streaming.md) §2, §4);
 - the server under random interleavings and queue bounds from `P` up: every job runs, no slot count
   is passed, the queue never holds more than `Q` bytes, no batch is admitted past an older one that
   waits, the oldest batch finishes while later ones fill the queue, and the tree is the same every

@@ -30,7 +30,8 @@ of it after the last shard was proved, and the claims the pause rule held back (
 
 Its working memory follows the shards in flight and `K`, not the shard or cycle count: its setup, a
 partial buffer per family (§4), the last-access tables (§3), at most `max_in_flight` shards being
-worked and one filled shard's rows per family waiting (§5), and the statement. Beside it, pass 2
+worked and one filled shard's rows per family waiting, however many one call fills (§4, §5), and
+the statement, at most the row cap's (§2). Beside it, pass 2
 holds each proved shard's held part, its proof among it, until its batch is opened and handed over,
 at most `2K` shards by the pause rule (§2), and one opening at a time works over a batch of at most
 `K`. The executor's whole
@@ -82,12 +83,19 @@ Each pass drives a fresh `emulator::StreamingRun`, which hands over a family's b
 
 **Pass 1** runs the execution to its end, the worker that claims a filled shard running its
 family's fill and committing the `M` columns among it (`prover::memory_commitment_of`), no
-multiplicities built; it records the order the chunks arrive in. At exit it refuses an execution
-whose status is not 0, `ProverError::NonzeroExit` ([proof.md](proof.md) §6, step 0): the status
-exists only there, so the filled shards' commitments are spent and nothing else is, and
+multiplicities built; it records the order the chunks arrive in. **The row cap holds as it runs.**
+Before it keeps a filled shard's commitment, pass 1 adds the shard's height to its running
+padded-row total and holds the total, with the rows of the window shards the exit will add as far
+as the run knows them — `INIT_TEARDOWN`'s, the public pair's, one a supplied advice window, and one
+a zero window the run has touched so far, a count the last-access tables keep as they grow (§3) —
+to `2^32` ([proof.md](proof.md) §1.1), refusing the first shard past it, `ProverError::Rows`, and
+stopping the run. So pass 1 never keeps more commitments than a statement at the cap has, which is
+what a block slot's `E` counts ([orchestration.md](orchestration.md) §4.1). At exit it refuses an
+execution whose status is not 0, `ProverError::NonzeroExit` ([proof.md](proof.md) §6, step 0): the
+status exists only there, so the filled shards' commitments are spent and nothing else is, and
 `host::prove` runs the guest once untraced first to spend none. Otherwise it derives the window
 list, shard counts and boundary from the final state (§3) and refuses a statement of more than
-`2^32` rows, `ProverError::Rows` ([proof.md](proof.md) §1.1), before committing anything more, as
+`2^32` rows, `ProverError::Rows`, before committing anything more, as
 `prover::statement_inputs` does on the archived path (§6). Then it asserts the counts are
 `trace::plan_shards`', commits the window families' shards over the final state in rounds of at
 most `max_in_flight`, and writes the statement in **execution order** ([proof.md](proof.md) §1.2):
@@ -162,8 +170,9 @@ every wait (§5). The rule counts a shard from its claim, proved or not, so it b
 whatever order the shards finish in.
 
 **What a block costs.** With `E` the rest of a block slot: its block's program setup, the executor
-at the VM's largest memory image with one filled shard's rows a supported family waiting, and the
-block's statement, header and boundary states; `W₁` and `W` the largest pass-1 and pass-2 peak of
+at the VM's largest memory image with one filled shard's rows a supported family waiting, which
+incremental emission holds whatever one call emits (§4), and the block's statement at the row cap,
+which pass 1 holds as it runs (above), its closing inputs and boundary states; `W₁` and `W` the largest pass-1 and pass-2 peak of
 one supported shard, `W` its held part included; `H` the largest held part of one supported shard:
 its committed columns, its `M` and `W` openers, and its proof, point, values and digest; and `O_K`
 the most an opening of at most `K` supported shards, in any mix and order, holds beside their held
@@ -229,15 +238,27 @@ its owning family's buffer, and a delegation call one entry to each of its famil
 and per hash op of its program, each pushed and flushed in turn, so a buffer reaches `h` without
 passing it and no entry is split, and `index` is `rows/h − 1`. An RX call's `RX_ARITH` and
 `RX_CHAL` entries go in together instead, their buffer handed over short first where they would not
-fit, so such a family's `index` counts its flushes. A step fills at most one buffer a family while a
-trie call's entries fit one shard of each of its families, `h` ops of `MPT_NODES` and `h/16` hash
-ops of `MPT_ROUNDS`, 4,096 at `2^16`, and the SDK's `Trie::root` keeps every call within one at the
-default heights ([precompiles.md](precompiles.md) §6.3). An RX call has no such bound: its `RX_IO`
-and `RX_ROUNDS` entries fill as many shards as they take, and its `RX_ARITH` or `RX_CHAL` entries
-two where a buffer handed over short is followed by a call of exactly a shard's entries. At exit
-`finish` hands over the partial buffers. Chunks arrive in fill order, which pass 1 records as the
-statement's order ([proof.md](proof.md) §1.2) and pass 2's execution repeats, and pass 1 asserts
-that each family's count is the plan's.
+fit, so such a family's `index` counts its flushes. At exit `finish` hands over the partial
+buffers. Chunks arrive in fill order, which pass 1 records as the statement's order
+([proof.md](proof.md) §1.2) and pass 2's execution repeats, and pass 1 asserts that each family's
+count is the plan's.
+
+**Emission is incremental.** One step can fill many buffers of one family. A trie call's entries
+fit one shard of each of its families only up to `h` ops of `MPT_NODES` and `h/16` hash ops of
+`MPT_ROUNDS`, 4,096 at `2^16`, which the SDK's `Trie::root` keeps every call within
+([precompiles.md](precompiles.md) §6.3), but a raw `MPT_ROOT` call may run `2^20` ops (§6.4 there),
+many shards of each; an RX call's `RX_IO` and `RX_ROUNDS` entries fill as many shards as they take,
+and its `RX_ARITH` or `RX_CHAL` entries two where a buffer handed over short is followed by a call
+of exactly a shard's entries. So a flush never stacks a family's filled shards: where the family
+already has a filled shard no worker has claimed, the run **suspends** at that flush, mid-call if
+need be, its full buffer kept and the call's place, the op or entry it reached, held in the
+`StreamingRun`; the stepping worker leaves with a shard, and the next claim that finds nothing
+waiting resumes the step there (§5). A family holds at most one filled shard waiting and its
+buffer, whatever one call emits, which is what a block slot's `E` counts
+([orchestration.md](orchestration.md) §4.1); a suspended call emits the same entries in the same
+order as one run through, so the shards, their fill order and every byte are unchanged. A node slot
+runs the same rule over RX's calls, where a class keeps each RX family to one shard
+([orchestration.md](orchestration.md) §1.1) and no flush suspends.
 
 ## 5. The pipeline
 
@@ -257,7 +278,7 @@ over data.
 | held | bound | by |
 | --- | --- | --- |
 | claimed shards, and all built from them | `max_in_flight` | one a worker, in pass 2 its rows only until its fill has read them (§1); asserted in `Source::claim` |
-| filled, unclaimed shards | rows only, one per family but an RX call's | the executor steps only for a claim with nothing waiting, a step fills at most one buffer a family but an RX call's families (§4) and the exit one; asserted in `Source::admit`. A claim the pause rule holds back leaves its shard waiting, so the executor waits with it |
+| filled, unclaimed shards | rows only, at most one per family | the executor steps only for a claim with nothing waiting, and a flush onto a family with one waiting suspends the step, mid-call if need be, until a claim takes it (§4); asserted in `Source::admit`. A claim the pause rule holds back leaves its shard waiting, so the executor waits with it |
 | proved shards' held parts | at most `2K`, two batches' | held from a shard's GKR pass to its batch's opening; a claim of batch `m` waits until batch `m − 2` has been opened and handed over (§2) |
 | openings running | one, of at most `K` shards, then its handover | `prover::eager`: batches open one at a time, in batch order, each once the one before it is handed over (§2) |
 
@@ -281,9 +302,10 @@ cannot express this: below one shard per core, a round waits for its slowest sha
   order, a claimed shard is worked to its end, a failure stops later claims (`Source::fail`), and
   an executor failure ranks after every shard it filled.
 - **No deadlock**: the lock is never held while a shard is worked or taken twice by one worker,
-  and nothing waits under it but the executor's step. A claim the pause rule holds back waits
-  outside it, for an earlier batch's opening and handover, which need no claim; a failure or a
-  panic ends the wait (§2).
+  and nothing waits under it but the executor's step. A suspended step holds no lock and waits for
+  nothing but a claim, which takes the waiting shard and so frees its family's flush (§4). A claim
+  the pause rule holds back waits outside it, for an earlier batch's opening and handover, which
+  need no claim; a failure or a panic ends the wait (§2).
 - **A panic** stops the claims, through a drop guard (`StopOnPanic`) or, inside the executor, the
   poisoned lock; the shards in flight finish, and the panic is re-raised as itself.
 
