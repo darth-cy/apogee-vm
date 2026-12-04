@@ -713,14 +713,15 @@ at the child's layer and with its identity admitted ([recursion.md](recursion.md
 
 **The claims digest.** A node passes the block claims under it up as one digest and a count, its
 journal's `blocks` and `nblocks` ([recursion.md](recursion.md) §1.2). Its **items** are, in block
-order, the claim `(identity, io)` of each block it closes and, for each child with a claim, the
-child's `(blocks, nblocks)`. A join's own claims stand among its children's links where their
-blocks fall: a block across children `i` to `j`, after child `i`'s link and before child `j`'s, the
-children between holding none. `blocks` is the chain `c_0 = 0`, `c_{j+1} = digest()` of a fresh
-sponge after `append_scalars(BLOCK_CLAIM, [c_j] ++ item_j)`, a claim's 16 lanes or a child's 9,
-which the framing's lengths tell apart; `nblocks` counts the claims under the node, its own and
-its children's. So a join takes each child's claims as one link, whatever their number, and its
-work is bounded by its fan-in.
+order, the claim `(identity, io)` of each base block it closes and, for each child with a claim,
+the child's `(blocks, nblocks)`, taken over with the child's journal ([recursion.md](recursion.md)
+§4.4). A join's own claims stand among its children's links where their blocks fall: a block across
+children `i` to `j`, after child `i`'s link and before child `j`'s, the children between holding
+none. `blocks` is the chain `c_0 = 0`, `c_{j+1} = digest()` of a fresh sponge after
+`append_scalars(BLOCK_CLAIM, [c_j] ++ item_j)`, a claim's 16 lanes or a child's 9, which the
+framing's lengths tell apart; `nblocks` counts the claims under the node, its own and its
+children's. So a join takes each child's claims as one link, whatever their number, and its work
+is bounded by its fan-in.
 
 **The claims tree** records how the items nest, in pre-order: a node is its item count, then each
 item, `0` for a claim it closed or `1` followed by the child's node. It travels with the node's
