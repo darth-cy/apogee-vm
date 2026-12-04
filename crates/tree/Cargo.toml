@@ -31,3 +31,5 @@ verifier-core.workspace = true
 rayon.workspace = true
 
 [dev-dependencies]
+# `Fp`, the stand-in claims' lanes.
+field.workspace = true
