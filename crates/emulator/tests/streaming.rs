@@ -56,8 +56,8 @@ const GUESTS: [(&str, u32); 13] = [
     ("precompiles", 18),
     // The recursion coprocessor's guests (`docs/spec/rx.md`), its four
     // families at `2^16`. `rx-chain`'s 8,200 links fill `RX_ROUNDS`' 4,096
-    // permutations twice inside its long call, which hands both shards over
-    // in one step; `rx-ops`' one call fills a shard of each family, its
+    // permutations twice inside its long call, which hands the two over one
+    // at a time; `rx-ops`' one call fills a shard of each family, its
     // `RX_ARITH` and `RX_CHAL` entries whole (§7).
     ("rx-chain", 16),
     ("rx-ops", 16),
@@ -111,6 +111,17 @@ fn stream(name: &str, height: u32) -> Streamed {
             break;
         }
         stops += 1;
+        // Emission is incremental: one return holds at most one shard of a
+        // family, whatever one call fills (`docs/spec/streaming.md` §4).
+        for c in &ready {
+            let of = ready.iter().filter(|d| d.family == c.family).count();
+            assert_eq!(
+                of,
+                1,
+                "{name}: one return held {of} {} shards",
+                family_name(c.family)
+            );
+        }
         chunks.extend(ready);
     }
     let (tail, done) = run

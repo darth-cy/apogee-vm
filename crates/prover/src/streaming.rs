@@ -1542,16 +1542,13 @@ impl<'a, E> Source<'a, E> {
     /// Shards the executor has just filled, in the order it filled them.
     ///
     /// **At most one waits per family, and this is where that is enforced.** The
-    /// executor steps only when nothing is waiting; one step fills at most one
-    /// buffer a family — its cycle's, and a delegation call's families' — and the
-    /// exit fills at most one per family. So a
-    /// second shard of a family arriving while the first waits would mean
-    /// production had run ahead of demand, which is the one thing it may not do.
-    ///
-    /// But an `RX_RUN` call's families: one call is one step, and it fills as
-    /// many `RX_IO` and `RX_ROUNDS` shards as its entries take, and two of
-    /// `RX_ARITH` or `RX_CHAL` where a buffer handed over short is followed by
-    /// a call of exactly a shard's entries (`docs/spec/streaming.md` §4).
+    /// executor steps only when nothing is waiting, and one return of it holds
+    /// at most one shard a family: a step that fills a second of a family —
+    /// a long trie call, an `RX_RUN` call's permutations — is suspended at
+    /// that flush until the first is taken (`docs/spec/streaming.md` §4), and
+    /// the exit fills at most one per family. So a second shard of a family
+    /// arriving while the first waits would mean production had run ahead of
+    /// demand, which is the one thing it may not do.
     ///
     /// Under pass 1's running row cap each is held to it first, in fill
     /// order: the first past it is not admitted, and fails the pipeline at
@@ -1570,10 +1567,8 @@ impl<'a, E> Source<'a, E> {
                     return;
                 }
             }
-            let rx =
-                program::delegation_families(constants::ecall::RX_RUN).any(|f| f == chunk.family);
             assert!(
-                rx || self.waiting.iter().all(|(_, w)| w.family != chunk.family),
+                self.waiting.iter().all(|(_, w)| w.family != chunk.family),
                 "streaming: pass {}: the executor filled a second {} shard before a worker \
                  claimed the first -- production must follow demand (docs/spec/streaming.md §5)",
                 self.pass,

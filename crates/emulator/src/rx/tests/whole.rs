@@ -132,7 +132,8 @@ fn a_call_of_exactly_h_fits_and_one_more_is_refused() {
 /// A streaming recorder pushes each call's `RX_ARITH` entries whole: a call
 /// that would not fit what is left of a shard hands the buffer over short
 /// first, so a call of exactly `h` after one fills a shard of its own, two
-/// chunks in one call, and a call filling what is left hands over a full
+/// chunks in one call — the second kept full, the call suspended, until the
+/// first is taken — and a call filling what is left hands over a full
 /// one. The indices count the flushes, the profile keeps the calls, and the
 /// plan replays the flushes over them: four shards, where `⌈rows/h⌉` is
 /// three. A whole run's recorder hands nothing over, keeps the same profile,
@@ -158,25 +159,48 @@ fn a_whole_call_flushes_its_buffer_first_and_the_plan_replays_the_flushes() {
     );
     let h = H as usize;
     let counts = [3, H, 5, H - 5, 1];
-    // Each call's chunks, as (index, entries), in the order handed over.
+    // Each call's chunks, as (index, entries), in the order handed over, and
+    // how many times the call was suspended at a flush onto the shard it had
+    // handed over already, which the caller then took
+    // (`docs/spec/streaming.md` §4).
     let mut steps: Vec<Vec<(u32, usize)>> = Vec::new();
+    let mut suspended: Vec<usize> = Vec::new();
     let mut chunks: Vec<ShardChunk> = Vec::new();
     for (k, n) in counts.into_iter().enumerate() {
         let cycle = 10 + k as u64;
+        let mut handed: Vec<ShardChunk> = Vec::new();
+        let mut stops = 0;
         for machine in [&mut streamed, &mut whole] {
             let invocation = invoke(machine, 0, n);
             let recorder = machine.recorder.as_mut().expect("a recorder");
             let at = arith_at(recorder);
-            recorder.push_rx(at, cycle, &invocation, &[], &[]);
+            for unit in 0..recorder.rx_units(family::RX_ARITH, &invocation) {
+                let flush =
+                    recorder.push_rx_unit(at, family::RX_ARITH, cycle, &invocation, &[], &[], unit);
+                if let Some(flush) = flush {
+                    let taken = std::mem::take(&mut recorder.ready);
+                    assert_eq!(taken.len(), 1, "one shard of the family waits");
+                    handed.extend(taken);
+                    stops += 1;
+                    recorder.perform(flush);
+                }
+            }
         }
         let recorder = streamed.recorder.as_mut().expect("a recorder");
-        let ready = std::mem::take(&mut recorder.ready);
-        steps.push(ready.iter().map(|c| (c.index, held(c).len())).collect());
-        chunks.extend(ready);
+        handed.extend(std::mem::take(&mut recorder.ready));
+        steps.push(handed.iter().map(|c| (c.index, held(c).len())).collect());
+        suspended.push(stops);
+        chunks.extend(handed);
     }
     assert_eq!(
         steps,
         [vec![], vec![(0, 3), (1, h)], vec![], vec![(2, h)], vec![]]
+    );
+    assert_eq!(
+        suspended,
+        [0, 1, 0, 0, 0],
+        "the call of exactly a shard after a short one fills a second shard of the family, \
+         which waits for the first to be taken"
     );
     let recorder = streamed.recorder.as_mut().expect("a recorder");
     let tail = recorder.flush_partial();
