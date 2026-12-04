@@ -1018,9 +1018,9 @@ it has, one of no shard at count 0. The table's rows against the heights are mea
 programs' records (`crates/recursion/tests/capacity.rs`); a table at or above a height is a class
 whose image does not derive (`RxTableTooShort`).
 
-**Known levers on the worst run.** Measured on the generic programs as emitted
-(`capacity.rs`'s `the_k_shard_leaf_table_and_worst_run`), the leaf's worst run is about 74,000
-`RX_ARITH` rows a shard at the standard heights, which holds `K` near 52 at `N22`; three parts of it
+**Known levers on the worst run.** Measured on the leaf's table as emitted (`capacity.rs`'s
+`the_k_table`), the static check's worst run (below) grows by about 64,000 `RX_ARITH` rows a shard
+at the standard heights, which holds `K` at 48 at `N22` (the gate's probe, below); three parts of it
 are known to be reducible, none of them done:
 
 - `GROUP(κ)`'s fixed cost a call: each costs 14,000 to 29,000 `RX_ARITH`, about 12,000 of it the
@@ -1118,8 +1118,24 @@ before `K` and `F` are chosen ([orchestration.md](orchestration.md) §1.2, §7):
 `recursion::classes` makes the class set, `recursion::table` emits both classes' tables over it,
 and `capacity.rs` measures, without proving, every RX family's part of each table against its
 height and each class's worst run against its capacity (the static check, above). `K` and `F` are
-chosen among the candidates that pass both. Where none does, the owner chooses what gives, in this
-order:
+chosen among the candidates that pass both.
+
+**The leaf's gate, measured** (`capacity.rs`'s `the_k_table`, 2026-12-03, without proving): the
+leaf's table over the standard pairs at `N22`, its successor sizes from the class set's templates,
+and the static check's worst run, every part at its most, as shares of `N22`'s `2^22` `RX_ARITH`
+rows; every other family's part is smaller at each `K`:
+
+| `K` | successor sizes | programs | table | worst run | fits `N22` |
+| --- | --- | --- | --- | --- | --- |
+| 8 | 11 | 306 | 51.8% | 24.7% | yes |
+| 16 | 12 | 316 | 56.2% | 37.6% | yes |
+| 32 | 13 | 330 | 64.1% | 64.2% | yes |
+| 48 | 13 | 330 | 64.2% | 88.7% | yes |
+| 56 | 14 | 341 | 73.4% | 104.8% | no: the worst run's `RX_ARITH` |
+
+The table stops binding before the worst run does: the largest `K` the leaf holds is 48, the worst
+run the bound. The join's gate waits for its table (stage 4b). Where no candidate passes, the owner
+chooses what gives, in this order:
 
 1. engineering (`ROOT` and `ROOT_END` generic over `ρ`, the first, is the design, §5.1 item 2):
    the groups' blocks as a walk of block-chunk

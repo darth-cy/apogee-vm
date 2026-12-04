@@ -1,12 +1,9 @@
-//! What a node costs (`docs/spec/orchestration.md` §1.4): a run's cost is
+//! What a leaf costs (`docs/spec/orchestration.md` §1.4): a run's cost is
 //! what its plan lays out, and grows with its calls while its price stays
 //! its class's, past the class's limits as the plan refuses them; each
 //! class's price over its statement, and, recorded at the first run, the
-//! two prices beside the design's §8.2. Ignored, with the proving suites:
-//! the cost grows with the items of a proved block.
-//!
-//! **Compiled out** until stage 3: the menu tables' cost, which the leaf's table replaces (K-shard stage 3b).
-#![cfg(any())]
+//! two prices. Ignored, with the proving suites: the cost grows with a
+//! proved batch's shards.
 
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;
@@ -14,23 +11,27 @@ mod common;
 use field::{Fp, Fp2};
 use pcs_verify::params::GROUPING;
 use pcs_verify::SetupClaim;
-use recursion::class::{Class, Menu, Rows};
+use recursion::class::{Class, Rows};
+use recursion::classes::standard_pairs;
 use recursion::cost::{
     cost, cost_of, Cost, Price, COMMIT_CPU_US, GKR_CELLS_PER_CPU_S, OPEN_CPU_US,
 };
-use recursion::native::{Call, Item, Run};
+use recursion::native::{Call, Item, LeafBatch, Run};
+use recursion::node::{Sink, CLAIM_LANES};
 use recursion::plan::{lay, plan, PlanError};
-use recursion::programs::frame::Record;
+use recursion::programs::frame::{Record, NODE_LANES};
 use recursion::programs::opening::Root;
-use recursion::table::{self, names, Table};
-use verifier_core::node::legacy::{NodeJournal, NodeLists};
-use verifier_core::{NodeInput, Profile, ProgramIdentity, ZERO_DIGEST};
+use recursion::table::{self, names, Leaf, Table};
+use verifier_core::{NodeInput, NodeJournal, NodeLists, ProgramIdentity, ZERO_DIGEST};
 
-/// `N20`'s table deployed alone, its menu its own node shape: no profile,
-/// so it closes no block from segments.
-fn alone() -> Table {
-    table::table(Class::N20, &Menu::new(&[Class::N20], &[]))
-        .unwrap_or_else(|e| panic!("N20's table: {e}"))
+/// The leaf's `K` here.
+const K: usize = 8;
+
+/// `N22`'s leaf table over the standard pairs at `K = 8`.
+fn leaf_table() -> Table {
+    let leaf =
+        Leaf::new(Class::N22, &standard_pairs(), K).unwrap_or_else(|e| panic!("the leaf: {e}"));
+    table::table(&leaf).unwrap_or_else(|e| panic!("the leaf's table: {e}"))
 }
 
 /// A leaf's input: layer 1, admitting one identity no base block has.
@@ -47,8 +48,9 @@ fn total(rows: &Rows) -> u64 {
 }
 
 /// `b` costs more than `a`: no family's rows fewer and some more, more
-/// calls and more advice, at one class's price and table.
-fn grows(a: &Cost, b: &Cost, what: &str) {
+/// calls and more advice; at one class's price, and, where `same_table`,
+/// one table.
+fn grows(a: &Cost, b: &Cost, what: &str, same_table: bool) {
     for ((family, x), (_, y)) in a.rows.named().into_iter().zip(b.rows.named()) {
         assert!(x <= y, "{what}: {family} from {x} rows to {y}");
     }
@@ -56,37 +58,41 @@ fn grows(a: &Cost, b: &Cost, what: &str) {
     assert!(a.calls < b.calls, "{what}: the calls grow");
     assert!(a.advice < b.advice, "{what}: the advice grows");
     assert_eq!(
-        (a.class, a.price, a.table),
-        (b.class, b.price, b.table),
-        "{what}: the class's price and table, whatever the items"
+        (a.class, a.price),
+        (b.class, b.price),
+        "{what}: the class's price"
     );
+    if same_table {
+        assert_eq!(a.table, b.table, "{what}: the table, whatever the calls");
+    }
 }
 
 // -- synthetic runs ------------------------------------------------------------------
 
 fn journal() -> NodeJournal {
     NodeJournal {
-        fam: ZERO_DIGEST,
         layer: 1,
+        fam: ZERO_DIGEST,
         setup: SetupClaim {
             rho: [Fp2::ZERO; pcs_verify::SETUP_VARS],
             s: Fp2::ZERO,
         },
         nblocks: 0,
-        blocks: ZERO_DIGEST,
         nsegs: 0,
+        h_start: ZERO_DIGEST,
+        h_end: ZERO_DIGEST,
         segs: ZERO_DIGEST,
     }
 }
 
 /// `n` phase calls, each `(program, lanes of data)`, from four of the
-/// table's programs in turn.
+/// leaf's programs in turn.
 fn phases(n: usize) -> Vec<(String, usize)> {
     let cycle: [(String, usize); 4] = [
-        (names::BATCH_BEGIN.into(), 33 + 30),
-        (names::shard_end(6), 33 + 95 + 16),
-        (names::merge(true).into(), 33 + 95 + 46 + 36),
-        (names::close(0), 33 + 82 + 36),
+        (names::batch_begin(K), 63),
+        (names::shard_end(6), 144),
+        (names::merge(true).into(), 210),
+        (names::batch_end(Sink::Segs), 151),
     ];
     (0..n).map(|j| cycle[j % cycle.len()].clone()).collect()
 }
@@ -108,7 +114,8 @@ fn synthetic(phases: &[(String, usize)]) -> Run {
         calls.push(call(name, data));
         calls.push(call(names::FLIP, Vec::new()));
     }
-    calls.push(call(names::FINISH, vec![Fp::from_u64(7); 115]));
+    let finish = Record::<Fp>::LANES + NODE_LANES + CLAIM_LANES;
+    calls.push(call(names::FINISH, vec![Fp::from_u64(7); finish]));
     Run {
         journal: journal(),
         lists: NodeLists::default(),
@@ -122,29 +129,26 @@ fn synthetic(phases: &[(String, usize)]) -> Run {
 /// class's price; within the class, nothing passed.
 #[test]
 fn a_runs_cost_is_what_its_plan_lays_out() {
-    let t = alone();
+    let t = leaf_table();
+    let class = t.class;
     for n in [0, 1, 4, 9] {
         let run = synthetic(&phases(n));
         let p = lay(&t, run.clone()).unwrap_or_else(|e| panic!("{n} phases: {e:?}"));
         let c = cost_of(&t, &run).unwrap_or_else(|e| panic!("{n} phases: {e:?}"));
-        assert_eq!(c.class, Class::N20);
+        assert_eq!(c.class, class);
         assert_eq!(c.rows, p.rows, "{n} phases: the plan's rows");
         assert_eq!(c.advice, p.advice.len() as u64, "{n} phases: its advice");
         assert_eq!(c.calls, 2 * n as u64, "{n} phases: a call and a FLIP each");
         let run_slots = p.frames.iter().filter(|f| f.program.is_some()).count();
         assert_eq!(c.calls, run_slots as u64, "{n} phases: the slots that run");
-        assert!(
-            c.rows.io >= u64::from(Class::N20.slots()),
-            "a frame row a slot"
-        );
+        assert!(c.rows.io >= u64::from(class.slots()), "a frame row a slot");
         assert_eq!(c.perms(), c.rows.rounds / 16);
         assert_eq!(c.table, t.rows());
-        assert_eq!(c.price, Price::of(Class::N20));
-        assert_eq!(c.over(), None, "{n} phases fit N20");
+        assert_eq!(c.price, Price::of(class));
+        assert_eq!(c.over(), None, "{n} phases fit {}", class.name());
         assert!(c.fits());
     }
-    // A call whose program the table lacks: N20 alone closes no block from
-    // segments.
+    // A call whose program the leaf's table lacks: a join's CLOSE.
     let off = cost_of(&t, &synthetic(&[(names::close(1), 33)]));
     assert_eq!(off.err(), Some(PlanError::NoProgram(names::close(1))));
 }
@@ -153,17 +157,22 @@ fn a_runs_cost_is_what_its_plan_lays_out() {
 /// prover slots it is still counted, and `Cost::over` is the plan's refusal.
 #[test]
 fn the_cost_grows_with_the_calls() {
-    let t = alone();
+    let t = leaf_table();
     let costs: Vec<Cost> = (0..=8)
         .map(|n| cost_of(&t, &synthetic(&phases(n))).expect("a cost"))
         .collect();
     for (n, pair) in costs.windows(2).enumerate() {
-        grows(&pair[0], &pair[1], &format!("{n} to {} phases", n + 1));
+        grows(
+            &pair[0],
+            &pair[1],
+            &format!("{n} to {} phases", n + 1),
+            true,
+        );
     }
-    let slots = Class::N20.slots() as usize - 2;
+    let slots = t.class.slots() as usize - 2;
     let many = synthetic(&phases(slots / 2 + 1));
     let c = cost_of(&t, &many).expect("counted past the slots");
-    grows(&costs[8], &c, "past the slots");
+    grows(&costs[8], &c, "past the slots", true);
     let refused = lay(&t, many).err();
     assert!(
         matches!(
@@ -184,8 +193,8 @@ fn the_cost_grows_with_the_calls() {
 /// **Each class's price is its statement's** (`docs/spec/orchestration.md`
 /// §1.4): its committed entries every position's kind's columns times its
 /// rows, its cells those and its gate lists', its successor at least its root
-/// fold's; its CPU-seconds the design's §8.1 constants over them; and each
-/// larger class's more of each.
+/// fold's; its CPU-seconds the design's constants over them; and each larger
+/// class's more of each.
 #[test]
 fn each_class_prices_its_statement() {
     let prices: Vec<Price> = Class::ALL.iter().map(|&c| Price::of(c)).collect();
@@ -217,19 +226,12 @@ fn each_class_prices_its_statement() {
     }
 }
 
-/// Each class's price, `(class, cells, committed, successor)`, to record at
-/// the first run.
-const RECORDED: [(Class, u64, u64, u64); 2] = [(Class::N20, 0, 0, 0), (Class::N22, 0, 0, 0)];
-
-/// **The two prices, recorded**, beside the design's §8.2 for `N20` (0.35
-/// billion cells, 82 million successor entries, 151 CPU-s) and
-/// orchestration.md §1.4's at the classes' heights and `N20`'s six advice
-/// windows (`N20` 1.55 billion cells, 0.80 billion committed entries, 0.22
-/// billion successor entries, about 589 CPU-s).
+/// **The two prices**, printed at the first dev-server run to record them
+/// beside `docs/spec/orchestration.md` §1.4.
 #[test]
 #[ignore = "record at the first dev-server run"]
 fn each_class_price_is_recorded() {
-    for (class, cells, committed, successor) in RECORDED {
+    for class in Class::ALL {
         let p = Price::of(class);
         println!(
             "{}: {} cells, {} committed entries, {} successor entries; GKR {:.1}, \
@@ -243,57 +245,48 @@ fn each_class_price_is_recorded() {
             p.opening(),
             p.cpu()
         );
-        assert_eq!(
-            (p.cells, p.committed, p.successor),
-            (cells, committed, successor),
-            "{}: its price as recorded",
-            class.name()
-        );
     }
 }
 
 // -- proved items --------------------------------------------------------------------
 
-/// `guests/public-io`'s advice, as `tests/node.rs` proves it.
+/// `guests/public-io`'s advice, as `tests/leaf.rs` proves it.
 fn advice() -> Vec<u8> {
     (0..64u8)
         .map(|i| i.wrapping_mul(37).wrapping_add(11))
         .collect()
 }
 
-/// **The cost grows with the items** (`docs/spec/orchestration.md` §1.4): a
-/// leaf of one, two and three public-io blocks, each one batch of its
-/// statement's length, at `N20` with that profile on its menu: each block more
-/// rows, calls and advice, at one price; where the class holds them, the
-/// plan's rows and advice.
+/// **The cost grows with a batch's shards** (`docs/spec/orchestration.md`
+/// §1.4): `guests/public-io`'s block proved at `K = 1` and at `K = 4`, the
+/// leaf of each over its first batch, one shard and then four: more rows,
+/// calls and advice at one price; where the class holds them, the plan's
+/// rows and advice.
 #[test]
-#[ignore = "K-shard stage 3/4: a 2^20 statement; run with --include-ignored --test-threads=1"]
-fn the_cost_grows_with_the_items() {
+#[ignore = "proves guests/public-io's block twice (a 2^20 statement): the dev server, --release --test-threads=1"]
+fn the_cost_grows_with_a_batchs_shards() {
     let setup = common::public_io_setup();
     let io = common::public_io_io(&advice());
-    let shape = common::statement_kinds(&setup, &io);
-    let block = common::streamed_k(&setup, &io, shape.len() as u32);
     let vk = &setup.vk;
-    let profile = Profile::of(&vk.config, &block.statement.shard_counts);
-    assert_eq!(
-        profile.shape().as_ref(),
-        Some(&shape),
-        "its profile's shape"
-    );
-    let t = table::table(Class::N20, &Menu::new(&[Class::N20], &[profile]))
-        .unwrap_or_else(|e| panic!("N20's table: {e}"));
+    let pairs: Vec<(u32, u32)> = vk.config.families.clone();
     let input = leaf_input();
     let mut costs: Vec<Cost> = Vec::new();
-    for n in 1..=3 {
-        let items = vec![Item::Block { vk, block: &block }; n];
-        let c = cost(&t, &input, &items).unwrap_or_else(|e| panic!("{n} blocks: {e:?}"));
+    for k in [1u32, 4] {
+        let block = common::streamed_k(&setup, &io, k);
+        let leaf =
+            Leaf::new(Class::N22, &pairs, k as usize).unwrap_or_else(|e| panic!("the leaf: {e}"));
+        let t = table::table(&leaf).unwrap_or_else(|e| panic!("the leaf's table: {e}"));
+        let items = [Item::Batch(
+            LeafBatch::of_block(vk, &block, 0, k).expect("batch 0's handoff"),
+        )];
+        let c = cost(&t, &input, &items).unwrap_or_else(|e| panic!("K {k}: {e:?}"));
         if let Ok(p) = plan(&t, &input, &items) {
-            assert_eq!(c.rows, p.rows, "{n} blocks: the plan's rows");
-            assert_eq!(c.advice, p.advice.len() as u64, "{n} blocks: its advice");
+            assert_eq!(c.rows, p.rows, "K {k}: the plan's rows");
+            assert_eq!(c.advice, p.advice.len() as u64, "K {k}: its advice");
             assert!(c.fits());
         }
         println!(
-            "{n} blocks: {:?}, {} permutations, {} calls, {} advice bytes, over {:?}",
+            "K {k}: {:?}, {} permutations, {} calls, {} advice bytes, over {:?}",
             c.rows,
             c.perms(),
             c.calls,
@@ -302,11 +295,5 @@ fn the_cost_grows_with_the_items() {
         );
         costs.push(c);
     }
-    for (n, pair) in costs.windows(2).enumerate() {
-        grows(
-            &pair[0],
-            &pair[1],
-            &format!("{} to {} blocks", n + 1, n + 2),
-        );
-    }
+    grows(&costs[0], &costs[1], "one shard to four", false);
 }
