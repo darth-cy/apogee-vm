@@ -66,7 +66,9 @@ fn close_block(
             .starts
             .iter()
             .find(|b| b.position == batch.start)
-            .ok_or(VerifyError::Statement("no boundary state at the batch's start"))?;
+            .ok_or(VerifyError::Statement(
+                "no boundary state at the batch's start",
+            ))?;
         let (segment, claim) =
             segment_of_batch(vk, &global, public, shards, &claims, batch, start)?;
         segments.push(segment);
@@ -206,7 +208,11 @@ fn a_block_cut_into_batches_closes_exactly_when_verify_block_accepts_it() {
         let at_an_end = j == 0 || j == n - 1;
         assert_eq!(
             close(&s),
-            Err(if at_an_end { closing::RANGE } else { closing::LINK }),
+            Err(if at_an_end {
+                closing::RANGE
+            } else {
+                closing::LINK
+            }),
             "segment {j} dropped"
         );
 

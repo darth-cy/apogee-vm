@@ -219,11 +219,7 @@ fn a_final_proof_is_accepted_whole_and_refused_at_each_check() {
     let mut changed = claims.clone();
     changed[0].io[3] += Fp::ONE;
     for (name, list, want) in [
-        (
-            "one fewer",
-            fewer,
-            "the claims are not the journal's chain",
-        ),
+        ("one fewer", fewer, "the claims are not the journal's chain"),
         (
             "two swapped",
             swapped,
@@ -283,7 +279,13 @@ fn a_final_proof_is_accepted_whole_and_refused_at_each_check() {
     let falsely = prove(&setup, &input, &journal(&input, false_claim, &[]));
     assert!(verify_block(vk, &falsely, falsely.statement(), LAYER).is_ok());
     assert_eq!(
-        verify_final(&admitted, vk, &falsely, falsely.statement(), stream(&claims)),
+        verify_final(
+            &admitted,
+            vk,
+            &falsely,
+            falsely.statement(),
+            stream(&claims)
+        ),
         Err(VerifyError::Opening("the setup claim does not hold"))
     );
 }

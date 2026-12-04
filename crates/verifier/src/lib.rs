@@ -927,7 +927,11 @@ mod tests {
             f5,
             "another setup"
         );
-        assert_eq!(final_journal(&key(), &honest, stream(&claims())), f5, "no setup");
+        assert_eq!(
+            final_journal(&key(), &honest, stream(&claims())),
+            f5,
+            "no setup"
+        );
 
         let f6_count = Err(verifier_core::node::claims::COUNT);
         let f6_chain = Err(verifier_core::node::claims::CHAIN);

@@ -83,7 +83,8 @@ const SPONGE_BYTES: usize = 8 * WIDTH + 4;
 // §7.3).
 const _: () = assert!(4 + 4 + FAM_MAX * DIGEST_BYTES == NODE_INPUT_BYTES);
 const _: () = assert!(
-    4 + DIGEST_BYTES + (SETUP_VARS + 1) * EXT_BYTES + 4 + 4 + 3 * DIGEST_BYTES == NODE_JOURNAL_BYTES
+    4 + DIGEST_BYTES + (SETUP_VARS + 1) * EXT_BYTES + 4 + 4 + 3 * DIGEST_BYTES
+        == NODE_JOURNAL_BYTES
 );
 const _: () = assert!(NODE_INPUT_BYTES <= guest_memory::PUBLIC_PAYLOAD_BYTES as usize);
 const _: () = assert!(NODE_JOURNAL_BYTES <= guest_memory::PUBLIC_PAYLOAD_BYTES as usize);
@@ -331,12 +332,43 @@ impl ClaimsChain {
 
     /// Extend it by `claim`, refusing a claim past
     /// [`MAX_WORKLOAD_BLOCKS`], which no workload holds, as `Statement`.
+    // The bound is `u32::MAX` today, which the comparison would still hold
+    // were it lowered.
+    #[allow(clippy::absurd_extreme_comparisons)]
     pub fn push(&mut self, claim: &BlockClaim) -> Result<(), VerifyError> {
         if self.count >= MAX_WORKLOAD_BLOCKS {
             return Err(claims::TOO_MANY);
         }
         self.end = claim_link(&self.end, claim);
         self.count += 1;
+        Ok(())
+    }
+
+    /// Link a child's piece of the chain, as a join takes each child's
+    /// claims as one link (`docs/spec/recursion.md` §1.2): its `h_start`
+    /// held to the chain so far, refused as `Statement` ([`claims::LINK`]);
+    /// the chain going on from its `h_end`; and its `nblocks` added with a
+    /// checked `u32` addition, refused past [`MAX_WORKLOAD_BLOCKS`]. A child
+    /// of no claim adds nothing and is not linked.
+    #[allow(clippy::absurd_extreme_comparisons)]
+    pub fn link(
+        &mut self,
+        h_start: &Digest,
+        h_end: &Digest,
+        nblocks: u32,
+    ) -> Result<(), VerifyError> {
+        if nblocks == 0 {
+            return Ok(());
+        }
+        if *h_start != self.end {
+            return Err(claims::LINK);
+        }
+        self.count = self
+            .count
+            .checked_add(nblocks)
+            .filter(|c| *c <= MAX_WORKLOAD_BLOCKS)
+            .ok_or(claims::TOO_MANY)?;
+        self.end = *h_end;
         Ok(())
     }
 
@@ -408,14 +440,17 @@ pub mod claims {
         VerifyError::Statement("the journal's claims chain does not start at 0");
     /// The top journal claims no block: an empty workload has no final
     /// proof.
-    pub const EMPTY: VerifyError =
-        VerifyError::Statement("the journal claims no block, and a final proof claims at least one");
+    pub const EMPTY: VerifyError = VerifyError::Statement(
+        "the journal claims no block, and a final proof claims at least one",
+    );
     /// The claims are more or fewer than the journal's `nblocks`.
     pub const COUNT: VerifyError =
         VerifyError::Statement("the claims are not as many as the journal's");
     /// The chain over the claims does not end at the journal's `h_end`.
-    pub const CHAIN: VerifyError =
-        VerifyError::Statement("the claims are not the journal's chain");
+    pub const CHAIN: VerifyError = VerifyError::Statement("the claims are not the journal's chain");
+    /// A child's piece that does not start where the chain is.
+    pub const LINK: VerifyError =
+        VerifyError::Statement("a child's claims do not start where the chain is");
     /// A claim past `MAX_WORKLOAD_BLOCKS`.
     pub const TOO_MANY: VerifyError =
         VerifyError::Statement("more than 2^32 - 1 claims, more than a workload holds");
@@ -444,12 +479,10 @@ pub fn key_entry(vk: &VerifyingKey, f: u32) -> Option<[Fp; 11]> {
     let circuit = vk.circuit(f).expect("a config family has its circuit");
     let shape = opening_shape(&circuit.artifact);
     let columns = committed_groups(&circuit.artifact)[0];
-    let lanes = shape
-        .root()
-        .map_or(0, |_| {
-            let (n, len) = shape.commitment_shape(columns);
-            n * len
-        });
+    let lanes = shape.root().map_or(0, |_| {
+        let (n, len) = shape.commitment_shape(columns);
+        n * len
+    });
     let d_s = commitment_digest(
         tags::SETUP_COMMITMENT,
         vk.setup_commitments
@@ -619,7 +652,11 @@ pub fn walk_positions(
             tags::SHARD_POSITION,
             &[Fp::from_u64(f.into()), Fp::from_u64(window.into())],
         );
-        absorb_commitment(&mut t, tags::MEMORY_COMMITMENT, &public.memory_commitments[p]);
+        absorb_commitment(
+            &mut t,
+            tags::MEMORY_COMMITMENT,
+            &public.memory_commitments[p],
+        );
         cursor.take(f, window);
     }
     Some(BoundaryState {
@@ -681,15 +718,16 @@ pub fn segment_of_batch(
     if start.seal != start.cursor.seal() {
         return Err(statement("the boundary state's cursor is not its seal's"));
     }
-    let end = walk_positions(&vk.config, public, start, batch.end)
-        .ok_or(statement("the boundary state's absorb position is past the rate"))?;
+    let end = walk_positions(&vk.config, public, start, batch.end).ok_or(statement(
+        "the boundary state's absorb position is past the rate",
+    ))?;
 
     let mut read = Fp2::ONE;
     let mut write = Fp2::ONE;
     for proof in shards {
         let roots = roots_of(proof)?;
-        read = read * roots[READ_ROOT];
-        write = write * roots[WRITE_ROOT];
+        read *= roots[READ_ROOT];
+        write *= roots[WRITE_ROOT];
     }
     let range = &public.order[batch.start as usize..batch.end as usize];
     let holds = |f: u32| range.contains(&f);
@@ -1012,12 +1050,7 @@ fn header(
 
     // G1–G6 at layer 0, an app's.
     let t = global_head(config, identity, &inputs.shard_counts, &inputs.io(), 0);
-    Ok((
-        identity,
-        key_root(vk),
-        GlobalSponge::of(&t.snapshot()),
-        n,
-    ))
+    Ok((identity, key_root(vk), GlobalSponge::of(&t.snapshot()), n))
 }
 
 /// Merging's and closing's own refusals (`docs/spec/proof.md` §10.3), which
@@ -1036,8 +1069,7 @@ pub mod closing {
         VerifyError::Statement("two segments do not agree on their key and challenges");
     /// Two segments that do not link: the first's end is not the second's
     /// start, in position, global state or cursor.
-    pub const LINK: VerifyError =
-        VerifyError::Statement("two segments do not link, end to start");
+    pub const LINK: VerifyError = VerifyError::Statement("two segments do not link, end to start");
     /// A string's digest carried by both of two segments.
     pub const TWICE: VerifyError =
         VerifyError::MemoryArgument("two segments carry one string's digest");
@@ -1054,8 +1086,7 @@ pub mod closing {
     pub const IDENTITY: VerifyError =
         VerifyError::Statement("the segment's identity is not the key's");
     /// C2: a segment under another key root.
-    pub const KT: VerifyError =
-        VerifyError::Statement("the segment's key root is not the key's");
+    pub const KT: VerifyError = VerifyError::Statement("the segment's key root is not the key's");
     /// C3: the segments do not run from 0 to the counts' total, or there are
     /// none.
     pub const RANGE: VerifyError =

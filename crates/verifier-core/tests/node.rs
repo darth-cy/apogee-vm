@@ -331,7 +331,10 @@ fn a_journal_and_the_lists_refuse_more_than_two_open_segments() {
         ..journal()
     };
     assert_eq!(l.held_to(&held), Ok(()));
-    let fewer = NodeJournal { nsegs: 1, ..held.clone() };
+    let fewer = NodeJournal {
+        nsegs: 1,
+        ..held.clone()
+    };
     assert!(matches!(l.held_to(&fewer), Err(VerifyError::Statement(_))));
     let other = NodeJournal {
         segs: digest(1),
@@ -787,7 +790,12 @@ fn a_string_digest_is_one_bytes_message() {
 /// `vk` with family `f`'s setup commitment one lane longer.
 fn moved_setup(vk: &VerifyingKey, f: u32) -> VerifyingKey {
     let mut moved = vk.clone();
-    let i = moved.config.families.iter().position(|(g, _)| *g == f).unwrap();
+    let i = moved
+        .config
+        .families
+        .iter()
+        .position(|(g, _)| *g == f)
+        .unwrap();
     moved.setup_commitments[i].0.push(vec![Fp::ONE]);
     moved
 }
@@ -859,13 +867,23 @@ fn the_key_root_is_the_tree_of_the_config_families_entries() {
         // Two empty slots side by side hold one leaf: a swap of them moves
         // nothing.
         if leaves[f as usize] != leaves[(f ^ 1) as usize] {
-            assert_ne!(key_root_of_path(&leaves[f as usize], f ^ 1, &path), Some(kt));
+            assert_ne!(
+                key_root_of_path(&leaves[f as usize], f ^ 1, &path),
+                Some(kt)
+            );
         }
     }
     assert_eq!(key_path(&vk, KEY_SLOTS as u32), None);
-    assert_eq!(key_root_of_path(&leaves[0], 64, &[ZERO_DIGEST; KEY_DEPTH]), None);
+    assert_eq!(
+        key_root_of_path(&leaves[0], 64, &[ZERO_DIGEST; KEY_DEPTH]),
+        None
+    );
 
     for f in [ADD, ZERO, POUT] {
-        assert_ne!(key_root(&moved_setup(&vk, f)), kt, "family {f}'s setup moved");
+        assert_ne!(
+            key_root(&moved_setup(&vk, f)),
+            kt,
+            "family {f}'s setup moved"
+        );
     }
 }

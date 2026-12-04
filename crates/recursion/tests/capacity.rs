@@ -21,7 +21,8 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use constants::family;
-use constants::recursion::{seal, NODE_INPUT_BYTES, NODE_JOURNAL_BYTES};
+use constants::recursion::{seal, NODE_INPUT_BYTES};
+// The old programs' journal, which their tables read until K-shard stage 4b.
 use pcs_verify::params::GROUPING;
 use recursion::builder::{Builder, LANE_BYTES};
 use recursion::class::{Class, Menu, Rows};
@@ -36,6 +37,7 @@ use recursion::programs::response::pieces;
 use recursion::programs::shard::{Batch, INPUT_STRING, OUTPUT_STRING};
 use recursion::programs::terminal::Term;
 use recursion::table::{self, names, output_pieces, position, string_pieces, Table, TAIL_AT};
+use verifier_core::node::legacy::NODE_JOURNAL_BYTES;
 use verifier_core::{Kind, Profile};
 
 /// A class at a menu a deployment gives it (`docs/spec/orchestration.md`

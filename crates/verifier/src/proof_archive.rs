@@ -585,7 +585,9 @@ mod tests {
     /// byte short, is refused by name.
     #[test]
     fn a_written_final_proof_reads_back_as_itself() {
-        use verifier_core::{claims_chain, NodeInput, NodeJournal, SetupClaim, SETUP_VARS, ZERO_DIGEST};
+        use verifier_core::{
+            claims_chain, NodeInput, NodeJournal, SetupClaim, SETUP_VARS, ZERO_DIGEST,
+        };
 
         let vk = crate::tests::key();
         let input = NodeInput {

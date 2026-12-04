@@ -44,12 +44,11 @@ pub use reduce::{
 pub use shape::{BatchShape, Kind, Padding, Profile, MAX_KIND_COLUMNS};
 pub use statement::{
     absorb_commitment, absorb_statement_descriptor, advice_first_window, batch_transcript,
-    boundary_scalars, check_memory_windows, check_order, check_statement_rows,
-    check_window_counts, global_commit,
-    global_commit_bounded, identity_digest, memory_slots, order_shards, position_window,
-    public_io_words, shard_challenges, shard_position, shard_transcript, shard_window,
-    statement_rows, statement_shards, window_height, Boundaries, BoundaryState, Cursor,
-    GlobalSponge, GlobalTranscript, ProgramIdentity, VmConfig, MAX_STATEMENT_ROWS,
+    boundary_scalars, check_memory_windows, check_order, check_statement_rows, check_window_counts,
+    global_commit, global_commit_bounded, identity_digest, memory_slots, order_shards,
+    position_window, public_io_words, shard_challenges, shard_position, shard_transcript,
+    shard_window, statement_rows, statement_shards, window_height, Boundaries, BoundaryState,
+    Cursor, GlobalSponge, GlobalTranscript, ProgramIdentity, VmConfig, MAX_STATEMENT_ROWS,
     MEMORY_CHALLENGES, TRIVIAL_TS_WINDOW,
 };
 // A public string's digest and the statement's I/O digest of the two

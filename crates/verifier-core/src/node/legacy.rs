@@ -40,7 +40,6 @@ const _: () = assert!(
 );
 const _: () = assert!(NODE_JOURNAL_BYTES <= guest_memory::PUBLIC_PAYLOAD_BYTES as usize);
 
-
 /// A segment's least bytes on the wire, both its strings absent.
 const SEGMENT_MIN_BYTES: usize = DIGEST_BYTES
     + (MEMORY_CHALLENGES + 1) * EXT_BYTES
@@ -59,7 +58,6 @@ fn is_node_layer(layer: u32) -> bool {
 // ---------------------------------------------------------------------------
 // The forms
 // ---------------------------------------------------------------------------
-
 
 /// A node's journal, `docs/spec/recursion.md` §1.2: 572 bytes whatever the
 /// node verified, because a fixed `FINISH` writes it. Its lists travel beside
@@ -83,7 +81,6 @@ pub struct NodeJournal {
     /// Their chain, [`segments_chain`].
     pub segs: Digest,
 }
-
 
 /// A segment, `docs/spec/proof.md` §10.2: what verifying opening batch
 /// `[a, b)` of a block establishes, against the key of `identity` and under
@@ -155,7 +152,6 @@ fn one_message(tag: Tag, lanes: &[Fp]) -> Digest {
     t.digest()
 }
 
-
 /// A link of a journal's claims chain, `docs/spec/recursion.md` §1.2:
 /// `b_{j+1} = digest()` of a fresh sponge after
 /// `append_scalars(BLOCK_CLAIM, [b_j, identity, io])`.
@@ -215,7 +211,6 @@ pub fn segments_chain(segments: &[Segment]) -> Digest {
         .iter()
         .fold(ZERO_DIGEST, |g, s| segment_link(&g, s))
 }
-
 
 impl Record {
     /// A record's lanes.
@@ -620,7 +615,6 @@ fn read_string(r: &mut Reader) -> Read<Option<Digest>> {
         false => None,
     })
 }
-
 
 impl NodeJournal {
     /// The wire form: `layer`, `fam`, the setup claim's `rho` and `s`,

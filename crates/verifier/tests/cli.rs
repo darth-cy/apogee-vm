@@ -469,8 +469,7 @@ fn a_final_proof_with_a_file_missing_or_cut_short_is_refused_by_name() {
 fn a_synthetic_final_proof_is_refused_at_f1_f2_and_f3() {
     let s = synthetic();
     let dir = scratch("synthetic");
-    write_final(&dir, "top", &s.vk, &s.block, s.claims.iter().copied())
-        .expect("the proof writes");
+    write_final(&dir, "top", &s.vk, &s.block, s.claims.iter().copied()).expect("the proof writes");
     let own = admitted_file(&dir, "own", &[s.vk.identity]);
 
     for (name, ids) in [
@@ -514,8 +513,7 @@ fn a_synthetic_final_proof_is_refused_at_f1_f2_and_f3() {
         ),
     ] {
         let block = shell_block(&s.vk, input, output);
-        write_final(&dir, stem, &s.vk, &block, s.claims.iter().copied())
-            .expect("the proof writes");
+        write_final(&dir, stem, &s.vk, &block, s.claims.iter().copied()).expect("the proof writes");
         final_form(&own, &dir, stem).refused(why);
     }
 
@@ -672,8 +670,8 @@ fn a_final_proof_is_accepted_from_its_files_and_refused_altered() {
         ("twice", vec![claim, claim], F6_COUNT),
         ("changed", vec![changed], F6_CHAIN),
     ] {
-        let paths = write_final(&dir, stem, node.vk(), &leaf.block, [claim])
-            .expect("the proof writes");
+        let paths =
+            write_final(&dir, stem, node.vk(), &leaf.block, [claim]).expect("the proof writes");
         let mut w = Writer::new();
         write_claims(&mut w, &claims);
         std::fs::write(&paths.claims, w.bytes).expect("the claims written over");
