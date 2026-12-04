@@ -44,9 +44,10 @@ use verifier::{
     BlockClaim, BlockProof, NodeInput, NodeJournal, ProgramIdentity, PublicInputs, SetupClaim,
     VerifyingKey,
 };
+use verifier_core::wire::Writer;
 use verifier_core::{
-    blocks_chain, BoundaryFinals, Commitment, GkrProof, Opening, OpeningBatch, ShardProof,
-    SETUP_VARS, ZERO_DIGEST,
+    claims_chain, write_claims, BoundaryFinals, Commitment, GkrProof, Opening, OpeningBatch,
+    ShardProof, SETUP_VARS, ZERO_DIGEST,
 };
 
 /// The usage line, which names the one form.
@@ -409,8 +410,9 @@ fn synthetic() -> Synthetic {
             s: Fp2::ZERO,
         },
         nblocks: 2,
-        blocks: blocks_chain(&claims),
         nsegs: 0,
+        h_start: ZERO_DIGEST,
+        h_end: claims_chain(ZERO_DIGEST, &claims).unwrap().end(),
         segs: ZERO_DIGEST,
     };
     let block = shell_block(&vk, input.to_bytes(), journal.to_bytes());
@@ -433,7 +435,8 @@ fn a_final_proof_with_a_file_missing_or_cut_short_is_refused_by_name() {
     let s = synthetic();
     let dir = scratch("files");
     let admitted = admitted_file(&dir, "own", &[s.vk.identity]);
-    let paths = write_final(&dir, "top", &s.vk, &s.block, &s.claims).expect("the proof writes");
+    let paths = write_final(&dir, "top", &s.vk, &s.block, s.claims.iter().copied())
+        .expect("the proof writes");
     assert_eq!(paths, FinalPaths::new(&dir, "top"));
     for (name, path) in [
         ("top.vk", &paths.vk),
@@ -466,7 +469,7 @@ fn a_final_proof_with_a_file_missing_or_cut_short_is_refused_by_name() {
 fn a_synthetic_final_proof_is_refused_at_f1_f2_and_f3() {
     let s = synthetic();
     let dir = scratch("synthetic");
-    write_final(&dir, "top", &s.vk, &s.block, &s.claims).expect("the proof writes");
+    write_final(&dir, "top", &s.vk, &s.block, s.claims.iter().copied()).expect("the proof writes");
     let own = admitted_file(&dir, "own", &[s.vk.identity]);
 
     for (name, ids) in [
@@ -510,13 +513,14 @@ fn a_synthetic_final_proof_is_refused_at_f1_f2_and_f3() {
         ),
     ] {
         let block = shell_block(&s.vk, input, output);
-        write_final(&dir, stem, &s.vk, &block, &s.claims).expect("the proof writes");
+        write_final(&dir, stem, &s.vk, &block, s.claims.iter().copied()).expect("the proof writes");
         final_form(&own, &dir, stem).refused(why);
     }
 
     let mut exited = s.block.clone();
     exited.statement.exit_status = 7;
-    write_final(&dir, "exited", &s.vk, &exited, &s.claims).expect("the proof writes");
+    write_final(&dir, "exited", &s.vk, &exited, s.claims.iter().copied())
+        .expect("the proof writes");
     final_form(&own, &dir, "exited").refused("exit status: the guest exited 7");
 
     let shells = final_form(&own, &dir, "top");
@@ -602,8 +606,14 @@ fn a_final_proof_is_accepted_from_its_files_and_refused_altered() {
 
     let dir = scratch("final");
     let deployment = admitted_file(&dir, "deployment", &admitted);
-    write_final(&dir, "top", node.vk(), &leaf.block, &leaf.lists.claims)
-        .expect("the final proof writes");
+    write_final(
+        &dir,
+        "top",
+        node.vk(),
+        &leaf.block,
+        leaf.lists.claims.iter().copied(),
+    )
+    .expect("the final proof writes");
 
     let accepted = final_form(&deployment, &dir, "top");
     assert_eq!(accepted.code, 0, "{}", accepted.stderr);
@@ -639,23 +649,36 @@ fn a_final_proof_is_accepted_from_its_files_and_refused_altered() {
         })
         .expect("a shard with a final evaluation");
     tampered.shards[i].gkr.layers[k].final_evals[0] += Fp2::ONE;
-    write_final(&dir, "tampered", node.vk(), &tampered, &leaf.lists.claims)
-        .expect("the tampered proof writes");
+    write_final(
+        &dir,
+        "tampered",
+        node.vk(),
+        &tampered,
+        leaf.lists.claims.iter().copied(),
+    )
+    .expect("the tampered proof writes");
     final_form(&deployment, &dir, "tampered")
         .refused(&format!("{}: ", dir.join("tampered").display()));
 
     let mut changed = claim;
     changed.io[0] += Fp::ONE;
+    // Claims not the journal's, which `write_final` refuses to write: the
+    // honest files with the claims file written over by hand. None ends the
+    // chain elsewhere; a second claim is one past the count.
     for (stem, claims, why) in [
-        ("none", vec![], F6_COUNT),
+        ("none", vec![], F6_CHAIN),
         ("twice", vec![claim, claim], F6_COUNT),
         ("changed", vec![changed], F6_CHAIN),
     ] {
-        write_final(&dir, stem, node.vk(), &leaf.block, &claims).expect("the proof writes");
+        let paths =
+            write_final(&dir, stem, node.vk(), &leaf.block, [claim]).expect("the proof writes");
+        let mut w = Writer::new();
+        write_claims(&mut w, &claims);
+        std::fs::write(&paths.claims, w.bytes).expect("the claims written over");
         final_form(&deployment, &dir, stem).refused(why);
     }
 
-    write_final(&dir, "base", vk, &block, &[claim]).expect("the block's files write");
+    write_final(&dir, "base", vk, &block, [claim]).expect("the block's files write");
     final_form(&deployment, &dir, "base").refused(F1);
     final_form(&admitted_file(&dir, "app", &[vk.identity]), &dir, "base")
         .refused("statement: truncated");
@@ -740,7 +763,7 @@ fn echo_top(setup: &prover::ProverSetup, input: &NodeInput, journal: &NodeJourna
 #[test]
 #[ignore = "proves guests/echo twice, its execution families at 2^20"]
 fn an_open_segment_and_a_false_setup_claim_are_refused() {
-    use verifier_core::{segments_chain, GlobalChallenges, Segment};
+    use verifier_core::{segments_chain, GlobalChallenges, GlobalSponge, Segment};
 
     let setup = echo_setup();
     let vk = &setup.vk;
@@ -759,8 +782,9 @@ fn an_open_segment_and_a_false_setup_claim_are_refused() {
         layer: LAYER,
         setup: claim,
         nblocks: 2,
-        blocks: blocks_chain(&claims),
         nsegs: segments.len() as u32,
+        h_start: ZERO_DIGEST,
+        h_end: claims_chain(ZERO_DIGEST, &claims).unwrap().end(),
         segs: segments_chain(segments),
     };
     let true_claim = SetupClaim {
@@ -772,14 +796,23 @@ fn an_open_segment_and_a_false_setup_claim_are_refused() {
 
     let segment = Segment {
         identity: identity(9),
+        kt: ZERO_DIGEST,
         glob: GlobalChallenges {
             memory: [Fp2::ONE; 5],
             digest: Fp2::ONE,
         },
         a: 0,
         b: 4,
-        chain_a: ZERO_DIGEST,
-        chain_b: [Fp::ONE; 8],
+        g_a: GlobalSponge {
+            lanes: [Fp::ZERO; 16],
+            at: 0,
+        },
+        g_b: GlobalSponge {
+            lanes: [Fp::ONE; 16],
+            at: 8,
+        },
+        w_a: ZERO_DIGEST,
+        w_b: [Fp::ONE; 8],
         read: Fp2::ONE,
         write: Fp2::ONE,
         input: None,
@@ -787,7 +820,7 @@ fn an_open_segment_and_a_false_setup_claim_are_refused() {
     };
     let open = echo_top(&setup, &input, &journal(true_claim, &[segment]));
     assert!(verifier::verify_block(vk, &open, open.statement(), LAYER).is_ok());
-    write_final(&dir, "open", vk, &open, &claims).expect("the proof writes");
+    write_final(&dir, "open", vk, &open, claims.iter().copied()).expect("the proof writes");
     final_form(&admitted, &dir, "open").refused(F4);
 
     let false_claim = SetupClaim {
@@ -796,7 +829,7 @@ fn an_open_segment_and_a_false_setup_claim_are_refused() {
     };
     let falsely = echo_top(&setup, &input, &journal(false_claim, &[]));
     assert!(verifier::verify_block(vk, &falsely, falsely.statement(), LAYER).is_ok());
-    write_final(&dir, "false", vk, &falsely, &claims).expect("the proof writes");
+    write_final(&dir, "false", vk, &falsely, claims.iter().copied()).expect("the proof writes");
     final_form(&admitted, &dir, "false").refused(F5);
     std::fs::remove_dir_all(&dir).ok();
 }

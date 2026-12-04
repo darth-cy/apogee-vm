@@ -171,8 +171,15 @@ fn refused_io() -> emulator::GuestIo {
 fn a4_a_run_that_refuses_its_advice_has_no_proof() {
     let setup = common::public_io_setup();
     assert_eq!(
-        prover::prove_block_streaming(&setup, &refused_io(), common::WHOLE, common::IN_FLIGHT, 0)
-            .unwrap_err(),
+        prover::prove_block_streaming(
+            &setup,
+            &refused_io(),
+            common::WHOLE,
+            common::IN_FLIGHT,
+            &mut prover::Collect::default(),
+            0
+        )
+        .unwrap_err(),
         prover::ProverError::NonzeroExit { status: 62 }
     );
 }

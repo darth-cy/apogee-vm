@@ -20,9 +20,10 @@ use recursion::plan::{lay, PlanError};
 use recursion::programs::frame::Record;
 use recursion::table::{self, names};
 use recursion::{prove, prove_leaf, NodeProof, NodeSetup};
+use verifier_core::node::legacy::{blocks_chain, NodeJournal, NodeLists};
 use verifier_core::{
-    blocks_chain, check_setup_claim, BlockClaim, BlockProof, NodeInput, NodeJournal, NodeLists,
-    Profile, ProgramIdentity, VerifyingKey, ZERO_DIGEST,
+    check_setup_claim, BlockClaim, BlockProof, NodeInput, Profile, ProgramIdentity, VerifyingKey,
+    ZERO_DIGEST,
 };
 
 /// A leaf's input: layer 1, admitting `admitted`.
@@ -220,9 +221,9 @@ fn holds_the_leaf(
     check_setup_claim(vk, &j.setup).expect("the leaf's setup claim, over the base key");
     check_setup_claim(node.vk(), &j.setup).expect("and over the node's: one setup prefix");
 
-    let claims = verifier::verify_final(admitted, node.vk(), &leaf.block, public, &[claim])
+    let claims = verifier::verify_final(admitted, node.vk(), &leaf.block, public, [Ok(claim)])
         .unwrap_or_else(|e| panic!("the leaf is a final proof: {e}"));
-    assert_eq!(claims, [claim]);
+    assert_eq!(claims, 1);
 }
 
 /// What proving `leaf` took, for the measurement (D11).

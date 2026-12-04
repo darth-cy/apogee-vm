@@ -40,9 +40,9 @@
 //! Re-proving them here would be the same mutation set at twice the cost.
 //!
 //! The `e3` tests hold the recursion tree's hook to the same claim:
-//! `prove_block_streaming_events` hands each batch over as it is opened, one
-//! event a batch in the order they open, and moves no byte of the block
-//! (`docs/spec/orchestration.md` §2).
+//! `prove_block_streaming` hands each batch over as it is opened, one a
+//! batch in batch order, and `prover::Collect` assembles the block from them
+//! (`docs/spec/streaming.md` §1, `docs/spec/orchestration.md` §2).
 //!
 //! Every test here is `#[ignore]`d and proves real statements: run with
 //! `cargo test --release -p prover --test streaming -- --include-ignored
@@ -53,8 +53,26 @@ mod common;
 use common::{empty_io, setup};
 use emulator::GuestIo;
 use prover::StreamingReport;
-use prover::{prove_block_streaming, prove_block_streaming_events, BatchReady, ProverSetup};
+use prover::{prove_block_streaming, BatchReady, Collect, ProverSetup};
 use verifier_core::{runs_of, BlockProof};
+
+/// The block `prove_block_streaming` proves in runs of `k` at `max_in_flight`
+/// and `layer`, its report, and the batches it handed over, in the order it
+/// handed them, which [`Collect`] assembled the block from.
+fn proved(
+    setup: &ProverSetup,
+    io: &GuestIo,
+    k: u32,
+    max_in_flight: usize,
+    layer: u32,
+) -> (BlockProof, StreamingReport, Vec<BatchReady>) {
+    let mut batches = Collect::default();
+    let summary = prove_block_streaming(setup, io, k, max_in_flight, &mut batches, layer)
+        .expect("the block proves");
+    let handed = batches.batches().to_vec();
+    let report = summary.report.clone();
+    (batches.into_block(&summary), report, handed)
+}
 
 /// Every batch's range, in order.
 fn ranges(block: &BlockProof) -> Vec<[u32; 2]> {
@@ -79,9 +97,9 @@ fn same_at_one_four_and_eight(
     io: &GuestIo,
     k: u32,
 ) -> (BlockProof, StreamingReport) {
-    let (one, r1) = prove_block_streaming(setup, io, k, 1, 0).expect("one at a time");
-    let (four, r4) = prove_block_streaming(setup, io, k, 4, 0).expect("four at a time");
-    let (eight, r8) = prove_block_streaming(setup, io, k, 8, 0).expect("eight at a time");
+    let (one, r1, _) = proved(setup, io, k, 1, 0);
+    let (four, r4, _) = proved(setup, io, k, 4, 0);
+    let (eight, r8, _) = proved(setup, io, k, 8, 0);
     for (s, other) in [(4, &four), (8, &eight)] {
         assert!(
             one.to_bytes() == other.to_bytes(),
@@ -201,9 +219,7 @@ fn a2_a_statement_with_precompile_calls_streams_and_verifies() {
         ]
         .concat(),
     };
-    let (block, _) =
-        prove_block_streaming(&setup, &io, common::WHOLE, prover::DEFAULT_MAX_IN_FLIGHT, 0)
-            .expect("it proves");
+    let (block, _, _) = proved(&setup, &io, common::WHOLE, prover::DEFAULT_MAX_IN_FLIGHT, 0);
     verifier::verify_block(&setup.vk, &block, block.statement(), 0).expect("it verifies");
     let run = emulator::run(&setup.program.image, &io).expect("it runs");
     assert_eq!(
@@ -234,9 +250,8 @@ fn a2_a_statement_with_precompile_calls_streams_and_verifies() {
     }
 }
 
-/// The block `prove_block_streaming_events` proves in runs of `k` at
-/// `max_in_flight` and `layer`, and the batches it handed over, in the order
-/// it handed them.
+/// [`proved`], the report held to the `K` given and one batch handed over a
+/// batch.
 fn with_events(
     setup: &ProverSetup,
     io: &GuestIo,
@@ -244,25 +259,17 @@ fn with_events(
     k: u32,
     layer: u32,
 ) -> (BlockProof, Vec<BatchReady>) {
-    let mut events = Vec::new();
-    let (block, report) = prove_block_streaming_events(
-        setup,
-        io,
-        k,
-        max_in_flight,
-        |ready| events.push(ready),
-        layer,
-    )
-    .expect("the block proves");
+    let (block, report, events) = proved(setup, io, k, max_in_flight, layer);
     assert_eq!(report.k, k, "the K given");
     assert_eq!(report.batches, events.len(), "one event a batch");
+    assert!(report.held_shards <= 2 * k as usize, "the pause rule's 2K");
     (block, events)
 }
 
-/// The events are the block's batches: one a batch, each its batch's
-/// opening and shard proofs, the batch count, pass 1's statement — the
-/// block's whole, which lists no roots —, the verifier's `glob` at `layer`,
-/// its boundary state, the key and the layer.
+/// The events are the block's batches: one a batch, in batch order, each its
+/// batch's opening and shard proofs, the batch count, its positions — the
+/// statement's —, the verifier's `glob` at `layer`, its boundary state, the
+/// key's handle and the layer.
 fn events_are_the_blocks(
     setup: &ProverSetup,
     block: &BlockProof,
@@ -271,9 +278,12 @@ fn events_are_the_blocks(
     layer: u32,
 ) {
     let n = block.openings().len();
-    let mut seen: Vec<usize> = events.iter().map(|e| e.batch).collect();
-    seen.sort_unstable();
-    assert_eq!(seen, (0..n).collect::<Vec<_>>(), "one event a batch");
+    let seen: Vec<usize> = events.iter().map(|e| e.batch).collect();
+    assert_eq!(
+        seen,
+        (0..n).collect::<Vec<_>>(),
+        "one event a batch, in batch order"
+    );
     let glob = verifier_core::derive_global_phase(&setup.vk, block.statement(), layer)
         .expect("the statement's global phase");
     let (_, boundaries) =
@@ -292,56 +302,53 @@ fn events_are_the_blocks(
             e.start, boundaries.starts[b],
             "batch {b}: its boundary state"
         );
-        assert!(
-            *e.statement == *block.statement(),
-            "batch {b}: pass 1's statement"
+        let (start, end) = (o.start as usize, o.end as usize);
+        assert_eq!(
+            e.positions.iter().map(|p| p.family).collect::<Vec<_>>(),
+            block.statement().order[start..end],
+            "batch {b}: its positions' families"
         );
-        assert!(*e.vk == setup.vk, "batch {b}: the key");
+        assert!(
+            e.positions
+                .iter()
+                .map(|p| &p.memory)
+                .eq(block.statement().memory_commitments[start..end].iter()),
+            "batch {b}: its positions' memory commitments"
+        );
+        assert_eq!(e.key, setup.vk.identity, "batch {b}: the key's handle");
         assert_eq!(e.layer, layer, "batch {b}: the layer");
     }
 }
 
-/// **The hook hands each batch over once, as it is opened, and moves no
-/// byte** (`docs/spec/orchestration.md` §2). `guests/shards`' six shards
-/// (`tests/block.rs`) at one a batch and one in flight: the first add/sub
-/// shard fills mid-run, so its batch, 0, is opened and handed over first,
-/// before the execution ends; the window shards' batches, 3, 4 and 5, come
-/// last, in their round's statement order. Every event is its batch of the
-/// block, and the block is `prove_block_streaming`'s, byte for byte. At two
-/// a batch and the default in flight, the same, the order the schedule's.
+/// **The hook gets each batch once, in batch order, as it is opened, and
+/// the block assembled from them is the block** (`docs/spec/streaming.md`
+/// §1, §2). `guests/shards`' six shards (`tests/block.rs`) at one a batch
+/// and one in flight: the first add/sub shard fills mid-run, so its batch,
+/// 0, is opened and handed over before the execution ends; every batch comes
+/// in batch order, the window shards' last. Every event is its batch of the
+/// block, which verifies, and is the block at eight in flight, byte for
+/// byte. At two a batch and the default in flight, the same.
 #[test]
 #[ignore = "proves the shards statement four times"]
-fn e3_one_event_a_batch_in_opening_order() {
+fn e3_one_event_a_batch_in_batch_order() {
     let setup = common::shards_setup();
     let io = empty_io();
     let (block, events) = with_events(&setup, &io, 1, common::ALONE, 0);
     events_are_the_blocks(&setup, &block, &events, common::ALONE, 0);
-    let order: Vec<usize> = events.iter().map(|e| e.batch).collect();
-    assert_eq!(
-        order[0], 0,
-        "the mid-run batch is handed over first: {order:?}"
-    );
-    assert_eq!(
-        order[3..],
-        [3, 4, 5],
-        "the window shards' batches are handed over last: {order:?}"
-    );
-    let (plain, _) =
-        prove_block_streaming(&setup, &io, common::ALONE, 1, 0).expect("the block proves");
+    let (other, _, _) = proved(&setup, &io, common::ALONE, 8, 0);
     assert!(
-        plain.to_bytes() == block.to_bytes(),
-        "one a batch: the hook moved a byte"
+        other.to_bytes() == block.to_bytes(),
+        "one a batch: the schedule moved a byte"
     );
     verifier::verify_block(&setup.vk, &block, block.statement(), 0).expect("it verifies");
 
     let (block, events) = with_events(&setup, &io, common::IN_FLIGHT, 2, 0);
     assert_eq!(ranges(&block), [[0, 2], [2, 4], [4, 6]]);
     events_are_the_blocks(&setup, &block, &events, 2, 0);
-    let (plain, _) =
-        prove_block_streaming(&setup, &io, 2, common::IN_FLIGHT, 0).expect("the block proves");
+    let (other, _, _) = proved(&setup, &io, 2, 1, 0);
     assert!(
-        plain.to_bytes() == block.to_bytes(),
-        "two a batch: the hook moved a byte"
+        other.to_bytes() == block.to_bytes(),
+        "two a batch: the schedule moved a byte"
     );
 }
 
@@ -349,7 +356,7 @@ fn e3_one_event_a_batch_in_opening_order() {
 /// (`docs/spec/proof.md` §5.1). `guests/shards`' statement at
 /// [`common::WHOLE`], at layer 1 as a node is proved: one batch, handed over
 /// once, with every shard, at the exit; the block verifies at layer 1 and is
-/// `prove_block_streaming`'s, byte for byte.
+/// the same at one in flight, byte for byte.
 #[test]
 #[ignore = "proves the shards statement twice"]
 fn e3_a_run_of_the_whole_statement_is_one_batch() {
@@ -360,11 +367,10 @@ fn e3_a_run_of_the_whole_statement_is_one_batch() {
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].shards.len(), 6);
     events_are_the_blocks(&setup, &block, &events, common::WHOLE, 1);
-    let (plain, _) = prove_block_streaming(&setup, &io, common::WHOLE, common::IN_FLIGHT, 1)
-        .expect("the block proves");
+    let (plain, _, _) = proved(&setup, &io, common::WHOLE, 1, 1);
     assert!(
         plain.to_bytes() == block.to_bytes(),
-        "the hook moved a byte"
+        "the schedule moved a byte"
     );
     verifier::verify_block(&setup.vk, &block, block.statement(), 1).expect("it verifies at 1");
 }

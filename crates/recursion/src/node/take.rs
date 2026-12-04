@@ -18,12 +18,12 @@
 //! the advice gives (§3.5) and its last call holds it to the journal's
 //! chain and count, so the node takes exactly the child's lists, in order.
 
-use constants::recursion::{phase, seal, NODE_JOURNAL_BYTES};
+use constants::recursion::{phase, seal};
 use constants::transcript_tags as tags;
 use field::{Fp, Fp2};
 use transcript::{Tag, RATE};
-use verifier_core::node::closing;
-use verifier_core::{GlobalChallenges, ProgramIdentity, Segment, VerifyError};
+use verifier_core::node::legacy::{closing, Segment, NODE_JOURNAL_BYTES};
+use verifier_core::{GlobalChallenges, ProgramIdentity, VerifyError};
 
 use super::{Blob, Left, Node, Sink, CLAIM_LANES, RECORD_BYTES};
 use crate::builder::{Builder, Class, Lane, Ledger, LANE_BYTES};

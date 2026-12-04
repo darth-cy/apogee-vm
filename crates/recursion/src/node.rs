@@ -37,11 +37,11 @@ pub mod run;
 pub mod take;
 
 use constants::guest_memory::{PUBLIC_INPUT_ORIGIN, PUBLIC_OUTPUT_ORIGIN, RAM_ORIGIN};
-use constants::recursion::{phase, seal, FAM_MAX, NODE_INPUT_BYTES, NODE_JOURNAL_BYTES};
+use constants::recursion::{phase, seal, FAM_MAX, NODE_INPUT_BYTES};
 use constants::transcript_tags as tags;
 use field::Fp;
 use transcript::RATE;
-use verifier_core::node::closing;
+use verifier_core::node::legacy::{closing, NODE_JOURNAL_BYTES};
 use verifier_core::VerifyError;
 
 use crate::builder::{At, Builder, Class, Lane, Ledger, LANE_BYTES};

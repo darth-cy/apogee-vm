@@ -15,9 +15,8 @@ use recursion::programs::frame;
 use recursion::programs::open::run::{open, plan};
 use recursion::programs::open::Frame;
 use transcript::io_digest;
-use verifier_core::{
-    derive_global_phase, memory_slots, record_chain, string_digest, NodeInput, ProgramIdentity,
-};
+use verifier_core::node::legacy::record_chain;
+use verifier_core::{derive_global_phase, memory_slots, string_digest, NodeInput, ProgramIdentity};
 
 /// `guests/public-io`'s advice in its own suite: 64 bytes.
 fn advice() -> Vec<u8> {

@@ -4,8 +4,8 @@
 //!
 //! ```text
 //! ProverSetup::new        register every family of the program's VmConfig, build its key
-//! prove_block_streaming   one execution as a block, in two passes, in runs of K: how every block is proved
-//! prove_block_streaming_events  the same, each batch handed over as it opens, its boundary state with it
+//! prove_block_streaming   one execution as a block, in two passes, in runs of K, each batch handed over as it opens
+//! Collect                 a standalone caller's hook: every batch kept, the block assembled from them
 //! pass1_window_bytes      what pass 1 holds at once, beside window_bytes, pass 2's
 //! statement_inputs        an archive's statement, in the order a streaming run fills its shards in
 //! global_commit_phase     run the global transcript over the statement, at a layer
@@ -114,9 +114,19 @@ use verifier_core::{
 pub use fill::{family_fill, Fill, ShardRows, ShardSource};
 pub use phases::{advance, finish, prove_block, Resume};
 pub use streaming::{
-    prove_block_streaming, prove_block_streaming_events, witness_block_streaming, BatchReady,
-    ShardWitness, StreamingReport, WitnessError, WitnessedBlock, DEFAULT_MAX_IN_FLIGHT,
+    prove_block_streaming, witness_block_streaming, BatchReady, BlockHeader, BlockSummary,
+    ClosingInputs, Collect, Handover, Limits, Position, ShardWitness, StreamingReport, Strings,
+    WitnessError, WitnessedBlock, DEFAULT_MAX_IN_FLIGHT,
 };
+
+/// What a sizing invariant holds (`docs/spec/orchestration.md` §4.6, §7.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SizeOf {
+    /// A batch's opening allowance ([`opening_allowance`]), to `O_K`.
+    Opening,
+    /// A handed-over batch's bytes ([`BatchReady::bytes`]), to `P`.
+    Batch,
+}
 
 /// Every way the prover refuses. One flat enum.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -157,6 +167,18 @@ pub enum ProverError {
     /// committing anything more (`docs/spec/streaming.md` §2). `rows` is the
     /// running padded-row total that passed it.
     Rows { rows: u64 },
+    /// A **sizing invariant** broken (`docs/spec/orchestration.md` §4.6,
+    /// §7.1): batch `batch`'s opening allowance, held to the hook's `O_K`
+    /// before it opens, or its handed-over bytes, held to its `P` before it is
+    /// handed over, is `size`, past `bound`. A defect of the derivation that
+    /// sized the deployment, never of the workload: the block stops, every
+    /// wait ending, and nothing waits for room it cannot have.
+    Sizing {
+        batch: usize,
+        of: SizeOf,
+        size: u64,
+        bound: u64,
+    },
     /// The job does not fit its worker even idle at its least concurrency,
     /// one shard in flight: it needs `required` bytes there, and the worker
     /// has `available`, its usable memory ([`usable_memory`]): a worker too
@@ -192,6 +214,20 @@ impl std::fmt::Display for ProverError {
             ProverError::Rows { rows } => write!(
                 f,
                 "the statement has {rows} rows, more than 2^32: no verifier accepts it"
+            ),
+            ProverError::Sizing {
+                batch,
+                of,
+                size,
+                bound,
+            } => write!(
+                f,
+                "batch {batch}'s {} is {size} bytes, past the deployment's bound of {bound}: \
+                 a defect of the derivation that sized it",
+                match of {
+                    SizeOf::Opening => "opening allowance",
+                    SizeOf::Batch => "hand-over",
+                }
             ),
             ProverError::Capacity {
                 required,
@@ -840,8 +876,7 @@ impl ProvingContext<'_> {
     /// Shard `(family, index)`'s position in statement order, for the debug log.
     #[cfg(feature = "debug-info")]
     fn position(&self, family: FamilyId, index: u32) -> usize {
-        let counts = &self.global.statement.shard_counts;
-        verifier_core::statement_shards(&self.setup.vk.config, counts)
+        verifier_core::statement_shards(&self.setup.vk.config, &self.global.statement)
             .iter()
             .position(|s| *s == (family, index))
             .unwrap_or_else(|| panic!("the statement has no shard ({family}, {index})"))
@@ -871,11 +906,7 @@ impl ProvingContext<'_> {
             "apogee shard    {:<22} [{}/{}] begin h={} witness-cols={}",
             debug::shard(family, index),
             self.position(family, index) + 1,
-            verifier_core::statement_shards(
-                &self.setup.vk.config,
-                &self.global.statement.shard_counts
-            )
-            .len(),
+            self.global.statement.order.len(),
             debug::height(reg.height),
             artifact.witness.len()
         );
@@ -1665,6 +1696,39 @@ pub fn opening_bytes_of(kinds: &[Kind]) -> u64 {
         Some(s) => pcs::open_bytes(&s),
         None => u64::MAX,
     }
+}
+
+/// What the opening model leaves out of a fold, at a few hundred bytes a
+/// block (`pcs::open_moments`): its challenges' and payloads' share.
+pub const LEFT_OUT_PER_BLOCK: u64 = 512;
+
+/// What the opening model leaves out of a fold, at a few kilobytes a group,
+/// a slice or an opening slice (`pcs::open_moments`): the opening slices,
+/// the quotients' copies, the patterns, the rows' `eq` table.
+pub const LEFT_OUT_PER_PIECE: u64 = 8 << 10;
+
+/// A batch's **opening allowance**, shards of `kinds` in their order, in
+/// bytes (`docs/spec/orchestration.md` §7.1): the opening model at the
+/// batch's own schedule, [`opening_bytes_of`], with what the model leaves
+/// out — [`LEFT_OUT_PER_BLOCK`] a block and [`LEFT_OUT_PER_PIECE`] a group, a
+/// slice and an opening slice of every fold. The prover holds it to the
+/// hook's `O_K` before it opens the batch ([`ProverError::Sizing`]), and a
+/// deployment's derivation bounds it over every legal batch; measurement
+/// confirms the bound, never sets it. `u64::MAX` for a batch the planner
+/// refuses, which nothing opens.
+pub fn opening_allowance(kinds: &[Kind]) -> u64 {
+    let shapes: Vec<Shape> = kinds.iter().map(Kind::shape).collect();
+    let Some(s) = Schedule::new(&shapes, pcs::GROUPING) else {
+        return u64::MAX;
+    };
+    let left_out: u64 = (0..s.folds())
+        .map(|h| {
+            let lay = Layout::new(&s.parts(h));
+            let pieces = (lay.groups.len() + lay.slices.len() + lay.opens.len()) as u64;
+            LEFT_OUT_PER_BLOCK * lay.blocks as u64 + LEFT_OUT_PER_PIECE * pieces
+        })
+        .sum();
+    pcs::open_bytes(&s).saturating_add(left_out)
 }
 
 /// Open batch `[start, start + shards.len())`, `docs/spec/proof.md` §5.2: a

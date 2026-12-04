@@ -43,10 +43,11 @@ use field::{Fp, Fp2};
 use pcs_verify::params::{Grouping, GROUPING, SETUP_VARS};
 use pcs_verify::SetupClaim;
 use transcript::{Digest, RATE, WIDTH};
+use verifier_core::node::legacy::{record_chain, NodeJournal, NodeLists, Segment};
 use verifier_core::{
-    committed_groups, derive_global_phase, public_io_words, record_chain, BatchShape, BlockClaim,
-    BlockProof, GlobalChallenges, NodeInput, NodeJournal, NodeLists, OpeningBatch, Padding,
-    ProgramIdentity, PublicInputs, Segment, ShardProof, VerifyError, VerifyingKey,
+    committed_groups, derive_global_phase, public_io_words, BatchShape, BlockClaim, BlockProof,
+    GlobalChallenges, NodeInput, OpeningBatch, Padding, ProgramIdentity, PublicInputs, ShardProof,
+    VerifyError, VerifyingKey,
 };
 
 use super::batch as steps;

@@ -63,10 +63,11 @@ use recursion::plan::{lay, plan, Plan, PlanError, Slot};
 use recursion::programs::frame::{initial_node, initial_record, Record, NODE_LANES};
 use recursion::table::{self, names, Table, TableError};
 use trace::FamilyTraces;
+use verifier_core::node::legacy::{NodeJournal, NodeLists};
 use verifier_core::{
     committed_groups, identity_digest, opening_shape, public_io_words, seal as seal_of,
-    statement_rows, BlockProof, BoundaryFinals, Commitment, FamilyCircuit, NodeInput, NodeJournal,
-    NodeLists, Profile, ProgramIdentity, PublicInputs, Setup, VerifyingKey, VmConfig, ZERO_DIGEST,
+    statement_rows, BlockProof, BoundaryFinals, Commitment, FamilyCircuit, NodeInput, Profile,
+    ProgramIdentity, PublicInputs, Setup, VerifyingKey, VmConfig, ZERO_DIGEST,
 };
 
 // ---------------------------------------------------------------------------

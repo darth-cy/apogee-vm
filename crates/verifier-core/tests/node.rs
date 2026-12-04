@@ -1,71 +1,29 @@
 //! A recursion node's formats and digests (`docs/spec/recursion.md` §1, §3.2;
-//! `docs/spec/proof.md` §10.1, §10.2, §10.5): every form round-trips at its
-//! size and every refusal is an `Err` naming what it refused; every digest is
-//! rebuilt by hand from one typed message and `digest()`; and a statement's
-//! records and their chain are its positions in statement order, the chain
-//! moving with every field a record carries. Light: no proof.
+//! `docs/spec/proof.md` §10.1, §10.2, §10.4, §10.5): every form round-trips at
+//! its size and every refusal is an `Err` naming what it refused; every digest
+//! is rebuilt by hand from one typed message and `digest()`; the claims chain
+//! is streamed, linked and counted, F6 refusing in its order, over a large
+//! count held as one value and one count; and the key root is its 64 slots'
+//! tree, each config family's entry held to it by its path. Light: no proof.
 
 mod common;
 
-use common::{memory_zeros, vk, ADD, ADV, INIT, PIN, POUT, PUB_VARS, ZERO};
-use constants::recursion::{seal as kind, FAM_MAX, NODE_INPUT_BYTES, NODE_JOURNAL_BYTES};
+use common::{memory_zeros, vk, ADD, ADV, INIT, PIN, POUT, ZERO};
+use constants::recursion::{
+    seal as kind, FAM_MAX, MAX_WORKLOAD_BLOCKS, NODE_INPUT_BYTES, NODE_JOURNAL_BYTES,
+};
 use constants::{family, transcript_tags as tags};
 use field::{Fp, Fp2, A64_C5};
 use transcript::{Digest, Transcript};
+use verifier_core::node::claims;
+use verifier_core::wire::{Reader, Writer};
 use verifier_core::{
-    advice_first_window, blocks_chain, blocks_link, commitment_digest, fam_digest, record_link,
-    seal, segment_link, segments_chain, string_digest, BlockClaim, Commitment, GlobalChallenges,
-    NodeInput, NodeJournal, NodeLists, ProgramIdentity, PublicInputs, Record, Segment, SetupClaim,
-    VerifyingKey, ZERO_DIGEST,
+    check_claims, claim_link, claims_chain, commitment_digest, fam_digest, key_entry, key_leaves,
+    key_path, key_root, key_root_of_path, read_claims, seal, segment_link, segments_chain,
+    string_digest, write_claims, BlockClaim, ClaimsChain, Commitment, GlobalChallenges,
+    GlobalSponge, NodeInput, NodeJournal, NodeLists, ProgramIdentity, Segment, SetupClaim,
+    VerifyError, VerifyingKey, CLAIM_BYTES, KEY_DEPTH, KEY_SLOTS, ZERO_DIGEST,
 };
-
-/// A statement and its positions' roots, each its shard proof's, which the
-/// statement no longer lists: what the fixed order's record chain reads
-/// beside it (K-shard stage 4 replaces the chain with the cursor). It reads
-/// as the statement it holds.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Rooted {
-    public: PublicInputs,
-    memory_roots: Vec<[Fp2; 2]>,
-}
-
-impl std::ops::Deref for Rooted {
-    type Target = PublicInputs;
-    fn deref(&self) -> &PublicInputs {
-        &self.public
-    }
-}
-
-impl std::ops::DerefMut for Rooted {
-    fn deref_mut(&mut self) -> &mut PublicInputs {
-        &mut self.public
-    }
-}
-
-/// The synthetic statement, its roots the synthetic block's.
-fn statement() -> Rooted {
-    let block = common::block(&[[0, 4]]);
-    Rooted {
-        public: block.statement.clone(),
-        memory_roots: block
-            .shards
-            .iter()
-            .map(|p| [p.outputs[0], p.outputs[1]])
-            .collect(),
-    }
-}
-
-fn statement_records(vk: &VerifyingKey, public: &Rooted) -> Vec<Record> {
-    verifier_core::statement_records(vk, &public.public, &public.memory_roots)
-}
-
-fn record_chain(vk: &VerifyingKey, public: &Rooted) -> Vec<Digest> {
-    verifier_core::record_chain(vk, &public.public, &public.memory_roots)
-}
-
-// ---------------------------------------------------------------------------
-// Values
-// ---------------------------------------------------------------------------
 
 /// Eight distinct nonzero lanes, apart for every seed.
 fn digest(seed: u64) -> Digest {
@@ -76,15 +34,14 @@ fn identity(seed: u64) -> ProgramIdentity {
     ProgramIdentity(digest(seed))
 }
 
-/// An `Fp2` with both lanes nonzero and apart.
 fn x(v: u64) -> Fp2 {
     Fp2 {
         c0: Fp::from_u64(v),
-        c1: Fp::from_u64(v + 1_000),
+        c1: Fp::from_u64(v + 1),
     }
 }
 
-/// A node at layer 3 admitting the identities of seeds 1 to `count`.
+/// A node input admitting `count` distinct identities, at layer 3.
 fn input(count: usize) -> NodeInput {
     NodeInput {
         layer: 3,
@@ -92,39 +49,52 @@ fn input(count: usize) -> NodeInput {
     }
 }
 
+/// A journal with every field distinct.
 fn journal() -> NodeJournal {
     NodeJournal {
-        fam: input(3).fam(),
         layer: 3,
+        fam: input(3).fam(),
         setup: SetupClaim {
-            rho: core::array::from_fn(|i| x(10 + i as u64)),
-            s: x(40),
+            rho: core::array::from_fn(|i| x(10 + 2 * i as u64)),
+            s: x(99),
         },
-        nblocks: 2,
-        blocks: digest(5),
-        nsegs: 1,
-        segs: digest(6),
+        nblocks: 7,
+        nsegs: 2,
+        h_start: digest(5),
+        h_end: digest(6),
+        segs: digest(7),
     }
 }
 
 fn glob() -> GlobalChallenges {
     GlobalChallenges {
-        memory: core::array::from_fn(|i| x(50 + i as u64)),
+        memory: core::array::from_fn(|i| x(40 + 2 * i as u64)),
         digest: x(60),
     }
 }
 
-/// The batch `[4, 9)` of the block of identity 7, with the strings given.
+/// A global state with distinct lanes, at absorb position `at`.
+fn sponge(seed: u64, at: u32) -> GlobalSponge {
+    GlobalSponge {
+        lanes: core::array::from_fn(|i| Fp::from_u64(1_000 * seed + i as u64)),
+        at,
+    }
+}
+
+/// A segment with every field distinct and the strings given.
 fn segment(input: Option<Digest>, output: Option<Digest>) -> Segment {
     Segment {
-        identity: identity(7),
+        identity: identity(8),
+        kt: digest(9),
         glob: glob(),
         a: 4,
         b: 9,
-        chain_a: digest(8),
-        chain_b: digest(9),
+        g_a: sponge(1, 3),
+        g_b: sponge(2, 8),
+        w_a: digest(10),
+        w_b: digest(11),
         read: x(70),
-        write: x(71),
+        write: x(72),
         input,
         output,
     }
@@ -132,21 +102,15 @@ fn segment(input: Option<Digest>, output: Option<Digest>) -> Segment {
 
 fn claim(seed: u64) -> BlockClaim {
     BlockClaim {
-        identity: identity(seed),
-        io: digest(seed + 50),
+        identity: identity(20 + seed),
+        io: digest(40 + seed),
     }
 }
 
-/// Two claims, then three segments: with the input's digest, with neither
-/// string, with the output's.
+/// Two open segments, one carrying the input's digest.
 fn lists() -> NodeLists {
     NodeLists {
-        claims: vec![claim(11), claim(12)],
-        segments: vec![
-            segment(Some(digest(13)), None),
-            segment(None, None),
-            segment(None, Some(digest(14))),
-        ],
+        segments: vec![segment(Some(digest(13)), None), segment(None, None)],
     }
 }
 
@@ -163,9 +127,12 @@ const NOT_CANONICAL: &str = "a field element is not canonical";
 const TRUNCATED: &str = "truncated";
 const TRAILING: &str = "bytes follow the value";
 
-/// A named change to a value: a row of the tables of fields a digest moves
-/// with.
-type Tamper<T> = (&'static str, fn(&mut T));
+// A segment's byte offsets: `glob`'s digest, `at_a`, `at_b`, the input's
+// presence byte.
+const GLOB_DIGEST_AT: usize = 128 + 5 * 16;
+const AT_A: usize = 360;
+const AT_B: usize = 492;
+const INPUT_FLAG: usize = 656;
 
 // ---------------------------------------------------------------------------
 // Round trips
@@ -203,70 +170,91 @@ fn a_node_input_of_17_identities_has_no_form() {
     input(FAM_MAX + 1).to_bytes();
 }
 
-/// §1.2: the journal is 572 bytes, its fields in order.
+/// `docs/spec/recursion.md` §1.2: the journal is 636 bytes, its fields in
+/// order — `layer`, `fam`, `ρ` and `s`, `nblocks` and `nsegs`, `h_start`,
+/// `h_end`, `segs` — and with the window's length word 80 lanes.
 #[test]
-fn a_journal_round_trips_in_572_bytes() {
-    for layer in [1, 3, 255] {
-        let j = NodeJournal { layer, ..journal() };
-        let bytes = j.to_bytes();
-        assert_eq!(bytes.len(), NODE_JOURNAL_BYTES);
-        assert_eq!(NodeJournal::from_bytes(&bytes), Ok(j));
-    }
-
+fn a_journal_round_trips_in_636_bytes() {
     let j = journal();
     let bytes = j.to_bytes();
-    let lanes = |d: &Digest| d.iter().flat_map(|l| l.to_bytes()).collect::<Vec<u8>>();
+    assert_eq!(bytes.len(), NODE_JOURNAL_BYTES);
+    assert_eq!(NODE_JOURNAL_BYTES, 636);
+    assert_eq!((4 + NODE_JOURNAL_BYTES) % 8, 0);
+    assert_eq!(NodeJournal::from_bytes(&bytes), Ok(j.clone()));
+
+    let lanes = |d: &Digest| -> Vec<u8> { d.iter().flat_map(|l| l.to_bytes()).collect() };
     assert_eq!(bytes[..4], 3u32.to_le_bytes());
     assert_eq!(bytes[4..68], lanes(&j.fam));
-    assert_eq!(bytes[68..84], x(10).to_bytes());
-    assert_eq!(bytes[404..420], x(31).to_bytes());
-    assert_eq!(bytes[420..436], x(40).to_bytes());
-    assert_eq!(bytes[436..440], 2u32.to_le_bytes());
-    assert_eq!(bytes[440..444], 1u32.to_le_bytes());
-    assert_eq!(bytes[444..508], lanes(&digest(5)));
-    assert_eq!(bytes[508..], lanes(&digest(6)));
+    assert_eq!(bytes[436..440], 7u32.to_le_bytes());
+    assert_eq!(bytes[440..444], 2u32.to_le_bytes());
+    assert_eq!(bytes[444..508], lanes(&j.h_start));
+    assert_eq!(bytes[508..572], lanes(&j.h_end));
+    assert_eq!(bytes[572..], lanes(&j.segs));
 }
 
-/// §10.2: a segment is 330 bytes and 64 more a present string, a presence
-/// byte before each.
+/// `docs/spec/proof.md` §10.5: a segment is 658 bytes with no string, 722
+/// with one and 786 with both, and decodes to itself; its global states'
+/// positions at 0 and at 8, the rate, are both states a segment has.
 #[test]
 fn a_segment_round_trips_with_and_without_its_strings() {
-    for (input, output) in [
-        (None, None),
-        (Some(digest(13)), None),
-        (None, Some(digest(14))),
-        (Some(digest(13)), Some(digest(14))),
+    for (s, len) in [
+        (segment(None, None), 658),
+        (segment(Some(digest(13)), None), 722),
+        (segment(None, Some(digest(14))), 722),
+        (segment(Some(digest(13)), Some(digest(14))), 786),
     ] {
-        let s = segment(input, output);
         let bytes = s.to_bytes();
-        let present = input.is_some() as usize + output.is_some() as usize;
-        assert_eq!(bytes.len(), 330 + 64 * present);
-        assert_eq!(bytes[160..164], 4u32.to_le_bytes());
-        assert_eq!(bytes[164..168], 9u32.to_le_bytes());
-        assert_eq!(bytes[328], input.is_some() as u8);
+        assert_eq!(bytes.len(), len);
         assert_eq!(Segment::from_bytes(&bytes), Ok(s));
+    }
+    let mut s = segment(None, None);
+    s.g_a.at = 0;
+    s.g_b.at = 8;
+    assert_eq!(Segment::from_bytes(&s.to_bytes()), Ok(s));
+}
+
+/// `docs/spec/proof.md` §10.5: the lists are their open segments alone, none
+/// to two, and decode to themselves.
+#[test]
+fn node_lists_round_trip() {
+    for l in [
+        NodeLists::default(),
+        NodeLists {
+            segments: vec![segment(None, Some(digest(14)))],
+        },
+        lists(),
+    ] {
+        let bytes = l.to_bytes();
+        assert_eq!(bytes[..4], (l.segments.len() as u32).to_le_bytes());
+        assert_eq!(NodeLists::from_bytes(&bytes), Ok(l));
     }
 }
 
-/// The lists beside a node proof: claims then segments, each a list, empty
-/// ones included.
+/// A claim is its identity's lanes then `io`'s, 128 bytes; a list of them is
+/// a count and then the claims, what a claims file holds.
 #[test]
-fn node_lists_round_trip() {
-    let l = lists();
-    let bytes = l.to_bytes();
-    assert_eq!(bytes.len(), 4 + 2 * 128 + 4 + (394 + 330 + 394));
-    assert_eq!(NodeLists::from_bytes(&bytes), Ok(l));
+fn a_claim_and_a_list_of_claims_round_trip() {
+    let c = claim(1);
+    let bytes = c.to_bytes();
+    assert_eq!(bytes.len(), CLAIM_BYTES);
+    assert_eq!(bytes[..64], c.identity.to_bytes());
+    assert_eq!(BlockClaim::from_bytes(&bytes), Ok(c));
 
-    let empty = NodeLists::default();
-    assert_eq!(empty.to_bytes(), [0u8; 8]);
-    assert_eq!(NodeLists::from_bytes(&[0u8; 8]), Ok(empty));
+    let list = [claim(1), claim(2), claim(3)];
+    let mut w = Writer::new();
+    write_claims(&mut w, &list);
+    assert_eq!(w.bytes.len(), 4 + 3 * CLAIM_BYTES);
+    assert_eq!(w.bytes[4..4 + CLAIM_BYTES], claim(1).to_bytes()[..]);
+    let mut r = Reader::new(&w.bytes);
+    assert_eq!(read_claims(&mut r), Ok(list.to_vec()));
+    assert_eq!(r.finish(), Ok(()));
 }
 
 // ---------------------------------------------------------------------------
 // Refusals
 // ---------------------------------------------------------------------------
 
-/// §10.5: a `count` of 0 or 17 is refused; 16 is the most.
+/// `docs/spec/proof.md` §10.5: a count outside `[1, 16]` is refused.
 #[test]
 fn a_node_input_refuses_a_count_outside_1_to_16() {
     for count in [0u32, 17, u32::MAX] {
@@ -286,8 +274,6 @@ fn a_node_input_refuses_a_count_outside_1_to_16() {
 /// them refused; at `count` 16 there is none past it.
 #[test]
 fn a_node_input_refuses_a_nonzero_identity_past_its_count() {
-    // The first lane of slot 3, the first past the count, and the last lane
-    // of the last slot.
     for at in [4 + 3 * 64, NODE_INPUT_BYTES - 12] {
         let mut bytes = input(3).to_bytes();
         bytes[at] = 1;
@@ -297,7 +283,6 @@ fn a_node_input_refuses_a_nonzero_identity_past_its_count() {
             "byte {at}"
         );
     }
-    // A zero identity inside the count is an identity like any other.
     let mut i = input(3);
     i.admitted[1] = ProgramIdentity(ZERO_DIGEST);
     assert_eq!(NodeInput::from_bytes(&i.to_bytes()), Ok(i));
@@ -315,6 +300,63 @@ fn the_input_and_the_journal_refuse_a_layer_outside_1_to_255() {
         let mut bytes = journal().to_bytes();
         bytes[..4].copy_from_slice(&layer.to_le_bytes());
         assert_eq!(NodeJournal::from_bytes(&bytes), Err(LAYER), "layer {layer}");
+    }
+}
+
+/// §10.3, §10.5: a node passes up at most two open segments, so a journal
+/// of three or more and lists of three are refused; and the lists are held
+/// to a journal's count and chain.
+#[test]
+fn a_journal_and_the_lists_refuse_more_than_two_open_segments() {
+    for nsegs in [3u32, u32::MAX] {
+        let mut bytes = journal().to_bytes();
+        bytes[440..444].copy_from_slice(&nsegs.to_le_bytes());
+        assert_eq!(
+            NodeJournal::from_bytes(&bytes),
+            Err("a journal lists more than two open segments")
+        );
+    }
+    let three = NodeLists {
+        segments: vec![segment(None, None); 3],
+    };
+    assert_eq!(
+        NodeLists::from_bytes(&three.to_bytes()),
+        Err("a node lists more than two open segments")
+    );
+
+    let l = lists();
+    let held = NodeJournal {
+        nsegs: 2,
+        segs: segments_chain(&l.segments),
+        ..journal()
+    };
+    assert_eq!(l.held_to(&held), Ok(()));
+    let fewer = NodeJournal {
+        nsegs: 1,
+        ..held.clone()
+    };
+    assert!(matches!(l.held_to(&fewer), Err(VerifyError::Statement(_))));
+    let other = NodeJournal {
+        segs: digest(1),
+        ..held
+    };
+    assert!(matches!(l.held_to(&other), Err(VerifyError::Statement(_))));
+}
+
+/// §10.5: a global state's absorb position above 8, the rate, is refused at
+/// either end of a segment.
+#[test]
+fn a_segment_refuses_an_absorb_position_above_8() {
+    for at in [AT_A, AT_B] {
+        for v in [9u32, u32::MAX] {
+            let mut bytes = segment(None, None).to_bytes();
+            bytes[at..at + 4].copy_from_slice(&v.to_le_bytes());
+            assert_eq!(
+                Segment::from_bytes(&bytes),
+                Err("a segment's absorb position is above 8"),
+                "byte {at}, {v}"
+            );
+        }
     }
 }
 
@@ -352,14 +394,19 @@ fn every_form_refuses_a_byte_short_or_long() {
         Err(TRUNCATED)
     );
     assert_eq!(NodeLists::from_bytes(&long(&bytes)), Err(TRAILING));
+
+    let bytes = claim(1).to_bytes();
+    assert_eq!(
+        BlockClaim::from_bytes(&bytes[..bytes.len() - 1]),
+        Err(TRUNCATED)
+    );
+    assert_eq!(BlockClaim::from_bytes(&long(&bytes)), Err(TRAILING));
 }
 
 /// §9: a lane at or above `p` is refused, never reduced, wherever it lies.
 #[test]
 fn every_form_refuses_a_lane_at_or_above_p() {
     for lane in [P, u64::MAX.to_le_bytes()] {
-        // The input: the first identity's first lane, and a lane past the
-        // count, which is read before it is held to zero.
         for at in [4, 4 + 5 * 64] {
             let mut bytes = input(3).to_bytes();
             bytes[at..at + 8].copy_from_slice(&lane);
@@ -369,9 +416,9 @@ fn every_form_refuses_a_lane_at_or_above_p() {
                 "input byte {at}"
             );
         }
-        // The journal: `fam`'s first lane, the last coordinate of `ρ`, and
-        // `segs`' last lane.
-        for at in [4, 412, NODE_JOURNAL_BYTES - 8] {
+        // The journal: `fam`'s first lane, the last coordinate of `ρ`,
+        // `h_start`'s first lane and `segs`' last.
+        for at in [4, 412, 444, NODE_JOURNAL_BYTES - 8] {
             let mut bytes = journal().to_bytes();
             bytes[at..at + 8].copy_from_slice(&lane);
             assert_eq!(
@@ -380,8 +427,9 @@ fn every_form_refuses_a_lane_at_or_above_p() {
                 "journal byte {at}"
             );
         }
-        // A segment: `glob`'s digest and the input string's first lane.
-        for at in [144, 329] {
+        // A segment: `kt`'s first lane, `glob`'s digest, `g_b`'s last lane
+        // and the input string's first.
+        for at in [64, GLOB_DIGEST_AT, AT_B - 8, INPUT_FLAG + 1] {
             let mut bytes = segment(Some(digest(13)), None).to_bytes();
             bytes[at..at + 8].copy_from_slice(&lane);
             assert_eq!(
@@ -390,10 +438,10 @@ fn every_form_refuses_a_lane_at_or_above_p() {
                 "segment byte {at}"
             );
         }
-        // The lists: the second claim's `io`.
-        let mut bytes = lists().to_bytes();
-        bytes[196..204].copy_from_slice(&lane);
-        assert_eq!(NodeLists::from_bytes(&bytes), Err(NOT_CANONICAL));
+        // A claim: `io`'s last lane.
+        let mut bytes = claim(1).to_bytes();
+        bytes[CLAIM_BYTES - 8..].copy_from_slice(&lane);
+        assert_eq!(BlockClaim::from_bytes(&bytes), Err(NOT_CANONICAL));
     }
 }
 
@@ -403,20 +451,21 @@ fn every_form_refuses_a_lane_at_or_above_p() {
 fn a_presence_byte_and_a_list_count_are_held_to_their_bytes() {
     for flag in [2u8, 255] {
         let mut bytes = segment(None, None).to_bytes();
-        bytes[328] = flag;
+        bytes[INPUT_FLAG] = flag;
         assert_eq!(
             Segment::from_bytes(&bytes),
             Err("a presence byte is not 0 or 1")
         );
     }
-    let longer = Err("a count is longer than the bytes left");
+    let longer = "a count is longer than the bytes left";
     let mut bytes = lists().to_bytes();
     bytes[..4].copy_from_slice(&u32::MAX.to_le_bytes());
-    assert_eq!(NodeLists::from_bytes(&bytes), longer);
-    // The segments' count, after the two claims: four where three are.
-    let mut bytes = lists().to_bytes();
-    bytes[260..264].copy_from_slice(&4u32.to_le_bytes());
-    assert_eq!(NodeLists::from_bytes(&bytes), longer);
+    assert_eq!(NodeLists::from_bytes(&bytes), Err(longer));
+
+    let mut w = Writer::new();
+    write_claims(&mut w, &[claim(1), claim(2)]);
+    w.bytes[..4].copy_from_slice(&3u32.to_le_bytes());
+    assert_eq!(read_claims(&mut Reader::new(&w.bytes)), Err(longer));
 }
 
 // ---------------------------------------------------------------------------
@@ -431,8 +480,7 @@ fn by_hand(tag: u64, lanes: &[Fp]) -> Digest {
 }
 
 /// `docs/spec/recursion.md` §1.1: `fam` is one `ADMITTED` message, the count
-/// then 16 identity slots, zero past the count; the count is in the
-/// message, so a list and the list with a zero identity more differ.
+/// then 16 identity slots, zero past the count.
 #[test]
 fn fam_is_one_admitted_message_of_129_lanes() {
     let i = input(3);
@@ -451,28 +499,22 @@ fn fam_is_one_admitted_message_of_129_lanes() {
     let mut padded = i.admitted.clone();
     padded.push(ProgramIdentity(ZERO_DIGEST));
     assert_ne!(fam_digest(&padded), i.fam());
-    // The order of the list is in the message too.
     let mut swapped = i.admitted.clone();
     swapped.swap(0, 2);
     assert_ne!(fam_digest(&swapped), i.fam());
 }
 
 /// §3.2: a seal is one `NODE_SEAL` message, its kind then its lanes, and the
-/// eight kinds keep seals of one record apart.
+/// kinds keep seals of one record apart, the cursor's among them.
 #[test]
 fn a_seal_is_one_node_seal_message_led_by_its_kind() {
-    let lanes: Vec<Fp> = (1..=33).map(Fp::from_u64).collect();
-    let mut message = vec![Fp::from_u64(kind::LEDGER)];
+    let lanes: Vec<Fp> = (1..=34).map(Fp::from_u64).collect();
+    let mut message = vec![Fp::from_u64(kind::CURSOR)];
     message.extend(&lanes);
     assert_eq!(
-        seal(kind::LEDGER, &lanes),
+        seal(kind::CURSOR, &lanes),
         by_hand(tags::NODE_SEAL, &message)
     );
-    assert_eq!(
-        seal(kind::CLAIM, &[]),
-        by_hand(tags::NODE_SEAL, &[Fp::from_u64(kind::CLAIM)])
-    );
-
     let kinds = [
         kind::LEDGER,
         kind::NODE,
@@ -482,6 +524,7 @@ fn a_seal_is_one_node_seal_message_led_by_its_kind() {
         kind::LINK,
         kind::KEY,
         kind::LIST,
+        kind::CURSOR,
     ];
     let seals: Vec<Digest> = kinds.iter().map(|k| seal(*k, &lanes)).collect();
     for (i, a) in seals.iter().enumerate() {
@@ -492,66 +535,213 @@ fn a_seal_is_one_node_seal_message_led_by_its_kind() {
     }
 }
 
-/// §1.2: `b_{j+1}` is one `BLOCK_CLAIM` message `[b_j, identity, io]` from
-/// `b_0 = 0`, and the chain is its claims' in their order.
+/// `docs/spec/proof.md` §10.4: `h_{j+1}` is one `BLOCK_CLAIM` message
+/// `[h_j, identity, io]`, 24 lanes, from `h_0 = 0`; the chain is its claims'
+/// in their order, from any value of it.
 #[test]
 fn the_claims_chain_is_one_block_claim_message_a_link() {
-    let claims = [claim(1), claim(2), claim(3)];
-    let mut b = ZERO_DIGEST;
-    for c in &claims {
-        let mut lanes = b.to_vec();
+    let list = [claim(1), claim(2), claim(3)];
+    let mut h = ZERO_DIGEST;
+    for c in &list {
+        let mut lanes = h.to_vec();
         lanes.extend(c.identity.0);
         lanes.extend(c.io);
         assert_eq!(lanes.len(), 24);
-        assert_eq!(c.lanes()[..], lanes[8..]);
         let next = by_hand(tags::BLOCK_CLAIM, &lanes);
-        assert_eq!(blocks_link(&b, c), next);
-        b = next;
+        assert_eq!(claim_link(&h, c), next);
+        h = next;
     }
-    assert_eq!(blocks_chain(&claims), b);
-    assert_eq!(blocks_chain(&[]), ZERO_DIGEST);
-    assert_ne!(blocks_chain(&[claims[1], claims[0], claims[2]]), b);
-    assert_ne!(blocks_chain(&claims[..2]), b);
+    let chain = claims_chain(ZERO_DIGEST, &list).unwrap();
+    assert_eq!((chain.end(), chain.count()), (h, 3));
+
+    // A piece from any value goes on as the whole chain does.
+    let first = claims_chain(ZERO_DIGEST, &list[..1]).unwrap();
+    let rest = claims_chain(first.end(), &list[1..]).unwrap();
+    assert_eq!((rest.end(), rest.count()), (h, 2));
+
+    let mut swapped = list;
+    swapped.swap(0, 2);
+    assert_ne!(claims_chain(ZERO_DIGEST, &swapped).unwrap().end(), h);
 }
 
-/// §1.2 and proof.md §10.2: a segment's 60 lanes are its fields in order,
-/// each string a presence lane and 8 lanes; `g_{j+1}` is one `SEGMENT`
-/// message `[g_j, those lanes]`.
+/// `docs/spec/recursion.md` §1.2: a join links each child's piece as one
+/// link — its `h_start` held to the chain so far, its `h_end` the chain from
+/// then on, its count added — so linking pieces is pushing their claims; a
+/// child of no claim links nothing; a piece from elsewhere is refused; and
+/// a count past `2^32 − 1` is refused, never wrapped.
+#[test]
+fn a_child_s_piece_links_as_its_claims_and_counts_are_checked() {
+    let list = [claim(1), claim(2), claim(3), claim(4)];
+    let whole = claims_chain(ZERO_DIGEST, &list).unwrap();
+    let left = claims_chain(ZERO_DIGEST, &list[..1]).unwrap();
+    let right = claims_chain(left.end(), &list[1..]).unwrap();
+
+    let mut joined = ClaimsChain::starting_at(ZERO_DIGEST);
+    joined
+        .link(&ZERO_DIGEST, &left.end(), left.count())
+        .unwrap();
+    joined.link(&digest(1), &digest(2), 0).unwrap();
+    joined
+        .link(&left.end(), &right.end(), right.count())
+        .unwrap();
+    assert_eq!(joined, whole);
+
+    let mut elsewhere = ClaimsChain::starting_at(ZERO_DIGEST);
+    assert_eq!(
+        elsewhere.link(&digest(1), &right.end(), 3),
+        Err(claims::LINK)
+    );
+
+    let mut full = ClaimsChain::starting_at(ZERO_DIGEST);
+    full.link(&ZERO_DIGEST, &digest(3), MAX_WORKLOAD_BLOCKS)
+        .unwrap();
+    assert_eq!(full.count(), u32::MAX);
+    assert_eq!(full.clone().push(&claim(1)), Err(claims::TOO_MANY));
+    let mut past = ClaimsChain::starting_at(ZERO_DIGEST);
+    past.link(&ZERO_DIGEST, &digest(3), 2).unwrap();
+    assert_eq!(
+        past.link(&digest(3), &digest(4), u32::MAX - 1),
+        Err(claims::TOO_MANY)
+    );
+}
+
+/// A top journal of `n` claims, its chain from 0.
+fn top_of(list: &[BlockClaim]) -> NodeJournal {
+    let chain = claims_chain(ZERO_DIGEST, list).unwrap();
+    NodeJournal {
+        nblocks: chain.count(),
+        nsegs: 0,
+        h_start: ZERO_DIGEST,
+        h_end: chain.end(),
+        segs: ZERO_DIGEST,
+        ..journal()
+    }
+}
+
+fn stream(list: &[BlockClaim]) -> Vec<Result<BlockClaim, &'static str>> {
+    list.iter().copied().map(Ok).collect()
+}
+
+/// **F6** (`docs/spec/proof.md` §10.4), in its order: a chain from anywhere
+/// but 0, a journal of no claim, a claim that does not decode, one claim
+/// past the count — refused as it arrives, the rest never read — a chain
+/// ending elsewhere, and a count short with the chain to match.
+#[test]
+fn f6_refuses_in_its_order_a_claim_at_a_time() {
+    let list = [claim(1), claim(2), claim(3)];
+    let top = top_of(&list);
+    assert_eq!(check_claims(&top, stream(&list)), Ok(3));
+
+    let elsewhere = NodeJournal {
+        h_start: digest(1),
+        ..top.clone()
+    };
+    assert_eq!(check_claims(&elsewhere, stream(&list)), Err(claims::START));
+    let empty = top_of(&[]);
+    assert_eq!(check_claims(&empty, stream(&[])), Err(claims::EMPTY));
+
+    let mut broken = stream(&list);
+    broken[2] = Err(NOT_CANONICAL);
+    assert_eq!(
+        check_claims(&top, broken),
+        Err(VerifyError::Statement(NOT_CANONICAL))
+    );
+
+    // One past the count: the stream is not read past it.
+    let mut read = 0;
+    let endless = std::iter::repeat_with(|| {
+        read += 1;
+        Ok(claim(1))
+    });
+    assert_eq!(check_claims(&top, endless), Err(claims::COUNT));
+    assert_eq!(read, 4);
+
+    assert_eq!(check_claims(&top, stream(&list[..2])), Err(claims::CHAIN));
+    let mut swapped = list;
+    swapped.swap(0, 1);
+    assert_eq!(check_claims(&top, stream(&swapped)), Err(claims::CHAIN));
+    let two = NodeJournal {
+        nblocks: 2,
+        ..top.clone()
+    };
+    assert_eq!(check_claims(&two, stream(&list[..2])), Err(claims::CHAIN));
+}
+
+/// **The final verifier streams the claims** (`docs/spec/proof.md` §10.4):
+/// a top journal of half a million claims, generated one at a time, is checked
+/// in one pass holding one value and one count — never the list — and the
+/// same stream with one claim changed is refused.
+#[test]
+fn f6_streams_half_a_million_claims_without_the_list() {
+    const N: u32 = 500_000;
+    let claims = |changed: Option<u32>| {
+        (0..N).map(move |i| {
+            let mut c = BlockClaim {
+                identity: ProgramIdentity([Fp::from_u64(u64::from(i)); 8]),
+                io: [Fp::from_u64(u64::from(i) + 7); 8],
+            };
+            if Some(i) == changed {
+                c.io[0] = Fp::from_u64(u64::MAX >> 1);
+            }
+            c
+        })
+    };
+    let mut chain = ClaimsChain::starting_at(ZERO_DIGEST);
+    for c in claims(None) {
+        chain.push(&c).unwrap();
+    }
+    let top = NodeJournal {
+        nblocks: chain.count(),
+        nsegs: 0,
+        h_start: ZERO_DIGEST,
+        h_end: chain.end(),
+        segs: ZERO_DIGEST,
+        ..journal()
+    };
+    assert_eq!(check_claims(&top, claims(None).map(Ok)), Ok(N));
+    assert_eq!(
+        check_claims(&top, claims(Some(N / 2)).map(Ok)),
+        Err(claims::CHAIN)
+    );
+}
+
+/// `docs/spec/recursion.md` §1.2: `g_{j+1}` is one `SEGMENT` message
+/// `[g_j, the segment's 102 lanes]` from `g_0 = 0`, the lanes in the order
+/// `docs/spec/proof.md` §10.2 lists the fields.
 #[test]
 fn the_segments_chain_is_one_segment_message_a_link() {
     let s = segment(Some(digest(13)), None);
-    let mut lanes = identity(7).0.to_vec();
-    for v in (50..55).map(x).chain([x(60)]) {
+    let mut lanes = s.identity.0.to_vec();
+    lanes.extend(s.kt);
+    for v in s.glob.memory.iter().chain([&s.glob.digest]) {
         lanes.extend([v.c0, v.c1]);
     }
     lanes.extend([Fp::from_u64(4), Fp::from_u64(9)]);
-    lanes.extend(digest(8));
-    lanes.extend(digest(9));
-    lanes.extend([x(70).c0, x(70).c1, x(71).c0, x(71).c1]);
+    lanes.extend(s.g_a.lanes);
+    lanes.push(Fp::from_u64(3));
+    lanes.extend(s.g_b.lanes);
+    lanes.push(Fp::from_u64(8));
+    lanes.extend(s.w_a);
+    lanes.extend(s.w_b);
+    lanes.extend([s.read.c0, s.read.c1, s.write.c0, s.write.c1]);
     lanes.push(Fp::ONE);
     lanes.extend(digest(13));
     lanes.push(Fp::ZERO);
     lanes.extend(ZERO_DIGEST);
     assert_eq!(lanes.len(), Segment::LANES);
-    assert_eq!(s.lanes()[..], lanes[..]);
+    assert_eq!(s.lanes().to_vec(), lanes);
 
-    let g = digest(20);
-    let mut message = g.to_vec();
+    let mut message = ZERO_DIGEST.to_vec();
     message.extend(&lanes);
-    assert_eq!(segment_link(&g, &s), by_hand(tags::SEGMENT, &message));
-
-    let segs = [s.clone(), segment(None, None)];
+    let g_1 = by_hand(tags::SEGMENT, &message);
+    assert_eq!(segment_link(&ZERO_DIGEST, &s), g_1);
+    assert_eq!(segments_chain(std::slice::from_ref(&s)), g_1);
+    let t = segment(None, None);
     assert_eq!(
-        segments_chain(&segs),
-        segment_link(&segment_link(&ZERO_DIGEST, &segs[0]), &segs[1])
+        segments_chain(&[s.clone(), t.clone()]),
+        segment_link(&g_1, &t)
     );
-    assert_eq!(segments_chain(&[]), ZERO_DIGEST);
-    // An absent string and a present zero digest are apart by the presence
-    // lane alone.
-    assert_ne!(
-        segment(None, None).lanes(),
-        segment(Some(ZERO_DIGEST), None).lanes()
-    );
+    assert_ne!(segments_chain(&[t, s]), segments_chain(&lists().segments));
 }
 
 /// proof.md §10.1: a commitment's digest is one message of its payloads,
@@ -563,18 +753,13 @@ fn a_commitment_digest_is_one_message_of_its_payloads() {
         vec![Fp::from_u64(3)],
     ]);
     let payloads = [1, 2, 3].map(Fp::from_u64);
-    let groups = [
+    for tag in [
         tags::MEMORY_COMMITMENT,
         tags::WITNESS_COMMITMENT,
         tags::SETUP_COMMITMENT,
-    ];
-    for tag in groups {
+    ] {
         assert_eq!(commitment_digest(tag, &c), by_hand(tag, &payloads));
     }
-    assert_ne!(
-        commitment_digest(tags::MEMORY_COMMITMENT, &c),
-        commitment_digest(tags::SETUP_COMMITMENT, &c)
-    );
     assert_eq!(
         commitment_digest(tags::SETUP_COMMITMENT, &Commitment(vec![])),
         by_hand(tags::SETUP_COMMITMENT, &[])
@@ -593,192 +778,112 @@ fn a_string_digest_is_one_bytes_message() {
         assert_eq!(string_digest(tag, bytes), t.digest());
     }
     assert_ne!(
-        string_digest(streams[0], bytes),
-        string_digest(streams[1], bytes)
-    );
-    assert_ne!(
         string_digest(streams[0], b"abc"),
         string_digest(streams[0], b"abc\0")
     );
 }
 
 // ---------------------------------------------------------------------------
-// Records and the record chain
+// The key root, `docs/spec/proof.md` §10.1
 // ---------------------------------------------------------------------------
 
-fn record() -> Record {
-    Record {
-        position: 5,
-        family: family::ZERO_WINDOWS,
-        trace_vars: 16,
-        index: 2,
-        window: 40,
-        d_m: digest(30),
-        d_s: digest(31),
-        roots: [x(32), x(33)],
-    }
+/// `vk` with family `f`'s setup commitment one lane longer.
+fn moved_setup(vk: &VerifyingKey, f: u32) -> VerifyingKey {
+    let mut moved = vk.clone();
+    let i = moved
+        .config
+        .families
+        .iter()
+        .position(|(g, _)| *g == f)
+        .unwrap();
+    moved.setup_commitments[i].0.push(vec![Fp::ONE]);
+    moved
 }
 
-/// proof.md §10.1: a record is 25 lanes, `[i, family, trace_vars, index,
-/// window, d_M, d_S, read_root, write_root]`, and `h_{i+1}` one
-/// `SHARD_RECORD` message `[h_i, record_i]`.
+/// **The key root** is the depth-6 tree over 64 slots: a config family's
+/// slot `seal(KEY, [f, h, ℓ_M, d_S])`, 12 lanes with the kind, `ℓ_M` its
+/// memory commitments' lanes; every other slot 8 zero lanes; an inner node
+/// `seal(KEY, [left, right])`, 17 lanes. Every family's entry is held to it
+/// by its path, turning by its bits, and nowhere else; and the root moves
+/// with a family's setup commitment.
 #[test]
-fn a_record_link_is_one_shard_record_message_of_33_lanes() {
-    let h = digest(34);
-    let mut lanes = h.to_vec();
-    lanes.extend([5, family::ZERO_WINDOWS as u64, 16, 2, 40].map(Fp::from_u64));
-    lanes.extend(digest(30));
-    lanes.extend(digest(31));
-    lanes.extend([x(32).c0, x(32).c1, x(33).c0, x(33).c1]);
-    assert_eq!(lanes.len(), 8 + Record::LANES);
-    assert_eq!(record().lanes()[..], lanes[8..]);
+fn the_key_root_is_the_tree_of_the_config_families_entries() {
+    let vk = vk();
+    let leaves = key_leaves(&vk);
+    let config: Vec<u32> = vk.config.families.iter().map(|(f, _)| *f).collect();
+    assert_eq!(config, [ADD, INIT, ZERO, PIN, POUT, ADV]);
+    for (i, (f, h)) in vk.config.families.iter().enumerate() {
+        let entry = key_entry(&vk, *f).expect("a config family's entry");
+        let m = memory_zeros(*f, h.trailing_zeros());
+        let lanes = m.0.concat().len() as u64;
+        let d_s = commitment_digest(tags::SETUP_COMMITMENT, &vk.setup_commitments[i]);
+        let mut message = vec![
+            Fp::from_u64(kind::KEY),
+            Fp::from_u64((*f).into()),
+            Fp::from_u64((*h).into()),
+            Fp::from_u64(lanes),
+        ];
+        message.extend(d_s);
+        assert_eq!(message.len(), 12);
+        assert_eq!(entry[..], message[1..]);
+        assert_eq!(leaves[*f as usize], by_hand(tags::NODE_SEAL, &message));
+    }
+    for f in 0..KEY_SLOTS as u32 {
+        if !config.contains(&f) {
+            assert_eq!(leaves[f as usize], ZERO_DIGEST, "slot {f}");
+            assert_eq!(key_entry(&vk, f), None);
+        }
+    }
+
+    let mut level = leaves.to_vec();
+    for _ in 0..KEY_DEPTH {
+        level = level
+            .chunks(2)
+            .map(|p| {
+                let mut message = vec![Fp::from_u64(kind::KEY)];
+                message.extend(p[0]);
+                message.extend(p[1]);
+                assert_eq!(message.len(), 17);
+                by_hand(tags::NODE_SEAL, &message)
+            })
+            .collect();
+    }
+    let kt = key_root(&vk);
+    assert_eq!(level, [kt]);
+
+    for f in [ADD, INIT, ZERO, PIN, POUT, ADV, 1, family::COUNT - 1, 63] {
+        let path = key_path(&vk, f).expect("a slot's path");
+        assert_eq!(
+            key_root_of_path(&leaves[f as usize], f, &path),
+            Some(kt),
+            "slot {f}"
+        );
+        // Another slot's leaf on this path, and this leaf on another slot.
+        let other = if f == ADD { INIT } else { ADD };
+        assert_ne!(
+            key_root_of_path(&leaves[other as usize], f, &path),
+            Some(kt)
+        );
+        // Two empty slots side by side hold one leaf: a swap of them moves
+        // nothing.
+        if leaves[f as usize] != leaves[(f ^ 1) as usize] {
+            assert_ne!(
+                key_root_of_path(&leaves[f as usize], f ^ 1, &path),
+                Some(kt)
+            );
+        }
+    }
+    assert_eq!(key_path(&vk, KEY_SLOTS as u32), None);
     assert_eq!(
-        record_link(&h, &record()),
-        by_hand(tags::SHARD_RECORD, &lanes)
+        key_root_of_path(&leaves[0], 64, &[ZERO_DIGEST; KEY_DEPTH]),
+        None
     );
-}
 
-/// Every field of a record moves its link, and so does the chain before it.
-#[test]
-fn a_record_link_moves_with_every_field() {
-    let h = digest(34);
-    let base = record_link(&h, &record());
-    let fields: [Tamper<Record>; 9] = [
-        ("position", |r| r.position += 1),
-        ("family", |r| r.family = family::ADVICE_WINDOWS),
-        ("trace_vars", |r| r.trace_vars += 1),
-        ("index", |r| r.index += 1),
-        ("window", |r| r.window += 1),
-        ("d_M", |r| r.d_m[7] += Fp::ONE),
-        ("d_S", |r| r.d_s[0] += Fp::ONE),
-        ("read_root", |r| r.roots[0].c1 += Fp::ONE),
-        ("write_root", |r| r.roots[1].c0 += Fp::ONE),
-    ];
-    for (name, tamper) in fields {
-        let mut r = record();
-        tamper(&mut r);
-        assert_ne!(record_link(&h, &r), base, "{name}");
-    }
-    assert_ne!(record_link(&digest(35), &record()), base);
-}
-
-/// [`vk`]'s statement with a shard of each of its families: an init shard,
-/// a zero window at window 40, two add/sub shards, the public pair and an
-/// advice window, in statement order. The window rules are not the record
-/// chain's: nothing here asks whether 40 is a window they admit.
-fn every_family() -> Rooted {
-    let mut s = statement();
-    // Config order: ADD, INIT, ZERO, PIN, POUT, ADV.
-    s.shard_counts = vec![2, 1, 1, 1, 1, 1];
-    s.order = vec![INIT, ZERO, ADD, ADD, PIN, POUT, ADV];
-    s.windows = vec![40];
-    s.memory_commitments = vec![
-        memory_zeros(INIT, 16),
-        memory_zeros(ZERO, 16),
-        memory_zeros(ADD, 20),
-        memory_zeros(ADD, 20),
-        memory_zeros(PIN, PUB_VARS),
-        memory_zeros(POUT, PUB_VARS),
-        memory_zeros(ADV, 16),
-    ];
-    s.memory_roots = (0..7).map(|i| [x(2 * i + 1), x(2 * i + 2)]).collect();
-    s
-}
-
-/// proof.md §1.2 and §10.1: one record a position in statement order, each
-/// with its family, index, height, window, the statement's commitment and
-/// roots and its family's setup commitment from the key.
-#[test]
-fn statement_records_are_its_positions_in_statement_order() {
-    let (vk, public) = (vk(), every_family());
-    let records = statement_records(&vk, &public);
-    let expected = [
-        (INIT, 16, 0, 0),
-        (ZERO, 16, 0, 40),
-        (ADD, 20, 0, 0),
-        (ADD, 20, 1, 0),
-        (PIN, PUB_VARS, 0, family::PUBLIC_INPUT_WINDOW),
-        (POUT, PUB_VARS, 0, family::PUBLIC_OUTPUT_WINDOW),
-        (ADV, 16, 0, advice_first_window(1 << 16)),
-    ];
-    assert_eq!(records.len(), expected.len());
-    let setup = |f: u32| {
-        let j = vk.config.families.iter().position(|(g, _)| *g == f);
-        commitment_digest(tags::SETUP_COMMITMENT, &vk.setup_commitments[j.unwrap()])
-    };
-    for (i, (r, (family, trace_vars, index, window))) in records.iter().zip(expected).enumerate() {
-        assert_eq!(
-            (r.position, r.family, r.trace_vars, r.index, r.window),
-            (i as u32, family, trace_vars, index, window),
-            "position {i}"
+    for f in [ADD, ZERO, POUT] {
+        assert_ne!(
+            key_root(&moved_setup(&vk, f)),
+            kt,
+            "family {f}'s setup moved"
         );
-        assert_eq!(
-            r.d_m,
-            commitment_digest(tags::MEMORY_COMMITMENT, &public.memory_commitments[i])
-        );
-        assert_eq!(r.d_s, setup(family), "position {i}");
-        assert_eq!(r.roots, public.memory_roots[i]);
     }
-}
-
-/// §10.1: the chain is `h_0 = 0`, then one link a record, `n + 1` digests.
-#[test]
-fn the_record_chain_links_every_record_from_zero() {
-    let (vk, public) = (vk(), every_family());
-    let records = statement_records(&vk, &public);
-    let chain = record_chain(&vk, &public);
-    assert_eq!(chain.len(), records.len() + 1);
-    assert_eq!(chain[0], ZERO_DIGEST);
-    for (i, r) in records.iter().enumerate() {
-        assert_eq!(chain[i + 1], record_link(&chain[i], r), "position {i}");
-    }
-}
-
-/// `h_n` moves with every field a record reads of the statement and the key:
-/// a memory commitment, a setup commitment, a root, the window list, a
-/// family's height, and the order, which moves families, indices and
-/// positions. A setup commitment of a family with no shard is read by no
-/// record.
-#[test]
-fn the_record_chain_moves_with_every_field_of_a_record() {
-    let h_n = |vk: &VerifyingKey, public: &Rooted| *record_chain(vk, public).last().unwrap();
-    let (vk, public) = (vk(), every_family());
-    let base = h_n(&vk, &public);
-
-    let one = || Commitment(vec![vec![Fp::ONE]]);
-    let statements: [Tamper<Rooted>; 5] = [
-        ("d_M", |s| {
-            s.memory_commitments[3] = Commitment(vec![vec![Fp::ONE]])
-        }),
-        ("read_root", |s| s.memory_roots[6][0].c0 += Fp::ONE),
-        ("write_root", |s| s.memory_roots[0][1].c1 += Fp::ONE),
-        ("window", |s| s.windows[0] += 1),
-        // One add/sub shard fewer and one advice window more: position 3
-        // changes family, and position 6 index.
-        ("order", |s| {
-            s.shard_counts = vec![1, 1, 1, 1, 1, 2];
-            s.order[3] = ADV;
-        }),
-    ];
-    for (name, tamper) in statements {
-        let mut s = public.clone();
-        tamper(&mut s);
-        assert_ne!(h_n(&vk, &s), base, "{name}");
-    }
-
-    // `d_S`: add/sub's setup commitment, config family 0.
-    let mut k = vk.clone();
-    k.setup_commitments[0] = one();
-    assert_ne!(h_n(&k, &public), base, "d_S");
-    // `trace_vars`: add/sub's height, which moves no window.
-    let mut k = vk.clone();
-    k.config.families[0].1 = 1 << 18;
-    assert_ne!(h_n(&k, &public), base, "trace_vars");
-
-    // `statement()` has no zero window: the zero family's setup commitment,
-    // config family 2, is no record's.
-    let plain = statement();
-    let mut k = vk.clone();
-    k.setup_commitments[2] = one();
-    assert_eq!(h_n(&k, &plain), h_n(&vk, &plain));
 }

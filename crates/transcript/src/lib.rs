@@ -190,6 +190,20 @@ impl TranscriptSnapshot {
     pub fn squeezed(&self) -> usize {
         self.squeezed as usize
     }
+
+    /// The snapshot of a sponge that has only absorbed since its last
+    /// squeeze: `state` its 16 lanes, `absorbed` its absorb position, its
+    /// squeeze position [`RATE`], as after any absorb; `None` for an absorb
+    /// position past the rate. What a global sponge carried as lanes and a
+    /// position resumes from (`docs/spec/proof.md` §10.1), for G1 to G7
+    /// only absorb.
+    pub fn absorbing(state: [Fp; WIDTH], absorbed: usize) -> Option<TranscriptSnapshot> {
+        (absorbed <= RATE).then_some(TranscriptSnapshot {
+            state,
+            absorbed: absorbed as u8,
+            squeezed: RATE as u8,
+        })
+    }
 }
 
 /// The Poseidon2-A64-C5 duplex transcript.

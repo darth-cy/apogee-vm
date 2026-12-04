@@ -355,7 +355,7 @@ from batch to batch:
   id, `constants::family::COUNT` of them, and the last `ZERO_WINDOWS` id taken, 0 before the
   first, 34 lanes; a position's shard index is its family's count before it;
 - `kt`, the **key root**: the depth-6 Merkle root over 64 slots, family `f`'s entry
-  `(f, h, ℓ_M, d_S)` at slot `f` — its height, its memory commitment's lanes and its setup
+  `(f, h, ℓ_M, d_S)` at slot `f` — its height in rows, its memory commitment's lanes and its setup
   commitment's digest — and every other slot empty, its leaves and nodes `seal(KEY, …)`; the
   directions of slot `f`'s path are `f`'s bits.
 

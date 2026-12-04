@@ -68,8 +68,15 @@ fn holds_the_final_proof(
     fin.write(&dir, stem).expect("written");
     let (vk, public, block, read) =
         verifier::proof_archive::read_final(&dir, stem).expect("read back");
-    let accepted = verifier::verify_final(admitted, &vk, &block, &public, &read)
+    let mut accepted = Vec::new();
+    let streamed = read.inspect(|c| {
+        if let Ok(c) = c {
+            accepted.push(*c);
+        }
+    });
+    let n = verifier::verify_final(admitted, &vk, &block, &public, streamed)
         .unwrap_or_else(|e| panic!("the archive is a final proof: {e}"));
+    assert_eq!(n as usize, claims.len());
     assert_eq!(accepted, claims);
 }
 

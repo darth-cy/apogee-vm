@@ -68,15 +68,18 @@ fn a_logged_block_is_the_block_the_prover_makes() {
     let setup = common::setup();
     let io = common::empty_io();
 
+    let block = || {
+        let mut batches = prover::Collect::default();
+        let summary =
+            prover::prove_block_streaming(&setup, &io, 1, common::IN_FLIGHT, &mut batches, 0)
+                .expect("the block");
+        batches.into_block(&summary)
+    };
     std::env::set_var(prover::debug::VAR, "off");
-    let silent = prover::prove_block_streaming(&setup, &io, common::IN_FLIGHT, 0)
-        .expect("the block")
-        .0;
+    let silent = block();
 
     std::env::set_var(prover::debug::VAR, "deep");
-    let logged = prover::prove_block_streaming(&setup, &io, common::IN_FLIGHT, 0)
-        .expect("the block")
-        .0;
+    let logged = block();
     std::env::remove_var(prover::debug::VAR);
 
     assert_eq!(

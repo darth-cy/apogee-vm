@@ -23,11 +23,12 @@
 use std::sync::OnceLock;
 
 use constants::family;
-use constants::recursion::{NODE_INPUT_BYTES, NODE_JOURNAL_BYTES};
+use constants::recursion::NODE_INPUT_BYTES;
 use constraints::CircuitArtifact;
 use pcs_verify::params::GROUPING;
 use pcs_verify::relation::Layout as Successor;
 use pcs_verify::{Schedule, Shape};
+use verifier_core::node::legacy::NODE_JOURNAL_BYTES;
 use verifier_core::{Kind, NodeInput};
 
 use crate::builder::LANE_BYTES;
