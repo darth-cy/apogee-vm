@@ -14,9 +14,10 @@ use field::{Fp, Fp2};
 use recursion::programs::frame;
 use recursion::programs::shard::run::{claim_link, shards};
 use recursion::programs::shard::{INPUT_STRING, OUTPUT_STRING};
+use verifier_core::node::legacy::record_chain;
 use verifier_core::{
-    commitment_digest, derive_global_phase, record_chain, statement_shards, string_digest,
-    verify_shard_local, Kind, ZERO_DIGEST,
+    commitment_digest, derive_global_phase, statement_shards, string_digest, verify_shard_local,
+    Kind, ZERO_DIGEST,
 };
 
 /// `guests/public-io`'s advice in its own suite: 64 bytes.

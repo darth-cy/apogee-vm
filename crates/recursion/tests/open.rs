@@ -24,11 +24,11 @@ use recursion::programs::open;
 use recursion::programs::open::run::{open, plan, recomputed_identity, Refusal, Runner, Step};
 use recursion::programs::open::{lanes, position, stage, walk, Frame, HAND_LANES};
 use transcript::io_digest;
+use verifier_core::node::legacy::record_chain;
 use verifier_core::{
     committed_groups, derive_global_phase, identity_digest, memory_slots, opening_shape,
-    record_chain, statement_rows, string_digest, BoundaryFinals, Commitment, FamilyCircuit,
-    NodeInput, ProgramIdentity, PublicInputs, Setup, VerifyError, VerifyingKey, VmConfig,
-    ZERO_DIGEST,
+    statement_rows, string_digest, BoundaryFinals, Commitment, FamilyCircuit, NodeInput,
+    ProgramIdentity, PublicInputs, Setup, VerifyError, VerifyingKey, VmConfig, ZERO_DIGEST,
 };
 
 /// The window families' height in every key here.

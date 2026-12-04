@@ -36,11 +36,12 @@ use std::fmt;
 use std::sync::OnceLock;
 
 use constants::family;
-use constants::recursion::{NODE_INPUT_BYTES, NODE_JOURNAL_BYTES};
+use constants::recursion::NODE_INPUT_BYTES;
 use field::Fp;
 use pcs_verify::params::GROUPING;
 use program::rx::{IoMask, RxOp};
 use transcript::RATE;
+use verifier_core::node::legacy::NODE_JOURNAL_BYTES;
 use verifier_core::{Kind, Profile};
 
 use crate::builder::LANE_BYTES;

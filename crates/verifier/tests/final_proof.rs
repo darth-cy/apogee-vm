@@ -34,7 +34,8 @@ use verifier::{
     SetupClaim, VerifyError, VerifyingKey,
 };
 use verifier_core::{
-    blocks_chain, segments_chain, GlobalChallenges, Segment, Setup, SETUP_VARS, ZERO_DIGEST,
+    claims_chain, segments_chain, GlobalChallenges, GlobalSponge, Segment, Setup, SETUP_VARS,
+    ZERO_DIGEST,
 };
 
 /// The top node's layer.
@@ -103,10 +104,16 @@ fn journal(input: &NodeInput, setup: SetupClaim, segments: &[Segment]) -> NodeJo
         layer: input.layer,
         setup,
         nblocks: 2,
-        blocks: blocks_chain(&claims()),
         nsegs: segments.len() as u32,
+        h_start: ZERO_DIGEST,
+        h_end: claims_chain(ZERO_DIGEST, &claims()).unwrap().end(),
         segs: segments_chain(segments),
     }
+}
+
+/// `claims` as `verify_final` streams them.
+fn stream(claims: &[BlockClaim]) -> Vec<Result<BlockClaim, &'static str>> {
+    claims.iter().copied().map(Ok).collect()
 }
 
 /// `guests/echo` proved at [`LAYER`] on `input`, its advice and so its
@@ -156,16 +163,16 @@ fn a_final_proof_is_accepted_whole_and_refused_at_each_check() {
 
     // Accepted whole, with its claims, in memory and from its four files.
     assert_eq!(
-        verify_final(&admitted, vk, &block, public, &claims),
-        Ok(claims.clone())
+        verify_final(&admitted, vk, &block, public, stream(&claims)),
+        Ok(2)
     );
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("final-proof-{}", std::process::id()));
-    write_final(&dir, "top", vk, &block, &claims).expect("the final proof writes");
+    write_final(&dir, "top", vk, &block, claims.iter().copied()).expect("the final proof writes");
     let (vk2, public2, block2, claims2) = read_final(&dir, "top").expect("it reads back");
     assert_eq!(
-        verify_final(&admitted, &vk2, &block2, &public2, &claims2),
-        Ok(claims.clone())
+        verify_final(&admitted, &vk2, &block2, &public2, claims2),
+        Ok(2)
     );
     std::fs::remove_dir_all(&dir).ok();
 
@@ -173,12 +180,12 @@ fn a_final_proof_is_accepted_whole_and_refused_at_each_check() {
     let statement = VerifyError::Statement;
     let other = ProgramIdentity([Fp::from_u64(9); 8]);
     assert_eq!(
-        verify_final(&[other], vk, &block, public, &claims),
+        verify_final(&[other], vk, &block, public, stream(&claims)),
         Err(statement("the key's identity is not an admitted one"))
     );
     for list in [[vk.identity, other], [other, vk.identity]] {
         assert_eq!(
-            verify_final(&list, vk, &block, public, &claims),
+            verify_final(&list, vk, &block, public, stream(&claims)),
             Err(statement(
                 "the node's admitted identities are not the verifier's"
             ))
@@ -196,11 +203,11 @@ fn a_final_proof_is_accepted_whole_and_refused_at_each_check() {
         .expect("a shard with a GKR pass");
     tampered.shards[i].gkr.layers[0].final_evals[0] += Fp2::ONE;
     assert!(matches!(
-        verify_final(&admitted, vk, &tampered, public, &claims),
+        verify_final(&admitted, vk, &tampered, public, stream(&claims)),
         Err(VerifyError::Constraint { .. })
     ));
     assert_eq!(
-        verify_final(&admitted, &moved_setup(vk), &block, public, &claims),
+        verify_final(&admitted, &moved_setup(vk), &block, public, stream(&claims)),
         Err(VerifyError::Opening("the setup claim does not hold"))
     );
 
@@ -215,7 +222,7 @@ fn a_final_proof_is_accepted_whole_and_refused_at_each_check() {
         (
             "one fewer",
             fewer,
-            "the claims are not as many as the journal's",
+            "the claims are not the journal's chain",
         ),
         (
             "two swapped",
@@ -229,7 +236,7 @@ fn a_final_proof_is_accepted_whole_and_refused_at_each_check() {
         ),
     ] {
         assert_eq!(
-            verify_final(&admitted, vk, &block, public, &list),
+            verify_final(&admitted, vk, &block, public, stream(&list)),
             Err(statement(want)),
             "{name}"
         );
@@ -238,14 +245,23 @@ fn a_final_proof_is_accepted_whole_and_refused_at_each_check() {
     // F4: a journal listing an open segment, proved; its block verifies.
     let segment = Segment {
         identity: other,
+        kt: ZERO_DIGEST,
         glob: GlobalChallenges {
             memory: [Fp2::ONE; 5],
             digest: Fp2::ONE,
         },
         a: 0,
         b: 4,
-        chain_a: ZERO_DIGEST,
-        chain_b: [Fp::ONE; 8],
+        g_a: GlobalSponge {
+            lanes: [Fp::ZERO; 16],
+            at: 0,
+        },
+        g_b: GlobalSponge {
+            lanes: [Fp::ONE; 16],
+            at: 8,
+        },
+        w_a: ZERO_DIGEST,
+        w_b: [Fp::ONE; 8],
         read: Fp2::ONE,
         write: Fp2::ONE,
         input: None,
@@ -254,7 +270,7 @@ fn a_final_proof_is_accepted_whole_and_refused_at_each_check() {
     let open = prove(&setup, &input, &journal(&input, true_claim, &[segment]));
     assert!(verify_block(vk, &open, open.statement(), LAYER).is_ok());
     assert_eq!(
-        verify_final(&admitted, vk, &open, open.statement(), &claims),
+        verify_final(&admitted, vk, &open, open.statement(), stream(&claims)),
         Err(statement("the journal lists an open segment"))
     );
 
@@ -267,7 +283,7 @@ fn a_final_proof_is_accepted_whole_and_refused_at_each_check() {
     let falsely = prove(&setup, &input, &journal(&input, false_claim, &[]));
     assert!(verify_block(vk, &falsely, falsely.statement(), LAYER).is_ok());
     assert_eq!(
-        verify_final(&admitted, vk, &falsely, falsely.statement(), &claims),
+        verify_final(&admitted, vk, &falsely, falsely.statement(), stream(&claims)),
         Err(VerifyError::Opening("the setup claim does not hold"))
     );
 }

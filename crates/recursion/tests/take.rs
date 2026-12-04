@@ -41,12 +41,15 @@ use recursion::programs::opening::Kind;
 use recursion::programs::shard::Batch;
 use recursion::{prove_leaf, prove_node, Fail, Native, NodeSetup, Tape};
 use transcript::{Digest, RATE, WIDTH};
-use verifier_core::node::closing;
+use verifier_core::node::legacy::closing;
+use verifier_core::node::legacy::{
+    blocks_chain, blocks_link, close_segments, segment_link, segment_of_batch, segments_chain,
+    NodeJournal, NodeLists, Segment,
+};
 use verifier_core::{
-    blocks_chain, blocks_link, check_setup_claim, close_segments, derive_global_phase,
-    seal as seal_of, segment_link, segment_of_batch, segments_chain, string_digest,
-    verify_shard_local, BlockClaim, BlockProof, GlobalChallenges, NodeInput, NodeJournal,
-    NodeLists, Profile, ProgramIdentity, Segment, VerifyError, VerifyingKey, ZERO_DIGEST,
+    check_setup_claim, derive_global_phase, seal as seal_of, string_digest, verify_shard_local,
+    BlockClaim, BlockProof, GlobalChallenges, NodeInput, Profile, ProgramIdentity, VerifyError,
+    VerifyingKey, ZERO_DIGEST,
 };
 
 // ---------------------------------------------------------------------------
@@ -1262,8 +1265,8 @@ fn a_closing_join_over_proved_leaves_is_a_final_proof() {
         node.vk(),
         &proof.block,
         proof.public(),
-        &proof.lists.claims,
+        proof.lists.claims.iter().copied().map(Ok),
     )
     .unwrap_or_else(|e| panic!("the join is a final proof: {e}"));
-    assert_eq!(claims, [claim]);
+    assert_eq!(claims, 1);
 }

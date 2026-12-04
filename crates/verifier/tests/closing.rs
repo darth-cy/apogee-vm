@@ -23,8 +23,8 @@ use verifier::{
 };
 use verifier_core::node::closing;
 use verifier_core::{
-    check_setup_claim, close_segments, derive_global_phase, segment_of_batch, string_digest,
-    verify_shard_local, Segment, Setup,
+    check_setup_claim, close_segments, derive_global_phase, global_commit_bounded,
+    segment_of_batch, string_digest, verify_shard_local, ClosingInputs, Segment, Setup,
 };
 
 /// Two shards a batch: `K` = 2.
@@ -47,6 +47,8 @@ fn close_block(
 ) -> Result<Closed, VerifyError> {
     let public = block.statement();
     let global = derive_global_phase(vk, public, 0)?;
+    // Every batch's boundary state, in the prover's one pass.
+    let (_, bounds) = global_commit_bounded(vk, public, 0, TWO);
     let mut segments = Vec::with_capacity(block.openings.len());
     let mut setup = Vec::with_capacity(block.openings.len());
     for batch in &block.openings {
@@ -60,19 +62,18 @@ fn close_block(
             .iter()
             .map(|s| verify_shard_local(vk, &global, s, public))
             .collect::<Result<Vec<_>, _>>()?;
-        let (segment, claim) = segment_of_batch(
-            vk,
-            &global,
-            public,
-            &common::roots_of(block),
-            shards,
-            &claims,
-            batch,
-        )?;
+        let start = bounds
+            .starts
+            .iter()
+            .find(|b| b.position == batch.start)
+            .ok_or(VerifyError::Statement("no boundary state at the batch's start"))?;
+        let (segment, claim) =
+            segment_of_batch(vk, &global, public, shards, &claims, batch, start)?;
         segments.push(segment);
         setup.push(claim);
     }
-    let claim = close_segments(admitted, vk, public, &common::roots_of(block), &segments)?;
+    let (claim, record) = close_segments(admitted, vk, &ClosingInputs::of(public), &segments)?;
+    assert_eq!(record, global.digest, "the record is the statement's");
     for c in &setup {
         check_setup_claim(vk, c)?;
     }
@@ -186,34 +187,51 @@ fn a_block_cut_into_batches_closes_exactly_when_verify_block_accepts_it() {
         }
     }
 
-    // The honest segments, each check's fault.
-    let roots = common::roots_of(&block);
-    let close = |s: &[Segment]| close_segments(&[], vk, public, &roots, s);
-    assert_eq!(close(&honest), Ok(claim));
+    // The honest segments, each check's fault: merging's first, then
+    // closing's, from the block's closing inputs alone, through their bytes.
+    let inputs = ClosingInputs::from_bytes(&ClosingInputs::of(public).to_bytes())
+        .expect("the closing inputs read back");
+    let global = derive_global_phase(vk, public, 0).expect("the statement");
+    assert_eq!(
+        close_segments(&[], vk, &inputs, &honest),
+        Ok((claim, global.digest))
+    );
+    let close = |s: &[Segment]| close_segments(&[], vk, &inputs, s).map(|c| c.0);
     let mut s = honest.clone();
     s.swap(0, 1);
-    assert_eq!(close(&s), Err(closing::RANGE), "two swapped");
+    assert_eq!(close(&s), Err(closing::LINK), "two swapped");
     for j in 0..n {
         let mut s = honest.clone();
         s.remove(j);
-        assert_eq!(close(&s), Err(closing::RANGE), "segment {j} dropped");
+        let at_an_end = j == 0 || j == n - 1;
+        assert_eq!(
+            close(&s),
+            Err(if at_an_end { closing::RANGE } else { closing::LINK }),
+            "segment {j} dropped"
+        );
 
         let mut s = honest.clone();
         s[j] = theirs[j].clone();
         assert_eq!(
             close(&s),
-            Err(closing::GLOB),
+            Err(closing::AGREE),
             "segment {j} from the other block"
         );
     }
-    assert_eq!(close(&theirs), Err(closing::GLOB), "the other block's");
+    assert!(
+        matches!(close(&theirs), Err(closing::START) | Err(closing::RANGE)),
+        "the other block's: {:?}",
+        close(&theirs)
+    );
     let layer_1 = derive_global_phase(vk, public, 1).expect("the statement at layer 1");
     let mut s = honest.clone();
-    s[n - 1].glob = layer_1;
+    for seg in &mut s {
+        seg.glob = layer_1;
+    }
     assert_eq!(close(&s), Err(closing::GLOB), "the layer-1 challenges");
     let mut s = honest.clone();
-    s[0].chain_b = honest[1].chain_b;
-    assert_eq!(close(&s), Err(closing::CHAIN), "a chain link moved");
+    s[0].w_b = honest[1].w_b;
+    assert_eq!(close(&s), Err(closing::LINK), "a cursor link moved");
 
     let input = honest
         .iter()
@@ -225,15 +243,11 @@ fn a_block_cut_into_batches_closes_exactly_when_verify_block_accepts_it() {
         .expect("a batch holds the output window");
     let mut s = honest.clone();
     s[input].input = theirs[input].input;
-    assert_eq!(
-        close(&s),
-        Err(closing::INPUT),
-        "the other statement's input"
-    );
+    assert_eq!(close(&s), Err(closing::IO), "the other statement's input");
     let mut s = honest.clone();
     s[output].output = Some(string_digest(
         constants::transcript_tags::PUBLIC_OUTPUT_STREAM,
         b"another journal",
     ));
-    assert_eq!(close(&s), Err(closing::OUTPUT), "another output");
+    assert_eq!(close(&s), Err(closing::IO), "another output");
 }

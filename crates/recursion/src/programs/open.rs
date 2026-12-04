@@ -52,11 +52,12 @@
 pub mod run;
 
 use constants::memory::HALT_PC;
-use constants::recursion::{phase, seal, FAM_MAX, NODE_INPUT_BYTES, NODE_JOURNAL_BYTES};
+use constants::recursion::{phase, seal, FAM_MAX, NODE_INPUT_BYTES};
 use constants::transcript_tags as tags;
 use constants::{address_space, family, guest_memory, PROTOCOL_VERSION};
 use field::{Fp, Fp2};
 use transcript::{Digest as LaneDigest, RATE, WIDTH};
+use verifier_core::node::legacy::NODE_JOURNAL_BYTES;
 use verifier_core::{
     advice_first_window, committed_groups, opening_shape, FamilyCircuit, VerifyError,
     MAX_STATEMENT_ROWS,

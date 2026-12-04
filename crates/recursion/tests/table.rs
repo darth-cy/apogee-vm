@@ -21,7 +21,8 @@ use recursion::native::{Call, Run};
 use recursion::plan::{lay, PlanError};
 use recursion::programs::frame::Record;
 use recursion::table::{self, names, position, string_pieces, Table};
-use verifier_core::{NodeJournal, NodeLists, ZERO_DIGEST};
+use verifier_core::node::legacy::{NodeJournal, NodeLists};
+use verifier_core::ZERO_DIGEST;
 
 /// `class`'s table at the reference deployment's menu.
 fn reference(class: Class) -> Table {

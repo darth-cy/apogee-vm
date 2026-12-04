@@ -36,11 +36,11 @@ use recursion::programs::terminal::{self, Term};
 use recursion::table::names;
 use recursion::{Fail, Native, Tape};
 use transcript::{Digest, RATE, WIDTH};
-use verifier_core::node::closing;
+use verifier_core::node::legacy::closing;
+use verifier_core::node::legacy::{blocks_chain, blocks_link, NodeJournal};
 use verifier_core::{
-    blocks_chain, blocks_link, commitment_digest, derive_global_phase, public_io_words,
-    seal as seal_of, verify_shard_local, BlockClaim, BlockProof, NodeInput, NodeJournal,
-    ProgramIdentity, VerifyError, ZERO_DIGEST,
+    commitment_digest, derive_global_phase, public_io_words, seal as seal_of, verify_shard_local,
+    BlockClaim, BlockProof, NodeInput, ProgramIdentity, VerifyError, ZERO_DIGEST,
 };
 
 fn layout() -> Layout {

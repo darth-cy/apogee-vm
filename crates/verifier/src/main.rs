@@ -62,13 +62,22 @@ fn verify(admitted: &Path, dir: &Path, stem: &str) {
     let admitted = read_admitted(admitted).unwrap_or_else(|e| usage(&e));
     let (vk, public, block, claims) = read_final(dir, stem).unwrap_or_else(|e| fail(&e));
     let name = dir.join(stem);
-    let claims = verify_final(&admitted, &vk, &block, &public, &claims)
+    // Each claim kept as F6 streams it, printed only once the whole final
+    // proof is accepted.
+    let mut kept = Vec::new();
+    let streamed = claims.inspect(|claim| {
+        if let Ok(claim) = claim {
+            kept.push(*claim);
+        }
+    });
+    let n = verify_final(&admitted, &vk, &block, &public, streamed)
         .unwrap_or_else(|e| fail(&format!("{}: {e}", name.display())));
+    let claims = kept;
     eprintln!(
         "verifier: {}: the final proof verifies: {} block claim{}",
         name.display(),
-        claims.len(),
-        if claims.len() == 1 { "" } else { "s" }
+        n,
+        if n == 1 { "" } else { "s" }
     );
     for claim in &claims {
         println!("{}", claim_line(claim));

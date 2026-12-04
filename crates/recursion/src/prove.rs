@@ -17,9 +17,10 @@ use emulator::GuestIo;
 use loader::LoaderError;
 use program::ProgramError;
 use prover::{Program, ProverError, ProverSetup, StreamingReport};
+use verifier_core::node::legacy::{NodeJournal, NodeLists};
 use verifier_core::{
-    BlockProof, Kind, NodeInput, NodeJournal, NodeLists, ProgramIdentity, PublicInputs, SetupClaim,
-    VerifyError, VerifyingKey,
+    BlockProof, Kind, NodeInput, ProgramIdentity, PublicInputs, SetupClaim, VerifyError,
+    VerifyingKey,
 };
 
 use crate::class::{Class, Rows};

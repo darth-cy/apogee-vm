@@ -20,7 +20,8 @@ use recursion::plan::{lay, plan, PlanError};
 use recursion::programs::frame::Record;
 use recursion::programs::opening::Root;
 use recursion::table::{self, names, Table};
-use verifier_core::{NodeInput, NodeJournal, NodeLists, Profile, ProgramIdentity, ZERO_DIGEST};
+use verifier_core::node::legacy::{NodeJournal, NodeLists};
+use verifier_core::{NodeInput, Profile, ProgramIdentity, ZERO_DIGEST};
 
 /// `N20`'s table deployed alone, its menu its own node shape: no profile,
 /// so it closes no block from segments.

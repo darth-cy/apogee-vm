@@ -171,12 +171,25 @@ impl FinalProof {
     /// the proof's own public input records: that is the prover's claim, and
     /// checks nothing.
     pub fn verify(&self, admitted: &[ProgramIdentity]) -> Result<Vec<BlockClaim>, VerifyError> {
-        verifier::verify_final(admitted, &self.vk, &self.block, self.public(), &self.claims)
+        verifier::verify_final(
+            admitted,
+            &self.vk,
+            &self.block,
+            self.public(),
+            self.claims.iter().copied().map(Ok),
+        )?;
+        Ok(self.claims.clone())
     }
 
     /// Its four files under `dir` (`verifier::proof_archive::write_final`).
     pub fn write(&self, dir: &Path, stem: &str) -> Result<FinalPaths, String> {
-        write_final(dir, stem, &self.vk, &self.block, &self.claims)
+        write_final(
+            dir,
+            stem,
+            &self.vk,
+            &self.block,
+            self.claims.iter().copied(),
+        )
     }
 }
 

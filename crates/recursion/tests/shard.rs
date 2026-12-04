@@ -26,11 +26,12 @@ use recursion::programs::shard::{
 };
 use recursion::{Builder, Lane, Ledger, Native, Saved, Tape};
 use test_support::Rng;
+use verifier_core::node::legacy::{record_link, statement_records};
 use verifier_core::{
     batch_transcript, commitment_digest, derive_global_phase, identity_digest, public_io_words,
-    record_link, shard_challenges, shard_transcript, statement_records, string_digest,
-    verify_shard_local, Commitment, GlobalChallenges, Kind, PublicInputs, Setup, ShardProof,
-    VerifyError, VerifyingKey, VmConfig, TRIVIAL_TS_WINDOW, ZERO_DIGEST,
+    shard_challenges, shard_transcript, string_digest, verify_shard_local, Commitment,
+    GlobalChallenges, Kind, PublicInputs, Setup, ShardProof, VerifyError, VerifyingKey, VmConfig,
+    TRIVIAL_TS_WINDOW, ZERO_DIGEST,
 };
 
 fn fp2(rng: &mut Rng) -> Fp2 {
