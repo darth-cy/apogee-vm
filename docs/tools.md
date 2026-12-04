@@ -5,7 +5,8 @@ The binaries around the prover and verifier, none on a proof path: `bench` measu
 `checker` validates circuits and the global transcript (§4), `artifact-dump` exports a guest's
 `ProgramImage` (§5), `verifier` checks a final proof from files (§6), `kat-gen` writes the
 committed reference vectors (§7), a generator outside the workspace is a reference oracle (§8), and
-`tools/mpt` builds tables' tries, roots and proofs on the host (§9).
+`tools/mpt` builds tables' tries, roots and proofs on the host (§9); §10 lists the K-shard
+pipeline's dev-box gate.
 
 ## 1. bench
 
@@ -286,3 +287,39 @@ in any order: for a batch, the keys it reads, sets or removes and each insert's 
 table before the batch. Its suites hold the hashes and small tables to the hand formulas, a root to
 the definition whatever the insertion order, and a proof to an opener written from the guest's
 validation, which batches of sets, inserts and removes then edit to the root after.
+
+## 10. The K-shard dev-box gate
+
+Every heavy suite of the K-shard pipeline, `#[ignore]`d in workspace runs, in the order they gate
+it ([orchestration.md](spec/orchestration.md) §7.3). Each needs the owner's permission and runs on
+the dev box, from a clean worktree of the commit under test, in release with one test thread;
+`/usr/bin/time -v` records a run's peak memory beside its wall clock.
+
+```text
+# Stage 1: the statement in execution order, runs of K opened unpadded, at two K and three s
+cargo test --release -p prover --test streaming --test block -- --include-ignored --test-threads=1
+cargo test --release -p verifier --test batches --test closing -- --include-ignored --test-threads=1
+cargo test --release -p checker --test tamper --test rx -- --include-ignored --test-threads=1
+
+# Stage 2: RX_CHAL's data mode, rx-data proved beside rx-ops and rx-chain
+cargo test --release -p verifier --test rx -- --include-ignored --test-threads=1
+
+# The leaf: a proved block's batch in RX against native, a leaf proved, its cost
+cargo test --release -p recursion --test leaf_rx --test leaf --test cost --test shard_recorded \
+  -- --include-ignored --test-threads=1
+
+# The join: over proved leaves, closing their block, in RX against native
+cargo test --release -p recursion --test join_rx --test open_recorded \
+  -- --include-ignored --test-threads=1
+
+# The deployment: both classes' images derived and identities committed, then their setups
+/usr/bin/time -v cargo test --release -p tree --test deployment \
+  -- --include-ignored --test-threads=1 --nocapture
+
+# The final proof: verify_final and the verifier CLI over a join's real final proof
+cargo test --release -p verifier --test final_proof --test cli -- --include-ignored --test-threads=1
+
+# End to end: a deployment, a server, two blocks through both stages, the final proof verified
+/usr/bin/time -v cargo test --release -p host --test prove \
+  -- --include-ignored --test-threads=1 --nocapture
+```

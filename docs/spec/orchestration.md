@@ -756,6 +756,8 @@ Every run here needs the owner's permission first:
 - the final proof's bytes compared across server parameters and under injected delays (§6);
 - the release test (§7.4).
 
+Its suites' commands are [tools.md](../tools.md) §10's.
+
 ### 7.4 The release test
 
 The release test freezes one deployment first — its supported pairs, `K`, `F`, its classes and

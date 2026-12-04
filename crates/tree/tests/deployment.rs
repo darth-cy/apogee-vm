@@ -126,7 +126,7 @@ fn the_standard_tables_fit_at_k_32() {
 /// distinct and the admitted list the leaf's then the join's; then each
 /// class's node setup, whose key's identity is the deployment's
 /// (`docs/spec/orchestration.md` §1.5, §2.1). The build's time is printed;
-/// its peak memory is the gate's `/usr/bin/time -v` (`scripts/devbox-k-shard.sh`).
+/// its peak memory is the gate's `/usr/bin/time -v` (`docs/tools.md` §10).
 #[test]
 #[ignore = "derives N22's two images and commits their setups: the dev server, --release --test-threads=1"]
 fn the_standard_deployment_builds() {
