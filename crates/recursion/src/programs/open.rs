@@ -611,6 +611,22 @@ pub fn identity<B: Builder>(b: &mut B, ledger: &Ledger, c: &Circuit, at: u8) -> 
 
 // -- ADMIT ----------------------------------------------------------------------
 
+/// Where the identity sponge stands at `ADMIT` of a config of `m` families
+/// (`docs/spec/recursion.md` §6.4): `HEADER(m)` absorbs `2m + 9` lanes and
+/// each `IDENTITY` its setup commitment's `2 + lanes`, a multiple of
+/// [`RATE`] wherever [`setup_aligned`] holds, so `4m + 9` lanes past a
+/// multiple of [`RATE`], at its absorb position, 1 to [`RATE`].
+pub fn admit_position(m: usize) -> u8 {
+    ((4 * m + 8) % RATE + 1) as u8
+}
+
+/// Whether `circuit`'s setup commitment is a multiple of [`RATE`] lanes, so
+/// its `IDENTITY` moves the identity sponge by 2 and [`admit_position`]
+/// holds for every config it is in. Every registered circuit's is.
+pub fn setup_aligned(circuit: &Circuit) -> bool {
+    circuit.setup_lanes.is_multiple_of(RATE)
+}
+
 /// `ADMIT(kind, m)`, a body, the identity sponge at `at`. Its data: the node
 /// blob, then the admitted list (`count` and 16 identities), a lane index a
 /// slot (`BASE`) or the slot it is at (`NODE`), and the `m` circuit

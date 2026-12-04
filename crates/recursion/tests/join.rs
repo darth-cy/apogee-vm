@@ -318,6 +318,71 @@ fn open_and_close_a_base_block_as_close_segments_does() {
     assert_eq!(next.nblocks, Fp::from_u64(5));
 }
 
+/// **`OPEN(1, BASE)` calls only programs the join's table holds, `ADMIT` at
+/// the one position its family count fixes** (`docs/spec/recursion.md`
+/// §6.4): each step of a base block's walk named as the native run names it,
+/// at the positions its walk blob carries, is among the closing programs of
+/// its config; and `ADMIT` runs at `admit_position(m)`, the table's only
+/// `ADMIT` of the config.
+#[test]
+fn open_calls_only_the_join_s_programs_admit_at_its_one_position() {
+    use recursion::programs::open::run::{positions, Step};
+    use recursion::programs::open::{admit_position, setup_aligned, Circuit};
+    use recursion::table::{closing_programs, names};
+
+    let vk = vk();
+    let public = interleaved();
+    let inputs = ClosingInputs::of(&public);
+    let pairs = vk.config.families.clone();
+    let m = pairs.len();
+    for &(f, h) in &pairs {
+        let c = constraints::family_circuit(f, h.trailing_zeros()).expect("registered");
+        assert!(
+            setup_aligned(&Circuit::of(&c)),
+            "({f}, {h}) moves the sponge by 2"
+        );
+    }
+    let held: std::collections::BTreeSet<String> =
+        closing_programs(recursion::class::Class::N22, &pairs, &[(BASE, m)])
+            .expect("the closing programs emit")
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+    let admits: Vec<&String> = held.iter().filter(|n| n.starts_with("ADMIT")).collect();
+    assert_eq!(admits.len(), 1, "one ADMIT a config: {admits:?}");
+
+    let seg = merged(&vk, &public, 3);
+    let node = join_node(&admitted());
+    let ctx = holding(&seg);
+    let r = record(constants::recursion::phase::IDLE, &node, [&[], &ctx]);
+    let frame = Frame {
+        ledger: ledger(),
+        ctx: 1,
+    };
+    let mut runner = Runner::new(
+        frame,
+        r,
+        Blobs {
+            node,
+            ctx,
+            ..Blobs::default()
+        },
+    );
+    let steps = plan(&vk, &inputs, &admitted(), BASE, 0).expect("the header lays out");
+    for step in &steps {
+        let name = step.program(1, positions(&runner.blobs.walk));
+        assert!(held.contains(&name), "{name} is in the join's table");
+        if matches!(step, Step::Admit { .. }) {
+            assert_eq!(
+                name,
+                names::admit(BASE, m, admit_position(m)),
+                "ADMIT's position"
+            );
+        }
+        runner.step(step).expect("OPEN accepts");
+    }
+}
+
 /// **`OPEN` and `CLOSE` refuse with closing's classes**: an identity the node
 /// admits (`ADMIT`); a merge without the input (C4, at `GLOBAL`); a merge
 /// from past position 0 (C3's range); a final cursor

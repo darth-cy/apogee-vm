@@ -1012,7 +1012,13 @@ the one position their family count fixes, and `IDENTITY(f, h)` at each its fami
 config gives it, at most four; `STATEMENT` and `BOUNDARY` at all eight, the positions before them
 moving them; `SHARD_END`, `OPENINGS` and `ROOT` at the positions the batch's messages leave its
 sponge; and `FOLD` and `TERMINAL` at position 4 alone, where `ROOT` and each fold leave the batch
-sponge. The response's walk is at the pieces its tail takes. A deployment's base configs close
+sponge. The response's walk is at the pieces its tail takes. `ADMIT`'s one position, `4m + 9` lanes past a
+multiple of 8 (`open::admit_position`), holds because every registered circuit's setup commitment
+is a multiple of 8 lanes (`open::setup_aligned`), so each `IDENTITY` moves the identity sponge by
+2: the table holds `ADMIT(kind, m)` there alone, and at all eight positions over a circuit whose
+setup commitment is not. It holds `IDENTITY` and `GLOBAL` at all eight, a superset of the
+positions a walk reaches; a program resumes a sponge only at its own position, so one past them is
+never called. A deployment's base configs close
 from `ctx1` and its node configs from `ctx0`, with one walk (§4.2), each config whole: `HEADER(m)`
 counts its every family and the walk takes each one's `IDENTITY`, so a config names every family
 it has, one of no shard at count 0. The table's rows against the heights are measured from the

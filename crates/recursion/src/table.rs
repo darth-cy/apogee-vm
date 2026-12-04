@@ -729,6 +729,14 @@ fn closing_into(
     let layout = t.class.layout();
     let ledger = layout.ledger;
     let phase = specs::phase(&ledger);
+    let circuits = pairs
+        .iter()
+        .map(|&(f, h)| Ok(((f, h), Circuit::of(&registered(f, h)?))))
+        .collect::<Result<Vec<_>, TableError>>()?;
+    // `ADMIT` at the one position its family count fixes (§6.4), where
+    // every circuit the configs can hold moves the identity sponge by 2;
+    // at every position otherwise.
+    let aligned = circuits.iter().all(|(_, c)| open::setup_aligned(c));
     for &(kind, m) in configs {
         let fr = Frame {
             ledger,
@@ -737,14 +745,17 @@ fn closing_into(
         t.add(names::header(fr.ctx, kind, m), &phase, |b| {
             open::header(b, &fr, kind, m);
         })?;
-        for a in POSITIONS {
+        let positions = match aligned {
+            true => vec![open::admit_position(m)],
+            false => POSITIONS.to_vec(),
+        };
+        for a in positions {
             t.add(names::admit(kind, m, a), &phase, |b| {
                 open::admit(b, &ledger, kind, m, a);
             })?;
         }
     }
-    for &(f, h) in pairs {
-        let c = Circuit::of(&registered(f, h)?);
+    for ((f, h), c) in circuits {
         t.circuits.insert((f, h), c.clone());
         for a in POSITIONS {
             t.add(names::identity(f, h, a), &phase, |b| {
