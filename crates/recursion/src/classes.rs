@@ -20,7 +20,18 @@
 //!   one supported kind adds to it, plus its alignment slack, and the
 //!   batch-wide parts — the opening slices `⌈B/256⌉` and their rank `n_D` at
 //!   `min(B, 256)` blocks — are monotone in the blocks `B ≤ K·n_max`: the
-//!   **layout bound** `len ≤ L_K` and `rows ≤ R_K`.
+//!   **layout bound** `len ≤ L_K` and `rows ≤ R_K`. `L_K` is the lesser of
+//!   that sum of each segment's most and `K` times the most one kind's parts
+//!   and plane come to, plus every segment's alignment run and the
+//!   batch-wide segments: a shard's parts are all its own kind's.
+//!
+//! A program of class `μ` — `ROOT(μ)`, `ROOT_END(μ)` and the tail of `μ` —
+//! reads the batch's layout from its data and is compiled from `μ` alone:
+//! the planner lays out everything after the root from the root successor's
+//! class (`pcs_verify::params::tail_of`), and every root level shares the
+//! fields the root reads. So any batch that plans at `μ`, of any length,
+//! is a template for every batch of class `μ`; [`templates`] finds one for
+//! every `μ` of the bound's range, never by sampling.
 //!
 //! Between them, rows and length grow together. A batch's `len` is its
 //! groups' parts, `len_raw`, plus its batch-wide segments and its alignment
@@ -249,6 +260,15 @@ impl Bounds {
         }
         let chains = if root.compress { 2 * (slices + o) } else { 0 };
         let rows = k * max(|p| p.rows) + o * n_d + chains + 1;
+        // A second bound, tighter where the segments' largest kinds differ:
+        // a layout is its groups' parts, each response after at most its
+        // plane's slack, every other segment after at most its run's, then
+        // its batch-wide segments. A shard's parts and plane are its own
+        // kind's, so `K` of them come to at most `K` times the most any one
+        // kind brings, rather than the sum of each segment's most.
+        let runs = padding - k * max(|p| p.plane);
+        let tight = k * max(|p| p.raw() + p.plane) + runs + wide;
+        let len = len.min(tight);
 
         // The least a single shard reaches.
         let single: Vec<(u32, u32)> = kinds
@@ -305,6 +325,50 @@ pub fn superset(bounds: &Bounds) -> BTreeSet<(u32, u32)> {
         }
     }
     out
+}
+
+/// A template batch, as kind indices, for every `μ` of `bounds`' range that
+/// a schedule can plan (`pcs_verify::params::tail_of` gives its tail): `n`
+/// copies of one kind, the kinds walked from the largest single class down,
+/// each repeated until its class passes the range's top or reaches classes
+/// all found already. A copy adds a shard's parts and slack, never more
+/// than the layout already holds, so a kind's class grows by at most one a
+/// copy and its walk passes every `μ` between its single shard's and where
+/// it stops. A template may hold more than `K` shards: it fixes the
+/// programs of its `μ` (the module's note), not a batch a leaf proves.
+/// `Err` names the least `μ` of the range no template reaches, which no
+/// leaf may then be built over.
+pub fn templates(kinds: &[Kind], bounds: &Bounds) -> Result<BTreeMap<u32, Vec<usize>>, u32> {
+    let (lo, hi) = bounds.mu;
+    let plans = |mu: u32| pcs_verify::params::tail_of(1usize << mu).is_some();
+    let mut out: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    let mut order: Vec<(u32, usize)> = kinds
+        .iter()
+        .enumerate()
+        .filter_map(|(i, kd)| class_of(std::slice::from_ref(kd)).ok().map(|c| (c.0, i)))
+        .collect();
+    order.sort_unstable_by(|a, b| b.cmp(a));
+    // A walk's copies at most: far past any range a supported kind spans.
+    let cap = 64 * bounds.k + 64;
+    for &(_, i) in &order {
+        for n in 1..=cap {
+            let Ok((mu, _)) = class_of(&vec![kinds[i]; n]) else {
+                break;
+            };
+            if mu > hi {
+                break;
+            }
+            let found = out.contains_key(&mu);
+            out.entry(mu).or_insert_with(|| vec![i; n]);
+            if found && (mu..=hi).all(|m| out.contains_key(&m) || !plans(m)) {
+                break;
+            }
+        }
+    }
+    match (lo..=hi).find(|&mu| plans(mu) && !out.contains_key(&mu)) {
+        Some(mu) => Err(mu),
+        None => Ok(out),
+    }
 }
 
 /// What [`sampled`] found: the classes, each with a batch that reaches it,
