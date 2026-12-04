@@ -33,14 +33,15 @@ fn advice() -> Vec<u8> {
 /// and output strings' digests recorded by the batch that holds their
 /// windows, and no walk left pending.
 #[test]
-#[ignore = "a 2^20 statement; run with --include-ignored --test-threads=1"]
+#[ignore = "K-shard stage 3/4: a 2^20 statement; run with --include-ignored --test-threads=1"]
 fn a_proved_blocks_shards_run_as_verify_shard_local() {
     let setup = common::public_io_setup();
     let block = common::streamed(&setup, &common::public_io_io(&advice()));
     let (vk, public) = (&setup.vk, block.statement());
     let glob = derive_global_phase(vk, public, 0).expect("the statement is the key's");
-    let chain = record_chain(vk, public);
-    let order = statement_shards(&vk.config, &public.shard_counts);
+    let roots = common::roots_of(&block);
+    let chain = record_chain(vk, public, &roots);
+    let order = statement_shards(&vk.config, public);
     let ledger = frame::ledger(ADVICE_ORIGIN - 128, ADVICE_ORIGIN - 64);
     let digest2 = |d: &transcript::Digest| d.map(Fp2::from);
 
@@ -81,7 +82,7 @@ fn a_proved_blocks_shards_run_as_verify_shard_local() {
                 &native.point,
                 &native.values,
             );
-            for (p, r) in products.iter_mut().zip(public.memory_roots[position]) {
+            for (p, r) in products.iter_mut().zip(roots[position]) {
                 *p *= r;
             }
         }

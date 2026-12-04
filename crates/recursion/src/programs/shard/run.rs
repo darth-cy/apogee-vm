@@ -210,7 +210,7 @@ pub fn plan(
     proofs: &[ShardProof],
     start: u32,
 ) -> Result<Vec<Step>, VerifyError> {
-    let shards = statement_shards(&vk.config, &public.shard_counts);
+    let shards = statement_shards(&vk.config, public);
     let mut steps = Vec::new();
     for (i, proof) in proofs.iter().enumerate() {
         let position = start as usize + i;

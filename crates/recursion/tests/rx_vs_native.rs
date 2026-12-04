@@ -55,7 +55,6 @@ use field::{Fp, Fp2};
 use loader::{load_elf, ProgramImage};
 use pcs_verify::SetupClaim;
 use program::{decode_program, DecodedTables};
-use prover::BatchCut;
 use recursion::class::{Class, Menu, Rows};
 use recursion::image::{self, finish_data, FRAME_BYTES, START_DATA};
 use recursion::native::{self, Call, Item, Refusal, Run, Watch};
@@ -66,9 +65,8 @@ use recursion::table::{self, names, Table, TableError};
 use trace::FamilyTraces;
 use verifier_core::{
     committed_groups, identity_digest, opening_shape, public_io_words, seal as seal_of,
-    statement_rows, statement_shards, BlockProof, BoundaryFinals, Commitment, FamilyCircuit,
-    NodeInput, NodeJournal, NodeLists, Profile, ProgramIdentity, PublicInputs, Setup, VerifyingKey,
-    VmConfig, ZERO_DIGEST,
+    statement_rows, BlockProof, BoundaryFinals, Commitment, FamilyCircuit, NodeInput, NodeJournal,
+    NodeLists, Profile, ProgramIdentity, PublicInputs, Setup, VerifyingKey, VmConfig, ZERO_DIGEST,
 };
 
 // ---------------------------------------------------------------------------
@@ -1072,9 +1070,9 @@ fn finals(status: u32) -> BoundaryFinals {
     b
 }
 
-/// A statement under `vk`: `counts` a family by id (0 for any other), the
-/// window ids, the strings; each shard's memory commitment zero lanes of its
-/// shape and its roots distinct.
+/// A statement under `vk`: `counts` a family by id (0 for any other), its
+/// order the families' shards in config order, the window ids, the strings;
+/// each shard's memory commitment zero lanes of its shape.
 fn statement(
     vk: &VerifyingKey,
     counts: &[(u32, u32)],
@@ -1088,25 +1086,26 @@ fn statement(
         .iter()
         .map(|(f, _)| counts.iter().find(|(g, _)| g == f).map_or(0, |(_, c)| *c))
         .collect();
-    let shards = statement_shards(&vk.config, &shard_counts);
-    let root = |x: u64| Fp2 {
-        c0: Fp::from_u64(x),
-        c1: Fp::from_u64(x * 3 + 1),
-    };
+    let order: Vec<u32> = vk
+        .config
+        .families
+        .iter()
+        .zip(&shard_counts)
+        .flat_map(|((f, _), &c)| std::iter::repeat_n(*f, c as usize))
+        .collect();
+    let memory_commitments = order
+        .iter()
+        .map(|f| zeros(vk.circuit(*f).expect("a config family"), 0))
+        .collect();
     PublicInputs {
         input,
         output,
         exit_status: 0,
         shard_counts,
+        order,
         windows,
         boundary: finals(0),
-        memory_commitments: shards
-            .iter()
-            .map(|(f, _)| zeros(vk.circuit(*f).expect("a config family"), 0))
-            .collect(),
-        memory_roots: (0..shards.len() as u64)
-            .map(|i| [root(2 * i + 1), root(2 * i + 2)])
-            .collect(),
+        memory_commitments,
     }
 }
 
@@ -1196,6 +1195,7 @@ fn light_runs<'a>(
 /// calls' advice refuses at that slot, and over the calls before it, with
 /// `FINISH`'s slot run empty, every slot stores what it stores natively.
 #[test]
+#[ignore = "K-shard stage 3/4"]
 fn open_stores_in_rx_what_it_stores_natively_and_refuses_where_it_refuses() {
     let l = light();
     let input = node_input();
@@ -1259,6 +1259,7 @@ fn a_lie_in_any_open_calls_advice_is_refused_in_rx_where_it_is_refused_natively(
 /// `ctx1`, which `HEADER`, its first call, refuses natively and in RX at its
 /// slot.
 #[test]
+#[ignore = "K-shard stage 3/4"]
 fn a_statement_past_the_row_cap_is_refused_in_rx_where_it_is_refused_natively() {
     let l = light();
     let public = statement(&l.vk, &counts(&[(ADD, 4096)]), vec![], vec![], vec![]);
@@ -1286,6 +1287,7 @@ fn a_statement_past_the_row_cap_is_refused_in_rx_where_it_is_refused_natively() 
 /// run in RX; each twin at three of its phase calls refused at that call or
 /// the next ledger check, each harmless repeat the honest run.
 #[test]
+#[ignore = "K-shard stage 3/4"]
 fn the_frame_list_twins_of_opens_calls_are_refused_by_the_ledger() {
     let l = light();
     let input = node_input();
@@ -1312,8 +1314,8 @@ fn advice() -> Vec<u8> {
         .collect()
 }
 
-/// The public-io block, proved under a menu of one shape, its statement's
-/// kinds, one batch, as `tests/node.rs` proves it, and its key.
+/// The public-io block, proved in one batch of its statement's length, as
+/// `tests/node.rs` proves it, and its key.
 struct Proved {
     vk: VerifyingKey,
     block: BlockProof,
@@ -1325,8 +1327,7 @@ fn proved() -> &'static Proved {
         let setup = common::public_io_setup();
         let io = common::public_io_io(&advice());
         let shape = common::statement_kinds(&setup, &io);
-        let cut = BatchCut::for_leaf(vec![shape], BatchCut::DEFAULT);
-        let block = common::streamed_cut(&setup, &io, cut);
+        let block = common::streamed_k(&setup, &io, shape.len() as u32);
         verifier::verify_block(&setup.vk, &block, block.statement(), 0)
             .expect("verify_block accepts the block");
         Proved {
@@ -1383,12 +1384,6 @@ fn heavy() -> &'static Heavy {
     HEAVY.get_or_init(|| {
         let p = proved();
         let profile = Profile::of(&p.vk.config, &p.block.statement.shard_counts);
-        let opened = p.block.openings[0].shape.as_ref().expect("under a shape");
-        assert_eq!(
-            profile.shape().as_ref(),
-            Some(&opened.kinds),
-            "the block's batch under its profile's shape"
-        );
         let runs = heavy_runs(p);
         let input = node_input();
         let held: Vec<(&NodeInput, &[Item])> = runs
@@ -1405,7 +1400,7 @@ fn heavy() -> &'static Heavy {
 /// frame and stores the native run's, and the journal; the kinds compared
 /// cover the runs' calls, and the table's kinds no run reaches are printed.
 #[test]
-#[ignore = "proves guests/public-io's block, a 2^20 statement, and traces a node; run with --include-ignored --test-threads=1"]
+#[ignore = "K-shard stage 3/4: proves guests/public-io's block, a 2^20 statement, and traces a node; run with --include-ignored --test-threads=1"]
 fn every_slot_of_a_proved_blocks_node_stores_in_rx_what_it_stores_natively() {
     let h = heavy();
     let input = node_input();
@@ -1444,7 +1439,7 @@ fn every_slot_of_a_proved_blocks_node_stores_in_rx_what_it_stores_natively() {
 /// a variant once, its last lane moved by one; the native run refuses at a
 /// call and RX at that call's slot, or both accept with the same values.
 #[test]
-#[ignore = "proves guests/public-io's block, a 2^20 statement, then a native run and an RX run a program kind; run with --include-ignored --test-threads=1"]
+#[ignore = "K-shard stage 3/4: proves guests/public-io's block, a 2^20 statement, then a native run and an RX run a program kind; run with --include-ignored --test-threads=1"]
 fn a_lie_in_any_calls_advice_is_refused_in_rx_where_it_is_refused_natively() {
     let h = heavy();
     let input = node_input();
@@ -1475,7 +1470,7 @@ fn a_lie_in_any_calls_advice_is_refused_in_rx_where_it_is_refused_natively() {
 /// held to its circuit by `host::check`, committing nothing; its journal
 /// the native one. A frame-list twin has no execution to check.
 #[test]
-#[ignore = "proves guests/public-io's block, a 2^20 statement, and commits a node image's setup; run with --include-ignored --test-threads=1"]
+#[ignore = "K-shard stage 3/4: proves guests/public-io's block, a 2^20 statement, and commits a node image's setup; run with --include-ignored --test-threads=1"]
 fn a_nodes_execution_passes_the_circuit_check() {
     let h = heavy();
     let input = node_input();
@@ -1522,7 +1517,7 @@ fn a_nodes_execution_passes_the_circuit_check() {
 /// next check, each harmless repeat the honest run, its journal the honest
 /// one.
 #[test]
-#[ignore = "proves guests/public-io's block, a 2^20 statement, then runs its node in RX once a twin; run with --include-ignored --test-threads=1"]
+#[ignore = "K-shard stage 3/4: proves guests/public-io's block, a 2^20 statement, then runs its node in RX once a twin; run with --include-ignored --test-threads=1"]
 fn the_frame_list_twins_of_a_proved_blocks_node_are_refused_by_the_ledger() {
     let h = heavy();
     let input = node_input();

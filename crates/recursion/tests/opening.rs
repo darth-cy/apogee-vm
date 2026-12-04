@@ -769,7 +769,7 @@ fn o1_is_the_batch_transcripts_first_message() {
     let digests: Vec<[Fp; RATE]> = (a..end)
         .map(|_| core::array::from_fn(|_| rng.fp()))
         .collect();
-    let mut t = verifier_core::batch_transcript(digest, a, end, &digests, None);
+    let mut t = verifier_core::batch_transcript(digest, a, end, &digests);
     let want = t.challenge(constants::transcript_tags::PCS_CHALLENGE);
     let mut b = Native::new(Tape::default());
     let mut sp = b.fresh();

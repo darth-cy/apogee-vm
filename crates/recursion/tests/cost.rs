@@ -11,7 +11,6 @@ mod common;
 use field::{Fp, Fp2};
 use pcs_verify::params::GROUPING;
 use pcs_verify::SetupClaim;
-use prover::BatchCut;
 use recursion::class::{Class, Menu, Rows};
 use recursion::cost::{
     cost, cost_of, Cost, Price, COMMIT_CPU_US, GKR_CELLS_PER_CPU_S, OPEN_CPU_US,
@@ -259,18 +258,17 @@ fn advice() -> Vec<u8> {
 }
 
 /// **The cost grows with the items** (`docs/spec/orchestration.md` §1.4): a
-/// leaf of one, two and three public-io blocks, each one batch under its
-/// statement's shape, at `N20` with that profile on its menu: each block more
+/// leaf of one, two and three public-io blocks, each one batch of its
+/// statement's length, at `N20` with that profile on its menu: each block more
 /// rows, calls and advice, at one price; where the class holds them, the
 /// plan's rows and advice.
 #[test]
-#[ignore = "a 2^20 statement; run with --include-ignored --test-threads=1"]
+#[ignore = "K-shard stage 3/4: a 2^20 statement; run with --include-ignored --test-threads=1"]
 fn the_cost_grows_with_the_items() {
     let setup = common::public_io_setup();
     let io = common::public_io_io(&advice());
     let shape = common::statement_kinds(&setup, &io);
-    let cut = BatchCut::for_leaf(vec![shape.clone()], BatchCut::DEFAULT);
-    let block = common::streamed_cut(&setup, &io, cut);
+    let block = common::streamed_k(&setup, &io, shape.len() as u32);
     let vk = &setup.vk;
     let profile = Profile::of(&vk.config, &block.statement.shard_counts);
     assert_eq!(

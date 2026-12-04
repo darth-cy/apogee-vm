@@ -131,7 +131,19 @@ impl<'a> Item<'a> {
             .get(a..b)
             .filter(|s| !s.is_empty())
             .ok_or(steps::BATCH_LEN)?;
-        let chain_a = *record_chain(vk, public).get(a).ok_or(steps::BATCH_LEN)?;
+        // Each position's roots, its proof's first two outputs: the
+        // statement lists none.
+        let roots = block
+            .shards
+            .iter()
+            .map(|p| match p.outputs.get(..2) {
+                Some(&[read, write]) => Ok([read, write]),
+                _ => Err(steps::BATCH_LEN),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let chain_a = *record_chain(vk, public, &roots)
+            .get(a)
+            .ok_or(steps::BATCH_LEN)?;
         Ok(Item::Batch {
             vk,
             public,
@@ -187,14 +199,14 @@ fn opened<'a>(items: &[Item<'a>]) -> Vec<&'a OpeningBatch> {
 }
 
 /// The shape `batch` is opened under, where it is one of `menu`'s: what
-/// `ROOT(𝔰)`, `GROUP(𝔰, g)` and `ROOT_END(𝔰)` are compiled for
-/// (`docs/spec/recursion.md` §5.1 item 6). A batch under no shape or under
-/// one off the menu has no program of the class, [`Refusal::Menu`].
+/// `ROOT(𝔰)`, `GROUP(𝔰, g)` and `ROOT_END(𝔰)` are compiled for. The format
+/// opens every batch as its shards stand, under no shape
+/// (`docs/spec/proof.md` §5.1), so no batch is on a menu: these programs are
+/// the fixed statement order's, which the K-shard stage 3 replaces with the
+/// generic opening, and every batch is [`Refusal::Menu`] here.
 pub fn on_menu<'b>(menu: &[Vec<Kind>], batch: &'b OpeningBatch) -> Result<&'b BatchShape, Refusal> {
-    match &batch.shape {
-        Some(shape) if menu.contains(&shape.kinds) => Ok(shape),
-        shape => Err(Refusal::Menu(shape.as_ref().map(|s| s.kinds.clone()))),
-    }
+    let _ = (menu, batch);
+    Err(Refusal::Menu(None))
 }
 
 /// [`run`] in `layout`.
@@ -616,9 +628,7 @@ impl Runner {
     /// first B3 for all of them, each shape embedding its batch, as
     /// `verify_block` holds them before any shard.
     fn batches(&mut self, vk: &VerifyingKey, block: &BlockProof) -> Result<(), Refusal> {
-        block
-            .check_shapes(vk)
-            .map_err(|e| Refusal::Plan(VerifyError::Statement(e)))?;
+        block.check(vk).map_err(Refusal::Plan)?;
         for ob in &block.openings {
             let proofs = block
                 .shards
@@ -877,9 +887,9 @@ impl Runner {
         if proofs.is_empty() || proofs.len() as u64 != u64::from(end.wrapping_sub(a)) {
             return Err(Refusal::Plan(steps::BATCH_LEN));
         }
-        // B3: the shape embeds the batch, the shards' kinds their circuits'
-        // at its marked positions (`BlockProof::check_shapes`).
-        let shape = ob.shape.as_ref().ok_or(Refusal::Menu(None))?;
+        // The shape the fixed order's programs open the batch under: none,
+        // the format having none ([`on_menu`]).
+        let shape = on_menu(&[], ob)?;
         let statement = |why| Refusal::Plan(VerifyError::Statement(why));
         let kinds = proofs
             .iter()

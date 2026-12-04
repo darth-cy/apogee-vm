@@ -16,7 +16,7 @@ use std::fmt;
 use emulator::GuestIo;
 use loader::LoaderError;
 use program::ProgramError;
-use prover::{BatchCut, Program, ProverError, ProverSetup, StreamingReport};
+use prover::{Program, ProverError, ProverSetup, StreamingReport};
 use verifier_core::{
     BlockProof, Kind, NodeInput, NodeJournal, NodeLists, ProgramIdentity, PublicInputs, SetupClaim,
     VerifyError, VerifyingKey,
@@ -189,9 +189,9 @@ pub fn io(class: Class, input: &NodeInput, plan: &Plan) -> GuestIo {
 /// The node of `node`'s class under `input` over `items`, proved
 /// (`docs/spec/orchestration.md` §2.1): the plan, `crate::plan`, refused
 /// before any VM runs as the plan refuses; the class's image over [`io`],
-/// proved by `prove_block_streaming_batched` at `max_in_flight` under
-/// `BatchCut::for_node(𝔫(c))` at `input.layer`; and the journal read back
-/// from the proved statement, held to the native run's.
+/// proved by `prove_block_streaming` at `max_in_flight` in one batch, `K`
+/// its node shape's length `𝔫(c)`, at `input.layer`; and the journal read
+/// back from the proved statement, held to the native run's.
 ///
 /// The proof is not verified here: a caller that hands it on unverified
 /// trusts the RX programs to be the native back end's, which the journal's
@@ -204,9 +204,12 @@ pub fn prove_node(
 ) -> Result<NodeProof, ProveError> {
     let plan = plan(&node.table, input, items).map_err(ProveError::Plan)?;
     let io = io(node.class(), input, &plan);
-    let cut = BatchCut::for_node(node.shape.clone());
+    // One batch of the node's statement, as long as its class's shape.
+    let k = u32::try_from(node.shape.len())
+        .unwrap_or(u32::MAX)
+        .clamp(1, verifier_core::MAX_BATCH_SHARDS);
     let (block, report) =
-        prover::prove_block_streaming_batched(&node.setup, &io, max_in_flight, cut, input.layer)
+        prover::prove_block_streaming(&node.setup, &io, k, max_in_flight, input.layer)
             .map_err(ProveError::Prover)?;
     let journal =
         NodeJournal::from_bytes(&block.statement().output).map_err(|_| ProveError::Journal)?;

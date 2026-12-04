@@ -21,13 +21,10 @@ use crate::{Deployment, JobRecord, Planning};
 /// own cut counts them.
 pub const BYTES_PER_ENTRY: u64 = 32;
 
-/// The **opening allowance** of a batch opened under `shape`
-/// (`docs/spec/orchestration.md` §4, "The opening allowance"): what its
-/// opening holds at once beside its held shards, the one figure the tree
-/// prices an opening at — a pinned block's before pass 1 and in its plan,
-/// and a node job's own: `prover::opening_bytes_of(shape)`, the opening's
-/// peak from its simultaneous allocations, its padded positions included
-/// (`docs/spec/streaming.md` §2), 15.09 GiB for the reference shape.
+/// The **opening allowance** of a batch of the kinds `shape`, in order: what
+/// its opening holds at once beside its held shards,
+/// `prover::opening_bytes_of(shape)`, the opening model's peak of its
+/// simultaneous allocations. A node job's estimate reads it.
 pub fn opening_allowance(shape: &[Kind]) -> u64 {
     prover::opening_bytes_of(shape)
 }
@@ -370,60 +367,5 @@ mod tests {
             routes(&profiles, &fewer, |_| true).is_empty(),
             "a config no profile serves"
         );
-    }
-
-    /// **A node job's estimate holds every shard of its one batch**
-    /// (`docs/spec/orchestration.md` §4, "Resources"), key-free over each
-    /// class's node statement, its profile's counts at its config's heights:
-    /// `BatchCut::for_node` cuts it as one batch, every position, which
-    /// closes at exit, so every shard proved is held until then. Its estimate
-    /// at `k` is the window beside the held shards at `k`, a shard in flight
-    /// holding its held part within that total, the opening allowance of
-    /// `𝔫(c)` and the held total. `N20`'s 14 shards hold 5.97 GiB and its
-    /// opening 5.36 GiB, at eight shards in flight an estimate of 28.00 GiB;
-    /// `N22`'s 24 hold 8.83 GiB and its opening 7.67, at eight 51.85 GiB.
-    #[test]
-    fn a_node_jobs_estimate_holds_every_shard_of_its_one_batch() {
-        let gib = |bytes: u64| format!("{:.2}", bytes as f64 / (1u64 << 30) as f64);
-        for (class, figures) in [
-            (Class::N20, ["5.97", "5.36", "28.00"]),
-            (Class::N22, ["8.83", "7.67", "51.85"]),
-        ] {
-            let config = VmConfig {
-                families: class.config(),
-                bytecode_size_words: 0,
-            };
-            let registered = prover::register(&config).expect("every family registers");
-            let profile = class.profile();
-            let counts: Vec<u32> = profile.families.iter().map(|f| f.2).collect();
-            let shape = class.shape().expect("its node shape");
-            let lead = profile
-                .families
-                .iter()
-                .filter(|f| [family::INIT_TEARDOWN, family::ZERO_WINDOWS].contains(&f.0))
-                .map(|f| f.2 as usize)
-                .sum();
-            let cut = prover::BatchCut::for_node(shape.clone());
-            let batches = prover::opening_batches(&shape, lead, &cut).expect("its own shape");
-            let shards = shape.len() as u32;
-            assert_eq!(prover::PlannedBatch::ranges(&batches), [[0, shards]]);
-            let held = prover::held_bytes_of(&registered, &config, &counts);
-            let opening = opening_allowance(&shape);
-            for k in 1..=8 {
-                let window = prover::window_beside_held_of(&registered, &config, &counts, k);
-                let estimate = node_memory_of(&registered, &config, &counts, &shape, k);
-                assert_eq!(estimate, window + opening + held, "{}", class.name());
-            }
-            let estimate = node_memory_of(&registered, &config, &counts, &shape, 8);
-            let shown = [held, opening, estimate].map(gib);
-            println!(
-                "{}: {shards} shards, held {}, opening allowance {}, at eight {}",
-                class.name(),
-                shown[0],
-                shown[1],
-                shown[2]
-            );
-            assert_eq!(shown, figures, "{}", class.name());
-        }
     }
 }

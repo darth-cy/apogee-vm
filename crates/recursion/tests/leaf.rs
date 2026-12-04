@@ -13,7 +13,6 @@ use std::time::Instant;
 use constants::guest_memory::ADVICE_ORIGIN;
 use field::{Fp, Fp2};
 use pcs_verify::SetupClaim;
-use prover::BatchCut;
 use recursion::class::{Class, Menu, WINDOW_HEIGHT};
 use recursion::image::{finish_data, FRAME_BYTES, START_DATA};
 use recursion::native::{Call, Item, Run};
@@ -163,8 +162,8 @@ fn a_nodes_executor_gets_its_payload_in_exactly_its_windows() {
 /// whole, which `verify_block` accepts at layer 0:
 ///
 /// - its statement is the node's: its input the leaf's `NodeInput`, its
-///   output the journal, its counts the class's profile, one batch under
-///   the class's node shape, every position marked;
+///   output the journal, its counts the class's profile, one batch of the
+///   class's node shape's length;
 /// - its block verifies at layer 1 and at no other;
 /// - its journal: layer 1, the input's `fam`, one claim, the block's
 ///   `(identity, io)`, its chain, no segment; its setup claim holds over the
@@ -190,12 +189,12 @@ fn holds_the_leaf(
         class.name()
     );
     assert_eq!(leaf.block.openings.len(), 1, "one batch");
-    let opened = leaf.block.openings[0]
-        .shape
-        .as_ref()
-        .expect("under its node shape");
-    assert_eq!(opened.kinds, node.shape, "𝔫({})", class.name());
-    assert!(opened.mask.iter().all(|&m| m), "every position marked");
+    assert_eq!(
+        leaf.block.shards.len(),
+        node.shape.len(),
+        "𝔫({})'s positions",
+        class.name()
+    );
 
     let own = leaf
         .verify(node.vk())
@@ -256,7 +255,7 @@ fn public_io_advice() -> Vec<u8> {
 /// `prove_leaf`, admitting `N20`'s identity, held as `holds_the_leaf` holds
 /// it.
 #[test]
-#[ignore = "proves guests/public-io's block (a 2^20 statement), sets up N20's image and proves an N20 node, an N20 node is about 1.5 billion cells (orchestration.md §1.4): the dev server, --test-threads=1"]
+#[ignore = "K-shard stage 3/4: proves guests/public-io's block (a 2^20 statement), sets up N20's image and proves an N20 node, an N20 node is about 1.5 billion cells (orchestration.md §1.4): the dev server, --test-threads=1"]
 fn a_public_io_blocks_leaf_proves_and_verifies() {
     let setup = common::public_io_setup();
     let io = common::public_io_io(&public_io_advice());
@@ -266,11 +265,7 @@ fn a_public_io_blocks_leaf_proves_and_verifies() {
         .shard_counts;
     let profile = Profile::of(&setup.vk.config, &counts);
     let shape = profile.shape().expect("the registry's circuits");
-    let block = common::streamed_cut(
-        &setup,
-        &io,
-        BatchCut::for_leaf(vec![shape], BatchCut::DEFAULT),
-    );
+    let block = common::streamed_k(&setup, &io, shape.len() as u32);
     let vk = &setup.vk;
     verifier::verify_block(vk, &block, block.statement(), 0).expect("the block verifies");
 

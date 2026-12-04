@@ -28,9 +28,9 @@ use recursion::{Builder, Lane, Ledger, Native, Saved, Tape};
 use test_support::Rng;
 use verifier_core::{
     batch_transcript, commitment_digest, derive_global_phase, identity_digest, public_io_words,
-    record_link, shard_challenges, shard_transcript, statement_records, statement_shards,
-    string_digest, verify_shard_local, Commitment, GlobalChallenges, Kind, PublicInputs, Setup,
-    ShardProof, VerifyError, VerifyingKey, VmConfig, TRIVIAL_TS_WINDOW, ZERO_DIGEST,
+    record_link, shard_challenges, shard_transcript, statement_records, string_digest,
+    verify_shard_local, Commitment, GlobalChallenges, Kind, PublicInputs, Setup, ShardProof,
+    VerifyError, VerifyingKey, VmConfig, TRIVIAL_TS_WINDOW, ZERO_DIGEST,
 };
 
 fn fp2(rng: &mut Rng) -> Fp2 {
@@ -203,8 +203,7 @@ fn compact() -> (VerifyingKey, PublicInputs) {
 
 /// An honest proof of shard `(f, index)` of `public` under `vk`, its witness
 /// the circuit's padding row on every row after `tamper`, proved by the GKR
-/// prover in the shard's transcript; the statement's roots for its position
-/// set to the proof's.
+/// prover in the shard's transcript.
 fn padded(
     vk: &VerifyingKey,
     public: &mut PublicInputs,
@@ -243,11 +242,6 @@ fn padded(
             other => panic!("an output is a top column, not {other}"),
         })
         .collect();
-    let position = statement_shards(&vk.config, &public.shard_counts)
-        .iter()
-        .position(|s| *s == (f, index))
-        .expect("a statement shard");
-    public.memory_roots[position] = [outputs[0], outputs[1]];
     ShardProof {
         family: f,
         shard_index: index,
@@ -323,13 +317,14 @@ fn an_honest_shard_is_verify_shard_locals_claims() {
     assert_eq!(s.point, claims.point, "u");
     assert_eq!(s.values, claims.values, "the values");
 
-    let records = statement_records(&vk, &public);
+    let roots = [[proof.outputs[0], proof.outputs[1]]];
+    let records = statement_records(&vk, &public, &roots);
     assert_eq!(
         batch.chain,
         digest2(&record_link(&ZERO_DIGEST, &records[0])),
         "h_1"
     );
-    assert_eq!(batch.products, public.memory_roots[0], "the products");
+    assert_eq!(batch.products, roots[0], "the products");
     let j = vk
         .config
         .families
@@ -355,7 +350,7 @@ fn an_honest_shard_is_verify_shard_locals_claims() {
     assert_eq!(batch.s, Fp2::from(Fp::ONE));
     assert_eq!(batch.strings, [[Fp2::ZERO; 9]; 2], "no string");
 
-    let t = batch_transcript(glob.digest, 0, 1, &[claims.digest], None);
+    let t = batch_transcript(glob.digest, 0, 1, &[claims.digest]);
     let sponge = batch.sponge;
     let got = native(|b| {
         let sp = b.restore(&Saved {
@@ -447,39 +442,6 @@ fn a_tampered_shard_is_refused_with_the_native_class() {
         }
         assert_eq!(node, native, "{what}: SHARD's class is the native one");
     }
-}
-
-/// **Step 10a is the record's.** A statement whose roots are not the proof's
-/// is refused natively as `MemoryArgument`; `SHARD` accepts the shard, and its
-/// record, which carries the proof's roots, is not the statement's: the chain
-/// closing holds to `h_star` leaves it.
-#[test]
-fn step_10a_is_the_records() {
-    let (vk, mut public, proof) = init();
-    public.memory_roots[0][0] += Fp2::from(Fp::ONE);
-    let glob = derive_global_phase(&vk, &public, 0).unwrap();
-    assert_eq!(
-        verify_shard_local(&vk, &glob, &proof, &public),
-        Err(VerifyError::MemoryArgument(
-            "the shard's roots are not the statement's"
-        ))
-    );
-    let (batch, _) = shards(
-        ledger(),
-        &vk,
-        &public,
-        &glob,
-        core::slice::from_ref(&proof),
-        0,
-        &ZERO_DIGEST,
-    )
-    .expect("SHARD defers 10a to the chain");
-    let records = statement_records(&vk, &public);
-    assert_ne!(
-        batch.chain,
-        digest2(&record_link(&ZERO_DIGEST, &records[0])),
-        "the record is the proof's, not the statement's"
-    );
 }
 
 /// **Step 9.** A shard of a circuit with channels, its padding witness's
@@ -644,7 +606,7 @@ fn shard_end_absorbs_the_digest_and_leaves_the_walk_pending() {
         t.append_scalars(tags::SHARD_DIGEST, &digests[shards_before as usize]);
         let want = t.digest();
         if shards_before == 3 {
-            let whole = batch_transcript(glob.digest, 0, 4, &digests, None);
+            let whole = batch_transcript(glob.digest, 0, 4, &digests);
             assert_eq!(want, whole.digest(), "the last O2 ends batch_transcript's");
         }
         let s = after.sponge;

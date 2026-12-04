@@ -30,7 +30,7 @@ fn advice() -> Vec<u8> {
 /// at layer 0, the key's identity, `h_n`, the strings' digests and the
 /// factors; and a node admitting the guest's identity refuses it.
 #[test]
-#[ignore = "a 2^20 statement; run with --include-ignored --test-threads=1"]
+#[ignore = "K-shard stage 3/4: a 2^20 statement; run with --include-ignored --test-threads=1"]
 fn a_proved_statement_opens_to_its_derivation() {
     let setup = common::public_io_setup();
     let block = common::streamed(&setup, &common::public_io_io(&advice()));
@@ -59,7 +59,11 @@ fn a_proved_statement_opens_to_its_derivation() {
     assert_eq!(ctx.identity, digest(&vk.identity.0), "identity");
     assert_eq!(
         ctx.h_star,
-        digest(record_chain(vk, public).last().unwrap()),
+        digest(
+            record_chain(vk, public, &common::roots_of(&block))
+                .last()
+                .unwrap()
+        ),
         "h_n"
     );
     assert_eq!(

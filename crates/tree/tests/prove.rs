@@ -103,17 +103,14 @@ fn report(what: &str, fin: &FinalProof) {
 /// before the first and closes the block after the last; its final proof
 /// lists the block's claim.
 #[test]
-#[ignore = "proves the add/sub statement (3.9 GB), sets up N20's image and proves five N20 nodes, an N20 node is about 1.5 billion cells (orchestration.md §1.4): the dev server, --test-threads=1"]
+#[ignore = "K-shard stage 3/4: proves the add/sub statement (3.9 GB), sets up N20's image and proves five N20 nodes, an N20 node is about 1.5 billion cells (orchestration.md §1.4): the dev server, --test-threads=1"]
 fn a_block_in_four_batches_closes() {
     let setup = common::setup();
     let io = common::empty_io();
     let deployment = Deployment::new(&[Class::N20], &[(profile_of(&setup, &io), Class::N20)])
         .unwrap_or_else(|e| panic!("{e}"));
     let nodes = NodeSetup::new(&deployment).unwrap_or_else(|e| panic!("{e}"));
-    let options = Options {
-        cut: Some(common::ALONE),
-        ..Options::machine()
-    };
+    let options = Options::machine();
     let fin = tree::prove(&nodes, &[(&setup, &io)], &nodes.record(), &options)
         .unwrap_or_else(|e| panic!("{e}"));
     report("a block in four batches", &fin);
@@ -167,7 +164,7 @@ fn a_block_in_four_batches_closes() {
 /// default, pinned planning: a leaf a block, joins of six over consecutive
 /// proofs. Its final proof lists the 64 claims in submission order.
 #[test]
-#[ignore = "proves guests/public-io 64 times (a 2^20 statement each), sets up N20's and N22's images and proves about 70 nodes: the dev server, hours, --test-threads=1"]
+#[ignore = "K-shard stage 3/4: proves guests/public-io 64 times (a 2^20 statement each), sets up N20's and N22's images and proves about 70 nodes: the dev server, hours, --test-threads=1"]
 fn sixty_four_blocks_aggregate() {
     let setup = common::public_io_setup();
     let ios: Vec<GuestIo> = (0..64u8)

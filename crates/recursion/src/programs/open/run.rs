@@ -388,7 +388,12 @@ fn plan_of(
         ));
     }
     let total: u64 = public.shard_counts.iter().map(|&c| u64::from(c)).sum();
-    if total != public.memory_roots.len() as u64 {
+    // The fixed statement order's walk records each position's roots, which
+    // the statement no longer lists: each shard's proof carries its own
+    // (`docs/spec/proof.md` §1.1). K-shard stage 4 replaces this walk with
+    // the cursor's; until then it has no roots to walk, and refuses.
+    let memory_roots: Vec<[field::Fp2; 2]> = Vec::new();
+    if total != memory_roots.len() as u64 {
         return Err(statement("the statement has not one root pair per shard"));
     }
     if total != public.memory_commitments.len() as u64 {
@@ -407,7 +412,7 @@ fn plan_of(
         .ok_or(statement(
             "the key's setup commitments are not its circuits' shapes",
         ))?;
-    let shards = statement_shards(&vk.config, &public.shard_counts);
+    let shards = statement_shards(&vk.config, public);
     let memory = shards
         .iter()
         .zip(&public.memory_commitments)
@@ -541,7 +546,7 @@ fn plan_of(
                 lanes: memory[position].clone(),
             });
             let mut data = Vec::with_capacity(5);
-            for root in public.memory_roots[position] {
+            for root in memory_roots[position] {
                 data.extend(super::ext_lanes(root));
             }
             if f == family::ZERO_WINDOWS {

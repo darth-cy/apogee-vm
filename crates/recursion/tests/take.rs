@@ -25,7 +25,7 @@ use field::{Fp, Fp2};
 use loader::load_elf;
 use pcs_verify::SetupClaim;
 use program::{decode_program, ProgramParams};
-use prover::{BatchCut, Program, ProverSetup};
+use prover::{Program, ProverSetup};
 use recursion::builder::{Builder, Lane, LANE_BYTES};
 use recursion::class::{Class, Menu};
 use recursion::emit;
@@ -699,10 +699,10 @@ fn the_take_programs_are_admitted_under_their_spec() {
 // The native run against verifier_core's closing, on proved blocks
 // ---------------------------------------------------------------------------
 
-/// The add/sub statement at one shard a batch, four batches, each opened
-/// under the shape of its shard's kind alone, every position marked; and
-/// that menu, a shape a kind of the statement, a leaf's class's
-/// (`docs/spec/recursion.md` §5.1).
+/// The add/sub statement in runs of one, four batches, each its shard
+/// alone; and the menu of the fixed order's leaf class, a shape a kind of the
+/// statement (`docs/spec/recursion.md` §5.1), which the K-shard stage 3
+/// replaces with the generic opening.
 fn four_batches(setup: &ProverSetup) -> (BlockProof, Vec<Vec<Kind>>) {
     let mut menu: Vec<Vec<Kind>> = Vec::new();
     for kind in common::statement_kinds(setup, &common::empty_io()) {
@@ -710,8 +710,7 @@ fn four_batches(setup: &ProverSetup) -> (BlockProof, Vec<Vec<Kind>>) {
             menu.push(vec![kind]);
         }
     }
-    let cut = BatchCut::for_leaf(menu.clone(), common::ALONE);
-    let block = common::streamed_cut(setup, &common::empty_io(), cut);
+    let block = common::streamed_k(setup, &common::empty_io(), common::ALONE);
     assert_eq!(block.openings.len(), 4, "a block in four batches");
     (block, menu)
 }
@@ -721,6 +720,7 @@ fn four_batches(setup: &ProverSetup) -> (BlockProof, Vec<Vec<Kind>>) {
 fn native_segments(vk: &VerifyingKey, block: &BlockProof) -> Vec<(Segment, SetupClaim)> {
     let public = block.statement();
     let global = derive_global_phase(vk, public, 0).expect("the statement");
+    let roots = common::roots_of(block);
     block
         .openings
         .iter()
@@ -730,7 +730,8 @@ fn native_segments(vk: &VerifyingKey, block: &BlockProof) -> Vec<(Segment, Setup
                 .iter()
                 .map(|s| verify_shard_local(vk, &global, s, public).expect("the shard"))
                 .collect();
-            segment_of_batch(vk, &global, public, shards, &claims, batch).expect("the batch")
+            segment_of_batch(vk, &global, public, &roots, shards, &claims, batch)
+                .expect("the batch")
         })
         .collect()
 }
@@ -741,7 +742,7 @@ fn native_segments(vk: &VerifyingKey, block: &BlockProof) -> Vec<(Segment, Setup
 /// and the key, closes them to `close_segments`' claim, as `verify_block`
 /// accepts the block.
 #[test]
-#[ignore = "proves the add/sub statement, 3.9 GB"]
+#[ignore = "K-shard stage 3/4: proves the add/sub statement, 3.9 GB"]
 fn a_block_in_four_batches_closes_from_its_segments() {
     let setup = common::setup();
     let vk = &setup.vk;
@@ -769,7 +770,14 @@ fn a_block_in_four_batches_closes_from_its_segments() {
     }
 
     let segments: Vec<Segment> = want.iter().map(|(s, _)| s.clone()).collect();
-    let claim = close_segments(&leaf.admitted, vk, block.statement(), &segments).expect("closes");
+    let claim = close_segments(
+        &leaf.admitted,
+        vk,
+        block.statement(),
+        &common::roots_of(&block),
+        &segments,
+    )
+    .expect("closes");
     let mut items = vec![Item::Open {
         vk,
         public: block.statement(),
@@ -836,9 +844,9 @@ fn echo_setup() -> ProverSetup {
 }
 
 /// A leaf's stand-in proof: `guests/echo` at the leaf's layer, its input
-/// the leaf's and its journal the leaf's, one batch under its statement's
-/// shape, every position marked, as a node is proved
-/// (`docs/spec/orchestration.md` §1.1); and that shape.
+/// the leaf's and its journal the leaf's, one batch, `K` its statement's
+/// length, as a node is proved (`docs/spec/orchestration.md` §1.1); and its
+/// statement's kinds.
 fn stand_in(
     echo: &ProverSetup,
     input: &NodeInput,
@@ -849,8 +857,7 @@ fn stand_in(
         advice: journal.to_bytes(),
     };
     let shape = common::statement_kinds(echo, &io);
-    let cut = BatchCut::for_node(shape.clone());
-    let block = common::streamed_cut_at(echo, &io, cut, input.layer);
+    let block = common::streamed_k_at(echo, &io, shape.len() as u32, input.layer);
     assert_eq!(block.statement.output, journal.to_bytes());
     (block, shape)
 }
@@ -906,7 +913,7 @@ fn child<'a>(
 /// **A join of two pairs of leaves**, without the statement, carries the
 /// four segments up, open, in order.
 #[test]
-#[ignore = "proves the add/sub statement and guests/echo four times"]
+#[ignore = "K-shard stage 3/4: proves the add/sub statement and guests/echo four times"]
 fn a_closing_join_takes_the_leaves_and_closes_the_block() {
     let setup = common::setup();
     let vk = &setup.vk;
@@ -922,7 +929,14 @@ fn a_closing_join_takes_the_leaves_and_closes_the_block() {
         .into_iter()
         .map(|(s, _)| s)
         .collect();
-    let claim = close_segments(&admitted, vk, block.statement(), &segments).expect("closes");
+    let claim = close_segments(
+        &admitted,
+        vk,
+        block.statement(),
+        &common::roots_of(&block),
+        &segments,
+    )
+    .expect("closes");
 
     let mut items = vec![Item::Open {
         vk,
@@ -955,7 +969,7 @@ fn a_closing_join_takes_the_leaves_and_closes_the_block() {
 /// layer; a child admitting another list; a segment routed away from the
 /// context it closes; a child's list not its journal's chain.
 #[test]
-#[ignore = "proves the add/sub statement and guests/echo eight times"]
+#[ignore = "K-shard stage 3/4: proves the add/sub statement and guests/echo eight times"]
 fn a_join_refuses_children_it_cannot_take() {
     let setup = common::setup();
     let vk = &setup.vk;
@@ -1014,10 +1028,8 @@ fn a_join_refuses_children_it_cannot_take() {
 // ---------------------------------------------------------------------------
 
 /// The add/sub statement's profile, every family of its config at its count
-/// (`Profile::of`), and the statement at one shard a batch under that
-/// profile's shape: four batches, each one position marked and the rest
-/// padded (`docs/spec/proof.md` §5.3), as a block of that profile bound for
-/// recursion is cut on a machine of one shard a batch.
+/// (`Profile::of`), and the statement in runs of one: four batches, each its
+/// shard alone, unpadded, as blocks now open (`docs/spec/proof.md` §5.1).
 fn padded_batches(setup: &ProverSetup) -> (BlockProof, Profile) {
     let io = common::empty_io();
     let archive = common::archive_of(&setup.program, &io);
@@ -1025,9 +1037,7 @@ fn padded_batches(setup: &ProverSetup) -> (BlockProof, Profile) {
         .expect("the statement")
         .shard_counts;
     let profile = Profile::of(&setup.vk.config, &counts);
-    let shape = profile.shape().expect("the registry's circuits");
-    let cut = BatchCut::for_leaf(vec![shape], common::ALONE);
-    let block = common::streamed_cut(setup, &io, cut);
+    let block = common::streamed_k(setup, &io, common::ALONE);
     assert_eq!(block.openings.len(), 4, "a block in four batches");
     (block, profile)
 }
@@ -1089,7 +1099,7 @@ fn proved_leaves(
 /// `close_segments`' claim, no segment open, its setup claim holding; a join
 /// of the four without the statement carries the segments up, open.
 #[test]
-#[ignore = "proves the add/sub statement (3.9 GB), sets up N20's image and proves four N20 leaves, an N20 node is about 1.5 billion cells (orchestration.md §1.4): the dev server, --test-threads=1"]
+#[ignore = "K-shard stage 3/4: proves the add/sub statement (3.9 GB), sets up N20's image and proves four N20 leaves, an N20 node is about 1.5 billion cells (orchestration.md §1.4): the dev server, --test-threads=1"]
 fn a_closing_join_takes_proved_leaves_and_closes_the_block() {
     let setup = common::setup();
     let vk = &setup.vk;
@@ -1106,7 +1116,14 @@ fn a_closing_join_takes_proved_leaves_and_closes_the_block() {
         .into_iter()
         .map(|(s, _)| s)
         .collect();
-    let claim = close_segments(&admitted, vk, block.statement(), &segments).expect("closes");
+    let claim = close_segments(
+        &admitted,
+        vk,
+        block.statement(),
+        &common::roots_of(&block),
+        &segments,
+    )
+    .expect("closes");
 
     let mut items = vec![Item::Open {
         vk,
@@ -1143,7 +1160,7 @@ fn a_closing_join_takes_proved_leaves_and_closes_the_block() {
 /// closes; a leaf's list not its journal's chain. The leaf unaltered is
 /// taken.
 #[test]
-#[ignore = "proves the add/sub statement (3.9 GB), sets up N20's image and proves five N20 leaves, an N20 node is about 1.5 billion cells (orchestration.md §1.4): the dev server, --test-threads=1"]
+#[ignore = "K-shard stage 3/4: proves the add/sub statement (3.9 GB), sets up N20's image and proves five N20 leaves, an N20 node is about 1.5 billion cells (orchestration.md §1.4): the dev server, --test-threads=1"]
 fn a_join_refuses_proved_leaves_it_cannot_take() {
     let setup = common::setup();
     let vk = &setup.vk;
@@ -1200,7 +1217,7 @@ fn a_join_refuses_proved_leaves_it_cannot_take() {
 /// `verify_final`, admitting `N20`'s identity, accepts it with that claim,
 /// the setup claim every opening below merged into holding.
 #[test]
-#[ignore = "proves the add/sub statement (3.9 GB), sets up N20's image and proves five N20 nodes, an N20 node is about 1.5 billion cells (orchestration.md §1.4): the dev server, --test-threads=1"]
+#[ignore = "K-shard stage 3/4: proves the add/sub statement (3.9 GB), sets up N20's image and proves five N20 nodes, an N20 node is about 1.5 billion cells (orchestration.md §1.4): the dev server, --test-threads=1"]
 fn a_closing_join_over_proved_leaves_is_a_final_proof() {
     let setup = common::setup();
     let vk = &setup.vk;
@@ -1212,7 +1229,14 @@ fn a_closing_join_over_proved_leaves_is_a_final_proof() {
         .into_iter()
         .map(|(s, _)| s)
         .collect();
-    let claim = close_segments(&admitted, vk, block.statement(), &segments).expect("closes");
+    let claim = close_segments(
+        &admitted,
+        vk,
+        block.statement(),
+        &common::roots_of(&block),
+        &segments,
+    )
+    .expect("closes");
 
     let join = NodeInput {
         layer: 2,
