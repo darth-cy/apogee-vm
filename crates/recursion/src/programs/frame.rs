@@ -17,8 +17,10 @@
 use constants::recursion::{phase, seal};
 use constants::transcript_tags as tags;
 use field::{Fp, Fp2};
-use transcript::RATE;
+use transcript::{RATE, WIDTH};
 use verifier_core::VerifyError;
+
+pub use crate::node::take::Seg;
 
 use crate::builder::{At, Builder, Class, Lane, Ledger, LANE_BYTES};
 
@@ -122,119 +124,174 @@ pub fn initial_record(node: &[Fp]) -> Record<Fp> {
     }
 }
 
-/// A block context `C` once open, 82 lanes (§4.1): what `BATCH` and `CLOSE`
-/// read of a block. `glob`, `products` and `factors` are `Fp2` values, two
-/// lanes each; every other field is base lanes.
+/// A block context `C`, 171 lanes (`docs/spec/recursion.md` §4.1): its kind
+/// and layer, the merged segment it holds, and once `OPEN_END` has run, the
+/// statement's values its closing holds the segment to: the recomputed
+/// `identity` and `kt`, `g_0` after G6, the positions `n`, the final
+/// cursor's seal `w_n`, `io`, `glob` and the boundary's `factors`. `opened`
+/// is 0 until then, and every value past it 0. `glob` and `factors` are
+/// `Fp2` values, two lanes each, as are the segment's; every other field is
+/// base lanes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Context<V> {
     pub kind: V,
     pub layer: V,
+    pub seg: Seg<V>,
+    pub opened: V,
     pub identity: Digest<V>,
+    pub kt: Digest<V>,
+    /// `g_0`: its position, then its 16 lanes, as a segment carries a state.
+    pub g_0: [V; 1 + WIDTH],
+    pub n: V,
+    pub w_n: Digest<V>,
     pub io: Digest<V>,
     /// The five memory challenges, then the global state digest.
     pub glob: [V; 6],
-    pub n: V,
-    pub h_star: Digest<V>,
-    /// The cursor: the next position and the record chain there.
-    pub next: V,
-    pub chain: Digest<V>,
-    /// `P_read`, `P_write` over the segments taken.
-    pub products: [V; 2],
     /// `(W_b, R_b)`, `boundary_factors`' pair.
     pub factors: [V; 2],
-    pub d_in: Digest<V>,
-    pub d_out: Digest<V>,
-    pub seen: [V; 2],
-    /// A `NODE` context's child journal digest, 0 for `BASE`.
-    pub child: Digest<V>,
 }
 
 impl<V: Copy> Context<V> {
-    pub const LANES: usize = 82;
+    pub const LANES: usize =
+        2 + Seg::<()>::LANES + 1 + 2 * RATE + 1 + WIDTH + 1 + 2 * RATE + 12 + 4;
 
-    /// Its lanes as a seal absorbs them, in §4.1's order.
+    /// A context of `kind` holding `seg` alone, not opened: what a sink into
+    /// an empty context makes (§4.4).
+    pub fn holding(kind: V, zero: V, seg: Seg<V>) -> Context<V> {
+        Context {
+            kind,
+            layer: zero,
+            seg,
+            opened: zero,
+            identity: [zero; RATE],
+            kt: [zero; RATE],
+            g_0: [zero; 1 + WIDTH],
+            n: zero,
+            w_n: [zero; RATE],
+            io: [zero; RATE],
+            glob: [zero; 6],
+            factors: [zero; 2],
+        }
+    }
+
+    /// Its lanes as a seal absorbs them, in §4.1's order; a global state its
+    /// 16 lanes then its position, as a segment's.
     pub fn lanes(&self) -> Vec<Lane<V>> {
         let base = |xs: &[V]| xs.iter().map(|&x| Lane::Base(x)).collect::<Vec<_>>();
         let ext = |xs: &[V]| xs.iter().map(|&x| Lane::Ext(x)).collect::<Vec<_>>();
         let mut out = base(&[self.kind, self.layer]);
+        out.extend(self.seg.lanes());
+        out.push(Lane::Base(self.opened));
         out.extend(base(&self.identity));
+        out.extend(base(&self.kt));
+        out.extend(base(&self.g_0[1..]));
+        out.push(Lane::Base(self.g_0[0]));
+        out.push(Lane::Base(self.n));
+        out.extend(base(&self.w_n));
         out.extend(base(&self.io));
         out.extend(ext(&self.glob));
-        out.push(Lane::Base(self.n));
-        out.extend(base(&self.h_star));
-        out.push(Lane::Base(self.next));
-        out.extend(base(&self.chain));
-        out.extend(ext(&self.products));
         out.extend(ext(&self.factors));
-        out.extend(base(&self.d_in));
-        out.extend(base(&self.d_out));
-        out.extend(base(&self.seen));
-        out.extend(base(&self.child));
         debug_assert_eq!(out.iter().map(Lane::width).sum::<usize>(), Self::LANES);
         out
     }
 
-    /// The context whose 82 lanes lie at `dp + at`, each read once: its
-    /// `Fp2` fields as values, its others as base values. Its seal is the
-    /// caller's to check, over [`Context::lanes`].
+    /// The context whose lanes lie at `dp + at`, each read once. Its seal
+    /// is the caller's to check, over [`Context::lanes`].
     pub fn load<B: Builder<V = V>>(b: &mut B, at: u32) -> Context<V> {
         let mut cur = Cursor(at);
-        let digest = |xs: Vec<V>| -> Digest<V> { core::array::from_fn(|j| xs[j]) };
-        let head = b.load(cur.take(2 + 2 * RATE), 2 + 2 * RATE);
+        let digest = |xs: &[V]| -> Digest<V> { core::array::from_fn(|j| xs[j]) };
+        let head = b.load(cur.take(2), 2);
+        let seg = Seg::load(b, &mut cur);
+        let n = 1 + 2 * RATE + WIDTH + 1 + 1 + 2 * RATE;
+        let mid = b.load(cur.take(n), n);
         let glob = b.load_ext(cur.take(12), 6);
-        let mid = b.load(cur.take(2 + 2 * RATE), 2 + 2 * RATE);
-        let pf = b.load_ext(cur.take(8), 4);
-        let tail = b.load(cur.take(3 * RATE + 2), 3 * RATE + 2);
+        let factors = b.load_ext(cur.take(4), 2);
+        let g = &mid[1 + 2 * RATE..];
         Context {
             kind: head[0],
             layer: head[1],
-            identity: digest(head[2..2 + RATE].to_vec()),
-            io: digest(head[2 + RATE..].to_vec()),
+            seg,
+            opened: mid[0],
+            identity: digest(&mid[1..]),
+            kt: digest(&mid[1 + RATE..]),
+            g_0: core::array::from_fn(|j| if j == 0 { g[WIDTH] } else { g[j - 1] }),
+            n: g[WIDTH + 1],
+            w_n: digest(&g[WIDTH + 2..]),
+            io: digest(&g[WIDTH + 2 + RATE..]),
             glob: core::array::from_fn(|j| glob[j]),
-            n: mid[0],
-            h_star: digest(mid[1..1 + RATE].to_vec()),
-            next: mid[1 + RATE],
-            chain: digest(mid[2 + RATE..].to_vec()),
-            products: [pf[0], pf[1]],
-            factors: [pf[2], pf[3]],
-            d_in: digest(tail[..RATE].to_vec()),
-            d_out: digest(tail[RATE..2 * RATE].to_vec()),
-            seen: [tail[2 * RATE], tail[2 * RATE + 1]],
-            child: digest(tail[2 * RATE + 2..].to_vec()),
+            factors: [factors[0], factors[1]],
         }
     }
 }
 
-impl Context<Fp2> {
-    /// The context of 82 lanes, as the native back end holds a blob.
-    pub fn from_lanes(lanes: &[Fp]) -> Context<Fp2> {
-        assert_eq!(lanes.len(), Self::LANES, "a context is 82 lanes");
-        let base = |at: usize| Fp2::from(lanes[at]);
-        let ext = |at: usize| Fp2 {
-            c0: lanes[at],
-            c1: lanes[at + 1],
+/// Lanes read in order as values: a base lane as itself, an `Fp2` value
+/// from its two lanes, `c0` then `c1`.
+pub struct LaneReader<'a> {
+    lanes: &'a [Fp],
+    at: usize,
+}
+
+impl<'a> LaneReader<'a> {
+    pub fn new(lanes: &'a [Fp]) -> LaneReader<'a> {
+        LaneReader { lanes, at: 0 }
+    }
+
+    pub fn base(&mut self) -> Fp2 {
+        let x = Fp2::from(self.lanes[self.at]);
+        self.at += 1;
+        x
+    }
+
+    pub fn ext(&mut self) -> Fp2 {
+        let x = Fp2 {
+            c0: self.lanes[self.at],
+            c1: self.lanes[self.at + 1],
         };
-        let digest = |at: usize| -> Digest<Fp2> { core::array::from_fn(|j| base(at + j)) };
-        // §4.1's order: kind, layer, identity, io at 0; glob at 18; n, h_star,
-        // next, chain at 30; products, factors at 48; d_in, d_out, seen,
-        // child at 56.
-        Context {
-            kind: base(0),
-            layer: base(1),
-            identity: digest(2),
-            io: digest(2 + RATE),
-            glob: core::array::from_fn(|j| ext(18 + 2 * j)),
-            n: base(30),
-            h_star: digest(31),
-            next: base(31 + RATE),
-            chain: digest(32 + RATE),
-            products: [ext(48), ext(50)],
-            factors: [ext(52), ext(54)],
-            d_in: digest(56),
-            d_out: digest(56 + RATE),
-            seen: [base(56 + 2 * RATE), base(57 + 2 * RATE)],
-            child: digest(58 + 2 * RATE),
-        }
+        self.at += 2;
+        x
+    }
+
+    pub fn digest(&mut self) -> Digest<Fp2> {
+        core::array::from_fn(|_| self.base())
+    }
+
+    /// A global state as a segment lays it, its 16 lanes then its position,
+    /// as values its position first.
+    pub fn state(&mut self) -> [Fp2; 1 + WIDTH] {
+        let lanes: [Fp2; WIDTH] = core::array::from_fn(|_| self.base());
+        let at = self.base();
+        core::array::from_fn(|j| if j == 0 { at } else { lanes[j - 1] })
+    }
+
+    /// Every lane read.
+    pub fn done(&self) -> bool {
+        self.at == self.lanes.len()
+    }
+}
+
+impl Context<Fp2> {
+    /// The context of these lanes, as the native back end holds a blob.
+    pub fn from_lanes(lanes: &[Fp]) -> Context<Fp2> {
+        assert_eq!(lanes.len(), Self::LANES, "a context is 171 lanes");
+        let mut r = LaneReader::new(lanes);
+        let (kind, layer) = (r.base(), r.base());
+        let seg = Seg::read(&mut r);
+        let ctx = Context {
+            kind,
+            layer,
+            seg,
+            opened: r.base(),
+            identity: r.digest(),
+            kt: r.digest(),
+            g_0: r.state(),
+            n: r.base(),
+            w_n: r.digest(),
+            io: r.digest(),
+            glob: core::array::from_fn(|_| r.ext()),
+            factors: [r.ext(), r.ext()],
+        };
+        assert!(r.done());
+        ctx
     }
 }
 

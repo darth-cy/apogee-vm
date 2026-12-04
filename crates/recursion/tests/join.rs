@@ -1,0 +1,593 @@
+//! A join's closing in the node (`docs/spec/recursion.md` §4.2, §4.4),
+//! natively, held to `verifier_core`'s (`docs/spec/proof.md` §10.3): over
+//! `verifier-core`'s synthetic key and a statement whose execution order
+//! interleaves its families and zero windows, its roots set to reconcile,
+//! each cut's segments walked from the one pass's boundary states as honest
+//! leaves list them. `OPEN(1, BASE)` opens their merge to the values
+//! `verifier_core` derives, `CLOSE(1, BASE)` extends the claims chain with
+//! the claim `close_segments` answers, and each refuses with closing's
+//! classes; the merge sink agrees with `merge_segments`; and the takeover's
+//! lists and `PASS` keep the node's chains as a parent's link and the
+//! journal's segments chain say. Light: no shard is proved.
+
+#[path = "../../verifier-core/tests/common/mod.rs"]
+mod common;
+
+use common::{memory_zeros, vk, ADD, INIT, PIN, POUT, PUB_VARS, ZERO};
+use constants::guest_memory::ADVICE_ORIGIN;
+use constants::recursion::seal;
+use constants::transcript_tags as tags;
+use field::{Fp, Fp2};
+use gkr_verify::boundary_factors;
+use recursion::builder::LANE_BYTES;
+use recursion::node::take::{self, Into, Link, Seg, Take};
+use recursion::node::{self, Blob, Layout, Node};
+use recursion::programs::frame::{initial_node, native_lanes, Context, Record, BASE};
+use recursion::programs::open::run::{plan, Blobs, Runner};
+use recursion::programs::open::Frame;
+use recursion::{Fail, Native};
+use transcript::{io_digest, Digest, RATE};
+use verifier_core::node::closing;
+use verifier_core::{
+    claim_link, close_segments, derive_global_phase, fam_digest, global_commit_bounded, key_root,
+    memory_slots, merge_segments, runs_of, seal as seal_of, segment_link, string_digest,
+    walk_positions, BlockClaim, BoundaryState, ClosingInputs, ProgramIdentity, PublicInputs,
+    Segment, VerifyError, VerifyingKey, ZERO_DIGEST,
+};
+
+// ---------------------------------------------------------------------------
+// The synthetic block and its segments
+// ---------------------------------------------------------------------------
+
+/// The synthetic key's statement with three add/sub shards and two zero
+/// windows, 5 and 9, interleaved with the window shards.
+fn interleaved() -> PublicInputs {
+    let mut s = common::statement();
+    s.shard_counts = vec![3, 1, 2, 1, 1, 0];
+    s.windows = vec![5, 9];
+    s.order = vec![ADD, ZERO, ADD, INIT, ZERO, PIN, ADD, POUT];
+    s.output = vec![7, 7, 7, 1];
+    s.memory_commitments = s
+        .order
+        .iter()
+        .map(|&f| match f {
+            ADD => memory_zeros(ADD, 20),
+            PIN | POUT => memory_zeros(f, PUB_VARS),
+            _ => memory_zeros(f, 16),
+        })
+        .collect();
+    s
+}
+
+/// `public`'s roots `[2i + 1, 2i + 2]` at position `i`, the last write root
+/// set so that they reconcile under `vk`.
+fn roots(vk: &VerifyingKey, public: &PublicInputs) -> Vec<[Fp2; 2]> {
+    let glob = derive_global_phase(vk, public, 0).expect("the statement is the key's");
+    let n = public.order.len();
+    let mut roots: Vec<[Fp2; 2]> = (0..n as u64).map(common::root).collect();
+    let (w_b, r_b) = boundary_factors(&memory_slots(&glob.memory), vk.entry_pc, &public.boundary);
+    let read = roots.iter().fold(r_b, |p, r| p * r[0]);
+    let write = roots[..n - 1].iter().fold(w_b, |p, r| p * r[1]);
+    roots[n - 1][1] = read * write.inverse().expect("a nonzero product");
+    roots
+}
+
+/// The boundary states at every position and at the end.
+fn states(vk: &VerifyingKey, public: &PublicInputs) -> Vec<BoundaryState> {
+    let (_, b) = global_commit_bounded(vk, public, 0, 1);
+    b.starts.into_iter().chain([b.end]).collect()
+}
+
+/// The segments of `ranges`, as honest leaves list them.
+fn segments(vk: &VerifyingKey, public: &PublicInputs, ranges: &[[u32; 2]]) -> Vec<Segment> {
+    let glob = derive_global_phase(vk, public, 0).expect("the statement is the key's");
+    let states = states(vk, public);
+    let roots = roots(vk, public);
+    ranges
+        .iter()
+        .map(|&[a, b]| {
+            let start = &states[a as usize];
+            let end = walk_positions(&vk.config, public, start, b).expect("a state in the rate");
+            let (a_, b_) = (a as usize, b as usize);
+            let rs = &roots[a_..b_];
+            let holds = |f: u32| public.order[a_..b_].contains(&f);
+            Segment {
+                identity: vk.identity,
+                kt: key_root(vk),
+                glob,
+                a,
+                b,
+                g_a: start.global,
+                g_b: end.global,
+                w_a: start.seal,
+                w_b: end.seal,
+                read: rs.iter().fold(Fp2::ONE, |p, r| p * r[0]),
+                write: rs.iter().fold(Fp2::ONE, |p, r| p * r[1]),
+                input: holds(PIN).then(|| string_digest(tags::PUBLIC_INPUT_STREAM, &public.input)),
+                output: holds(POUT)
+                    .then(|| string_digest(tags::PUBLIC_OUTPUT_STREAM, &public.output)),
+            }
+        })
+        .collect()
+}
+
+/// The segments of `public` cut into runs of `k`, merged in order.
+fn merged(vk: &VerifyingKey, public: &PublicInputs, k: u32) -> Segment {
+    let segs = segments(vk, public, &runs_of(public.order.len() as u32, k));
+    let (first, rest) = segs.split_first().expect("a segment");
+    rest.iter().fold(first.clone(), |s, t| {
+        merge_segments(&s, t).expect("honest segments merge")
+    })
+}
+
+// ---------------------------------------------------------------------------
+// The ledger
+// ---------------------------------------------------------------------------
+
+fn ledger() -> recursion::builder::Ledger {
+    Layout::native().ledger
+}
+
+fn digest(k: u64) -> Digest {
+    core::array::from_fn(|j| Fp::from_u64(1000 * k + j as u64 + 1))
+}
+
+/// A record over these blobs, each sealed, an empty one 0.
+fn record(phase: u64, node: &[Fp], ctx: [&[Fp]; 2]) -> Record<Fp> {
+    let s = |kind, lanes: &[Fp]| match lanes.is_empty() {
+        true => ZERO_DIGEST,
+        false => seal_of(kind, lanes),
+    };
+    Record {
+        phase: Fp::from_u64(phase),
+        node: s(seal::NODE, node),
+        ctx: [s(seal::CONTEXT, ctx[0]), s(seal::CONTEXT, ctx[1])],
+        batch: ZERO_DIGEST,
+    }
+}
+
+/// A native back end whose `LEDGER_IN` holds `seal(LEDGER, r)`.
+fn ledger_at(r: &Record<Fp>) -> Native {
+    let mut n = Native::new(recursion::Tape::default());
+    let sigma = seal_of(seal::LEDGER, &r.lanes());
+    for (j, &x) in sigma.iter().enumerate() {
+        n.poke_lane(ledger().input + LANE_BYTES * j as u32, x);
+    }
+    n
+}
+
+/// One call over `data` at `ADVICE_ORIGIN`.
+fn call<T>(n: &mut Native, data: &[Fp], body: impl FnOnce(&mut Native) -> T) -> Result<T, Fail> {
+    n.tape_mut().advice = data.iter().flat_map(|x| x.to_u64().to_le_bytes()).collect();
+    n.call("test", ADVICE_ORIGIN, body)
+}
+
+fn class<T>(r: Result<T, Fail>) -> VerifyError {
+    match r {
+        Err(f) => f.class,
+        Ok(_) => panic!("the call was accepted"),
+    }
+}
+
+/// The lanes of the blob `which` a call left.
+fn left_blob(left: &node::Left<Fp2>, which: Blob) -> Vec<Fp> {
+    let (_, lanes) = left
+        .blobs
+        .iter()
+        .find(|(b, _)| *b == which)
+        .expect("the call rewrote the blob");
+    native_lanes(lanes)
+}
+
+/// The node blob of a join at layer 2 admitting `admitted`.
+fn join_node(admitted: &[ProgramIdentity]) -> Vec<Fp> {
+    initial_node(2, &fam_digest(admitted))
+}
+
+/// `ctx1` holding `seg`, not opened.
+fn holding(seg: &Segment) -> Vec<Fp> {
+    let lanes = Context::holding(
+        Fp2::from(Fp::from_u64(BASE)),
+        Fp2::ZERO,
+        Seg::of_segment(seg),
+    )
+    .lanes();
+    native_lanes(&lanes)
+}
+
+/// `OPEN(1, BASE)` of `seg`'s block from `inputs` in a join admitting
+/// `admitted`: the runner after `OPEN_END`, or the refusal.
+fn open(
+    vk: &VerifyingKey,
+    inputs: &ClosingInputs,
+    seg: &Segment,
+    admitted: &[ProgramIdentity],
+) -> Result<Runner, Fail> {
+    let node = join_node(admitted);
+    let ctx = holding(seg);
+    let r = record(constants::recursion::phase::IDLE, &node, [&[], &ctx]);
+    let frame = Frame {
+        ledger: ledger(),
+        ctx: 1,
+    };
+    let mut runner = Runner::new(
+        frame,
+        r,
+        Blobs {
+            node,
+            ctx,
+            ..Blobs::default()
+        },
+    );
+    let steps = plan(vk, inputs, admitted, BASE, 0).expect("the header lays out");
+    runner.run(&steps)?;
+    Ok(runner)
+}
+
+/// `CLOSE(1, BASE)` after `runner` opened `ctx1`: the node blob it left, or
+/// the refusal. `h_start` where the node has no claim yet.
+fn close(runner: &mut Runner, h_start: Option<Digest>) -> Result<Node<Fp>, Fail> {
+    let mut data = runner.record.lanes();
+    data.extend_from_slice(&runner.blobs.ctx);
+    data.extend_from_slice(&runner.blobs.node);
+    if let Some(h) = h_start {
+        data.extend_from_slice(&h);
+    }
+    let first = h_start.is_some();
+    let l = ledger();
+    let left = call(&mut runner.native, &data, |b| node::close(b, &l, first))?;
+    Ok(Node::from_lanes(&left_blob(&left, Blob::Node)))
+}
+
+fn admitted() -> Vec<ProgramIdentity> {
+    vec![ProgramIdentity(digest(7)), ProgramIdentity(digest(8))]
+}
+
+// ---------------------------------------------------------------------------
+// OPEN and CLOSE
+// ---------------------------------------------------------------------------
+
+/// **`OPEN(1, BASE)` opens a block's merged segment to what `verifier_core`
+/// derives, and `CLOSE(1, BASE)` chains the claim `close_segments` answers**:
+/// at every cut into runs of `K` from 1 to 8, the context holds the key's
+/// identity and root, `g_0` and `w_n` the one pass's ends, `n`, `io`, the
+/// statement's `glob` and the boundary's factors; and the claim extends the
+/// chain from the advice's `h_start` as the node's first, then from its
+/// `h_end` as its next.
+#[test]
+fn open_and_close_a_base_block_as_close_segments_does() {
+    let vk = vk();
+    let public = interleaved();
+    let inputs = ClosingInputs::of(&public);
+    let glob = derive_global_phase(&vk, &public, 0).expect("the statement is the key's");
+    let states = states(&vk, &public);
+    let n = public.order.len();
+    let (w_b, r_b) = boundary_factors(&memory_slots(&glob.memory), vk.entry_pc, &public.boundary);
+    let d2 = |d: &Digest| d.map(Fp2::from);
+    for k in 1..=8 {
+        let seg = merged(&vk, &public, k);
+        let (claim, _) = close_segments(&admitted(), &vk, &inputs, std::slice::from_ref(&seg))
+            .expect("an honest block closes");
+        let mut runner = open(&vk, &inputs, &seg, &admitted()).expect("OPEN accepts");
+        let ctx = Context::from_lanes(&runner.blobs.ctx);
+        assert_eq!(ctx.opened, Fp2::ONE, "K = {k}: opened");
+        assert_eq!(ctx.identity, d2(&vk.identity.0), "identity");
+        assert_eq!(ctx.kt, d2(&key_root(&vk)), "kt");
+        assert_eq!(ctx.n, Fp2::from(Fp::from_u64(n as u64)), "n");
+        assert_eq!(ctx.w_n, d2(&states[n].seal), "w_n");
+        assert_eq!(
+            ctx.g_0[0],
+            Fp2::from(Fp::from_u64(states[0].global.at.into()))
+        );
+        assert_eq!(
+            ctx.g_0[1..].to_vec(),
+            states[0].global.lanes.map(Fp2::from).to_vec()
+        );
+        assert_eq!(ctx.io, d2(&io_digest(&public.input, &public.output)), "io");
+        let want: Vec<Fp2> = glob.memory.iter().copied().chain([glob.digest]).collect();
+        assert_eq!(ctx.glob.to_vec(), want, "glob");
+        assert_eq!(ctx.factors, [w_b, r_b], "factors");
+
+        let h = digest(k.into());
+        let node = close(&mut runner, Some(h)).expect("CLOSE accepts the first claim");
+        assert_eq!(node.h_start, h, "h_start the advice's");
+        assert_eq!(node.h_end, claim_link(&h, &claim), "h_end chained");
+        assert_eq!(node.nblocks, Fp::ONE);
+        assert_eq!(node.items, Fp::ONE);
+    }
+
+    // As the node's next claim, from its h_end.
+    let seg = merged(&vk, &public, 3);
+    let (claim, _) = close_segments(&admitted(), &vk, &inputs, std::slice::from_ref(&seg)).unwrap();
+    let mut runner = open(&vk, &inputs, &seg, &admitted()).unwrap();
+    let mut node = Node::from_lanes(&runner.blobs.node);
+    node.nblocks = Fp::from_u64(4);
+    node.h_start = digest(1);
+    node.h_end = digest(2);
+    runner.blobs.node = node.lanes();
+    let r = record(
+        constants::recursion::phase::IDLE,
+        &runner.blobs.node,
+        [&[], &runner.blobs.ctx],
+    );
+    runner.record = r;
+    runner.native = ledger_at(&r);
+    let next = close(&mut runner, None).expect("CLOSE accepts the next claim");
+    assert_eq!(next.h_start, digest(1));
+    assert_eq!(next.h_end, claim_link(&digest(2), &claim));
+    assert_eq!(next.nblocks, Fp::from_u64(5));
+}
+
+/// **`OPEN` and `CLOSE` refuse with closing's classes**: an identity the node
+/// admits (`ADMIT`); a merge without the input (C4, at `GLOBAL`); a merge
+/// from past position 0 (C3's range); a final cursor
+/// from another `z_n` (C3's end cursor); a merge under another `glob` (C3);
+/// and `CLOSE`'s first claim where the node has one, or its next where it
+/// has none.
+#[test]
+fn open_and_close_refuse_with_closing_s_classes() {
+    let vk = vk();
+    let public = interleaved();
+    let inputs = ClosingInputs::of(&public);
+    let seg = merged(&vk, &public, 2);
+
+    let refused = open(&vk, &inputs, &seg, &[vk.identity])
+        .err()
+        .expect("admitted");
+    assert_eq!(
+        refused.class,
+        VerifyError::Statement("the identity is an admitted one")
+    );
+
+    // A segment without a string is refused at GLOBAL (C4), one from past
+    // 0 at CLOSE (C3).
+    let stringless = segments(&vk, &public, &[[0, 4]]).remove(0);
+    let refused = open(&vk, &inputs, &stringless, &admitted())
+        .err()
+        .expect("no input");
+    assert_eq!(refused.class, closing::INPUT);
+    let late = segments(&vk, &public, &[[2, 8]]).remove(0);
+    let mut runner = open(&vk, &inputs, &late, &admitted())
+        .expect("OPEN reads the header alone, whatever the range");
+    assert_eq!(class(close(&mut runner, Some(digest(1)))), closing::RANGE);
+
+    let mut other = inputs.clone();
+    other.last_zero_window += 1;
+    let mut runner = open(&vk, &other, &seg, &admitted()).expect("OPEN takes z_n as given");
+    assert_eq!(
+        class(close(&mut runner, Some(digest(1)))),
+        closing::END_CURSOR
+    );
+
+    let mut moved = seg.clone();
+    moved.glob.digest += Fp2::ONE;
+    let mut runner = open(&vk, &inputs, &moved, &admitted()).expect("OPEN");
+    assert_eq!(class(close(&mut runner, Some(digest(1)))), closing::GLOB);
+
+    // The first-claim variant where the node has one, the next where none.
+    let mut runner = open(&vk, &inputs, &seg, &admitted()).unwrap();
+    assert!(close(&mut runner, None).is_err(), "no claim yet: first");
+}
+
+// ---------------------------------------------------------------------------
+// The merge
+// ---------------------------------------------------------------------------
+
+/// **The merge sink is `merge_segments`**: two honest neighbours merge to
+/// its merge; segments that do not agree, do not link, or both carry a
+/// string are refused with its classes.
+#[test]
+fn the_merge_sink_is_merge_segments() {
+    let vk = vk();
+    let public = interleaved();
+    let segs = segments(&vk, &public, &[[0, 3], [3, 6], [6, 8]]);
+    let run = |s: &Segment, t: &Segment| -> Result<Seg<Fp2>, Fail> {
+        let (s, t) = (Seg::of_segment(s), Seg::of_segment(t));
+        let mut n = Native::new(recursion::Tape::default());
+        n.call("merge", ADVICE_ORIGIN, |b| take::merge_segs(b, &s, &t))
+    };
+    let want = merge_segments(&segs[0], &segs[1]).unwrap();
+    assert_eq!(run(&segs[0], &segs[1]).unwrap().segment(), want);
+    let all = merge_segments(&want, &segs[2]).unwrap();
+    assert_eq!(run(&want, &segs[2]).unwrap().segment(), all);
+
+    let mut other = segs[1].clone();
+    other.kt[0] += Fp::ONE;
+    assert_eq!(class(run(&segs[0], &other)), closing::AGREE);
+    let mut gap = segs[1].clone();
+    gap.a += 1;
+    assert_eq!(class(run(&segs[0], &gap)), closing::LINK);
+    let mut cursor = segs[1].clone();
+    cursor.w_a[0] += Fp::ONE;
+    assert_eq!(class(run(&segs[0], &cursor)), closing::LINK);
+    let mut twice = segs[1].clone();
+    twice.output = segs[2].output;
+    let mut with_output = segs[0].clone();
+    with_output.output = segs[2].output;
+    assert_eq!(class(run(&with_output, &twice)), closing::TWICE);
+}
+
+// ---------------------------------------------------------------------------
+// The takeover's lists and PASS
+// ---------------------------------------------------------------------------
+
+/// A takeover form at its lists over a child's journal values.
+fn form(nblocks: u64, h_start: Digest, h_end: Digest, segs: &[Segment]) -> Take<Fp> {
+    let chain = segs.iter().fold(ZERO_DIGEST, |g, s| segment_link(&g, s));
+    Take {
+        stage: Fp::from_u64(take::stage::LISTS),
+        layer: Fp::ONE,
+        d_in: digest(30),
+        d_out: digest(31),
+        claim: digest(32),
+        nblocks: Fp::from_u64(nblocks),
+        h_start,
+        h_end,
+        nsegs: Fp::from_u64(segs.len() as u64),
+        segs: chain,
+        linked: Fp::ZERO,
+        taken: Fp::ZERO,
+        chain: ZERO_DIGEST,
+    }
+}
+
+/// A ledger at `IDLE` with the form in `ctx0`, `ctx1` and the node blob.
+struct Lists {
+    native: Native,
+    record: Record<Fp>,
+    form: Vec<Fp>,
+    ctx1: Vec<Fp>,
+    node: Vec<Fp>,
+}
+
+impl Lists {
+    fn new(form: &Take<Fp>, node: Vec<Fp>) -> Lists {
+        let form = form.lanes();
+        let record = record(constants::recursion::phase::IDLE, &node, [&form, &[]]);
+        Lists {
+            native: ledger_at(&record),
+            record,
+            form,
+            ctx1: Vec::new(),
+            node,
+        }
+    }
+
+    /// A program over `R`, the form, then `rest`; its record, form, `ctx1`
+    /// and node kept where it rewrote them.
+    fn run(
+        &mut self,
+        rest: &[Fp],
+        body: impl FnOnce(&mut Native) -> node::Left<Fp2>,
+    ) -> Result<(), Fail> {
+        let mut data = self.record.lanes();
+        data.extend_from_slice(&self.form);
+        data.extend_from_slice(rest);
+        let left = call(&mut self.native, &data, body)?;
+        let l = ledger();
+        for j in 0..RATE as u32 {
+            let x = self.native.peek_lane(l.output + LANE_BYTES * j);
+            self.native
+                .poke_lane(l.input + LANE_BYTES * j, Fp::from_u64(x));
+        }
+        self.record = left.record.map(|v| v.c0);
+        for (blob, lanes) in &left.blobs {
+            let lanes = native_lanes(lanes);
+            match blob {
+                Blob::Ctx(0) => self.form = lanes,
+                Blob::Ctx(1) => self.ctx1 = lanes,
+                Blob::Node => self.node = lanes,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn claims(&mut self, link: Link) -> Result<(), Fail> {
+        let node = self.node.clone();
+        let l = ledger();
+        self.run(&node, |b| take::claims(b, &l, link))
+    }
+
+    fn segment(&mut self, into: Into, seg: &Segment) -> Result<(), Fail> {
+        let mut rest = match into {
+            Into::Segs => self.node.clone(),
+            Into::First => Vec::new(),
+            Into::Next => self.ctx1.clone(),
+        };
+        rest.extend(seg.lanes());
+        let l = ledger();
+        self.run(&rest, |b| take::segments(b, &l, into))
+    }
+
+    fn end(&mut self) -> Result<(), Fail> {
+        let l = ledger();
+        self.run(&[], |b| take::take_end(b, &l))
+    }
+
+    fn node(&self) -> Node<Fp> {
+        Node::from_lanes(&self.node)
+    }
+}
+
+/// **The takeover's lists keep the node's chains**: a child's link becomes
+/// the node's first claims, or continues them where its `h_start` is the
+/// node's `h_end`; its segments, each extending the form's chain, sink into
+/// `segs`, begin `ctx1` or extend it by the merge; and `TAKE_END` holds them
+/// to the journal's count and chain. `PASS` appends `ctx1`'s merge to
+/// `segs`. Each out of its order is refused.
+#[test]
+fn the_takeover_s_lists_keep_the_node_s_chains() {
+    let vk = vk();
+    let public = interleaved();
+    let segs = segments(&vk, &public, &[[0, 3], [3, 6], [6, 8]]);
+    let admitted = admitted();
+
+    // A child of three claims and one open segment, then the next child,
+    // whose segment continues the block ctx1 holds.
+    let (h0, h1, h2) = (digest(40), digest(41), digest(42));
+    let mut lists = Lists::new(&form(3, h0, h1, &segs[..1]), join_node(&admitted));
+    lists
+        .segment(Into::First, &segs[0])
+        .expect("a segment begins ctx1");
+    lists.claims(Link::First).expect("the node's first claims");
+    assert!(lists.claims(Link::None).is_err(), "a link taken once");
+    lists.end().expect("the lists are the journal's");
+    let node = lists.node();
+    assert_eq!((node.h_start, node.h_end), (h0, h1));
+    assert_eq!(node.nblocks, Fp::from_u64(3));
+
+    let mut next = Lists::new(&form(2, h1, h2, &segs[1..2]), lists.node.clone());
+    next.record.ctx[1] = lists.record.ctx[1];
+    next.native = ledger_at(&next.record);
+    next.ctx1 = lists.ctx1.clone();
+    next.segment(Into::Next, &segs[1])
+        .expect("the merge extends ctx1");
+    next.claims(Link::Next).expect("the next claims link");
+    next.end().expect("the lists are the journal's");
+    let node = next.node();
+    assert_eq!((node.h_start, node.h_end), (h0, h2));
+    assert_eq!(node.nblocks, Fp::from_u64(5));
+    let held = Context::from_lanes(&next.ctx1);
+    assert_eq!(
+        held.seg.segment(),
+        merge_segments(&segs[0], &segs[1]).unwrap()
+    );
+
+    // PASS: ctx1's merge into segs.
+    let mut data = next.record.lanes();
+    data.extend_from_slice(&next.ctx1);
+    data.extend_from_slice(&next.node);
+    let l = ledger();
+    let left = call(&mut next.native, &data, |b| take::pass(b, &l)).expect("PASS");
+    let node = Node::from_lanes(&left_blob(&left, Blob::Node));
+    let merge = merge_segments(&segs[0], &segs[1]).unwrap();
+    assert_eq!(node.segs, segment_link(&ZERO_DIGEST, &merge));
+    assert_eq!(node.nsegs, Fp::ONE);
+
+    // A link that does not continue the node's chain; segments not the
+    // journal's; a link of a child with claims taken as none.
+    let mut broken = Lists::new(&form(2, h0, h1, &[]), next.node.clone());
+    assert_eq!(class(broken.claims(Link::Next)), take::CLAIMS_LINK);
+    let mut none = Lists::new(&form(2, h1, h2, &[]), next.node.clone());
+    assert!(none.claims(Link::None).is_err());
+    let mut short = Lists::new(
+        &form(0, ZERO_DIGEST, ZERO_DIGEST, &segs[..2]),
+        join_node(&admitted),
+    );
+    short.claims(Link::None).unwrap();
+    short.segment(Into::Segs, &segs[0]).unwrap();
+    assert_eq!(class(short.end()), take::SEGMENTS_COUNT);
+    let mut other = Lists::new(
+        &form(0, ZERO_DIGEST, ZERO_DIGEST, &segs[..1]),
+        join_node(&admitted),
+    );
+    other.claims(Link::None).unwrap();
+    other.segment(Into::Segs, &segs[1]).unwrap();
+    assert_eq!(class(other.end()), take::SEGMENTS_CHAIN);
+
+    let _ = BlockClaim {
+        identity: vk.identity,
+        io: io_digest(&public.input, &public.output),
+    };
+}

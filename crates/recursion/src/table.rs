@@ -45,7 +45,7 @@ use crate::builder::LANE_BYTES;
 use crate::class::{Class, Rows};
 use crate::classes;
 use crate::emit::{self, Emit, EmitError, Program, Spec};
-use crate::node::take::TAKE_MAX;
+use crate::node::take::{Into as TakeInto, Link};
 use crate::node::{self, batch, specs, Layout, Sink};
 use crate::programs::open::Circuit;
 use crate::programs::opening::data::rank_steps;
@@ -64,8 +64,8 @@ use crate::programs::terminal::Term;
 /// program names; a position is a carried sponge's `absorbed` count, 1 to 8.
 pub mod names {
     use super::Sink;
+    use super::{Link, TakeInto};
     use crate::programs::frame::BASE;
-    use crate::programs::open::{is_kept, is_window};
 
     pub const START: &str = "START";
     pub const FINISH: &str = "FINISH";
@@ -92,16 +92,11 @@ pub mod names {
         }
     }
 
-    /// `HEADER(m)` of a `kind` statement into `ctx_k`: with
-    /// [`statement_end`], the only `OPEN` programs of a context
+    /// `HEADER(k, kind, m)` of a `kind` statement into `ctx_k`: with
+    /// [`open_end`], the only `OPEN` programs of a context
     /// (`docs/spec/recursion.md` §4.2).
     pub fn header(k: usize, kind_: u64, m: usize) -> String {
         format!("HEADER(ctx{k}, {m}{})", kind(kind_))
-    }
-
-    /// `WINDOW(n)`, the global sponge at `g`.
-    pub fn window(n: usize, g: u8) -> String {
-        format!("WINDOW({n}, {g})")
     }
 
     /// `IDENTITY(f, h)`, the identity sponge at `a`.
@@ -109,67 +104,27 @@ pub mod names {
         format!("IDENTITY({f}, {h}, {a})")
     }
 
-    /// `ADMIT(m)` of a `kind` statement, the identity sponge at `a`.
+    /// `ADMIT(kind, m)`, the identity sponge at `a`.
     pub fn admit(kind_: u64, m: usize, a: u8) -> String {
         format!("ADMIT({m}, {a}{})", kind(kind_))
     }
 
-    /// A piece of the input, `n` lanes, its sponge at `a`.
-    pub fn input(n: usize, a: u8, last: bool) -> String {
-        format!("STRING(input, {n}, {a}, {last})")
-    }
-
-    /// A child's whole input, `STRING(input, NODE)`, its sponge at `a`.
-    pub fn child_input(a: u8) -> String {
-        format!("STRING(input, NODE, {a})")
-    }
-
-    /// A piece of the output, `n` lanes, `io`'s sponge at `a` and `d_out`'s
-    /// at `c`; the empty last piece, which absorbs nothing, at none.
-    pub fn output(n: usize, a: u8, c: u8, last: bool) -> String {
-        match (n, last) {
-            (0, true) => "STRING(output, 0, true)".into(),
-            _ => format!("STRING(output, {n}, {a}, {c}, {last})"),
-        }
-    }
+    /// `KEY`: the key root and the final cursor.
+    pub const KEY: &str = "KEY";
 
     /// `GLOBAL`, the global sponge at `g`.
     pub fn global(g: u8) -> String {
         format!("GLOBAL({g})")
     }
 
-    /// `FAMILY(f)` of `INIT_TEARDOWN` or `ZERO_WINDOWS`, and `FAMILY`, the one
-    /// program of every other family (`docs/spec/recursion.md` §4.2 item 6).
-    pub fn family(f: u32) -> String {
-        match is_kept(f) {
-            true => format!("FAMILY({f})"),
-            false => "FAMILY".into(),
-        }
-    }
-
-    /// `COMMITMENT(ℓ)`, a memory commitment of `ℓ` lanes, the global sponge
-    /// at `g`.
-    pub fn commitment(lanes: usize, g: u8) -> String {
-        format!("COMMITMENT({lanes}, {g})")
-    }
-
-    /// `POSITION(f, h)` of a window family, and `POSITION`, the one program
-    /// of every other family; neither absorbs, so neither has a position.
-    pub fn position(f: u32, h: u32) -> String {
-        match is_window(f) {
-            true => format!("POSITION({f}, {h})"),
-            false => "POSITION".into(),
-        }
-    }
-
-    /// `BOUNDARY`, the global sponge at `g`.
+    /// `BOUNDARY(g)`, the segment's `g_b` at `g`.
     pub fn boundary(g: u8) -> String {
         format!("BOUNDARY({g})")
     }
 
-    /// `STATEMENT_END(k)`, which seals the context into `ctx_k`.
-    pub fn statement_end(k: usize) -> String {
-        format!("STATEMENT_END(ctx{k})")
+    /// `OPEN_END(k)`, which seals the statement's values into `ctx_k`.
+    pub fn open_end(k: usize) -> String {
+        format!("OPEN_END(ctx{k})")
     }
 
     /// `SHARD(f, h)`, `h = 2^v`.
@@ -252,10 +207,16 @@ pub mod names {
         }
     }
 
-    /// `CLOSE(k)` of a `BASE` context.
-    pub fn close(k: usize) -> String {
-        format!("CLOSE({k})")
+    /// `CLOSE(1, BASE)`, the node's first claim or not.
+    pub fn close(first: bool) -> &'static str {
+        match first {
+            true => "CLOSE(1, BASE, first)",
+            false => "CLOSE(1, BASE)",
+        }
     }
+
+    /// `PASS`: `ctx1`'s merged segment passed up.
+    pub const PASS: &str = "PASS";
 
     /// The takeover's `MERGE`.
     pub fn take_merge(first: bool) -> &'static str {
@@ -265,15 +226,18 @@ pub mod names {
         }
     }
 
-    /// `TAKE_CLAIMS(n, last)`.
-    pub fn take_claims(n: usize, last: bool) -> String {
-        format!("TAKE_CLAIMS({n}, {last})")
+    /// `TAKE_CLAIMS(link)`.
+    pub fn take_claims(link: Link) -> String {
+        format!("TAKE_CLAIMS({link:?})")
     }
 
-    /// `TAKE_SEGMENTS(n, sink, last)`.
-    pub fn take_segments(n: usize, sink: Sink, last: bool) -> String {
-        format!("TAKE_SEGMENTS({n}, {sink:?}, {last})")
+    /// `TAKE_SEGMENTS(into)`.
+    pub fn take_segments(into: TakeInto) -> String {
+        format!("TAKE_SEGMENTS({into:?})")
     }
+
+    /// `TAKE_END`.
+    pub const TAKE_END: &str = "TAKE_END";
 }
 
 /// The batch sponge's positions before a shard's `O2`: O1 is 6 lanes and
@@ -283,12 +247,6 @@ pub const BATCH_POSITIONS: [u8; 4] = [2, 4, 6, 8];
 /// Where `ROOT` and every `FOLD` leave the batch sponge, at the end of `s`'s
 /// four lanes after a squeeze: the one position of `FOLD` and `TERMINAL`.
 pub const TAIL_AT: u8 = 4;
-
-/// The sizes a `TAKE_CLAIMS` or `TAKE_SEGMENTS` call that is not its walk's
-/// last takes: powers of two up to `TAKE_MAX`. A walk's last call takes none
-/// and holds the chain and the count (`node::run`).
-pub const TAKE_SIZES: [usize; 6] = [32, 16, 8, 4, 2, 1];
-const _: () = assert!(TAKE_SIZES[0] == TAKE_MAX);
 
 /// A string piece's sizes in lanes (`docs/spec/recursion.md` §4.2, §4.3):
 /// the bulk pieces `8·2^j` up to 256, which keep a sponge's position, and

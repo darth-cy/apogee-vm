@@ -468,33 +468,29 @@ pub(crate) fn take_claim<B: Builder>(
 
 // -- BATCH_END -----------------------------------------------------------------------
 
-/// `BATCH_END(k)`, the sink `ctx_k` (§4.3 item 4, `docs/spec/proof.md`
-/// §10.3's per-segment checks). Its data: `R`, `B`, `ctx_k`'s 82 lanes.
+/// `BATCH_END(ctx0)` (§4.3 item 4). Its data: `R`, `B`.
 ///
-/// The batch at its end; its segment — the block's `identity` and `glob`,
-/// `[a, b)`, `h_a` to `h_b`, the products, the strings — taken into the open
-/// context: the identity and `glob` the context's (C2); `a` and `h_a` its
-/// cursor, which moves to `(b, h_b)` (C3); each string the segment carries
-/// not seen before and the context's digest (C4); the products multiplied
-/// in (C5). The batch closes and the phase returns to `IDLE`.
+/// The batch at its end; its segment begins the empty `ctx0`, a `NODE`
+/// context holding it, not opened: a child's block is one batch, which
+/// `OPEN(0, NODE)` and `CLOSE(0, NODE)` then close. The batch closes and the
+/// phase returns to `IDLE`.
 pub fn batch_end<B: Builder>(b: &mut B, ledger: &Ledger, k: usize) -> Left<B::V> {
-    assert!(k < 2, "a node has two block contexts");
+    assert!(k == 0, "a batch sinks into ctx0 alone, a child's block");
     let (mut r, anchor, batch) = resume(b, ledger, Some(stage::END));
-    let mut ctx = Context::load(b, P_AT);
-    let sealed = seal_lanes(b, seal::CONTEXT, &ctx.lanes());
-    b.assert_all_eq(&sealed, &r.ctx[k], BLOB);
-    // C2 to C5's per-segment checks.
-    take::sink(b, &mut ctx, &Seg::of(&batch));
-
-    let lanes = ctx.lanes();
-    r.ctx[k] = seal_lanes(b, seal::CONTEXT, &lanes);
+    for &x in &r.ctx[0] {
+        b.assert_zero(x, ORDER);
+    }
+    let kind = b.base(crate::programs::frame::NODE);
+    let z = b.zero();
+    let lanes = Context::holding(kind, z, Seg::of(&batch)).lanes();
+    r.ctx[0] = seal_lanes(b, seal::CONTEXT, &lanes);
     r.batch = zeros(b);
     r.phase = set(b, phase::IDLE);
     leave(b, ledger, &r, anchor);
     Left {
         record: r,
         blobs: vec![
-            (Blob::Ctx(k), lanes),
+            (Blob::Ctx(0), lanes),
             (Blob::Batch, Vec::new()),
             (Blob::Pending, Vec::new()),
         ],

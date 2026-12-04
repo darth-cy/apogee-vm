@@ -42,7 +42,7 @@ use constants::recursion::{phase, seal, FAM_MAX, NODE_INPUT_BYTES};
 use constants::transcript_tags as tags;
 use field::Fp;
 use transcript::RATE;
-use verifier_core::node::legacy::closing;
+use verifier_core::node::closing;
 use verifier_core::VerifyError;
 
 use crate::builder::{At, Builder, Class, Lane, Ledger, LANE_BYTES};
@@ -399,46 +399,62 @@ pub fn finish<B: Builder>(b: &mut B, ledger: &Ledger) {
 
 // -- CLOSE ---------------------------------------------------------------------------
 
-/// `CLOSE(k)` of a `BASE` context (`docs/spec/recursion.md` §4.4,
-/// `docs/spec/proof.md` §10.3). Its data: `R`, `ctx_k`'s 82 lanes, the node
-/// blob.
-///
-/// In phase `IDLE`, the context `ctx_k` seals, of kind `BASE`: the cursor at
-/// `(n, h_star)` (C3), both strings seen (C4), and `reconciles(P_read,
-/// P_write, factors)` (C5), with closing's classes; then `(identity, io)`
-/// extends `blocks`, `nblocks` and `items` count it, and `ctx_k` closes.
-pub fn close<B: Builder>(b: &mut B, ledger: &Ledger, k: usize) -> Left<B::V> {
-    let (mut r, anchor, ctx) = closing(b, ledger, k, BASE);
-    let cur = Cursor(RECORD_BYTES + LANE_BYTES * Context::<()>::LANES as u32);
+/// The empty cursor's seal, `w_0` (`docs/spec/proof.md` §10.1): what a
+/// block's merged segment starts from.
+pub fn zero_cursor_seal() -> transcript::Digest {
+    verifier_core::Cursor::ZERO.seal()
+}
 
-    // The block claim, appended.
+/// `CLOSE(1, BASE, first)` (`docs/spec/recursion.md` §4.4,
+/// `docs/spec/proof.md` §10.3). Its data: `R`, `ctx1`'s lanes, the node
+/// blob, then — for the node's first claim — `h_start`, the claims chain
+/// before it.
+///
+/// The closing checks ([`closing`]); then `(identity, io)` extends the
+/// node's claims chain, `h_end ← digest(BLOCK_CLAIM: [h_end, identity,
+/// io])`: from the advice's `h_start` where the node has no claim yet
+/// (`first`), from its `h_end` where it has some; `nblocks` and `items`
+/// count it, and `ctx1` is cleared.
+pub fn close<B: Builder>(b: &mut B, ledger: &Ledger, first: bool) -> Left<B::V> {
+    let (mut r, anchor, ctx) = closing(b, ledger, 1, BASE);
+    let mut cur = Cursor(RECORD_BYTES + LANE_BYTES * Context::<()>::LANES as u32);
     let mut node = Node::load(b, cur.offset(), &r.node);
-    let mut sp = b.fresh();
-    let mut message = node.h_end.to_vec();
-    message.extend_from_slice(&ctx.identity);
-    message.extend_from_slice(&ctx.io);
-    b.append_scalars(&mut sp, tags::BLOCK_CLAIM, &message);
-    node.h_end = b.digest(sp);
+    cur.take(Node::<()>::LANES);
+    if first {
+        b.assert_zero(node.nblocks, ORDER);
+        let h = b.load(cur.take(RATE), RATE);
+        node.h_start = core::array::from_fn(|j| h[j]);
+        node.h_end = node.h_start;
+    } else {
+        b.inv(node.nblocks, ORDER);
+    }
+    let mut claim = ctx.identity.to_vec();
+    claim.extend_from_slice(&ctx.io);
+    node.h_end = take::claim_link(b, &node.h_end, &claim);
     let one = b.one();
     node.nblocks = b.add(node.nblocks, one);
     node.items = b.add(node.items, one);
     r.node = node.seal(b);
-    r.ctx[k] = zeros(b);
+    r.ctx[1] = zeros(b);
     leave(b, ledger, &r, anchor);
     Left {
         record: r,
         blobs: vec![
             (Blob::Node, base_lanes(&node.lanes())),
-            (Blob::Ctx(k), Vec::new()),
+            (Blob::Ctx(1), Vec::new()),
         ],
     }
 }
 
 /// `CLOSE(k, kind)`'s entry and its closing checks (`docs/spec/proof.md`
 /// §10.3): in phase `IDLE`, the context `ctx_k` seals at `dp + |R|`, of kind
-/// `kind`: the cursor at `(n, h_star)` (C3), both strings seen (C4), and
-/// `reconciles(P_read, P_write, factors)` (C5), with closing's classes. `R`,
-/// the anchor and the context, for the close to finish.
+/// `kind`, opened; its merged segment held to the statement's values `OPEN`
+/// sealed beside it, with closing's classes — C2, its `identity` and `kt`
+/// the recomputed ones; C3, `[0, n)`, starting at `g_0` with the empty
+/// cursor and ending at `w_n`, its `glob` the statement's; C4 `GLOBAL` held
+/// when it took `io` from the segment's strings; C5, `R_b·P_read =
+/// W_b·P_write`, not 0. `R`, the anchor and the context, for the close to
+/// finish.
 pub(crate) fn closing<B: Builder>(
     b: &mut B,
     ledger: &Ledger,
@@ -453,16 +469,27 @@ pub(crate) fn closing<B: Builder>(
     let sealed = seal_lanes(b, seal::CONTEXT, &ctx.lanes());
     b.assert_all_eq(&sealed, &r.ctx[k], BLOB);
     assert_is(b, ctx.kind, kind, ORDER);
+    assert_is(b, ctx.opened, 1, ORDER);
+    let seg = &ctx.seg;
 
-    // C3: every position taken, the chain at h_star.
-    b.assert_eq(ctx.next, ctx.n, closing::RANGE);
-    b.assert_all_eq(&ctx.chain, &ctx.h_star, closing::CHAIN);
-    // C4: each string carried once (`BATCH_END` held each to its digest).
-    assert_is(b, ctx.seen[0], 1, closing::INPUT_ONCE);
-    assert_is(b, ctx.seen[1], 1, closing::OUTPUT_ONCE);
+    // C2: the merge is this key's.
+    b.assert_all_eq(&seg.identity, &ctx.identity, closing::IDENTITY);
+    b.assert_all_eq(&seg.kt, &ctx.kt, closing::KT);
+    // C3: [0, n), from g_0 and the empty cursor to w_n, under the
+    // statement's glob.
+    b.assert_zero(seg.a, closing::RANGE);
+    b.assert_eq(seg.b, ctx.n, closing::RANGE);
+    b.assert_all_eq(&seg.g_a, &ctx.g_0, closing::START);
+    let w_0: Vec<B::V> = zero_cursor_seal()
+        .iter()
+        .map(|x| b.base(x.to_u64()))
+        .collect();
+    b.assert_all_eq(&seg.w_a, &w_0, closing::ZERO_CURSOR);
+    b.assert_all_eq(&seg.w_b, &ctx.w_n, closing::END_CURSOR);
+    b.assert_all_eq(&seg.glob, &ctx.glob, closing::GLOB);
     // C5: `R_b·P_read = W_b·P_write`, not 0.
-    let read = b.mul(ctx.factors[1], ctx.products[0]);
-    let write = b.mul(ctx.factors[0], ctx.products[1]);
+    let read = b.mul(ctx.factors[1], seg.products[0]);
+    let write = b.mul(ctx.factors[0], seg.products[1]);
     b.assert_eq(read, write, closing::UNRECONCILED);
     b.inv(read, closing::UNRECONCILED);
     (r, e.anchor, ctx)
