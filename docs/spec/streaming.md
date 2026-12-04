@@ -1,22 +1,32 @@
 # The streaming prover
 
-How one execution becomes a `BlockProof`: the guest runs twice, and a fixed number of workers
-prove its shards as the executor fills them. The block is [proof.md](proof.md)'s, and its bytes do
-not depend on the schedule; this page fixes when each column exists, and so what a proof costs,
-and how the same witness is checked against its circuits without a proof (§7).
+How one execution becomes its opened batches, handed over one at a time, or, collected, a
+`BlockProof`: the guest runs twice, and a fixed number of workers prove its shards as the executor
+fills them. The block is [proof.md](proof.md)'s, and its bytes do not depend on the schedule; this
+page fixes when each column exists, and so what a proof costs, and how the same witness is checked
+against its circuits without a proof (§7).
 
 ## 1. The prover, and what it costs
 
-`prover::prove_block_streaming(setup, io, k, max_in_flight, handover, layer)` proves every block,
-at the layer its caller gives ([proof.md](proof.md) §2), in batches of `K = k` positions (§2), with
+`prover::prove_block_streaming(setup, io, k, max_in_flight, handover, layer)` proves a block, at
+the layer its caller gives ([proof.md](proof.md) §2), in batches of `K = k` positions (§2), with
 `max_in_flight` shards worked at once in either pass, and hands each batch to `handover` once it
-is opened. A layer above 256 is refused as `ProverError::Layer`, and a `k` outside 1 to
-`MAX_BATCH_SHARDS` or a `max_in_flight` of 0, before any work. `host::prove` wraps it at layer 0,
-over the `ProverSetup` that `host::setup` builds from an ELF, at its caller's `K`. Beside the block
-it returns a `StreamingReport`: each pass's wall clock and the executor's time inside it, the cycle
-and shard counts, each pass's bound on the shards in flight and the most worked at once, `K` and
-the batches' count, the most proved shards held at once, the openings' wall clock and the part of
-it after the last shard was proved, and the claims the pause rule held back (§2).
+is opened, a `BatchReady` that owns what it holds ([orchestration.md](orchestration.md) §2). It
+returns a `BlockSummary`, never a `BlockProof`: the block's closing inputs, its header and `z_n`
+([orchestration.md](orchestration.md) §2); its key's handle, the key's identity; its claim,
+`(identity, io)`; its batches' count; and its `StreamingReport`. That is a server's entry point: a
+block slot hands each batch to the queue and keeps nothing of it, and no `BlockProof` of the block
+exists ([orchestration.md](orchestration.md) §4.1). A standalone caller collects the batches
+explicitly: `prover::Collect`, a hook that keeps every `BatchReady` it is handed, and
+`Collect::into_block(summary)`, the `BlockProof` of the header, the batches' positions in batch
+order, which spell the statement's order, windows and memory commitments, their proofs and their
+openings. `host::prove` is the two at layer 0, over the `ProverSetup` that `host::setup` builds
+from an ELF, at its caller's `K`, and returns the block. A layer above 256 is refused as
+`ProverError::Layer`, and a `k` outside 1 to `MAX_BATCH_SHARDS` or a `max_in_flight` of 0, before
+any work. The `StreamingReport` holds each pass's wall clock and the executor's time inside it, the
+cycle and shard counts, each pass's bound on the shards in flight and the most worked at once, `K`
+and the batches' count, the most proved shards held at once, the openings' wall clock and the part
+of it after the last shard was proved, and the claims the pause rule held back (§2).
 
 Its working memory follows the shards in flight and `K`, not the shard or cycle count: its setup, a
 partial buffer per family (§4), the last-access tables (§3), at most `max_in_flight` shards being
@@ -59,8 +69,9 @@ pass 1                                       pass 2, in batches of K positions
                                                  keep its proof and its held part; if it
                                                  completes its batch, open it, hand it over
   at exit: the window shards' M commitments,   at exit: the window families' shards, the
-    the statement in execution order, G1–G9,     batches they complete, the BlockProof
-    each batch's boundary state
+    the statement in execution order, G1–G9,     batches they complete, the block's summary
+    each batch's boundary state, the closing
+    inputs
 ```
 
 Each pass drives a fresh `emulator::StreamingRun`, which hands over a family's buffer as a
@@ -80,9 +91,12 @@ most `max_in_flight`, and writes the statement in **execution order** ([proof.md
 `order` the chunks in the order they arrived, then the window families' shards by ascending family
 id, each family's by index, and every list in that order. It runs G1–G9 ([proof.md](proof.md) §2)
 and, in the same pass over the positions, records each batch's **boundary state**, the global
-state and the cursor's seal at its first position `jK` ([proof.md](proof.md) §10.1), which a
-recursion leaf of the batch starts from: one pass for every batch. A commitment reads no
-transcript, so only its place in the absorbed order matters, not when it was computed.
+state and the cursor, its values and their seal, at its first position `jK` ([proof.md](proof.md)
+§10.1), which a recursion leaf of the batch starts from, the values riding in the batch's handoff
+to be held to the seal there ([recursion.md](recursion.md) §4.3): one pass for every batch. The
+same pass ends at `z_n`, the last `ZERO_WINDOWS` id, which the block's closing inputs keep
+([orchestration.md](orchestration.md) §2). A commitment reads no transcript, so only its place in
+the absorbed order matters, not when it was computed.
 
 **Pass 2** re-executes. The emulator is a pure function of `(image, io)`, with no clock, randomness
 or threads, so it cuts the same shards in the same order; pass 2 asserts that its `CycleProfile`,
@@ -116,10 +130,13 @@ columns, which are dropped with it. The same thread then hands the batch to `han
 `BatchReady` ([orchestration.md](orchestration.md) §2): its place in batch order and the block's
 batch count; its shard proofs and opening; its part of pass 1's statement, its positions' families,
 windows and memory commitments and the strings where it holds their windows, never the block's
-header, which no leaf reads; `glob`; its boundary state, pass 1's at its first position; and the
-key and the layer. The hook may block, as a queue bounded in bytes does until a leaf takes an
-older batch, and the next opening waits for it to return, so its calls come one at a time, in
-batch order. It reads what the block holds anyway and changes no byte of it.
+closing inputs, which no leaf reads; `glob`; its boundary state, pass 1's at its first position,
+the cursor's values beside their seal; and the key's handle and the layer. It owns all of it, each
+buffer at its final length, and shares nothing with the block's slot, whose setup and key go with
+the block whatever batches still wait ([orchestration.md](orchestration.md) §4.1). The hook may
+block, as a queue bounded in bytes does until a leaf takes an older batch, and the next opening
+waits for it to return, so its calls come one at a time, in batch order. It reads what the block
+holds anyway and changes no byte of it.
 
 **The pause rule.** A claim of a shard in batch `m` waits until batch `m − 2` has been opened and
 handed over. So pass 2 keeps at most two batches live, one filling and one completing or being

@@ -175,17 +175,20 @@ list (§4.6).
 
 | job | input | output | runs |
 | --- | --- | --- | --- |
-| `Block(b)` | block `b`'s setup and I/O | after pass 1, its header, key and claim, to storage; as each batch is opened, the batch, handed over (§4.2) | the streaming prover at `K` and `s`, at layer 0, in a block slot (§4.1) |
+| `Block(b)` | block `b`'s setup and I/O | after pass 1, its closing inputs, key and claim, to storage; as each batch is opened, the batch, handed over (§4.2) | the streaming prover at `K` and `s`, at layer 0, in a block slot (§4.1) |
 | `Leaf(β)` | one handed-over batch `β` | a `NodeProof` and its lists, to storage | §2.1, in a leaf slot (§4.2) |
-| `Join(children, closings)` | at most `F` node proofs; for each block it closes, the block's header and key and the claims chain before it | a `NodeProof` and its lists, to storage | §2.1, in a join slot (§4.3) |
+| `Join(children, closings)` | at most `F` node proofs; for each block it closes, the block's closing inputs and key and the claims chain before it | a `NodeProof` and its lists, to storage | §2.1, in a join slot (§4.3) |
 | `Final` | the top `NodeProof` | the final proof ([proof.md](proof.md) §10.4) | `verify_final` once, then the archive |
 
-A block's **header** is what its closing reads of its statement: all of it but its positions — its
-config and counts, its strings, its exit status and its boundary ([proof.md](proof.md) §10.3).
-Once pass 1 has fixed it, the block slot puts it in storage with the block's key, its setup's, and
-its claim, the program's identity and the `io_digest` of its input and journal (§3.1). A join
-closes the block from them; no leaf reads them. A block is never assembled whole: its slot keeps
-nothing of a batch past the batch's hand-over (§4.1), and no `BlockProof` of it exists.
+A block's **closing inputs** are what its closing reads of its statement: its **header**, all of it
+but its positions — its config and counts, its strings, its exit status and its boundary — and, of
+its positions, one value, `z_n`, its last `ZERO_WINDOWS` window id, 0 where it has none, which the
+final cursor seals beside the counts ([proof.md](proof.md) §10.1, §10.3). Once pass 1 has fixed
+them, the block slot puts them in storage with the block's key, its setup's, and its claim, the
+program's identity and the `io_digest` of its input and journal (§3.1). A join closes the block
+from them and the key; no leaf reads the closing inputs or the claim, and a leaf reads the key from
+storage by its handle (below). A block is never assembled whole: its slot keeps nothing of a batch
+past the batch's hand-over (§4.1), and no `BlockProof` of it exists.
 
 A handed-over batch, `prover::BatchReady`, is what a leaf needs of one batch `[a, b)`:
 
@@ -196,16 +199,21 @@ shards                  its shard proofs, statement positions a … b − 1
 opening                 its OpeningBatch: a, b and its Opening (proof.md §5.1)
 positions               each position's family, window and memory commitment, the statement's
 glob                    the five memory challenges and the global state digest (proof.md §2)
-start                   pass 1's boundary state at a: the segment's start (proof.md §10.2)
+start                   pass 1's boundary state at a, the segment's start (proof.md §10.2): the
+                        global state (g_a, at_a), and the cursor at a, its 33 counts and its
+                        last zero-window id z_a, beside their seal w_a (proof.md §10.1)
 strings                 the input and the output, where it holds their public windows
-vk, layer               the key, its setup's, and the layer the block is proved at
+key, layer              the key's handle, its identity, under which storage holds the block's
+                        key, and the layer the block is proved at
 ```
 
-It shares nothing with its block slot but the key, and its **bytes**, `BatchReady::bytes`, are
-what it holds: its proofs, its opening and its part of the statement, the key not counted. The
-block prover makes it as the batch is opened and calls its hook, `handover`, with it on the thread
-that opened the batch ([streaming.md](streaming.md) §2; §4.1); `handover` returns once the queue
-has admitted it, which is the hand-over.
+It owns everything it holds and shares nothing with its block slot or another batch: the key goes
+by its handle, and a leaf loads the key from storage into its own slot (§4.2). Its **bytes**,
+`BatchReady::bytes`, are what it holds at allocated capacity: its proofs, its opening, its part of
+the statement, its boundary state with the cursor's values, its strings and its handle. The block
+prover makes it as the batch is opened and calls its hook, `handover`, with it on the thread that
+opened the batch ([streaming.md](streaming.md) §2; §4.1); `handover` returns once the queue has
+admitted it, which is the hand-over.
 
 ### 2.1 A node job
 
@@ -239,15 +247,17 @@ child's, at most 255 (§3.1).
 | edge | from | to | when |
 | --- | --- | --- | --- |
 | E1 | `Block(b)` | the `Leaf` of its batch `j` | batch `j` is opened and handed over, and a leaf slot takes it (§4.2) |
-| E2 | `Block(b)` | the `Join` closing `b` | pass 1 has fixed `b`'s header and claim: in storage, with its key |
+| E2 | `Block(b)` | the `Join` closing `b`, and `b`'s leaves for its key | pass 1 has fixed `b`'s closing inputs and claim: in storage, with its key |
 | E3 | every `Leaf` | stage 2 | the barrier: every leaf of the workload has finished (§4.3) |
 | E4 | a `Leaf` or a `Join` | the `Join` taking it | its `NodeProof` is in storage, past the barrier |
 | E5 | the top | `Final` | one proof covers every leaf |
 
 A batch's leaf waits for no other batch, of its block or of another: its inputs are its own
-shards' proofs and opening, handed over as one, and pass 1's boundary state at its start, which
-pass 1 fixed before pass 2 claimed any shard ([proof.md](proof.md) §10.2). A leaf closes no block,
-so it reads no header and no claim, and stage 1 has no dependency across blocks. A batch whose
+shards' proofs and opening, handed over as one; pass 1's boundary state at its start, the cursor's
+values among it, which pass 1 fixed before pass 2 claimed any shard ([proof.md](proof.md) §10.2);
+and its block's key, in storage since pass 1 ended, before any of its batches was handed over
+(E2). A leaf closes no block, so it reads no closing input and no claim, and stage 1 has no
+dependency across blocks. A batch whose
 shards the execution fills is handed over while the block still runs; the last batches, which hold
 the shards that exist only at exit, as it ends.
 
@@ -270,7 +280,7 @@ and `F`:
 - **Closings.** A node covers a run of consecutive leaves. A block closes in the lowest join whose
   run covers every leaf of it, never in a leaf: a leaf passes its batch's segment up open, even
   where the batch is the whole block. That join merges the block's segments from its children into
-  one of `[0, n)` and closes it from the block's header and key ([proof.md](proof.md) §10.3,
+  one of `[0, n)` and closes it from the block's closing inputs and key ([proof.md](proof.md) §10.3,
   [recursion.md](recursion.md) §4.4). Each block a join closes ends in one of its children, and at
   most one ends in each: a leaf child holds one batch, and a join child has closed every block
   whose leaves it covers, so only a block that began before its run can end in it. So a join closes
@@ -319,7 +329,7 @@ between them:
 Each stage is sized against the whole machine on its own (§4.4), so a server runs one stage at a
 time, across workloads as within one (§4.3): a workload's stage 1, then its stage 2, then the next
 workload's stage 1, never two at once. What crosses the barrier waits in storage, the blocks'
-headers, keys and claims among it, from which stage 2 computes the claims chain (§3.1).
+closing inputs, keys and claims among it, from which stage 2 computes the claims chain (§3.1).
 
 | parameter | stage | |
 | --- | --- | --- |
@@ -338,13 +348,14 @@ parallelism is rayon's global pool, which the running jobs share ([streaming.md]
 A free block slot takes the next block in submission order — none while a hand-over waits (§4.2)
 — loads the block's program setup, its key and setup openers, and proves it, at `s` shards in
 flight in each pass ([streaming.md](streaming.md) §2). A slot holds its own block's setup alone, and
-releases it with the block; what setups share per family, each supported family's circuit at its
+releases it with the block, whatever of its batches still wait: a handed-over batch holds its key's
+handle, not the key (§2). What setups share per family, each supported family's circuit at its
 standard height, the server loads once, in `reserve` (§4.4).
 
 1. **Pass 1** executes the block, commits each shard's `M` columns as it fills, and fixes the
-   statement, its order and its header, which goes to storage with the block's key and claim
+   statement, its order and its closing inputs, which go to storage with the block's key and claim
    (§2). Then, in one pass over the statement, it computes the boundary state at each batch's
-   first position ([proof.md](proof.md) §10.2).
+   first position, the cursor's values with their seal ([proof.md](proof.md) §10.1, §10.2).
 2. **Pass 2** executes again and claims the shards in statement order, which is the order they
    fill in, at most `s` at a time and under the pause rule (below). A proved shard keeps its
    **held part** — its committed columns, its `M` and `W` openers, and its proof, point, values
@@ -401,9 +412,11 @@ order, then its own in batch order: the lower, the older.
   ones: while any hand-over waits, no block slot takes a new block.
 - **Leaves.** A free leaf slot takes the oldest batch in the queue, whose bytes then leave the
   queue's count and are the leaf's (`R_L`, §4.4). A leaf needs only its batch, pass 1's boundary
-  state at its start among it: no other batch, leaf or block, no header or claim, and nothing of
-  stage 2. So a leaf with its batch starts and runs to its end, waiting for nothing, and the leaves
-  always drain the queue.
+  state at its start and the cursor's values there among it, and its block's key, which it loads
+  from storage by the batch's handle into its own slot and frees when it ends: no other batch, leaf
+  or block, no closing input or claim, and nothing of stage 2. The key is in storage before the
+  block's first batch is handed over (E2). So a leaf with its batch starts and runs to its end,
+  waiting for nothing, and the leaves always drain the queue.
 - **Freed bytes go to the oldest waiting batch first.** When a leaf takes a batch, the waiting
   batches are admitted in age order while each fits; a younger one is never admitted past an older
   one that waits, though it would fit.
@@ -418,13 +431,13 @@ after the older batches in the queue, and its leaf runs.
 ### 4.3 Stage 2 and the barrier
 
 When every block has ended, the queue is empty and every leaf has finished, stage 1 ends and its
-slots and queue are released. Every leaf's proof is then in storage, as every block's header, key
-and claim are, and the server computes the claims chain's value before each block, in one pass in
-submission order (§3.1). Stage 2 proves the fixed tree's joins (§3.1) in `n_J` join slots, each at
-`s_J` shards in flight: a join is ready once all its children exist, and ready joins start by
-level, then in order, as join slots free. A join reads its children, its closings' headers and keys
-and the claims chain before each block it closes from storage, and its proof goes to storage until
-the join taking it starts. When the top exists, `Final` runs alone, within a join slot's room
+slots and queue are released. Every leaf's proof is then in storage, as every block's closing
+inputs, key and claim are, and the server computes the claims chain's value before each block, in
+one pass in submission order (§3.1). Stage 2 proves the fixed tree's joins (§3.1) in `n_J` join
+slots, each at `s_J` shards in flight: a join is ready once all its children exist, and ready joins
+start by level, then in order, as join slots free. A join reads its children, its closings' closing
+inputs and keys and the claims chain before each block it closes from storage, and its proof goes
+to storage until the join taking it starts. When the top exists, `Final` runs alone, within a join slot's room
 (§3.1).
 
 **One stage at a time.** A server runs one stage at a time, across workloads as within one. A
@@ -435,10 +448,10 @@ holding nothing. So at any moment the machine holds one stage's slots and nothin
 which is what each stage's side of the startup check assumes (§4.4).
 
 **What storage keeps.** A node proof and its lists, from its job's end until its reader starts —
-the join taking it, or `Final`; a block's header and key, until the join closing the block has
-started; and each block's claim and the claims chain before it, from the block's pass 1 and from
-the barrier until the final proof is assembled (§3.1). Storage is outside both stages' memory and
-holds nothing but these.
+the join taking it, or `Final`; a block's closing inputs and key, until the join closing the block
+has started, every leaf of it having loaded the key before the barrier; and each block's claim and
+the claims chain before it, from the block's pass 1 and from the barrier until the final proof is
+assembled (§3.1). Storage is outside both stages' memory and holds nothing but these.
 
 ### 4.4 The startup check
 
@@ -452,16 +465,23 @@ stage 2                 n_J·R_J(s_J) + reserve  ≤  memory
 ```
 
 and `Q ≥ P` and `reserve ≥ D`. `RAM_slot` is §4.1's at the deployment's `K` and the server's `s`;
-`R_L(s_L)` and `R_J(s_J)` are a leaf's and a join's measured sizes at those shards in flight, each
-its job whole — its inputs, its plan and its node prover; `P` is the largest batch; and `D` what
-the server loads once, the two node setups and what program setups share per family (§4.1, §7.1).
-`reserve` is what the machine keeps beside the slots and the queue: `D`, the caller's inputs, the
-allocator's share and the system's; each block's own setup is its slot's (§4.1). `memory` is the
-machine's, read once as the server starts (`prover::machine_memory`: `MemTotal` lowered to the
-process's cgroup `memory.max` on Linux, `hw.memsize` on macOS); a machine whose memory does not
-read does not start. Nor does a server whose deployment has no measured size where its parameters
-read one — `R_L` at `s_L`, `R_J` at `s_J` — or whose sizes were measured with fewer threads than
-its pool has (§7.1).
+`R_L(s_L)` and `R_J(s_J)` are a leaf's and a join's sizes at those shards in flight, each its job
+whole — its inputs, a leaf's block's key among them, its plan and its node prover; `P` is the
+largest batch; and `D` what the server loads once, the two node setups and what program setups
+share per family (§4.1, §7.1). `reserve` is what the machine keeps beside the slots and the queue:
+`D`, the caller's inputs, the allocator's share and the system's. `memory` is the machine's, read
+once as the server starts (`prover::machine_memory`: `MemTotal` lowered to the process's cgroup
+`memory.max` on Linux, `hw.memsize` on macOS); a machine whose memory does not read does not
+start. Nor does a server whose deployment has no measured size where its parameters read one —
+`R_L` at `s_L`, `R_J` at `s_J` — or whose sizes were measured with fewer threads than its pool has
+(§7.1).
+
+**What is resident.** Beside `D`, a guest's allocations are held by one owner each, inside that
+owner's size: a block slot's program setup, its key and openers with it, in `E` (§4.1), freed with
+the block; a leaf's block's key, in `R_L`, loaded by the batch's handle and freed with the leaf
+(§4.2); a join's closings' keys, in `R_J`. A handed-over batch holds no key but its handle (§2), so
+no batch waiting in the queue keeps a guest's allocation alive, whatever guests its block slot has
+moved on to, and storage, which holds the keys, is outside memory (§4.3).
 
 A server that starts holds both bounds by construction. A slot's size is its ceiling, held whether
 or not its job reaches it, and memory a job leaves unused is idle, never lent to another. No job is
@@ -551,7 +571,7 @@ block's leaves need nothing of another block, so a workload's blocks and their l
 on several machines, each a server of the same deployment under its own startup check, and its
 joins on any of them. The leaves are ordered by submission, whichever machine proved them, so the
 tree and the final proof's bytes do not depend on the split (§6). What crosses a machine is a node
-proof and its lists, and a block's header, key and claim.
+proof and its lists, and a block's closing inputs, key and claim.
 
 ## 6. What a schedule changes
 
@@ -578,11 +598,11 @@ workload's, each being measured on shards and batches built to reach it.
 | `W₁` | one supported shard in pass 1: its fill and its `M` commitment | per supported pair, on a full shard and on partly filled ones, by allocated capacity rather than length |
 | `W` | one supported shard in pass 2, its held part included | as `W₁`, through the GKR pass's copy and binding of the shard's base layer |
 | `H` | one supported shard's held part: its committed columns, its `M` and `W` openers and its proof | as `W₁` |
-| `E` | the rest of a block slot: its block's program setup, the executor at the VM's largest memory image with one filled shard's rows a supported family waiting, and the block's statement, header and boundary states | a setup of every supported family, its parts shared per family left to `D`; the executor at the largest image; the statement at the row cap ([proof.md](proof.md) §1.1), from each supported pair's commitment bytes |
+| `E` | the rest of a block slot: its block's program setup, the executor at the VM's largest memory image with one filled shard's rows a supported family waiting, and the block's statement, closing inputs and boundary states | a setup of every supported family, its parts shared per family left to `D`; the executor at the largest image; the statement at the row cap ([proof.md](proof.md) §1.1), from each supported pair's commitment bytes |
 | `O_K` | an opening of `K` supported shards beside their held parts, its proof included | the largest, over the supported families, of an opening of `K` shards of that family, plus a margin; the release test samples random mixes to confirm it (§7.4) |
 | `P` | a handed-over batch, `BatchReady::bytes` | on `O_K`'s batches, holding both public windows at the largest strings |
-| `R_L(s)` | a leaf job at `s` shards in flight: its batch, its plan and its node prover | on `O_K`'s and `P`'s largest batches, at the largest strings, for each `s` from 1 to the leaf's statement's shards |
-| `R_J(s)` | a join job at `s` shards in flight: its children, its closings' headers, its plan and its node prover | at `F` children of two open segments each and `F` closings at the largest strings, for each `s` as for `R_L` |
+| `R_L(s)` | a leaf job at `s` shards in flight: its batch, its block's key, its plan and its node prover | on `O_K`'s and `P`'s largest batches, at the largest strings, with the key of a config of every supported family, the largest a supported guest has, for each `s` from 1 to the leaf's statement's shards |
+| `R_J(s)` | a join job at `s` shards in flight: its children, its closings' closing inputs and keys, its plan and its node prover | at `F` children of two open segments each and `F` closings at the largest strings, for each `s` as for `R_L` |
 | `D` | what a server loads once: the two node setups and what program setups share per family, each supported family's circuit at its standard height | once: what `Server::start` adds building and loading them |
 
 `W₁`, `W` and `H` are the largest over the supported pairs, so every shard in flight or held is
@@ -605,14 +625,19 @@ Run locally, without proving at full heights:
   waits, the oldest batch finishes while later ones fill the queue, and the tree is the same every
   time;
 - the order's and the generic opening's own tests at small heights ([proof.md](proof.md) §5.1,
-  [recursion.md](recursion.md) §6.6).
+  [recursion.md](recursion.md) §6.6);
+- the handoff's and the closing's inputs alone: a batch past a block's first planned natively
+  (`recursion::plan`) from its `BatchReady` and its block's key, nothing else of the block in
+  reach, its cursor's values the only record of the batches before it; and a block closed natively
+  from its closing inputs and key after every position of its statement is discarded.
 
 ### 7.3 The dev box
 
 Every run here needs the owner's permission first:
 
 - the measurements of §7.1, at full heights;
-- leaves and joins proved at full heights;
+- leaves and joins proved at full heights, a leaf of a block's later batch among them proved from
+  its handoff alone;
 - the final proof's bytes compared across server parameters and under injected delays (§6);
 - the release test (§7.4).
 

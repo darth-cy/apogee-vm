@@ -392,7 +392,8 @@ the digests the segment carries: its work is its config's, whatever the block's 
 3. `KEY`: the key's 64 slots from the advice, each config family's entry at its id and every other
    slot empty, the entries held, in slot order, to the key chain; `kt`, their root (§4.1); and the
    final cursor, `count_f` at each config family's id and 0 at every other with the last
-   `ZERO_WINDOWS` id from the advice, sealed: `w_n`.
+   `ZERO_WINDOWS` id from the advice, sealed: `w_n`. The host takes that id, `z_n`, from the
+   block's closing inputs ([orchestration.md](orchestration.md) §2), its positions long gone.
 4. `GLOBAL(m)`: `io`, the statement's `io_digest`, from the strings' digests `d_in` and `d_out` the
    segment carries, as [proof.md](proof.md) §10.3 computes it, a string the segment lacks refused
    (C4); G5, `identity`, and G6, `io`: `g_0`, the global sponge where position 0's messages begin.
@@ -420,8 +421,10 @@ shard, then `verify_opening_batch` ([proof.md](proof.md) §6, B6) — and makes 
 ([proof.md](proof.md) §10.2):
 
 1. `BATCH_BEGIN`: from the advice, the block's `identity`, `kt` and `glob`, `a` and `b` with
-   `0 < b − a ≤ K`, the table's batch bound (§6.4), and the walk's state at `a`, `g_a` and `w_a`;
-   the batch transcript's O1. Nothing it reads is held here: closing holds the segment (§4.4).
+   `0 < b − a ≤ K`, the table's batch bound (§6.4), and the walk's state at `a`, `g_a` and `w_a`,
+   with the cursor's 34 lanes at `a`, held to `w_a`, which the host takes from the batch's handoff
+   ([orchestration.md](orchestration.md) §2); the batch transcript's O1. Nothing else it reads is
+   held here: closing holds the segment (§4.4).
 2. One position at a time, `s` from `a`, in order:
 
    - `STATEMENT(ℓ, g)`: G6a for position `s`, into the global sponge carried from `g_a`, at its
@@ -784,7 +787,9 @@ source. `class` is the node's, its supported pairs and batch bound (§6.4): a ba
 one item); a child node's proof and its lists, `BATCH(ctx0)`,
 `OPEN(0, NODE)`, `CLOSE(0, NODE)` and the takeover, its link taken and each segment merged into
 `ctx1` or appended to `segs`; a base block's closing, `OPEN(1, BASE)` and `CLOSE(1, BASE)` on
-`ctx1`'s merged segment, from the block's statement header, boundary and key; and a `PASS`. The
+`ctx1`'s merged segment, from the block's closing inputs — its header and `z_n` — and its key
+([orchestration.md](orchestration.md) §2); and a `PASS`. A base batch is its `BatchReady` and its
+block's key, the cursor's values at its start among it, and nothing else of its block. The
 items name their sinks, in the order §4.4 gives a node's items.
 
 ### 6.3 The RX back end
@@ -1072,7 +1077,10 @@ computes RX's own hints (`INV`, `SPLIT`, positions) itself ([rx.md](rx.md) §4.1
 7. **The closing across nodes.** The native closing of a block's segments, merged through leaves
    and joins, against `verify_block`, on honest blocks of many batches and on tampered ones: a
    segment dropped, repeated or out of order, a `g` or a `w` that does not link, a position's
-   family, window or commitment changed.
+   family, window or commitment changed, a cursor's values not its seal's. Each input from its
+   own record alone: a batch past the first run from its handoff, the cursor's values its only
+   record of the batches before it, and the closing from the closing inputs once every position
+   is discarded ([orchestration.md](orchestration.md) §7.2).
 
 ## 7. What a node does not check
 

@@ -601,8 +601,13 @@ window id of the last `ZERO_WINDOWS` position before `p`, 0 before the first. It
 `w_p = seal(CURSOR, [c_0, …, c_32, z_p])`: `w_0` seals the zero cursor, and `w_n` the shard counts
 by family id with the last id.
 
-The prover computes every batch boundary's `g` and `w` in one pass over the statement once pass 1
-has fixed it ([streaming.md](streaming.md) §2), never a replay of the statement a batch.
+The prover computes every batch boundary's `g`, `w` and cursor in one pass over the statement once
+pass 1 has fixed it ([streaming.md](streaming.md) §2), never a replay of the statement a batch. A
+seal hides what a node must read, so the values travel beside it: a node walking a batch from `a`
+takes the cursor's 34 values from its advice and holds them to `w_a` ([recursion.md](recursion.md)
+§4.3), the host's from the batch's handoff; and a closing takes `z_n` from its advice, sealed with
+the counts into `w_n` (C3), the host's from the block's closing inputs
+([orchestration.md](orchestration.md) §2), which keep it once the positions are gone.
 
 ### 10.2 Segments
 
@@ -681,8 +686,9 @@ node admitting the list `admitted`, when, in order:
 Then `(identity, io)` is a block claim. The block's `io` is `io_digest(input, output)`, which a
 native closing computes from the statement's strings and a node takes from the advice, C4 holding
 it to the digests the windows' nodes took. Of the statement the closing reads its header alone —
-the exit status, the counts, the boundary and `io` — and of the block `σ` alone, so its work is a
-function of the config. What each check stands for:
+the exit status, the counts, the boundary and `io` — and `z_n`, the last zero-window id, which C3
+seals with the counts and which any id the walk ended at serves; and of the block `σ` alone, so
+its work is a function of the config. What each check stands for:
 
 - **C3, with the merges, is shard-set exactness and B2's global phase.** `σ`'s positions are
   `[0, n)`, each verified once, in order, in a batch of at most `K` ([recursion.md](recursion.md)
@@ -709,7 +715,7 @@ A block is closed in one join, the lowest whose run covers its leaves, with thes
 batches' segments merged there ([recursion.md](recursion.md) §4.4).
 `verifier_core::close_segments(admitted, vk, public, segments)` is their native form: it merges
 `segments` in order, refusing as `merge_segments` does, and closes the merge, reading of `public`
-its header and its strings' `io_digest`; it answers with the block claim or the first check's
+its header, its strings' `io_digest` and its last zero-window id; it answers with the block claim or the first check's
 refusal, and needs `admitted` for C1, which a node reads from its public input. A block cut into
 batches, each batch's segment made, the segments closed and every batch's setup claim held, is
 accepted exactly when `verify_block` accepts it, but at B4: a closed block is one `verify_block`
