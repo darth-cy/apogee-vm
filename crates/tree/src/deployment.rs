@@ -9,6 +9,8 @@ use loader::LoaderError;
 use program::{ProgramError, ProgramParams};
 use prover::Program;
 use recursion::class::Class;
+use recursion::cost::fan_in;
+use recursion::plan::PlanError;
 use recursion::programs::frame::{BASE, NODE};
 use recursion::table::{join_table, Leaf};
 use recursion::{Table, TableError};
@@ -75,6 +77,10 @@ pub enum DeploymentError {
     Batch { k: u32 },
     /// `F` below 2.
     FanIn { f: u32 },
+    /// `F` above the most children the join holds ([`check_fan_in`]).
+    Join { f: u32, most: usize },
+    /// A class's table lacks a program its capacity bound calls.
+    Cost { class: Class, error: PlanError },
     /// A class's table could not be emitted.
     Table { class: Class, error: TableError },
     /// A class's image does not load.
@@ -101,6 +107,15 @@ impl fmt::Display for DeploymentError {
                 write!(f, "K is from 1 to {MAX_BATCH_SHARDS}, not {k}")
             }
             DeploymentError::FanIn { f: n } => write!(f, "F is at least 2, not {n}"),
+            DeploymentError::Join { f: n, most } => {
+                write!(
+                    f,
+                    "F = {n} passes the join, which holds at most {most} children"
+                )
+            }
+            DeploymentError::Cost { class, error } => {
+                write!(f, "{}'s capacity bound: {error:?}", class.name())
+            }
             DeploymentError::Table { class, error } => {
                 write!(f, "{}'s table: {error}", class.name())
             }
@@ -229,6 +244,20 @@ pub fn tables(pairs: &[(u32, u32)], k: u32) -> Result<(Table, Table), Deployment
     Ok((leaf, join))
 }
 
+/// `F` held to the join (`docs/spec/orchestration.md` §1.4, "The join holds
+/// `F`"): at most [`recursion::cost::fan_in`] of the join's table, the most
+/// children of their most its class holds. That most, or the refusal.
+pub fn check_fan_in(join: &Table, f: u32) -> Result<usize, DeploymentError> {
+    let most = fan_in(join).map_err(|error| DeploymentError::Cost {
+        class: join.class,
+        error,
+    })?;
+    if f as usize > most {
+        return Err(DeploymentError::Join { f, most });
+    }
+    Ok(most)
+}
+
 /// `table`'s class as a deployment runs it: its image read and derived at
 /// its class's heights, its config held to the class's R-profile
 /// (`docs/spec/recursion.md` §2.1), and its identity. Heavy: the identity
@@ -316,7 +345,8 @@ impl Deployment {
     /// The deployment of `pairs` at `K = k` and `F = f`, with `sizes`
     /// (`docs/spec/orchestration.md` §1.5): its parameters held first
     /// ([`check_parameters`]), then its two classes' tables ([`tables`]),
-    /// then each class's image derived at its class's heights, its config
+    /// then `F` held to the join ([`check_fan_in`]), all before anything
+    /// heavy; then each class's image derived at its class's heights, its config
     /// held to the class's R-profile, and its identity. Heavy: an identity
     /// commits every setup column of its image (`docs/spec/program.md` §8).
     pub fn new(
@@ -329,6 +359,7 @@ impl Deployment {
         let mut pairs = pairs.to_vec();
         pairs.sort_unstable();
         let (leaf, join) = tables(&pairs, k)?;
+        check_fan_in(&join, f)?;
         Ok(Deployment {
             pairs,
             k,

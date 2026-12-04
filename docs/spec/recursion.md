@@ -893,7 +893,8 @@ holds and of the fan-in `F` alone — never of a workload, a profile or a guest'
 - **The join class's** verifies up to `F` node proofs and closes the base blocks they complete:
   the `NODE` path for both classes' statements — their `(f, h)` pairs' `SHARD`, `STATEMENT` and
   `GROUP`, their batches' successor sizes' roots and tails, `OPEN(0, NODE)`'s header for the two node
-  configs and `CLOSE(0, NODE)` — the takeover, `TAKE`, `TAKE_CLAIMS`, `TAKE_SEGMENTS` into each
+  configs, each node family's `IDENTITY(f, h)` at each position, which its walk takes as a base
+  block's takes its own, and `CLOSE(0, NODE)` — the takeover, `TAKE`, `TAKE_CLAIMS`, `TAKE_SEGMENTS` into each
   sink, `TAKE_END` and `PASS`; the closing of base blocks, for each supported family its
   `IDENTITY(f, h_f)` at each position its configs give it, `HEADER`, `ADMIT` and `GLOBAL` at each
   family count its configs have, `KEY`, `BOUNDARY` at each position, `OPEN_END` and

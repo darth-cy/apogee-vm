@@ -11,7 +11,10 @@ use recursion::class::{Class, Rows};
 use recursion::programs::frame::{BASE, NODE};
 use recursion::table::names;
 use recursion::Table;
-use tree::{configs, node_batch, node_pairs, tables, JOIN_CLASS, LEAF_CLASS, WINDOW_FAMILIES};
+use tree::{
+    check_fan_in, configs, node_batch, node_pairs, tables, DeploymentError, JOIN_CLASS, LEAF_CLASS,
+    WINDOW_FAMILIES,
+};
 
 /// The smallest deployment: the window families and one instruction
 /// family, each at its standard height.
@@ -98,6 +101,43 @@ fn the_two_tables_are_built_and_fit_their_classes() {
     );
 }
 
+/// **`F` is held to the join** (`docs/spec/orchestration.md` §1.4, "The join
+/// holds `F`"): over the standard tables, `check_fan_in` accepts the most
+/// children the join holds, `recursion::cost::fan_in`, two or more, and
+/// refuses one more; and `Deployment::new` refuses that `F` before anything
+/// heavy, its tables made and its images not.
+#[test]
+fn f_is_held_to_the_join_before_anything_heavy() {
+    let pairs = recursion::classes::standard_pairs();
+    let (_, join) = tables(&pairs, 32).unwrap_or_else(|e| panic!("the tables: {e}"));
+    let most = check_fan_in(&join, 2).unwrap_or_else(|e| panic!("F = 2: {e}"));
+    assert!(most >= 2, "the join holds two children: {most}");
+    let f = u32::try_from(most).expect("a fan-in");
+    assert_eq!(check_fan_in(&join, f), Ok(most));
+    let over = DeploymentError::Join { f: f + 1, most };
+    assert_eq!(check_fan_in(&join, f + 1), Err(over.clone()));
+    let sizes = tree::Sizes {
+        threads: 1,
+        w1: 1,
+        w: 1,
+        h: 1,
+        e: 1,
+        o_k: 1,
+        p: 1,
+        r_l: vec![1],
+        r_j: vec![1],
+        d: 1,
+    };
+    let begun = Instant::now();
+    let refused = tree::Deployment::new(&pairs, 32, f + 1, sizes).map(|_| ());
+    assert_eq!(refused, Err(over));
+    eprintln!(
+        "the standard join holds F ≤ {most}; F = {} refused in {:.1} s",
+        f + 1,
+        begun.elapsed().as_secs_f64()
+    );
+}
+
 /// **The standard pairs' tables fit at `K = 32`**: the leaf's over every
 /// standard pair, and the join's with a base header at every family count
 /// from the window families to all of them (`docs/spec/orchestration.md`
@@ -121,7 +161,7 @@ fn the_standard_tables_fit_at_k_32() {
     );
 }
 
-/// **The standard deployment builds** (dev box): at `K = 32` and `F = 4`,
+/// **The standard deployment builds** (dev box): at `K = 32` and `F = 3`,
 /// each class's image derived at `N22` and its identity committed, the two
 /// distinct and the admitted list the leaf's then the join's; then each
 /// class's node setup, whose key's identity is the deployment's
@@ -131,7 +171,7 @@ fn the_standard_tables_fit_at_k_32() {
 #[ignore = "derives N22's two images and commits their setups: the dev server, --release --test-threads=1"]
 fn the_standard_deployment_builds() {
     let pairs = recursion::classes::standard_pairs();
-    let (k, f) = (32, 4);
+    let (k, f) = (32, 3);
     let measured = tree::Measured {
         threads: 1,
         w1: 1,

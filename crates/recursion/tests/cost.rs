@@ -300,3 +300,46 @@ fn the_cost_grows_with_a_batchs_shards() {
     }
     grows(&costs[0], &costs[1], "one shard to four", false);
 }
+
+/// **The join holds `F`** (`docs/spec/orchestration.md` §1.4): the standard
+/// deployment's join — the batch programs over the node statement's pairs
+/// at its shard count, the closing programs over the standard pairs, a
+/// header at every base family count and at the node config's, as
+/// `tree::tables` makes it — holds `fan_in` children at their most, two or
+/// more, every program a child calls in its table; and one child more
+/// passes a limit of the class.
+#[test]
+fn the_join_holds_its_fan_in_and_no_more() {
+    use recursion::cost::{estimate, fan_in, worst_child};
+    use recursion::programs::frame::{BASE, NODE};
+
+    let class = Class::N22;
+    let pairs = standard_pairs();
+    let node_k = class.shape().expect("N22's node shape").len();
+    let nodes = Leaf::new(class, &class.config(), node_k).expect("the node leaf");
+    let mut configs: Vec<(u64, usize)> = (5..=pairs.len()).map(|m| (BASE, m)).collect();
+    configs.push((NODE, class.config().len()));
+    let t = table::join_table(&nodes, &pairs, &configs).expect("the join's table");
+
+    let most = fan_in(&t).expect("every program a child calls is in the table");
+    let child = worst_child(&t).expect("a child at its most");
+    let run = |f: usize| {
+        let mut calls: Vec<String> = (0..f).flat_map(|_| child.iter().cloned()).collect();
+        calls.push(names::PASS.into());
+        estimate(&t, &calls).expect("estimated")
+    };
+    assert!(most >= 2, "a join holds two children at the least: {most}");
+    let fits = run(most);
+    assert!(fits.fits(), "F = {most} fits: {:?}", fits.over());
+    let over = run(most + 1).over().expect("one child more passes a limit");
+    let h = class.heights();
+    eprintln!(
+        "the join holds F ≤ {most}: RX_ARITH {:.1}% of 2^22, slots {}/{}, a child {} calls; \
+         F = {} passes {over:?}",
+        100.0 * fits.rows.arith as f64 / h.arith as f64,
+        fits.calls,
+        class.slots() - 2,
+        child.len(),
+        most + 1,
+    );
+}

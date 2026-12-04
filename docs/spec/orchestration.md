@@ -158,7 +158,14 @@ light check (§7.2):
 - **The join holds `F`.** A join takes at most `F` children, each with at most two open segments
   and one link of claims, and closes at most `F` blocks, at most one ending in each child (§3.1).
   `recursion::cost::fan_in(table)` is the most children a join of the class holds at that, a
-  closing at the largest header for each child; `F` is at most it.
+  closing at the largest header for each child; `F` is at most it, and `Deployment::new` refuses
+  a larger one (§1.5). A child at its most, `recursion::cost::worst_child`, is its proof's batch
+  over the node statement the table's leaf verifies, at its own successor size, its public strings
+  a node's input and journal; `OPEN(0, NODE)` of its header and `CLOSE(0, NODE)`; the takeover;
+  two open segments, each with a `PASS`; its claims' link; and one closing at the table's largest
+  base header, each program at its costliest sponge position. The standard pairs' join at `N22`
+  holds `F ≤ 3`: a child takes about 1.14 million `RX_ARITH` rows, most of them its batch, and
+  three take 81.8% of `2^22` (`crates/recursion/tests/cost.rs`).
 
 `recursion::cost::Price::of(class)` forecasts a node's proof in CPU-seconds from three of the
 prover's rates — GKR cells, committed entries and opening successor entries a CPU-second — over
@@ -173,8 +180,10 @@ its image derives — the class's R-profile at its heights, or the deployment is
 identity ([program.md](program.md) §8), one a table; and its sizes, `tree::Sizes`, measured and
 derived, which the release test records for the deployment as it is frozen (§7.1). A deployment is
 refused where a family is named twice, a window family is missing, `K` is outside
-`[1, MAX_BATCH_SHARDS]` or `F` is below 2, before any table is made; then where a class's table,
-image or identity fails (§1.3).
+`[1, MAX_BATCH_SHARDS]` or `F` is below 2, before any table is made; then where a class's table
+fails (§1.3), or `F` passes the join, `F` above `recursion::cost::fan_in` of its table (§1.4,
+`DeploymentError::Join`), before any image is derived; then where a class's image or identity
+fails.
 
 The **admitted list** is the two classes' identities, the leaf's then the join's.
 `Deployment::input(layer)` is the `NodeInput` every node of the deployment takes at `layer`

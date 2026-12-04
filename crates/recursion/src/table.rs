@@ -659,7 +659,9 @@ pub fn table(leaf: &Leaf) -> Result<Table, TableError> {
 /// A join's table (`docs/spec/recursion.md` §6.4): the batch programs of
 /// `leaf`, over its children's statements, then the join's closing
 /// programs ([`closing_programs`]) over the app `pairs` and `configs` it
-/// closes and opens.
+/// closes and opens, and `IDENTITY` of each of `leaf`'s pairs besides:
+/// `OPEN(0, NODE)`'s walk takes each node family's, as a base block's takes
+/// each of its own.
 pub fn join_table(
     leaf: &Leaf,
     pairs: &[(u32, u32)],
@@ -677,7 +679,10 @@ pub fn join_table(
         circuits: std::mem::take(&mut table.circuits),
         rpc,
     };
-    closing_into(&mut t, pairs, configs)?;
+    let mut opened: Vec<(u32, u32)> = pairs.iter().chain(&leaf.pairs).copied().collect();
+    opened.sort_unstable();
+    opened.dedup();
+    closing_into(&mut t, &opened, configs)?;
     table.entries = t.entries;
     table.index = t.index;
     table.circuits = t.circuits;
