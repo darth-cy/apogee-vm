@@ -2,11 +2,9 @@
 //! `docs/spec/recursion.md` §2.4): what the host hands a node's executor,
 //! its input and its plan's payload padded to the class's `k` windows,
 //! held to the executor's layout; and, `#[ignore]`d for the dev server, a
-//! leaf proved and verified at layer 1 (`recursion::prove_leaf`), its
-//! journal read back, over `guests/public-io`'s block.
-//!
-//! **Compiled out** until stage 3: a leaf proved over its handoff (dev box) (K-shard stage 3b).
-#![cfg(any())]
+//! leaf proved and verified at layer 1 (`recursion::prove_leaf`) over one
+//! batch of `guests/public-io`'s block as its handoff carries it, its
+//! journal read back and its open segment the native one.
 
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;
@@ -16,17 +14,16 @@ use std::time::Instant;
 use constants::guest_memory::ADVICE_ORIGIN;
 use field::{Fp, Fp2};
 use pcs_verify::SetupClaim;
-use recursion::class::{Class, Menu, WINDOW_HEIGHT};
+use recursion::class::{Class, WINDOW_HEIGHT};
 use recursion::image::{finish_data, FRAME_BYTES, START_DATA};
-use recursion::native::{Call, Item, Run};
+use recursion::native::{Call, Item, LeafBatch, Run};
 use recursion::plan::{lay, PlanError};
 use recursion::programs::frame::Record;
-use recursion::table::{self, names};
+use recursion::table::{self, names, Leaf};
 use recursion::{prove, prove_leaf, NodeProof, NodeSetup};
-use verifier_core::node::legacy::{blocks_chain, NodeJournal, NodeLists};
 use verifier_core::{
-    check_setup_claim, BlockClaim, BlockProof, NodeInput, Profile, ProgramIdentity, VerifyingKey,
-    ZERO_DIGEST,
+    check_setup_claim, derive_global_phase, segment_of_batch, segments_chain, verify_shard_local,
+    BlockProof, NodeInput, NodeJournal, NodeLists, ProgramIdentity, VerifyingKey, ZERO_DIGEST,
 };
 
 /// A leaf's input: layer 1, admitting `admitted`.
@@ -43,7 +40,7 @@ fn leaf_input(admitted: &[ProgramIdentity]) -> NodeInput {
 
 /// `FINISH`'s data in a synthetic run: `R`, the node blob, the running
 /// claim.
-const FINISH_LANES: usize = 115;
+const FINISH_LANES: usize = 33 + 44 + 46;
 
 fn journal() -> NodeJournal {
     NodeJournal {
@@ -54,8 +51,9 @@ fn journal() -> NodeJournal {
             s: Fp2::ZERO,
         },
         nblocks: 0,
-        blocks: ZERO_DIGEST,
         nsegs: 0,
+        h_start: ZERO_DIGEST,
+        h_end: ZERO_DIGEST,
         segs: ZERO_DIGEST,
     }
 }
@@ -97,12 +95,13 @@ fn synthetic(phases: &[(String, usize)]) -> Run {
 #[test]
 fn a_nodes_executor_gets_its_payload_in_exactly_its_windows() {
     let class = Class::N20;
-    let t = table::table(class, &Menu::new(&[class], &[]))
-        .unwrap_or_else(|e| panic!("N20's table: {e}"));
+    let leaf = Leaf::new(class, &[(constants::family::INIT_TEARDOWN, 1 << 18)], 2)
+        .unwrap_or_else(|e| panic!("a leaf of one pair: {e}"));
+    let t = table::table(&leaf).unwrap_or_else(|e| panic!("N20's leaf table: {e}"));
     let phases: Vec<(String, usize)> = vec![
-        (names::BATCH_BEGIN.into(), 33 + 30),
-        (names::shard_end(6), 33 + 95 + 16),
-        (names::merge(true).into(), 33 + 95 + 46 + 36),
+        (names::batch_begin(2), 33 + 114),
+        (names::shard_end(6), 33 + 146 + 16),
+        (names::merge(true).into(), 33 + 146 + 46 + 44),
     ];
     let plan = lay(&t, synthetic(&phases)).expect("a plan");
     let input = leaf_input(&[ProgramIdentity([Fp::from_u64(7); 8])]);
@@ -141,7 +140,7 @@ fn a_nodes_executor_gets_its_payload_in_exactly_its_windows() {
     // one more.
     let fixed = FRAME_BYTES as usize * (class.slots() as usize - 2) + 8 * FINISH_LANES;
     let most = (class.advice_bytes() as usize - fixed) / 8;
-    let call = |lanes: usize| synthetic(&[(names::BATCH_BEGIN.to_string(), lanes)]);
+    let call = |lanes: usize| synthetic(&[(names::batch_begin(2), lanes)]);
     let full = lay(&t, call(most)).expect("the most lanes the windows hold");
     assert_eq!(full.advice.len(), fixed + 8 * most);
     let io = prove::io(class, &input, &full);
@@ -160,50 +159,34 @@ fn a_nodes_executor_gets_its_payload_in_exactly_its_windows() {
 // A leaf proved: what holds it
 // ---------------------------------------------------------------------------
 
-/// **A leaf over one block, held** (`docs/spec/orchestration.md` §2.1,
-/// `docs/spec/proof.md` §10.4, `docs/spec/recursion.md` §1): `leaf`, proved
-/// by `prove_leaf` in `node` admitting `admitted` over `block` under `vk`
-/// whole, which `verify_block` accepts at layer 0:
+/// **A leaf over one batch, held** (`docs/spec/orchestration.md` §2.1,
+/// `docs/spec/proof.md` §10.2, `docs/spec/recursion.md` §1, §4.3): `leaf`,
+/// proved by `prove_leaf` in `node` admitting `admitted` over batch `j` of
+/// `block` under `vk`, which `verify_block` accepts at layer 0:
 ///
 /// - its statement is the node's: its input the leaf's `NodeInput`, its
-///   output the journal, its counts the class's profile, one batch of the
-///   class's node shape's length;
+///   output the journal;
 /// - its block verifies at layer 1 and at no other;
-/// - its journal: layer 1, the input's `fam`, one claim, the block's
-///   `(identity, io)`, its chain, no segment; its setup claim holds over the
-///   base key's setup, which is the node's;
-/// - and it is a final proof (`verify_final`) of that claim.
+/// - its journal: layer 1, the input's `fam`, no claim (a leaf closes no
+///   block), one open segment, the batch's as `segment_of_batch` makes it
+///   from the batch's boundary state; its setup claim holds over the base
+///   key's setup, which is the node's.
 fn holds_the_leaf(
     node: &NodeSetup,
     admitted: &[ProgramIdentity],
     vk: &VerifyingKey,
     block: &BlockProof,
+    batch: &LeafBatch,
     leaf: &NodeProof,
 ) {
-    let class = node.class();
-    let base = block.statement();
     let public = leaf.public();
     let input = leaf_input(admitted);
     assert_eq!(public.input, input.to_bytes(), "the leaf's input");
     assert_eq!(public.output, leaf.journal.to_bytes(), "the leaf's journal");
-    assert_eq!(
-        Profile::of(&node.vk().config, &public.shard_counts),
-        class.profile(),
-        "{}'s statement",
-        class.name()
-    );
-    assert_eq!(leaf.block.openings.len(), 1, "one batch");
-    assert_eq!(
-        leaf.block.shards.len(),
-        node.shape.len(),
-        "𝔫({})'s positions",
-        class.name()
-    );
-
     let own = leaf
         .verify(node.vk())
         .unwrap_or_else(|e| panic!("the leaf verifies at layer 1: {e}"));
-    assert_eq!(own.len(), 1, "its one batch's setup claim");
+    assert!(!own.is_empty(), "its batches' setup claims");
     for layer in [0, 2] {
         assert!(
             verifier::verify_block(node.vk(), &leaf.block, public, layer).is_err(),
@@ -211,22 +194,40 @@ fn holds_the_leaf(
         );
     }
 
-    let claim = BlockClaim {
-        identity: vk.identity,
-        io: transcript::io_digest(&base.input, &base.output),
-    };
+    let base = block.statement();
+    let glob = derive_global_phase(vk, base, 0).expect("the base statement");
+    let claims: Vec<_> = batch
+        .shards
+        .iter()
+        .map(|p| verify_shard_local(vk, &glob, p, base).expect("a proved shard"))
+        .collect();
+    let (segment, _) = segment_of_batch(
+        vk,
+        &glob,
+        base,
+        batch.shards,
+        &claims,
+        batch.opening,
+        &batch.start,
+    )
+    .expect("the native segment");
     let j = &leaf.journal;
     assert_eq!((j.layer, j.fam), (1, input.fam()));
-    assert_eq!(leaf.lists.claims, [claim], "the block's claim");
-    assert!(leaf.lists.segments.is_empty(), "no open segment");
-    assert_eq!((j.nblocks, j.blocks), (1, blocks_chain(&[claim])));
-    assert_eq!((j.nsegs, j.segs), (0, ZERO_DIGEST));
+    assert_eq!(
+        leaf.lists.segments,
+        std::slice::from_ref(&segment),
+        "its open segment"
+    );
+    assert_eq!(
+        (j.nblocks, j.h_start, j.h_end),
+        (0, ZERO_DIGEST, ZERO_DIGEST)
+    );
+    assert_eq!(
+        (j.nsegs, j.segs),
+        (1, segments_chain(std::slice::from_ref(&segment)))
+    );
     check_setup_claim(vk, &j.setup).expect("the leaf's setup claim, over the base key");
     check_setup_claim(node.vk(), &j.setup).expect("and over the node's: one setup prefix");
-
-    let claims = verifier::verify_final(admitted, node.vk(), &leaf.block, public, [Ok(claim)])
-        .unwrap_or_else(|e| panic!("the leaf is a final proof: {e}"));
-    assert_eq!(claims, 1);
 }
 
 /// What proving `leaf` took, for the measurement (D11).
@@ -252,35 +253,35 @@ fn public_io_advice() -> Vec<u8> {
         .collect()
 }
 
-/// **`guests/public-io`'s leaf proves and verifies** (`docs/spec/
-/// orchestration.md` §2.1): the block, its statement's own profile its one
-/// shape (every family of its config, `Profile::of`), one batch; its leaf in
-/// `N20` with that profile on its menu, proved and verified at layer 1 by
-/// `prove_leaf`, admitting `N20`'s identity, held as `holds_the_leaf` holds
-/// it.
+/// **A leaf over `guests/public-io`'s first batch proves and verifies**
+/// (`docs/spec/orchestration.md` §2.1, `docs/spec/recursion.md` §4.3): the
+/// block proved at `K = 4`, its first batch as its handoff carries it, the
+/// leaf of `N22` over the block's config pairs at that `K`, proved and
+/// verified at layer 1 by `prove_leaf` admitting `N22`'s identity, held as
+/// `holds_the_leaf` holds it.
 #[test]
-#[ignore = "K-shard stage 3/4: proves guests/public-io's block (a 2^20 statement), sets up N20's image and proves an N20 node, an N20 node is about 1.5 billion cells (orchestration.md §1.4): the dev server, --test-threads=1"]
-fn a_public_io_blocks_leaf_proves_and_verifies() {
+#[ignore = "proves guests/public-io's block (a 2^20 statement), sets up N22's leaf image and proves a leaf: the dev server, --release --test-threads=1"]
+fn a_public_io_batchs_leaf_proves_and_verifies() {
+    const K: u32 = 4;
     let setup = common::public_io_setup();
     let io = common::public_io_io(&public_io_advice());
-    let archive = common::archive_of(&setup.program, &io);
-    let counts = prover::statement_inputs(&setup, &archive)
-        .expect("the statement")
-        .shard_counts;
-    let profile = Profile::of(&setup.vk.config, &counts);
-    let shape = profile.shape().expect("the registry's circuits");
-    let block = common::streamed_k(&setup, &io, shape.len() as u32);
+    let block = common::streamed_k(&setup, &io, K);
     let vk = &setup.vk;
     verifier::verify_block(vk, &block, block.statement(), 0).expect("the block verifies");
 
-    let menu = Menu::new(&[Class::N20], &[profile]);
-    let t = table::table(Class::N20, &menu).unwrap_or_else(|e| panic!("N20's table: {e}"));
-    let node = NodeSetup::new(t).unwrap_or_else(|e| panic!("N20's image: {e}"));
+    let pairs: Vec<(u32, u32)> = vk.config.families.clone();
+    let leaf_params =
+        Leaf::new(Class::N22, &pairs, K as usize).unwrap_or_else(|e| panic!("the leaf: {e}"));
+    let t = table::table(&leaf_params).unwrap_or_else(|e| panic!("N22's leaf table: {e}"));
+    let node = NodeSetup::new(t).unwrap_or_else(|e| panic!("N22's image: {e}"));
     let admitted = vec![node.identity()];
-    let items = [Item::Block { vk, block: &block }];
+    let items = [Item::Batch(
+        LeafBatch::of_block(vk, &block, 0, K).expect("batch 0's handoff"),
+    )];
+    let Item::Batch(batch) = &items[0];
     let started = Instant::now();
     let leaf = prove_leaf(&node, &admitted, &items, common::IN_FLIGHT)
         .unwrap_or_else(|e| panic!("the leaf: {e}"));
     report("public-io's leaf", &leaf, started.elapsed().as_secs_f64());
-    holds_the_leaf(&node, &admitted, vk, &block, &leaf);
+    holds_the_leaf(&node, &admitted, vk, &block, batch, &leaf);
 }
