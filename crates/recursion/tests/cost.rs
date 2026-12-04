@@ -149,8 +149,11 @@ fn a_runs_cost_is_what_its_plan_lays_out() {
         assert!(c.fits());
     }
     // A call whose program the leaf's table lacks: a join's CLOSE.
-    let off = cost_of(&t, &synthetic(&[(names::close(1), 33)]));
-    assert_eq!(off.err(), Some(PlanError::NoProgram(names::close(1))));
+    let off = cost_of(&t, &synthetic(&[(names::close(false).to_string(), 33)]));
+    assert_eq!(
+        off.err(),
+        Some(PlanError::NoProgram(names::close(false).to_string()))
+    );
 }
 
 /// **The cost grows with the calls**, at the class's one price; past the

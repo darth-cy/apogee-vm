@@ -380,8 +380,11 @@ fn a_plan_flips_after_every_phase_call_and_runs_nothing_past_the_last() {
 #[test]
 fn a_plan_refuses_beyond_the_table_and_the_slots() {
     let (_, t) = leaf();
-    let off = lay(&t, synthetic(&[(names::close(1), 33)])).map(|_| ());
-    assert_eq!(off, Err(PlanError::NoProgram(names::close(1))));
+    let off = lay(&t, synthetic(&[(names::close(false).to_string(), 33)])).map(|_| ());
+    assert_eq!(
+        off,
+        Err(PlanError::NoProgram(names::close(false).to_string()))
+    );
     let slots = t.class.slots() as usize - 2;
     let many = vec![(names::batch_begin(K), 33); slots / 2 + 1];
     match lay(&t, synthetic(&many)) {
