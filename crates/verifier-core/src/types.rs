@@ -127,9 +127,7 @@ impl PublicInputs {
         w.u32s(&self.shard_counts);
         w.u32s(&self.order);
         w.u32s(&self.windows);
-        for x in crate::statement::boundary_scalars(&self.boundary) {
-            w.fp(x);
-        }
+        write_finals(&mut w, &self.boundary);
         w.count(self.memory_commitments.len());
         for c in &self.memory_commitments {
             write_commitment(&mut w, c);
@@ -148,31 +146,7 @@ impl PublicInputs {
         let shard_counts = r.u32s()?;
         let order = r.u32s()?;
         let windows = r.u32s()?;
-        let mut boundary = BoundaryFinals {
-            reg_ts: [0; 32],
-            pc_ts: 0,
-            reg_values: [0; 31],
-        };
-        let timestamp = |r: &mut Reader| -> Read<u64> {
-            Some(r.fp()?.to_u64())
-                .filter(|t| *t < 1 << TS_BITS)
-                .ok_or("a boundary timestamp is not below 2^38")
-        };
-        for t in boundary.reg_ts.iter_mut() {
-            *t = timestamp(&mut r)?;
-        }
-        boundary.pc_ts = timestamp(&mut r)?;
-        let word = |r: &mut Reader| -> Read<u64> {
-            Some(r.fp()?.to_u64())
-                .filter(|v| *v <= u32::MAX as u64)
-                .ok_or("a boundary value word is not below 2^32")
-        };
-        for v in boundary.reg_values.iter_mut() {
-            *v = word(&mut r)?;
-        }
-        for v in boundary.reg_values.iter_mut() {
-            *v |= word(&mut r)? << 32;
-        }
+        let boundary = read_finals(&mut r)?;
         let commitments = r.count(4)?;
         let memory_commitments = (0..commitments)
             .map(|_| read_commitment(&mut r))
@@ -189,6 +163,45 @@ impl PublicInputs {
             memory_commitments,
         })
     }
+}
+
+/// A boundary's wire form, `docs/spec/proof.md` §9: its scalars in
+/// [`crate::statement::boundary_scalars`]' order, each a lane.
+pub(crate) fn write_finals(w: &mut Writer, finals: &BoundaryFinals) {
+    for x in crate::statement::boundary_scalars(finals) {
+        w.fp(x);
+    }
+}
+
+/// The inverse of [`write_finals`], refusing a timestamp at or above `2^38`
+/// or a value word at or above `2^32` (`docs/spec/memory.md` §4.1).
+pub(crate) fn read_finals(r: &mut Reader) -> Read<BoundaryFinals> {
+    let mut boundary = BoundaryFinals {
+        reg_ts: [0; 32],
+        pc_ts: 0,
+        reg_values: [0; 31],
+    };
+    let timestamp = |r: &mut Reader| -> Read<u64> {
+        Some(r.fp()?.to_u64())
+            .filter(|t| *t < 1 << TS_BITS)
+            .ok_or("a boundary timestamp is not below 2^38")
+    };
+    for t in boundary.reg_ts.iter_mut() {
+        *t = timestamp(r)?;
+    }
+    boundary.pc_ts = timestamp(r)?;
+    let word = |r: &mut Reader| -> Read<u64> {
+        Some(r.fp()?.to_u64())
+            .filter(|v| *v <= u32::MAX as u64)
+            .ok_or("a boundary value word is not below 2^32")
+    };
+    for v in boundary.reg_values.iter_mut() {
+        *v = word(r)?;
+    }
+    for v in boundary.reg_values.iter_mut() {
+        *v |= word(r)? << 32;
+    }
+    Ok(boundary)
 }
 
 // ---------------------------------------------------------------------------

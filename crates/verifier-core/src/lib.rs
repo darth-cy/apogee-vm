@@ -10,10 +10,10 @@
 //! every committed column, a batch at a time, through `pcs-verify`, and the
 //! setup claim each opening leaves held to the key's setup;
 //! [`reduce_shard`] runs them in order for one shard. [`node`] holds a
-//! recursion node's formats and the digests its records and lists are chained
-//! by (`docs/spec/recursion.md` §1, `docs/spec/proof.md` §10), and a batch's
-//! segment and a block's closing, natively ([`segment_of_batch`],
-//! [`close_segments`]).
+//! recursion node's formats and the digests its seals and chains are made of
+//! (`docs/spec/recursion.md` §1, `docs/spec/proof.md` §10), the key root and
+//! the claims chain, and a batch's segment, merging and a block's closing,
+//! natively ([`segment_of_batch`], [`merge_segments`], [`close_segments`]).
 
 extern crate alloc;
 
@@ -30,10 +30,11 @@ pub use block::{
     OpeningBatch, ShardRecord, MAX_BATCH_SHARDS,
 };
 pub use node::{
-    blocks_chain, blocks_link, close_segments, commitment_digest, fam_digest, read_claims,
-    read_segment, record_chain, record_link, seal, segment_link, segment_of_batch, segments_chain,
-    statement_records, write_claims, write_segment, BlockClaim, NodeInput, NodeJournal, NodeLists,
-    Record, Segment, ZERO_DIGEST,
+    check_claims, claim_link, claims_chain, close_segments, commitment_digest, fam_digest,
+    key_entry, key_leaves, key_path, key_root, key_root_of_path, merge_segments, read_claims,
+    read_segment, seal, segment_link, segment_of_batch, segments_chain, walk_positions,
+    write_claims, write_segment, BlockClaim, ClaimsChain, ClosingInputs, NodeInput, NodeJournal,
+    NodeLists, Segment, CLAIM_BYTES, KEY_DEPTH, KEY_SLOTS, MAX_OPEN_SEGMENTS, ZERO_DIGEST,
 };
 pub use reduce::{
     check_setup_claim, derive_global_phase, reduce_shard, verify_global_memory,
@@ -43,7 +44,8 @@ pub use reduce::{
 pub use shape::{BatchShape, Kind, Padding, Profile, MAX_KIND_COLUMNS};
 pub use statement::{
     absorb_commitment, absorb_statement_descriptor, advice_first_window, batch_transcript,
-    boundary_scalars, check_memory_windows, check_order, check_statement_rows, global_commit,
+    boundary_scalars, check_memory_windows, check_order, check_statement_rows,
+    check_window_counts, global_commit,
     global_commit_bounded, identity_digest, memory_slots, order_shards, position_window,
     public_io_words, shard_challenges, shard_position, shard_transcript, shard_window,
     statement_rows, statement_shards, window_height, Boundaries, BoundaryState, Cursor,

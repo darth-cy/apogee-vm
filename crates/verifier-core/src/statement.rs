@@ -295,6 +295,44 @@ pub fn check_memory_windows(
     Ok(())
 }
 
+/// The window rules a block's counts alone decide (`docs/spec/memory.md`
+/// §3.5): the window families' heights, one `INIT_TEARDOWN` shard, no more
+/// `ZERO_WINDOWS` shards than ids in `[1, 2^29 / h - 1]`, one shard of each
+/// public family, and the advice windows below the top of the address space.
+/// What a block's closing holds of step 2 without the window list, which its
+/// positions carried and its segments' walk held (`docs/spec/proof.md`
+/// §10.3, C1). Every statement [`check_memory_windows`] accepts passes it.
+/// `shard_counts` as [`check_memory_windows`] takes it.
+pub fn check_window_counts(config: &VmConfig, shard_counts: &[u32]) -> Result<(), &'static str> {
+    assert_eq!(
+        shard_counts.len(),
+        config.families.len(),
+        "check_window_counts: one shard count per family in the VmConfig"
+    );
+    let height = window_height(config)?;
+    let count = |id: u32| {
+        let i = config.families.iter().position(|(f, _)| *f == id);
+        shard_counts[i.expect("window_height found both init families")]
+    };
+    if count(family::INIT_TEARDOWN) != 1 {
+        return Err("INIT_TEARDOWN proves exactly one shard");
+    }
+    if u64::from(count(family::ZERO_WINDOWS)) >= (1u64 << 29) / u64::from(height) {
+        return Err("the ZERO_WINDOWS shards are more than the ids in [1, 2^29 / h - 1]");
+    }
+    if count(family::PUBLIC_INPUT) != 1 {
+        return Err("PUBLIC_INPUT proves exactly one shard");
+    }
+    if count(family::PUBLIC_OUTPUT) != 1 {
+        return Err("PUBLIC_OUTPUT proves exactly one shard");
+    }
+    let advice = count(family::ADVICE_WINDOWS) as u64;
+    if advice_first_window(height) as u64 + advice > (1u64 << 30) / height as u64 {
+        return Err("the advice windows do not fit below the top of the address space");
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // The digests
 // ---------------------------------------------------------------------------
@@ -622,19 +660,12 @@ pub(crate) fn global_transcript(
         statement.memory_commitments.len(),
         "the global transcript reads one memory commitment per statement position"
     );
-    let mut t = Transcript::new();
-    t.append_scalars(
-        tags::PROTOCOL_SUITE,
-        &[
-            Fp::from_u64(PROTOCOL_VERSION as u64),
-            Fp::from_u64(layer as u64),
-        ],
-    );
-    absorb_statement_descriptor(&mut t, config, &statement.shard_counts);
-    t.append_scalars(tags::PROGRAM_IDENTITY, &identity.0);
-    t.append_scalars(
-        tags::PUBLIC_INPUTS,
+    let mut t = global_head(
+        config,
+        identity,
+        &statement.shard_counts,
         &io_digest(&statement.input, &statement.output),
+        layer,
     );
     // G6a, position by position, the cursor walking beside it: what each
     // batch's boundary state records where a batch begins.
@@ -662,24 +693,51 @@ pub(crate) fn global_transcript(
         end: BoundaryState::at(statement.order.len(), &t, &cursor),
         starts,
     });
-    t.append_scalars(
-        tags::MEMORY_BOUNDARY,
-        &boundary_scalars(&statement.boundary),
-    );
+    (global_tail(t, &statement.boundary), boundaries)
+}
 
+/// G1 to G6 (`docs/spec/proof.md` §2): the version and `layer`, the
+/// statement descriptor over `shard_counts`, the program's identity and the
+/// statement's `io_digest` `io`, absorbed into a fresh sponge. What every
+/// statement's global transcript begins with, and all a block's closing reads
+/// of it before its positions (§10.3, C1), its state then `g_0`.
+pub(crate) fn global_head(
+    config: &VmConfig,
+    identity: ProgramIdentity,
+    shard_counts: &[u32],
+    io: &Digest,
+    layer: u32,
+) -> Transcript {
+    let mut t = Transcript::new();
+    t.append_scalars(
+        tags::PROTOCOL_SUITE,
+        &[
+            Fp::from_u64(PROTOCOL_VERSION as u64),
+            Fp::from_u64(layer as u64),
+        ],
+    );
+    absorb_statement_descriptor(&mut t, config, shard_counts);
+    t.append_scalars(tags::PROGRAM_IDENTITY, &identity.0);
+    t.append_scalars(tags::PUBLIC_INPUTS, io);
+    t
+}
+
+/// G7 to G9 (`docs/spec/proof.md` §2) over `t`, the global sponge after
+/// every position's G6a messages, `g_n`: the boundary absorbed, then the five
+/// memory challenges and the global state digest drawn. A block's closing
+/// runs it from its merged segment's `g_b` (§10.3, C3).
+pub(crate) fn global_tail(mut t: Transcript, boundary: &BoundaryFinals) -> GlobalTranscript {
+    t.append_scalars(tags::MEMORY_BOUNDARY, &boundary_scalars(boundary));
     let mut memory = [Fp2::ZERO; MEMORY_CHALLENGES];
     for slot in memory.iter_mut() {
         *slot = t.challenge(tags::MEMORY_CHALLENGE);
     }
     let digest = t.challenge(tags::GLOBAL_STATE_DIGEST);
-    (
-        GlobalTranscript {
-            transcript: t,
-            memory,
-            digest,
-        },
-        boundaries,
-    )
+    GlobalTranscript {
+        transcript: t,
+        memory,
+        digest,
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -22,7 +22,8 @@ use constants::{family, guest_memory, MAX_LAYER};
 use constraints::PolyAddress;
 use field::Fp2;
 use gkr_verify::{
-    boundary_factors, channel_holds, reconciles, verify, ExternalChallenges, GkrError,
+    boundary_factors, channel_holds, reconciles, verify, BoundaryFinals, ExternalChallenges,
+    GkrError,
 };
 use pcs_verify::SetupClaim;
 use poly::{MultilinearPoly, PolyBacking};
@@ -556,7 +557,7 @@ pub fn verify_global_memory_roots(
     memory_half(
         vk,
         global,
-        public,
+        (&public.boundary, public.exit_status),
         [&reads, &writes],
         VerifyError::MemoryArgument("the statement's roots do not reconcile"),
     )
@@ -566,17 +567,17 @@ pub fn verify_global_memory_roots(
 /// boundary timestamp below `2^38`, `x10`'s final low word the exit status,
 /// then `reconciles` against the boundary's factors, refused as
 /// `unreconciled`. [`verify_global_memory`] passes every shard's proof's
-/// roots, and closing's C5 a block's segments' products, which are products
-/// of the same roots (`docs/spec/proof.md` §10.3).
+/// roots, and closing's C5 a block's merged segment's products, which are
+/// products of the same roots (`docs/spec/proof.md` §10.3), over the
+/// statement's boundary and exit status or a block's closing inputs'.
 pub(crate) fn memory_half(
     vk: &VerifyingKey,
     global: &GlobalChallenges,
-    public: &PublicInputs,
+    (b, exit_status): (&BoundaryFinals, u32),
     [reads, writes]: [&[Fp2]; 2],
     unreconciled: VerifyError,
 ) -> Result<(), VerifyError> {
     let memory = VerifyError::MemoryArgument;
-    let b = &public.boundary;
     if b.reg_ts
         .iter()
         .chain([&b.pc_ts])
@@ -584,7 +585,7 @@ pub(crate) fn memory_half(
     {
         return Err(memory("a boundary timestamp is not below 2^38"));
     }
-    if b.reg_values[EXIT_STATUS_REGISTER] as u32 != public.exit_status {
+    if b.reg_values[EXIT_STATUS_REGISTER] as u32 != exit_status {
         return Err(memory("x10's final low word is not the exit status"));
     }
     let drawn = crate::statement::memory_slots(&global.memory);

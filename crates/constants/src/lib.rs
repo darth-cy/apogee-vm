@@ -216,19 +216,20 @@ pub mod transcript_tags {
 
     /// **Retired** with the shard records' chain (`docs/spec/transcript.md`
     /// §4): no message of the format carries 37. The number stays named only
-    /// for the old segments and closing (`verifier_core::record_link`) and the
-    /// recursion programs that still walk the record chain, which the K-shard
-    /// stage 4 replaces with the cursor and the key root; it is never
+    /// for the old segments and closing (`verifier_core::node::legacy`) and
+    /// the recursion programs that still walk the record chain, which the
+    /// K-shard stage 4 replaces with the cursor and the key root; it is never
     /// reassigned.
     pub const SHARD_RECORD: u64 = 37;
 
-    /// Scalars. A node journal's claims chain, `[b_j, identity, io]`, 24
-    /// lanes: one fresh sponge and one message a block claim
-    /// (`verifier_core::blocks_link`). `docs/spec/recursion.md` §1.2.
+    /// Scalars. The claims chain, `[h_j, identity, io]`, 24 lanes: one fresh
+    /// sponge and one message a block claim (`verifier_core::claim_link`),
+    /// over a workload's claims in block order. `docs/spec/proof.md` §10.4,
+    /// `docs/spec/recursion.md` §1.2.
     pub const BLOCK_CLAIM: u64 = 38;
 
-    /// Scalars. A node journal's segments chain, `[g_j, the segment's 60
-    /// lanes]`: one fresh sponge and one message a segment
+    /// Scalars. A node journal's open segments' chain, `[g_j, the segment's
+    /// 102 lanes]`: one fresh sponge and one message a segment
     /// (`verifier_core::segment_link`). `docs/spec/recursion.md` §1.2,
     /// `docs/spec/proof.md` §10.2.
     pub const SEGMENT: u64 = 39;
@@ -1825,11 +1826,21 @@ pub mod recursion {
     /// (§1.1). Fixed, so `START` reads it at fixed offsets.
     pub const NODE_INPUT_BYTES: usize = 1032;
 
-    /// A node's journal, `verifier_core::NodeJournal`: `fam`, `layer`, the
-    /// setup claim `(ρ, s)` and the two lists' counts and chains, 572 bytes
-    /// whatever the node verified (§1.2). Fixed, because a fixed `FINISH`
-    /// writes it; the lists travel beside the proof.
-    pub const NODE_JOURNAL_BYTES: usize = 572;
+    /// A node's journal, `verifier_core::NodeJournal`: `layer`, `fam`, the
+    /// setup claim `(ρ, s)`, `nblocks` and `nsegs`, the ends of its piece of
+    /// the claims chain, `h_start` and `h_end`, and the open segments' chain,
+    /// 636 bytes whatever the node verified (§1.2). Fixed, because a fixed
+    /// `FINISH` writes it; its open segments travel beside the proof, and the
+    /// claims under it with no node.
+    pub const NODE_JOURNAL_BYTES: usize = 636;
+
+    /// The most block claims a workload holds, `2^32 − 1`
+    /// (`docs/spec/proof.md` §10.4, "Counts"; `docs/spec/orchestration.md`
+    /// §4.6): so every count of blocks under a node, a journal's `nblocks`
+    /// among them, fits a `u32`, and a sum of a join's at most `F` counts
+    /// and `F` more is exact in the field. A workload holds at least one: an
+    /// empty one has no final proof.
+    pub const MAX_WORKLOAD_BLOCKS: u32 = u32::MAX;
 
     /// The kind `k` of `seal(k, x)`, the first lane of its one message under
     /// `transcript_tags::NODE_SEAL` (§3.2): it keeps two seals of the same

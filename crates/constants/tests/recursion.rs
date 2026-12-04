@@ -56,11 +56,13 @@ fn the_node_forms_have_their_layouts_sizes() {
     const EXT: usize = 2 * LANE;
     assert_eq!(FAM_MAX, 16);
     assert_eq!(NODE_INPUT_BYTES, 4 + 4 + FAM_MAX * DIGEST);
-    // fam, layer, ρ and s, nblocks and blocks, nsegs and segs.
+    // layer, fam, ρ and s, nblocks and nsegs, h_start, h_end and segs: with
+    // the window's length word, 80 lanes.
     assert_eq!(
         NODE_JOURNAL_BYTES,
-        DIGEST + 4 + (22 * EXT + EXT) + (4 + DIGEST) + (4 + DIGEST)
+        4 + DIGEST + (22 * EXT + EXT) + 4 + 4 + 3 * DIGEST
     );
+    assert_eq!(4 + NODE_JOURNAL_BYTES, 80 * LANE);
     const {
         assert!(NODE_INPUT_BYTES <= PUBLIC_PAYLOAD_BYTES as usize);
         assert!(NODE_JOURNAL_BYTES <= PUBLIC_PAYLOAD_BYTES as usize);
