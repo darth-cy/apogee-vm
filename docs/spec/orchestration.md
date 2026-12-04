@@ -658,7 +658,7 @@ a value chosen before them is a guess.
 | `E` | the rest of a block slot: its block's program setup, the executor at the VM's largest memory image with one filled shard's rows a supported family waiting, and the block's statement, closing inputs and boundary states | measured: a setup of every supported family, its parts shared per family left to `D`; the executor at the largest image; the statement at the row cap ([proof.md](proof.md) §1.1), from each supported pair's commitment bytes |
 | `O_K` | an opening of at most `K` supported shards, in any mix and order, beside their held parts, its proof included | derived (below) |
 | `P` | a handed-over batch, `BatchReady::bytes` | derived (below) |
-| `R_L(s)` | a leaf job at `s` shards in flight: its batch, its block's key, its plan and its node prover | derived (below), its node prover measured once at each `s` from 1 to the leaf's statement's shards |
+| `R_L(s)` | a leaf job at `s` shards in flight: its batch, its block's key, its plan and its node prover | derived (below) at each `s` from 1 to the leaf's statement's shards, its node prover by the streaming prover's model at the leaf class; the largest guest key and the plan's native run measured |
 | `R_J(s)` | a join job at `s` shards in flight: its children, its closings' closing inputs and keys, its plan and its node prover | measured at `F` children of two open segments each and `F` closings at the largest supported config and strings, for each `s` as for `R_L` |
 | `D` | what a server loads once: the two node setups and what program setups share per family, each supported family's circuit at its standard height | measured once: what `Server::start` adds building and loading them |
 
@@ -695,11 +695,13 @@ last batch among them.
   layout bound, the tail's at each class up to `c_K` — plus what the model leaves out, a few hundred
   bytes a block and a few kilobytes a group, a slice or a row (`open_moments`), at the layout
   bound's counts, and the opening's proof at `P`'s.
-- **`R_L(s)`**: `P`, the batch; the largest guest key, a config of every supported family; the
-  plan's payload, at most the leaf class's advice windows, to which the host pads it (§2.1); the
-  plan's native run, one batch's verification, at the layout bound; and the node prover at `s`. A
-  leaf's statement has the same shard counts and heights whatever it verified (§1.1), so its node
-  prover's size, measured once at each `s`, bounds every leaf.
+- **`R_L(s)`**: `P`, the batch; the plan's payload, at most the leaf class's advice windows, to
+  which the host pads it (§2.1); the node prover at `s`, by the streaming prover's model at the
+  leaf class's statement — its shards in flight beside the held ones, its one batch's opening
+  allowance and every shard of its statement held (`prover::window_beside_held_of`,
+  `opening_allowance`, `held_bytes_of`); and, measured, the largest guest key, a config of every
+  supported family, and the plan's native run. A leaf's statement has the same shard counts and
+  heights whatever it verified (§1.1), so its node prover's model at each `s` bounds every leaf.
 
 **Measurement confirms, never sets.** The dev box (§7.3) measures each derived size on batches
 built to stress it — the costliest kind repeated, mixes ordered to push the alignment furthest, and

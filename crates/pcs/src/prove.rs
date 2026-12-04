@@ -272,6 +272,128 @@ pub fn open_moments(s: &Schedule) -> Vec<Moment> {
     moments
 }
 
+/// A batch's root fold at its most over every legal batch
+/// (`docs/spec/orchestration.md` §7.1, "The layout bound"): what
+/// [`open_bytes_bound`] reads of the root instead of one batch's layout.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RootBound {
+    /// The root's blocks.
+    pub blocks: u64,
+    /// Its layout's length.
+    pub len: u64,
+    /// Its response digits' region, `lay.z.len`.
+    pub z: u64,
+    /// Its groups' response coefficients, `Σ m·src_digits·d_a`.
+    pub response: u64,
+    /// `d_op·(8 + open_digits)`, the most over the root levels.
+    pub per_block: u64,
+    /// Whether a root level takes the Euclidean route.
+    pub euclid: bool,
+    /// The root levels' digit bases, `log_b`.
+    pub log_b: Vec<u32>,
+}
+
+/// The most [`open`] holds at once for any batch whose root fold is within
+/// `root` and whose root successor's class is `2^mu`, in bytes: [`open_moments`]'
+/// moments with the root's quantities at their bounds and every later fold and
+/// the terminal exact, since they are the root class's alone
+/// (`pcs_verify::params::tail_of`). `None` where no schedule plans the class.
+/// Each moment is a sum of terms monotone in the root's quantities, so the
+/// largest is at least [`open_bytes`] of every batch within the bound.
+pub fn open_bytes_bound(root: &RootBound, mu: u32) -> Option<u64> {
+    let class = 1usize << mu;
+    let (levels, terminal) = pcs_verify::params::tail_of(class)?;
+    let s = Schedule {
+        shapes: Vec::new(),
+        grouping: GROUPING,
+        groups: Vec::new(),
+        levels,
+        terminal,
+    };
+    let mut peak = 0u64;
+    let mut at = |bytes: u64| peak = peak.max(bytes);
+    // The root: its inputs are the caller's.
+    let root_class = class as u64;
+    let len = root.len.min(root_class);
+    let mut held = root.blocks * root.per_block + root_class + 8 * root.response;
+    at(held + root.z);
+    let successor = match s.next(0) {
+        Some(n) => {
+            let opener = crate::commit::opener_bytes(n, root_class);
+            at(held + crate::commit::views_bytes(n) + opener);
+            opener
+        }
+        None => {
+            let tl = terminal_level(&s.terminal, class);
+            let images = 8 * (tl.blocks * tl.n_a * tl.d_a) as u64;
+            at(held + crate::commit::views_bytes(&tl) + images);
+            images
+        }
+    };
+    held += successor;
+    let euclid = if root.euclid { root.response } else { 0 };
+    held += 8 * euclid;
+    for &log_b in &root.log_b {
+        at(held + range_bytes_at(log_b, root_class, euclid));
+    }
+    // The binary run is within the layout.
+    at(held + 26 * len + 16 * len);
+    at(held + SETUP_TABLES);
+    let mut last = root_class + successor;
+    let (mut input, mut class_in) = (root_class + successor, root_class);
+    // Every later fold, exactly as `open_moments` weighs it.
+    for h in 1..s.folds() {
+        let parts = s.parts(h);
+        let l = parts[0].0;
+        let lay = Layout::new(&parts);
+        let class = lay.class() as u64;
+        let len = lay.len as u64;
+        let binary = (lay.len - lay.c1.start) as u64;
+        if l.method == Method::Trace {
+            at(input + 28 * class_in);
+        }
+        let blocks = lay.blocks as u64;
+        let d_op = l.d_op() as u64;
+        let response: u64 = parts
+            .iter()
+            .map(|(g, _)| (g.m * g.src_digits * g.d_a) as u64)
+            .sum();
+        let mut held = input + blocks * d_op * (8 + l.open_digits as u64) + class + 8 * response;
+        at(held + lay.z.len as u64);
+        let successor = match s.next(h) {
+            Some(n) => {
+                let opener = crate::commit::opener_bytes(n, class);
+                at(held + crate::commit::views_bytes(n) + opener);
+                opener
+            }
+            None => {
+                let tl = terminal_level(&s.terminal, lay.class());
+                let images = 8 * (tl.blocks * tl.n_a * tl.d_a) as u64;
+                at(held + crate::commit::views_bytes(&tl) + images);
+                images
+            }
+        };
+        held += successor;
+        let euclid = match l.s_max {
+            Some(_) => response,
+            None => 0,
+        };
+        held += 8 * euclid;
+        at(held + range_bytes(l, class, euclid));
+        at(held + 26 * len + 16 * binary);
+        at(held + SETUP_TABLES);
+        last = input + class + successor;
+        (input, class_in) = (class + successor, class);
+    }
+    let t = &s.terminal;
+    let tl = terminal_level(t, class_in as usize);
+    let partials = 8 * (tl.blocks * t.d_a) as u64;
+    let response = 16 * (t.m * t.d_a) as u64;
+    at(last + 28 * class_in);
+    at(last + partials + response + SETUP_TABLES);
+    Some(peak)
+}
+
 /// The range tree's own tables at their peak over a witness of class
 /// `class` under `l` (`docs/spec/pcs.md` §8.1), `euclid` the Euclidean
 /// route's response coefficients, 0 without it: a one-stage tree's packed
@@ -281,11 +403,17 @@ pub fn open_moments(s: &Schedule) -> Vec<Moment> {
 /// one's binding, and at the leaves `s` as `i16` and the response's table,
 /// each bound, the response's first.
 fn range_bytes(l: &Level, class: u64, euclid: u64) -> u64 {
-    let fans = tree(l.log_b);
+    range_bytes_at(l.log_b, class, euclid)
+}
+
+/// [`range_bytes`] at a digit base `2^log_b`, the one field of its level it
+/// reads.
+fn range_bytes_at(log_b: u32, class: u64, euclid: u64) -> u64 {
+    let fans = tree(log_b);
     if fans.len() == 1 && euclid == 0 {
         return class / 4 + class + class / 2;
     }
-    let counts = levels(l.log_b);
+    let counts = levels(log_b);
     (0..fans.len())
         .map(|i| match i + 1 == fans.len() {
             true => (2 * class + 24 * euclid).max(10 * class + 8 * euclid),

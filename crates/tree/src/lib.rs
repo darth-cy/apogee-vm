@@ -15,6 +15,7 @@
 
 pub mod claims;
 pub mod deployment;
+pub mod derive;
 pub mod fixed;
 pub mod queue;
 pub mod run;

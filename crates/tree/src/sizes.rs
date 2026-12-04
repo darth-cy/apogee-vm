@@ -223,18 +223,25 @@ pub fn check(
     Ok(())
 }
 
-/// Why a deployment's batch sizes are not derived.
+/// Why a deployment's sizes are not derived.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeriveError {
-    /// The format model a part of the derivation needs is not built yet,
-    /// named.
-    NoModel(&'static str),
+    /// No circuit proves `family` at `height`: not a supported pair.
+    NoCircuit { family: u32, height: u32 },
+    /// A kind whose shape has no root level the opening plans.
+    NoRoot(verifier_core::Kind),
+    /// The leaf class's statement does not register or has no shape.
+    Leaf(String),
 }
 
 impl fmt::Display for DeriveError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            DeriveError::NoModel(what) => write!(f, "no format model yet: {what}"),
+            DeriveError::NoCircuit { family, height } => {
+                write!(f, "no circuit proves family {family} at height {height}")
+            }
+            DeriveError::NoRoot(kind) => write!(f, "{kind:?} has no root level"),
+            DeriveError::Leaf(why) => write!(f, "the leaf class: {why}"),
         }
     }
 }
@@ -242,8 +249,10 @@ impl fmt::Display for DeriveError {
 impl std::error::Error for DeriveError {}
 
 /// What a deployment's measurements give the derivation
-/// (`docs/spec/orchestration.md` §7.1): each per-shard ceiling, `E`, `D`, the
-/// node provers at each `s` and `R_J`, all measured on the dev box.
+/// (`docs/spec/orchestration.md` §7.1): each per-shard ceiling, `E`, `D`,
+/// `R_J` at each `s`, and the parts of a leaf job no format model bounds —
+/// the largest guest key and the plan's native run — all measured on the dev
+/// box.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Measured {
     pub threads: usize,
@@ -252,33 +261,53 @@ pub struct Measured {
     pub h: u64,
     pub e: u64,
     pub d: u64,
-    /// A leaf's node prover at `s = 1, 2, …`.
-    pub leaf_prover: Vec<u64>,
+    /// A leaf job's largest guest key and its plan's native run.
+    pub leaf_extra: u64,
     /// `R_J(s)` at `s = 1, 2, …`.
     pub r_j: Vec<u64>,
 }
 
 impl Sizes {
-    /// The deployment's sizes from its measurements and the batch bounds
-    /// derived from the format at its supported pairs and `K`
-    /// (`docs/spec/orchestration.md` §7.1): `P`, `O_K` and `R_L`'s batch part
-    /// as upper bounds over every legal batch, `R_L(s)` their sum with the
-    /// largest guest key, the plan's payload and native run, and the leaf's
-    /// node prover at `s`.
-    ///
-    /// **Not derivable yet.** `P` needs each supported pair's shard-proof
-    /// length from its circuit and the opening proof's length at the layout
-    /// bound; `O_K` needs `pcs::open_moments` at the layout bound
-    /// (`recursion::classes::Bounds`), not at one batch's schedule; neither
-    /// model is written, and no sample of batches may stand in for them (a
-    /// measurement confirms a bound and never sets it). Until they are, this
-    /// refuses, [`DeriveError::NoModel`], and a deployment's sizes are
-    /// recorded whole.
-    pub fn derive(pairs: &[(u32, u32)], k: u32, measured: &Measured) -> Result<Sizes, DeriveError> {
-        let _ = (pairs, k, measured);
-        Err(DeriveError::NoModel(
-            "a shard proof's length by circuit, and the opening's proof and memory at the \
-             layout bound",
-        ))
+    /// The deployment's sizes (`docs/spec/orchestration.md` §7.1): its
+    /// measurements, and `P`, `O_K` and `R_L` derived from the format at its
+    /// supported pairs and `K` ([`crate::derive`]): `P` and `O_K` upper bounds
+    /// over every legal batch, and `R_L(s)` for `s` from 1 to the leaf's
+    /// statement's shards, `P`, the leaf class's advice windows, the leaf's
+    /// node prover by the streaming prover's model at `s`, and the measured
+    /// rest.
+    pub fn derive(
+        pairs: &[(u32, u32)],
+        k: u32,
+        leaf: recursion::class::Class,
+        measured: &Measured,
+    ) -> Result<Sizes, DeriveError> {
+        let batch = crate::derive::derive_batch(pairs, k)?;
+        let shards = leaf
+            .shape()
+            .ok_or(DeriveError::Leaf(
+                "the leaf class has no statement shape".into(),
+            ))?
+            .len();
+        let r_l = (1..=shards)
+            .map(|s| {
+                Ok(batch
+                    .p
+                    .saturating_add(leaf.advice_bytes())
+                    .saturating_add(crate::derive::leaf_prover(leaf, s)?)
+                    .saturating_add(measured.leaf_extra))
+            })
+            .collect::<Result<Vec<u64>, DeriveError>>()?;
+        Ok(Sizes {
+            threads: measured.threads,
+            w1: measured.w1,
+            w: measured.w,
+            h: measured.h,
+            e: measured.e,
+            o_k: batch.o_k,
+            p: batch.p,
+            r_l,
+            r_j: measured.r_j.clone(),
+            d: measured.d,
+        })
     }
 }

@@ -29,7 +29,19 @@ recursion.workspace = true
 verifier-core.workspace = true
 # The pool's thread count, held to the sizes' as a server starts.
 rayon.workspace = true
+# A family's circuit at its standard height: its shard proof's lengths.
+constraints.workspace = true
+field.workspace = true
+# The opening model at the layout bound, and the schedule's tail at a root
+# class: the derived `P` and `O_K`.
+pcs.workspace = true
+pcs-verify.workspace = true
+# `SumcheckProof`, a shard proof's transitions.
+sumcheck.workspace = true
 
 [dev-dependencies]
-# `Fp`, the stand-in claims' lanes.
-field.workspace = true
+# `crates/pcs/tests/common`, included by path: real openings of small
+# batches, which the derived bounds are held above.
+gkr-verify.workspace = true
+poly.workspace = true
+test-support.workspace = true

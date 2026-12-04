@@ -549,6 +549,17 @@ fn root_parts<'a>(shapes: &[Shape], groups: &'a [Group]) -> Vec<(&'a Level, Vec<
         .collect()
 }
 
+/// [`tail`], for a caller that bounds a batch by its root class alone
+/// (`docs/spec/orchestration.md` §7.1): every fold after the root and the
+/// terminal at the root successor's class `len = 2^μ`; `None` where no
+/// schedule plans that class.
+pub fn tail_of(len: usize) -> Option<(Vec<Level>, Terminal)> {
+    if !len.is_power_of_two() {
+        return None;
+    }
+    tail(len)
+}
+
 /// Every fold after the root, and the terminal, from the root successor's
 /// class `len = 2^μ` alone (`docs/spec/pcs.md` §5, R10): level 1 packs, every
 /// later level traces, over packed sources of twice the digit bound, each
