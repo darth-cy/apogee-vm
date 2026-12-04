@@ -13,13 +13,13 @@ mod common;
 
 use constants::{family, transcript_tags as tags};
 use prover::{
-    global_commit_phase, open_batch, prove_shard, prove_shard_columns, public_inputs,
-    shard_columns, statement_inputs, ProverSetup, ProvingContext,
+    global_commit_phase, open_batch, prove_shard, prove_shard_columns, shard_columns,
+    statement_inputs, ProverSetup, ProvingContext,
 };
 use trace::TraceArchive;
 use transcript::TranscriptEvent::{self, Absorb, Challenge};
 use verifier::{verify_shard, Opening, PublicInputs, ShardProof, VerifyError};
-use verifier_core::{global_commit, reduce_shard, statement_shards};
+use verifier_core::{global_commit, order_shards, reduce_shard};
 
 const ADD: u32 = family::ADD_SUB_LUI_AUIPC;
 const INIT: u32 = family::INIT_TEARDOWN;
@@ -206,7 +206,8 @@ fn a5_every_statement_twin_is_refused_as_statement() {
         let mut p = public.clone();
         p.shard_counts[2] = 1;
         p.windows = vec![1];
-        p.memory_roots.insert(1, p.memory_roots[0]);
+        p.order.push(family::ZERO_WINDOWS);
+        p.memory_commitments.push(p.memory_commitments[0].clone());
         statement_refusal(
             verify_shard(vk, proof, o, &p, 0),
             "a zero-window shard added",
@@ -229,33 +230,6 @@ fn a5_every_statement_twin_is_refused_as_statement() {
         p.input = vec![0, 0, 0, 0];
         statement_refusal(verify_shard(vk, proof, o, &p, 0), "other public inputs");
     }
-}
-
-/// Step 10's first check is the one link between the roots a shard's proof
-/// establishes and the roots reconciliation multiplies: the statement's roots
-/// are not absorbed. A statement whose init shard's root pair is scaled by one
-/// constant still reconciles, so that shard's proof is what refuses it — while
-/// the add/sub shard, whose own roots are untouched, accepts it. That is why a
-/// statement is verified only when every one of its shards is.
-#[test]
-#[ignore = "2^20 rows: one statement's proof peaks at 3.9 GB"]
-fn a_statement_root_that_is_not_its_proofs_is_refused_by_that_shard() {
-    let (setup, _, public, proofs, openings) = proved();
-    assert_eq!((proofs[0].family, proofs[1].family), (INIT, ADD));
-    let seven = field::Fp::from_u64(7);
-    let mut forged = public.clone();
-    let [read, write] = forged.memory_roots[0];
-    forged.memory_roots[0] = [read * seven, write * seven];
-    assert_eq!(
-        verify_shard(&setup.vk, &proofs[0], &openings[0], &forged, 0),
-        Err(VerifyError::MemoryArgument(
-            "the shard's roots are not the statement's"
-        ))
-    );
-    assert_eq!(
-        verify_shard(&setup.vk, &proofs[1], &openings[1], &forged, 0).map(|_| ()),
-        Ok(())
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -403,7 +377,7 @@ fn a6_a8_every_base_claim_is_at_one_point_and_the_schedule_holds() {
 
     let mut proofs = Vec::new();
     let mut openings = Vec::new();
-    let shards = statement_shards(&setup.vk.config, &inputs.shard_counts);
+    let shards = order_shards(&setup.vk.config, &inputs.order);
     for (at, (family, index)) in shards.into_iter().enumerate() {
         let columns = shard_columns(&setup, &archive, family, index, &inputs.windows).unwrap();
         let (proof, held, log) = prove_shard_columns(&ctx, family, index, columns);
@@ -456,7 +430,7 @@ fn a6_a8_every_base_claim_is_at_one_point_and_the_schedule_holds() {
         // global digest and the range, O2 the shard's digest, then the opening
         // and nothing else.
         let at = at as u32;
-        let (batch, log) = open_batch(&ctx, at, None, vec![held]);
+        let (batch, log) = open_batch(&ctx, at, vec![held]);
         assert_eq!([batch.start, batch.end], [at, at + 1]);
         assert_eq!(
             log[..2],
@@ -484,7 +458,7 @@ fn a6_a8_every_base_claim_is_at_one_point_and_the_schedule_holds() {
     }
 
     // The verifier re-derives the one point every base claim is at.
-    let public = public_inputs(&global, &proofs);
+    let public = global.statement.clone();
     for (proof, opening) in proofs.iter().zip(&openings) {
         let claim = reduce_shard(&setup.vk, proof, opening, &public, 0)
             .unwrap_or_else(|e| panic!("the honest shard verifies: {e}"));

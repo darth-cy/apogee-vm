@@ -458,6 +458,25 @@ impl<'a> StreamingRun<'a> {
             .as_mut()
             .expect("a streaming run installed a recorder")
     }
+
+    /// How many `ZERO_WINDOWS` windows of `height` the run has touched so
+    /// far: the ordinary-RAM windows of `4·height` bytes its last-access
+    /// tables hold, window 0 not counted, which `trace::init_windows` would
+    /// list of the state as it stands. Pass 1's running row cap counts the
+    /// window shards the exit will add from it (`docs/spec/streaming.md`
+    /// §2); a count the tables keep as they grow, so it walks no address.
+    pub fn zero_windows_so_far(&self, height: u32) -> u64 {
+        match &self
+            .machine
+            .recorder
+            .as_ref()
+            .expect("a streaming run installed a recorder")
+            .memory
+        {
+            Keep::Streaming(state) => state.touched_ram_window_count(height),
+            Keep::Whole(log) => log.state().touched_ram_window_count(height),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -18,7 +18,7 @@ use prover::{ProverError, ProverSetup, ShardWitness, WitnessError};
 use transcript::Transcript;
 use verifier_core::{
     check_memory_windows, check_ts_windows, public_io_words, shard_challenges, statement_shards,
-    verify_global_memory, GlobalChallenges, ShardRecord, VerifyError, MEMORY_CHALLENGES,
+    verify_global_memory_roots, GlobalChallenges, ShardRecord, VerifyError, MEMORY_CHALLENGES,
 };
 
 /// What a check that passed measured. All of it is a measurement; the
@@ -247,7 +247,7 @@ fn check_edited(
             WitnessError::Prover(e) => CheckFailure::Prover(e),
             WitnessError::Work(failure) => failure,
         })?;
-    let mut statement = block.statement;
+    let statement = block.statement;
     // One execution, run twice: the streams the shards were checked against
     // are the statement's.
     assert_eq!(
@@ -259,7 +259,7 @@ fn check_edited(
     let config = &setup.program.config;
     check_memory_windows(config, &statement.shard_counts, &statement.windows)
         .map_err(CheckFailure::Statement)?;
-    let records: Vec<ShardRecord> = statement_shards(config, &statement.shard_counts)
+    let records: Vec<ShardRecord> = statement_shards(config, &statement)
         .into_iter()
         .zip(&block.shards)
         .map(|((family, shard_index), checked)| ShardRecord {
@@ -270,12 +270,14 @@ fn check_edited(
         })
         .collect();
     check_ts_windows(&records).map_err(CheckFailure::Statement)?;
-    statement.memory_roots = block.shards.iter().map(|c| c.roots).collect();
+    // Every shard's roots, folded from its rows, in statement order: the
+    // statement lists none (`docs/spec/proof.md` §1.1).
+    let roots: Vec<[Fp2; 2]> = block.shards.iter().map(|c| c.roots).collect();
     let global = GlobalChallenges {
         memory: drawn.memory,
         digest: Fp2::ZERO,
     };
-    verify_global_memory(&setup.vk, &global, &statement).map_err(|e| {
+    verify_global_memory_roots(&setup.vk, &global, &statement, &roots).map_err(|e| {
         CheckFailure::Memory(match e {
             VerifyError::MemoryArgument(why) => why,
             _ => "the statement's memory record is refused",

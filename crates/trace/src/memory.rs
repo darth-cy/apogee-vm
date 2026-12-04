@@ -24,8 +24,11 @@ use crate::log::{AddressSpace, MemoryEvent, MemoryState};
 
 /// `values`, zero-padded to `height` rows, in the narrowest backing that holds
 /// its largest entry: `U1`, `U8`, `U16`, `U32`, or `Fp` for a value past 32
-/// bits.
+/// bits. The padding reserves the final capacity first: `resize` alone grows
+/// a partly filled column past its height by doubling, and the `Fp` backing
+/// keeps that allocation.
 pub fn column(mut values: Vec<u64>, height: usize) -> MultilinearPoly {
+    values.reserve_exact(height.saturating_sub(values.len()));
     values.resize(height, 0);
     let max = values.iter().copied().max().unwrap_or(0);
     let backing = if max <= 1 {
@@ -249,6 +252,7 @@ pub fn build_frame_witness(
             })
         })
         .collect();
+    inv.reserve_exact(height.saturating_sub(inv.len()));
     inv.resize(height, Fp::ZERO);
     out.push((rd_inv(width), MultilinearPoly::new(PolyBacking::Fp(inv))));
     let is_zero = rows

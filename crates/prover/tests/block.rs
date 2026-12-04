@@ -14,24 +14,27 @@
 //! `INIT_TEARDOWN` in one, and `ZERO_WINDOWS` in none, because nothing in the
 //! guest touches RAM. `PUBLIC_INPUT` and `PUBLIC_OUTPUT` each prove one shard in
 //! every statement and `ADVICE_WINDOWS` proves none without advice, so the
-//! block is **six** shards: three `2^20`, one `2^16` and two `2^12`. The
-//! default cut opens them as one batch; the tests that verify a shard alone
-//! prove the statement at one shard a batch ([`common::ALONE`]).
+//! block is **six** shards: three `2^20`, one `2^16` and two `2^12`. Its
+//! statement order is the execution's (`docs/spec/proof.md` §1.2): the first
+//! add/sub shard, filled mid-run; the add/sub and jump shards the exit hands
+//! over partial; then the window shards, `INIT_TEARDOWN`'s and the public
+//! pair's, by family id. At [`common::WHOLE`] they are one batch; the tests
+//! that verify a shard alone prove the statement at one shard a batch
+//! ([`common::ALONE`]).
 
 mod common;
 
 use constants::family;
 use field::{Fp, Fp2};
 use prover::{
-    advance, global_commit_phase, open_batch, prove_block, prove_shard_columns, public_inputs,
-    shard_columns, statement_inputs, BatchCut, Pass1, Pass2, PlannedBatch, ProverSetup,
-    ProvingContext, Resume,
+    advance, global_commit_phase, open_batch, prove_block, prove_shard_columns, shard_columns,
+    statement_inputs, BatchReady, ProverSetup, ProvingContext, Resume,
 };
 use trace::{plan_shards, Phase, TraceArchive};
 use verifier::{verify_block, verify_shard};
 use verifier_core::{
-    statement_shards, BlockProof, Opening, OpeningBatch, ShardProof, VerifyError, MAX_BATCH_SHARDS,
-    TRIVIAL_TS_WINDOW,
+    global_commit_bounded, order_shards, runs_of, statement_shards, BlockProof, Opening,
+    OpeningBatch, ShardProof, VerifyError, MAX_BATCH_SHARDS, TRIVIAL_TS_WINDOW,
 };
 
 const ADD: u32 = family::ADD_SUB_LUI_AUIPC;
@@ -39,7 +42,7 @@ const JBS: u32 = family::JUMP_BRANCH_SLT;
 const INIT: u32 = family::INIT_TEARDOWN;
 const ZERO: u32 = family::ZERO_WINDOWS;
 
-/// The honest block under the default cut, and the execution it was proved
+/// The honest block at [`common::WHOLE`], and the execution it was proved
 /// from.
 ///
 /// The block comes from the proving path, `prove_block_streaming`. The
@@ -50,14 +53,14 @@ const ZERO: u32 = family::ZERO_WINDOWS;
 /// prove the block again through the archived path, `prove_block`
 /// (`docs/spec/streaming.md` §6).
 fn proved() -> (ProverSetup, TraceArchive, BlockProof) {
-    proved_at(BatchCut::DEFAULT)
+    proved_at(common::WHOLE)
 }
 
-/// [`proved`], its shards opened in `cut`'s batches.
-fn proved_at(cut: BatchCut) -> (ProverSetup, TraceArchive, BlockProof) {
+/// [`proved`], its shards opened in runs of `k`.
+fn proved_at(k: u32) -> (ProverSetup, TraceArchive, BlockProof) {
     let setup = common::shards_setup();
     let archive = common::shards_archive(&setup.program);
-    let block = common::streamed_cut(&setup, &common::empty_io(), cut);
+    let block = common::streamed_k(&setup, &common::empty_io(), k);
     (setup, archive, block)
 }
 
@@ -66,13 +69,9 @@ fn ranges(block: &BlockProof) -> Vec<[u32; 2]> {
     block.openings().iter().map(|o| [o.start, o.end]).collect()
 }
 
-/// The ranges `cut` cuts a statement of shard counts `counts` into.
-fn planned(setup: &ProverSetup, counts: &[u32], cut: &BatchCut) -> Vec<[u32; 2]> {
-    PlannedBatch::ranges(
-        &setup
-            .statement_batches(counts, cut)
-            .expect("the cut cuts the statement"),
-    )
+/// The runs of `k` a block's positions are cut into.
+fn planned(block: &BlockProof, k: u32) -> Vec<[u32; 2]> {
+    runs_of(block.shards.len() as u32, k)
 }
 
 /// Where shard `p`'s opening is in `block`: the batch `[p, p + 1)`, the shard
@@ -100,11 +99,11 @@ fn prove_alone(
     at: usize,
 ) -> (ShardProof, OpeningBatch) {
     let statement = &ctx.global.statement;
-    let (family, index) = statement_shards(&ctx.setup.vk.config, &statement.shard_counts)[at];
+    let (family, index) = statement_shards(&ctx.setup.vk.config, statement)[at];
     let columns = shard_columns(ctx.setup, archive, family, index, &statement.windows)
         .expect("the shard's columns");
     let (proof, held, _) = prove_shard_columns(ctx, family, index, columns);
-    (proof, open_batch(ctx, at as u32, None, vec![held]).0)
+    (proof, open_batch(ctx, at as u32, vec![held]).0)
 }
 
 /// One execution split across two shards of one family proves to a
@@ -150,26 +149,37 @@ fn a1_a3_a8_a9_the_two_shard_block_proves_and_verifies() {
     );
     assert!(occupancy(JBS) <= 1 << 20, "the jump family fits one shard");
     assert_eq!(block.shard_counts(), &[2, 1, 1, 0, 1, 1, 0]);
+    // Statement order is the execution's: the add/sub shard the run fills,
+    // the partial add/sub and jump shards the exit hands over, by family,
+    // then the window shards by family id (`docs/spec/proof.md` §1.2).
     assert_eq!(
-        block.reconciliation().records.len(),
-        6,
-        "one record per statement shard"
+        statement_shards(&setup.program.config, block.statement()),
+        [
+            (ADD, 0),
+            (ADD, 1),
+            (JBS, 0),
+            (INIT, 0),
+            (family::PUBLIC_INPUT, 0),
+            (family::PUBLIC_OUTPUT, 0)
+        ]
     );
+    let records = block
+        .reconciliation()
+        .expect("every proof has its roots")
+        .records;
+    assert_eq!(records.len(), 6, "one record per statement shard");
     assert_eq!(
-        block
-            .reconciliation()
-            .records
+        records
             .iter()
             .map(|r| (r.family, r.shard_index))
             .collect::<Vec<_>>(),
-        statement_shards(&setup.program.config, block.shard_counts()),
+        statement_shards(&setup.program.config, block.statement()),
         "records in statement order"
     );
 
-    // The two-shard block verifies, its six shards opened as one batch: the
-    // default cut takes up to `MAX_BATCH_SHARDS` shards a batch, and six
-    // shards of these shapes are far inside its budget. That every shard also verifies alone,
-    // through `verify_shard`, is `the_cut_moves_the_openings_and_nothing_else`'s.
+    // The two-shard block verifies, its six shards opened as one batch, a
+    // run of `MAX_BATCH_SHARDS`. That every shard also verifies alone,
+    // through `verify_shard`, is `k_moves_the_openings_and_nothing_else`'s.
     let claims = verify_block(&setup.vk, &block, block.statement(), 0)
         .unwrap_or_else(|e| panic!("the block verifies: {e}"));
     assert_eq!(ranges(&block), [[0, 6]], "the six shards are one batch");
@@ -179,11 +189,7 @@ fn a1_a3_a8_a9_the_two_shard_block_proves_and_verifies() {
     // the count reads 0 through the stable API.
     assert_eq!(block.shard_count(ZERO), 0);
     assert!(
-        block
-            .reconciliation()
-            .records
-            .iter()
-            .all(|r| r.family != ZERO),
+        records.iter().all(|r| r.family != ZERO),
         "a zero-shard family has no record"
     );
 
@@ -246,8 +252,8 @@ fn a1_a3_a8_a9_the_two_shard_block_proves_and_verifies() {
                 "PROTOCOL_SUITE",
                 "VM_CONFIG",
                 "SHARD_COUNTS",
-                "MEMORY_WINDOWS",
                 "PROGRAM_IDENTITY",
+                "SHARD_POSITION",
                 "PUBLIC_INPUTS",
                 "MEMORY_COMMITMENT",
                 "MEMORY_BOUNDARY",
@@ -262,7 +268,6 @@ fn a1_a3_a8_a9_the_two_shard_block_proves_and_verifies() {
     // The windows the plan claims: within the family, ordered and disjoint;
     // across families, freely overlapping, because cycle numbers are global
     // and two families interleave.
-    let records = block.reconciliation().records;
     let window = |f: u32, i: u32| {
         records
             .iter()
@@ -358,11 +363,11 @@ fn a4_a6_every_block_twin_is_refused() {
         statement("the block's VmConfig is not the key's")
     );
 
-    // (c) A descriptor with one family's shard count altered, the root and
-    // memory commitment lists padded so the totals still line up: the count
-    // is absorbed at G3, so the digest moves, and the shard set the counts
-    // describe is no longer the proofs'. The pad is `JUMP_BRANCH_SLT`'s own
-    // pair and commitment, at its own position.
+    // (c) A descriptor with one family's shard count altered, the order and
+    // the memory commitments padded so the occurrence rule still holds: the
+    // count is absorbed at G3, so the digest moves, and the shard set the
+    // counts describe is no longer the proofs'. The pad is
+    // `JUMP_BRANCH_SLT`'s own entry and commitment, after its own position.
     let mut counted = block.clone();
     counted.statement.shard_counts[1] = 2;
     let at = block
@@ -370,8 +375,7 @@ fn a4_a6_every_block_twin_is_refused() {
         .iter()
         .position(|s| s.family == JBS)
         .expect("the statement proves one JUMP_BRANCH_SLT shard");
-    let root = counted.statement.memory_roots[at];
-    counted.statement.memory_roots.insert(at + 1, root);
+    counted.statement.order.insert(at + 1, JBS);
     let commitment = counted.statement.memory_commitments[at].clone();
     counted
         .statement
@@ -380,15 +384,16 @@ fn a4_a6_every_block_twin_is_refused() {
     let claimed = counted.statement.clone();
     assert_eq!(
         verify_block(&setup.vk, &counted, &claimed, 0),
-        statement("the block has not one proof and root pair per shard")
+        statement("the block has not one proof per statement position")
     );
-    // The same count change without the padding is refused earlier still.
+    // The same count change without the padding breaks the occurrence rule,
+    // refused at step 3.
     let mut bare = block.clone();
     bare.statement.shard_counts[1] = 2;
     let bare_statement = bare.statement.clone();
     assert_eq!(
         verify_block(&setup.vk, &bare, &bare_statement, 0),
-        statement("the statement has not one root pair per shard")
+        statement("the order has not one entry per shard the counts give")
     );
 
     // Exchange two shards' claimed windows. The block's window rule catches it
@@ -426,8 +431,9 @@ fn a4_a6_every_block_twin_is_refused() {
 /// runs on the moved challenges before any shard, and `Statement` from
 /// `verify_shard`, at step 5, the seed. At 257 and above both refuse at step
 /// 1, before anything is replayed. The same execution proved at 1 verifies
-/// at 1 and is refused at 0; its statement differs from layer 0's in its
-/// roots alone, which the challenges reach, and its digest moves.
+/// at 1 and is refused at 0; its statement is layer 0's, which lists no
+/// roots, and its proofs' roots, which the challenges reach, and its digest
+/// move.
 #[test]
 #[ignore]
 fn a_block_verifies_at_the_layer_it_was_proved_at_and_no_other() {
@@ -483,7 +489,7 @@ fn a_block_verifies_at_the_layer_it_was_proved_at_and_no_other() {
         );
     }
 
-    let at_one = common::streamed_cut_at(&setup, &common::empty_io(), common::ALONE, 1);
+    let at_one = common::streamed_k_at(&setup, &common::empty_io(), common::ALONE, 1);
     assert_eq!(
         verify_block(&setup.vk, &at_one, at_one.statement(), 1).map(|_| ()),
         Ok(())
@@ -502,111 +508,85 @@ fn a_block_verifies_at_the_layer_it_was_proved_at_and_no_other() {
         ),
         seed
     );
-    let mut same = at_one.statement().clone();
-    same.memory_roots = statement.memory_roots.clone();
-    assert_eq!(&same, statement, "the roots alone move with the layer");
-    assert_ne!(at_one.statement().memory_roots, statement.memory_roots);
+    assert_eq!(
+        at_one.statement(),
+        statement,
+        "the statement does not move with the layer"
+    );
+    assert_ne!(
+        at_one.shards[0].outputs[..2],
+        block.shards[0].outputs[..2],
+        "the proofs' roots do"
+    );
     assert_ne!(
         at_one.shards[0].global_digest,
         block.shards[0].global_digest
     );
 }
 
-/// **Every proving entry point refuses a layer above 256 before any work**
-/// (`docs/spec/proof.md` §2, `docs/spec/streaming.md` §1): no verifier
-/// accepts a proof made at one, so each answers `ProverError::Layer` before
-/// it runs the guest or reads the archive, which keeps no phase it did not
-/// have, and hands no batch over. It proves nothing, so it is the one test
-/// here CI runs, over the tiny guest's key and archive, `addsub`'s.
+/// **Every proving entry point refuses a layer above 256, and a `K` outside
+/// 1 to 256 or no shard in flight, before any work** (`docs/spec/proof.md`
+/// §2, `docs/spec/streaming.md` §1): no verifier accepts a proof made at such
+/// a layer, and no batch is such a run, so each answers `ProverError::Layer`
+/// or `ProverError::Batch` before it runs the guest or reads the archive,
+/// which keeps no phase it did not have, and hands no batch over. It proves
+/// nothing, so it is the one test here CI runs, over the tiny guest's key and
+/// archive, `addsub`'s.
 #[test]
-fn a_layer_above_256_is_refused_before_any_work() {
+fn a_layer_above_256_or_a_k_off_its_range_is_refused_before_any_work() {
     let setup = common::setup();
     let mut archive = common::archive(&setup.program);
     let plan = plan_shards(archive.cycle_profile(), &setup.program.config);
     let io = common::empty_io();
+    let k = common::WHOLE;
+    let mut refusals: Vec<(prover::ProverError, u32, u32, usize)> = Vec::new();
     for layer in [constants::MAX_LAYER + 1, 1 << 20, u32::MAX] {
-        let refused = || prover::ProverError::Layer { layer };
+        refusals.push((
+            prover::ProverError::Layer { layer },
+            layer,
+            k,
+            common::IN_FLIGHT,
+        ));
+    }
+    for bad in [0, MAX_BATCH_SHARDS + 1, u32::MAX] {
+        let refused =
+            prover::ProverError::Batch(format!("K is from 1 to {MAX_BATCH_SHARDS}, not {bad}"));
+        refusals.push((refused, 0, bad, common::IN_FLIGHT));
+    }
+    refusals.push((
+        prover::ProverError::Batch("max_in_flight is at least 1, not 0".into()),
+        0,
+        k,
+        0,
+    ));
+    for (refused, layer, k, in_flight) in refusals {
         assert_eq!(
-            prover::prove_block_streaming(&setup, &io, common::IN_FLIGHT, layer).unwrap_err(),
-            refused()
-        );
-        assert_eq!(
-            prover::prove_block_streaming_batched(
-                &setup,
-                &io,
-                common::IN_FLIGHT,
-                BatchCut::DEFAULT,
-                layer
-            )
-            .unwrap_err(),
-            refused()
+            prover::prove_block_streaming(&setup, &io, k, in_flight, layer).unwrap_err(),
+            refused
         );
         let mut handed = 0;
         assert_eq!(
-            prover::prove_block_streaming_events(
-                &setup,
-                &io,
-                common::IN_FLIGHT,
-                |_: &[u32]| BatchCut::WHOLE,
-                |_| handed += 1,
-                layer
-            )
-            .unwrap_err(),
-            refused()
+            prover::prove_block_streaming_events(&setup, &io, k, in_flight, |_| handed += 1, layer)
+                .unwrap_err(),
+            refused
         );
-        assert_eq!(handed, 0, "layer {layer}: no batch was handed over");
-        let mut planned = false;
+        assert_eq!(handed, 0, "{refused:?}: no batch was handed over");
+        if in_flight == 0 {
+            continue;
+        }
         assert_eq!(
-            prover::prove_block_streaming_planned(
-                &setup,
-                &io,
-                common::IN_FLIGHT,
-                |_: &Pass1| {
-                    planned = true;
-                    Ok(Pass2 {
-                        cut: BatchCut::WHOLE,
-                        max_in_flight: 1,
-                        held: None,
-                    })
-                },
-                |_| handed += 1,
-                layer
-            )
-            .unwrap_err(),
-            refused()
-        );
-        assert!(
-            !planned && handed == 0,
-            "layer {layer}: nothing was planned"
-        );
-        assert_eq!(
-            prove_block(
-                &setup,
-                &mut archive,
-                &plan,
-                BatchCut::DEFAULT,
-                Resume::Refuse,
-                layer
-            )
-            .unwrap_err(),
-            refused()
+            prove_block(&setup, &mut archive, &plan, k, Resume::Refuse, layer).unwrap_err(),
+            refused
         );
         for until in [Phase::PostCommit, Phase::Final] {
             assert_eq!(
-                advance(
-                    &setup,
-                    &mut archive,
-                    until,
-                    BatchCut::DEFAULT,
-                    Resume::Refuse,
-                    layer
-                ),
-                Err(refused())
+                advance(&setup, &mut archive, until, k, Resume::Refuse, layer),
+                Err(refused.clone())
             );
         }
         assert!(
             archive.content(Phase::PostCommit).is_none(),
-            "layer {layer}: no global phase was committed"
+            "{refused:?}: no global phase was committed"
         );
     }
 }
@@ -626,12 +606,13 @@ fn a5_a_block_missing_a_shard_does_not_reconcile() {
     // The statement without `(ADD_SUB_LUI_AUIPC, 1)`, the last add/sub shard,
     // and without its memory commitment.
     let mut inputs = statement_inputs(&setup, &archive).expect("the statement");
-    let shards = statement_shards(&setup.program.config, &inputs.shard_counts);
+    let shards = order_shards(&setup.program.config, &inputs.order);
     let omitted = shards
         .iter()
         .position(|s| *s == (ADD, 1))
         .expect("the second add/sub shard");
     inputs.shard_counts[0] = 1;
+    inputs.order.remove(omitted);
     inputs.memory_commitments.remove(omitted);
 
     let global = global_commit_phase(&setup.vk, &inputs, 0);
@@ -639,12 +620,12 @@ fn a5_a_block_missing_a_shard_does_not_reconcile() {
         setup: &setup,
         global,
     };
-    let kept = statement_shards(&setup.program.config, &ctx.global.statement.shard_counts);
+    let kept = statement_shards(&setup.program.config, &ctx.global.statement);
     assert_eq!(kept.len(), 5, "one shard fewer");
     let (proofs, openings): (Vec<ShardProof>, Vec<OpeningBatch>) = (0..kept.len())
         .map(|at| prove_alone(&ctx, &archive, at))
         .unzip();
-    let statement = public_inputs(&ctx.global, &proofs);
+    let statement = ctx.global.statement.clone();
     let truncated = BlockProof {
         config: setup.program.config.clone(),
         statement: statement.clone(),
@@ -684,7 +665,8 @@ fn a7_a_corrupted_cell_in_the_second_shard_refuses_the_block() {
         honest.shard_proofs()[0].global_digest,
         "a witness cell does not reach the global phase"
     );
-    // The honest statement, whose roots the shards' proofs filled in.
+    // The honest statement, the same one: it lists no roots.
+    assert_eq!(&global.statement, honest.statement());
     global.statement = honest.statement().clone();
     let ctx = ProvingContext {
         setup: &setup,
@@ -715,7 +697,7 @@ fn a7_a_corrupted_cell_in_the_second_shard_refuses_the_block() {
 
     let (tampered, held, _) = prove_shard_columns(&ctx, ADD, 1, columns);
     let mut twin = honest.clone();
-    let position = statement_shards(&setup.program.config, twin.shard_counts())
+    let position = statement_shards(&setup.program.config, twin.statement())
         .iter()
         .position(|s| *s == (ADD, 1))
         .expect("the shard");
@@ -723,7 +705,7 @@ fn a7_a_corrupted_cell_in_the_second_shard_refuses_the_block() {
     // prover of the tampered columns makes them.
     let batch = alone(&twin, position);
     twin.shards[position] = tampered;
-    twin.openings[batch] = open_batch(&ctx, position as u32, None, vec![held]).0;
+    twin.openings[batch] = open_batch(&ctx, position as u32, vec![held]).0;
     let statement = twin.statement().clone();
     assert!(
         matches!(
@@ -752,8 +734,8 @@ fn a7_a_corrupted_cell_in_the_second_shard_refuses_the_block() {
 /// still pass. The archived path is rayon's alone: the global commit phase,
 /// every shard's GKR pass and every batch's opening run on the pool a caller
 /// installs. So the block is proved through it inside a one-thread pool, and
-/// must be the streamed block — proved on the global pool, under the same
-/// default cut — byte for byte. `tests/streaming.rs` makes the companion
+/// must be the streamed block — proved on the global pool, at the same `K` —
+/// byte for byte. `tests/streaming.rs` makes the companion
 /// claim over `max_in_flight`, the other half of the schedule.
 #[test]
 #[ignore]
@@ -770,7 +752,7 @@ fn the_block_does_not_depend_on_the_thread_count() {
                 &setup,
                 &mut archive,
                 &plan,
-                BatchCut::DEFAULT,
+                common::WHOLE,
                 Resume::Refuse,
                 0,
             )
@@ -800,90 +782,75 @@ fn the_block_does_not_depend_on_the_thread_count() {
     );
 }
 
-/// **The cut moves the openings and nothing else** (`docs/spec/proof.md`
-/// §5.1, `docs/spec/streaming.md` §2, §6). The one execution proved at one
-/// shard a batch, two, and the default cut, which opens its six shards as one
+/// **`K` moves the openings and nothing else** (`docs/spec/proof.md` §5.1,
+/// `docs/spec/streaming.md` §2, §6). The one execution proved at one shard a
+/// batch, two, and [`common::WHOLE`], which opens its six shards as one
 /// batch: the same statement and shard proofs, byte for byte, other openings,
 /// and every block verifies — the smaller the more shards a batch. At two a
-/// batch, `INIT_TEARDOWN`'s shard, the statement's one leading window shard,
-/// is batch 0 alone, and the five after it are cut two by two. At each cut
-/// the archived path's block is the streamed one's, byte for byte. And at one
-/// shard a batch every shard verifies alone through `verify_shard`, whose
-/// steps `verify_block` composes, with its batch's opening.
+/// batch the six positions are three runs of two. At each `K` the archived
+/// path's block is the streamed one's, byte for byte. And at one shard a
+/// batch every shard verifies alone through `verify_shard`, whose steps
+/// `verify_block` composes, with its batch's opening.
 #[test]
 #[ignore]
-fn the_cut_moves_the_openings_and_nothing_else() {
+fn k_moves_the_openings_and_nothing_else() {
     let setup = common::shards_setup();
     let io = common::empty_io();
     let blocks: Vec<BlockProof> = [1, 2, MAX_BATCH_SHARDS]
         .into_iter()
-        .map(|per| {
-            let cut = BatchCut {
-                per,
-                ..BatchCut::DEFAULT
-            };
-            let block = common::streamed_cut(&setup, &io, cut.clone());
-            assert_eq!(
-                ranges(&block),
-                planned(&setup, block.shard_counts(), &cut),
-                "per {per}"
-            );
+        .map(|k| {
+            let block = common::streamed_k(&setup, &io, k);
+            assert_eq!(ranges(&block), planned(&block, k), "K = {k}");
             assert_eq!(
                 verify_block(&setup.vk, &block, block.statement(), 0).map(|c| c.len()),
                 Ok(block.openings().len()),
-                "per {per}: one setup claim a batch"
+                "K = {k}: one setup claim a batch"
             );
             let mut archive = common::shards_archive(&setup.program);
             let plan = plan_shards(archive.cycle_profile(), &setup.program.config);
-            let archived = prove_block(&setup, &mut archive, &plan, cut.clone(), Resume::Refuse, 0)
+            let archived = prove_block(&setup, &mut archive, &plan, k, Resume::Refuse, 0)
                 .expect("the archived block proves");
             assert!(
                 archived.to_bytes() == block.to_bytes(),
-                "per {per}: the archived block is not the streamed one"
+                "K = {k}: the archived block is not the streamed one"
             );
-            // Resumed, at a cut of several batches: an archive exported after
+            // Resumed, at a `K` of several batches: an archive exported after
             // its post-GKR phase, or after its post-opening one, and imported,
             // finishes to the same block; resumed at another layer it is
-            // refused, and after its post-opening phase under another cut
+            // refused, and after its post-opening phase at another `K`
             // (`docs/spec/streaming.md` §6).
-            if per == 2 {
+            if k == 2 {
                 for until in [Phase::PostGkr, Phase::PostOpening] {
                     let mut first = common::shards_archive(&setup.program);
-                    advance(&setup, &mut first, until, cut.clone(), Resume::Refuse, 0)
+                    advance(&setup, &mut first, until, k, Resume::Refuse, 0)
                         .expect("the phases prove");
                     let mut bytes = Vec::new();
                     first.export(&mut bytes).expect("exporting into memory");
                     let import = || TraceArchive::import(&bytes[..]).expect("the archive imports");
                     let mut back = import();
-                    let resumed =
-                        prove_block(&setup, &mut back, &plan, cut.clone(), Resume::Refuse, 0)
-                            .expect("the block resumes");
+                    let resumed = prove_block(&setup, &mut back, &plan, k, Resume::Refuse, 0)
+                        .expect("the block resumes");
                     assert!(
                         resumed.to_bytes() == block.to_bytes(),
-                        "per {per}: resumed after {until:?}, the block is not the streamed one"
+                        "K = {k}: resumed after {until:?}, the block is not the streamed one"
                     );
                     assert_eq!(
-                        prove_block(&setup, &mut import(), &plan, cut.clone(), Resume::Refuse, 1)
-                            .map(|_| ()),
+                        prove_block(&setup, &mut import(), &plan, k, Resume::Refuse, 1).map(|_| ()),
                         Err(prover::ProverError::Archive(
                             "PostCommit: begun at layer 0, resumed at layer 1".into()
                         )),
-                        "per {per}: resumed after {until:?} at another layer"
+                        "K = {k}: resumed after {until:?} at another layer"
                     );
                     if until == Phase::PostOpening {
-                        let other = BatchCut {
-                            per: 1,
-                            ..BatchCut::DEFAULT
-                        };
                         assert_eq!(
-                            prove_block(&setup, &mut import(), &plan, other, Resume::Refuse, 0)
+                            prove_block(&setup, &mut import(), &plan, 1, Resume::Refuse, 0)
                                 .map(|_| ()),
                             Err(prover::ProverError::Archive(
-                                "PostOpening: its batches are not the ones the cut plans for \
-                                 the statement"
+                                "PostOpening: its batches are not the runs of K the statement \
+                                 is cut into"
                                     .into()
                             )),
-                            "per {per}: resumed after {until:?} under another cut"
+                            "K = {k}: resumed after {until:?} at another K"
                         );
                     }
                 }
@@ -892,10 +859,10 @@ fn the_cut_moves_the_openings_and_nothing_else() {
         })
         .collect();
     let [one, two, all] = &blocks[..] else {
-        unreachable!("three cuts")
+        unreachable!("three values of K")
     };
     assert_eq!(ranges(one), (0..6).map(|p| [p, p + 1]).collect::<Vec<_>>());
-    assert_eq!(ranges(two), [[0, 1], [1, 3], [3, 5], [5, 6]]);
+    assert_eq!(ranges(two), [[0, 2], [2, 4], [4, 6]]);
     assert_eq!(ranges(all), [[0, 6]]);
     for other in [two, all] {
         assert_eq!(other.statement(), one.statement(), "the statement");
@@ -930,36 +897,21 @@ fn the_cut_moves_the_openings_and_nothing_else() {
     }
 }
 
-/// **A retry chooses what another cut's openings come to**
+/// **A retry chooses what another `K`'s openings come to**
 /// (`docs/spec/streaming.md` §6). `guests/shards`' archive opened at two
 /// shards a batch and exported after its post-opening phase, or after its
-/// final one, is resumed under one shard a batch: refused by default; under
-/// `Archived` finished under its own cut, the block of two a batch; under
+/// final one, is resumed at one shard a batch: refused by default; under
 /// `Rebuild` opened again from its post-GKR phase, the block of one a batch,
-/// byte for byte the streamed ones, its post-opening phase then the new
-/// cut's, so it resumes again with nothing to choose. Exported after its
-/// post-GKR phase it holds no openings: under `Archived` it opens under the
-/// cut it is resumed with.
-///
-/// **`Archived` finishes under the archive's own cut, whatever the cut
-/// asked**: opened as one batch under a menu of the statement's own shape
-/// and resumed under that menu at a budget too small for its first shard, a
-/// cut the statement does not plan under (`ProverError::Menu` at position
-/// 0), the archive is finished under `Archived` to the block streamed under
-/// the menu, byte for byte, which verifies; `Refuse` and `Rebuild`, which
-/// plan under the cut asked, are refused by it.
+/// byte for byte the streamed one, its post-opening phase then the new `K`'s,
+/// so it resumes again with nothing to choose. Exported after its post-GKR
+/// phase it holds no openings, and opens at the `K` it is resumed at
+/// whatever `resume` says.
 #[test]
-#[ignore = "proves the shards statement three times and its archive ten times: the dev server"]
-fn a_retry_refuses_keeps_or_rebuilds_another_cuts_openings() {
+#[ignore = "proves the shards statement twice and its archive six times: the dev server"]
+fn a_retry_refuses_or_rebuilds_another_ks_openings() {
     let setup = common::shards_setup();
     let io = common::empty_io();
-    let cut = |per| BatchCut {
-        per,
-        ..BatchCut::DEFAULT
-    };
-    let (two, one) = (cut(2), cut(1));
-    let at_two = common::streamed_cut(&setup, &io, two.clone());
-    let at_one = common::streamed_cut(&setup, &io, one.clone());
+    let at_one = common::streamed_k(&setup, &io, 1);
     let plan = plan_shards(
         common::shards_archive(&setup.program).cycle_profile(),
         &setup.program.config,
@@ -967,14 +919,13 @@ fn a_retry_refuses_keeps_or_rebuilds_another_cuts_openings() {
     // The archive advanced to `until` at two a batch, exported.
     let exported = |until: Phase| -> Vec<u8> {
         let mut first = common::shards_archive(&setup.program);
-        advance(&setup, &mut first, until, two.clone(), Resume::Refuse, 0)
-            .expect("the phases prove");
+        advance(&setup, &mut first, until, 2, Resume::Refuse, 0).expect("the phases prove");
         let mut bytes = Vec::new();
         first.export(&mut bytes).expect("exporting into memory");
         bytes
     };
     let resumed = |archive: &mut TraceArchive, resume: Resume| {
-        prove_block(&setup, archive, &plan, one.clone(), resume, 0)
+        prove_block(&setup, archive, &plan, 1, resume, 0)
     };
     for until in [Phase::PostOpening, Phase::Final] {
         let bytes = exported(until);
@@ -982,427 +933,31 @@ fn a_retry_refuses_keeps_or_rebuilds_another_cuts_openings() {
         assert_eq!(
             resumed(&mut import(), Resume::Refuse).map(|_| ()),
             Err(prover::ProverError::Archive(
-                "PostOpening: its batches are not the ones the cut plans for the statement".into()
+                "PostOpening: its batches are not the runs of K the statement is cut into".into()
             )),
             "after {until:?}: refused by default"
         );
-        let kept = resumed(&mut import(), Resume::Archived).expect("kept under its own cut");
-        assert!(
-            kept.to_bytes() == at_two.to_bytes(),
-            "after {until:?}: kept, the block is its own cut's"
-        );
         let mut rebuilt = import();
-        let block = resumed(&mut rebuilt, Resume::Rebuild).expect("rebuilt under the cut");
+        let block = resumed(&mut rebuilt, Resume::Rebuild).expect("rebuilt at K");
         assert!(
             block.to_bytes() == at_one.to_bytes(),
-            "after {until:?}: rebuilt, the block is the cut's"
+            "after {until:?}: rebuilt, the block is K's"
         );
-        let again = resumed(&mut rebuilt, Resume::Refuse).expect("its openings are the cut's");
+        let again = resumed(&mut rebuilt, Resume::Refuse).expect("its openings are K's");
         assert!(
             again.to_bytes() == at_one.to_bytes(),
             "after {until:?}: rebuilt and resumed again"
         );
     }
     let bytes = exported(Phase::PostGkr);
-    let mut held = TraceArchive::import(&bytes[..]).expect("the archive imports");
-    let block = resumed(&mut held, Resume::Archived).expect("no openings to keep");
-    assert!(
-        block.to_bytes() == at_one.to_bytes(),
-        "an archive without openings opens under the cut it is resumed with"
-    );
-
-    let kinds = setup.statement_kinds(at_one.shard_counts());
-    let menu = BatchCut::for_leaf(vec![kinds.clone()], BatchCut::WHOLE);
-    assert_eq!(
-        planned(&setup, at_one.shard_counts(), &menu),
-        [[0, kinds.len() as u32]]
-    );
-    let tight = BatchCut {
-        budget: 1,
-        ..menu.clone()
-    };
-    let refusal = prover::ProverError::Menu {
-        position: 0,
-        kind: kinds[0],
-    };
-    assert_eq!(
-        setup.statement_batches(at_one.shard_counts(), &tight),
-        Err(refusal.clone())
-    );
-    let under_menu = common::streamed_cut(&setup, &io, menu.clone());
-    let mut first = common::shards_archive(&setup.program);
-    advance(&setup, &mut first, Phase::Final, menu, Resume::Refuse, 0).expect("the phases prove");
-    let mut bytes = Vec::new();
-    first.export(&mut bytes).expect("exporting into memory");
-    let import = || TraceArchive::import(&bytes[..]).expect("the archive imports");
-    let kept = prove_block(
-        &setup,
-        &mut import(),
-        &plan,
-        tight.clone(),
-        Resume::Archived,
-        0,
-    )
-    .expect("finished under its own cut");
-    assert!(
-        kept.to_bytes() == under_menu.to_bytes(),
-        "Archived: the block is its own cut's, whatever the cut asked"
-    );
-    assert_eq!(
-        verify_block(&setup.vk, &kept, kept.statement(), 0).map(|_| ()),
-        Ok(())
-    );
     for resume in [Resume::Refuse, Resume::Rebuild] {
-        let refused = prove_block(&setup, &mut import(), &plan, tight.clone(), resume, 0);
-        assert_eq!(refused.map(|_| ()), Err(refusal.clone()), "{resume:?}");
-    }
-}
-
-/// **An upgrade resumes a checkpoint of the layout before recorded cuts**
-/// (`docs/spec/streaming.md` §6), the review's reproduction.
-/// `guests/shards`' archive is advanced at two shards a batch, and its
-/// `PostOpening` rewritten in the layout before: the same bytes without the
-/// marker, the version and the cut. With its final section or without it,
-/// it resumes at two a batch under every policy to the block streamed at
-/// two, byte for byte. At one a batch `Refuse` refuses it, `Archived`
-/// refuses it as a section that predates recorded cuts, and `Rebuild` opens
-/// it again from its post-GKR phase to the block streamed at one, its
-/// post-opening phase then the new layout's. A copy emptied from
-/// `PostOpening` on, the manual recovery the review used, finishes to the
-/// block streamed at two.
-#[test]
-#[ignore = "proves the shards statement twice and its archive once, and opens it again four times: the dev server"]
-fn an_upgrade_resumes_a_checkpoint_of_the_layout_before() {
-    let setup = common::shards_setup();
-    let io = common::empty_io();
-    let cut = |per| BatchCut {
-        per,
-        ..BatchCut::DEFAULT
-    };
-    let (two, one) = (cut(2), cut(1));
-    let at_two = common::streamed_cut(&setup, &io, two.clone());
-    let at_one = common::streamed_cut(&setup, &io, one.clone());
-    let mut archive = common::shards_archive(&setup.program);
-    let plan = plan_shards(archive.cycle_profile(), &setup.program.config);
-    advance(
-        &setup,
-        &mut archive,
-        Phase::Final,
-        two.clone(),
-        Resume::Refuse,
-        0,
-    )
-    .expect("the phases prove");
-
-    // The marker and the version, `per`, the budget and no menu, then the
-    // layout before.
-    let marked = archive
-        .content(Phase::PostOpening)
-        .expect("opened")
-        .to_vec();
-    let mut prefix = [
-        u32::MAX.to_le_bytes(),
-        1u32.to_le_bytes(),
-        2u32.to_le_bytes(),
-    ]
-    .concat();
-    prefix.extend_from_slice(&(prover::DEFAULT_BATCH_BUDGET as u64).to_le_bytes());
-    prefix.push(0);
-    assert!(marked.starts_with(&prefix), "the section records its cut");
-    let legacy = marked[prefix.len()..].to_vec();
-    let last = archive.content(Phase::Final).expect("finished").to_vec();
-    let timing = trace::PhaseTiming { wall_nanos: 1 };
-    let exported = |with_final: bool| -> Vec<u8> {
-        let mut old = archive.clone();
-        old.truncate(Phase::PostOpening).expect("emptied");
-        old.fill(Phase::PostOpening, legacy.clone(), timing)
-            .expect("the layout before");
-        if with_final {
-            old.fill(Phase::Final, last.clone(), timing)
-                .expect("its final section");
-        }
-        let mut bytes = Vec::new();
-        old.export(&mut bytes).expect("exporting into memory");
-        bytes
-    };
-    for with_final in [false, true] {
-        let bytes = exported(with_final);
-        let import = || TraceArchive::import(&bytes[..]).expect("the archive imports");
-        for resume in [Resume::Refuse, Resume::Archived, Resume::Rebuild] {
-            let block = prove_block(&setup, &mut import(), &plan, two.clone(), resume, 0)
-                .expect("kept: the cut's batches");
-            assert!(
-                block.to_bytes() == at_two.to_bytes(),
-                "final {with_final}, {resume:?}: kept, the block is the cut's"
-            );
-        }
-        assert_eq!(
-            prove_block(&setup, &mut import(), &plan, one.clone(), Resume::Refuse, 0).map(|_| ()),
-            Err(prover::ProverError::Archive(
-                "PostOpening: its batches are not the ones the cut plans for the statement".into()
-            )),
-            "final {with_final}: refused by default"
-        );
-        let refused = prove_block(
-            &setup,
-            &mut import(),
-            &plan,
-            one.clone(),
-            Resume::Archived,
-            0,
-        );
-        assert!(
-            matches!(&refused, Err(prover::ProverError::Archive(e)) if e.contains("predates recorded cuts")),
-            "final {with_final}: {:?}",
-            refused.map(|_| ())
-        );
-        let mut rebuilt = import();
-        let block = prove_block(&setup, &mut rebuilt, &plan, one.clone(), Resume::Rebuild, 0)
-            .expect("rebuilt under the cut");
+        let mut held = TraceArchive::import(&bytes[..]).expect("the archive imports");
+        let block = resumed(&mut held, resume).expect("no openings to keep");
         assert!(
             block.to_bytes() == at_one.to_bytes(),
-            "final {with_final}: rebuilt, the block is the cut's"
-        );
-        assert!(
-            rebuilt
-                .content(Phase::PostOpening)
-                .is_some_and(|s| s.starts_with(&u32::MAX.to_le_bytes())),
-            "final {with_final}: rebuilt in the new layout"
-        );
-        let mut emptied = import();
-        emptied.truncate(Phase::PostOpening).expect("emptied");
-        let block = prove_block(&setup, &mut emptied, &plan, two.clone(), Resume::Refuse, 0)
-            .expect("opened again from PostGkr");
-        assert!(
-            block.to_bytes() == at_two.to_bytes(),
-            "final {with_final}: the manual recovery"
+            "{resume:?}: an archive without openings opens at the K it is resumed at"
         );
     }
-}
-
-/// **A checkpoint of the unmarked cut resumes** (`docs/spec/streaming.md`
-/// §6), the review's reproduction: a genuine four-shard checkpoint in the
-/// layout the revision before the marker wrote. `guests/addsub`'s archive is
-/// advanced at two shards a batch, three batches, and its `PostOpening`
-/// rewritten without the marker and the version: its cut, `per`, the budget
-/// and no menu, then the layout before recorded cuts. With its final section
-/// or without it, resumed under the original key and cut, `Refuse`,
-/// `Archived` and `Rebuild` keep its openings: the block streamed at two,
-/// byte for byte, which verifies. At one a batch `Refuse` refuses it and
-/// `Archived` finishes it under its recorded cut, to the same block.
-///
-/// Then the third review's: that revision took a menu of a usable shape and
-/// an empty one, and its planner passed over the empty one. The archive's
-/// openings again from `PostGkr` under a menu of the statement's shape, one
-/// batch, and its `PostOpening` rewritten in the unmarked cut with an empty
-/// shape after that one in its menu: `Refuse` and `Archived`, under the menu
-/// without it, keep its opening, the block opened under the menu, which
-/// verifies.
-#[test]
-#[ignore = "proves the addsub statement once and its archive once: the dev server"]
-fn a_checkpoint_of_the_unmarked_cut_resumes() {
-    let setup = common::setup();
-    let io = common::empty_io();
-    let cut = |per| BatchCut {
-        per,
-        ..BatchCut::DEFAULT
-    };
-    let (two, one) = (cut(2), cut(1));
-    let at_two = common::streamed_cut(&setup, &io, two.clone());
-    assert_eq!(ranges(&at_two), [[0, 1], [1, 3], [3, 4]], "four shards");
-    let mut archive = common::archive(&setup.program);
-    let plan = plan_shards(archive.cycle_profile(), &setup.program.config);
-    advance(
-        &setup,
-        &mut archive,
-        Phase::Final,
-        two.clone(),
-        Resume::Refuse,
-        0,
-    )
-    .expect("the phases prove");
-
-    // The marker and the version dropped: `per`, the budget and no menu,
-    // then the layout before, as the revision before the marker wrote it.
-    let marked = archive
-        .content(Phase::PostOpening)
-        .expect("opened")
-        .to_vec();
-    let head = [u32::MAX.to_le_bytes(), 1u32.to_le_bytes()].concat();
-    assert!(marked.starts_with(&head), "the section is marked");
-    let unmarked = marked[head.len()..].to_vec();
-    let mut recorded = 2u32.to_le_bytes().to_vec();
-    recorded.extend_from_slice(&(prover::DEFAULT_BATCH_BUDGET as u64).to_le_bytes());
-    recorded.push(0);
-    assert!(unmarked.starts_with(&recorded), "it begins with its cut");
-    let last = archive.content(Phase::Final).expect("finished").to_vec();
-    let timing = trace::PhaseTiming { wall_nanos: 1 };
-    let exported = |with_final: bool| -> Vec<u8> {
-        let mut old = archive.clone();
-        old.truncate(Phase::PostOpening).expect("emptied");
-        old.fill(Phase::PostOpening, unmarked.clone(), timing)
-            .expect("the unmarked cut");
-        if with_final {
-            old.fill(Phase::Final, last.clone(), timing)
-                .expect("its final section");
-        }
-        let mut bytes = Vec::new();
-        old.export(&mut bytes).expect("exporting into memory");
-        bytes
-    };
-    for with_final in [false, true] {
-        let bytes = exported(with_final);
-        let import = || TraceArchive::import(&bytes[..]).expect("the archive imports");
-        for resume in [Resume::Refuse, Resume::Archived, Resume::Rebuild] {
-            let block = prove_block(&setup, &mut import(), &plan, two.clone(), resume, 0)
-                .expect("kept: the cut's batches");
-            assert!(
-                block.to_bytes() == at_two.to_bytes(),
-                "final {with_final}, {resume:?}: kept, the block is the cut's"
-            );
-            assert_eq!(
-                verify_block(&setup.vk, &block, block.statement(), 0).map(|_| ()),
-                Ok(()),
-                "final {with_final}, {resume:?}: it verifies"
-            );
-        }
-        assert_eq!(
-            prove_block(&setup, &mut import(), &plan, one.clone(), Resume::Refuse, 0).map(|_| ()),
-            Err(prover::ProverError::Archive(
-                "PostOpening: its batches are not the ones the cut plans for the statement".into()
-            )),
-            "final {with_final}: refused by default"
-        );
-        let kept = prove_block(
-            &setup,
-            &mut import(),
-            &plan,
-            one.clone(),
-            Resume::Archived,
-            0,
-        )
-        .expect("finished under its recorded cut");
-        assert!(
-            kept.to_bytes() == at_two.to_bytes(),
-            "final {with_final}: Archived, the block is its own cut's"
-        );
-    }
-
-    // The menu of the statement's shape, its openings again from `PostGkr`.
-    let counts: Vec<u32> = plan.shards.iter().map(|&(_, count)| count).collect();
-    let usable = setup.statement_kinds(&counts);
-    let menu = BatchCut::for_leaf(vec![usable.clone()], BatchCut::DEFAULT);
-    let mut under = archive.clone();
-    under.truncate(Phase::PostOpening).expect("emptied");
-    let at_menu = prove_block(&setup, &mut under, &plan, menu.clone(), Resume::Refuse, 0)
-        .expect("opened under the menu");
-    assert_eq!(
-        ranges(&at_menu),
-        [[0, 4]],
-        "one batch, the statement's shape"
-    );
-    // The unmarked cut with an empty shape after the usable one: `per`, the
-    // budget, the presence byte and the menu's count, 1, become 2; the shape,
-    // its count and four `u32`s a kind; then a shape of count 0.
-    let marked = under.content(Phase::PostOpening).expect("opened").to_vec();
-    assert!(marked.starts_with(&head), "the section is marked");
-    let body = &marked[head.len()..];
-    let shape_end = 4 + 8 + 1 + 4 + 4 + 16 * usable.len();
-    assert_eq!(body[12], 1, "a menu");
-    assert_eq!(body[13..17], 1u32.to_le_bytes(), "of one shape");
-    let mut empty = body[..13].to_vec();
-    empty.extend_from_slice(&2u32.to_le_bytes());
-    empty.extend_from_slice(&body[17..shape_end]);
-    empty.extend_from_slice(&0u32.to_le_bytes());
-    empty.extend_from_slice(&body[shape_end..]);
-    for resume in [Resume::Refuse, Resume::Archived] {
-        let mut old = under.clone();
-        old.truncate(Phase::PostOpening).expect("emptied");
-        old.fill(Phase::PostOpening, empty.clone(), timing)
-            .expect("the unmarked cut");
-        let block = prove_block(&setup, &mut old, &plan, menu.clone(), resume, 0)
-            .expect("kept: the empty shape dropped");
-        assert!(
-            block.to_bytes() == at_menu.to_bytes(),
-            "{resume:?}: kept, the block is the menu's"
-        );
-        assert_eq!(
-            verify_block(&setup.vk, &block, block.statement(), 0).map(|_| ()),
-            Ok(()),
-            "{resume:?}: it verifies"
-        );
-        assert_eq!(
-            old.content(Phase::PostOpening),
-            Some(&empty[..]),
-            "{resume:?}: the section as it was"
-        );
-    }
-}
-
-/// **A bad menu is refused before any shard is proved**
-/// (`docs/spec/streaming.md` §2), the review's reproduction over a real key:
-/// a cut of a usable shape, the execution's shards' kinds, and an unused one
-/// of `MAX_BATCH_SHARDS + 1` positions, which the planner passes over, is
-/// refused, `ProverError::Cut`, by `prove_block_streaming_batched`,
-/// `prove_block` and `advance` before any work, the archive keeping no
-/// phase, and by `prove_block_streaming_events` and
-/// `prove_block_streaming_planned` when their plan returns it, after pass 1
-/// and before any shard is proved, no batch handed over.
-#[test]
-#[ignore = "runs pass 1 of the tiny guest twice: the dev server"]
-fn a_bad_menu_is_refused_before_any_shard_is_proved() {
-    let setup = common::setup();
-    let mut archive = common::archive(&setup.program);
-    let plan = plan_shards(archive.cycle_profile(), &setup.program.config);
-    let io = common::empty_io();
-    let counts: Vec<u32> = plan.shards.iter().map(|&(_, count)| count).collect();
-    let usable = setup.statement_kinds(&counts);
-    let long = vec![usable[0]; MAX_BATCH_SHARDS as usize + 1];
-    let bad = BatchCut::for_leaf(vec![usable, long], BatchCut::WHOLE);
-    let refused = || {
-        prover::ProverError::Cut("a cut's shape has more than MAX_BATCH_SHARDS positions".into())
-    };
-    assert_eq!(
-        prover::prove_block_streaming_batched(&setup, &io, common::IN_FLIGHT, bad.clone(), 0)
-            .map(|_| ()),
-        Err(refused())
-    );
-    let block = prove_block(&setup, &mut archive, &plan, bad.clone(), Resume::Refuse, 0);
-    assert_eq!(block.map(|_| ()), Err(refused()));
-    for until in [Phase::PostCommit, Phase::Final] {
-        let advanced = advance(&setup, &mut archive, until, bad.clone(), Resume::Rebuild, 0);
-        assert_eq!(advanced, Err(refused()));
-    }
-    assert!(
-        archive.content(Phase::PostCommit).is_none(),
-        "no global phase was committed"
-    );
-    let mut handed = 0;
-    let events = prover::prove_block_streaming_events(
-        &setup,
-        &io,
-        common::IN_FLIGHT,
-        |_: &[u32]| bad.clone(),
-        |_| handed += 1,
-        0,
-    );
-    assert_eq!(events.map(|_| ()), Err(refused()));
-    let planned = prover::prove_block_streaming_planned(
-        &setup,
-        &io,
-        common::IN_FLIGHT,
-        |_: &Pass1| {
-            Ok(Pass2 {
-                cut: bad.clone(),
-                max_in_flight: 1,
-                held: None,
-            })
-        },
-        |_| handed += 1,
-        0,
-    );
-    assert_eq!(planned.map(|_| ()), Err(refused()));
-    assert_eq!(handed, 0, "no batch was handed over");
 }
 
 /// **Eager openings are the openings at the end** (`docs/spec/streaming.md`
@@ -1412,64 +967,59 @@ fn a_bad_menu_is_refused_before_any_shard_is_proved() {
 /// proved first, in statement order, and every batch opened after, in batch
 /// order — is both of theirs, byte for byte. At one shard a batch the first
 /// add/sub shard's batch closes mid-run and opens while the execution goes
-/// on, the last shards' batches close together at the exit; at two and four,
-/// `INIT_TEARDOWN`'s shard is a batch alone, and the first add/sub shard's
-/// batch, `[1, 3)` and `[1, 5)`, waits with it proved long before for shards
-/// of the exit: the add/sub family's last, partial one, and at four the
-/// input window's.
+/// on, the exit's batches close together; at two and four the first add/sub
+/// shard's batch waits for a shard of the exit, the add/sub family's last,
+/// partial one, and at four for the jump shard and the init window's too. At
+/// five, six and seven the six shards are `K + 1`, `K` and `K − 1`: a run of
+/// five and the last shard alone, then one batch of all six, at seven short
+/// of `K` and opened as it stands, unpadded.
 #[test]
 #[ignore]
 fn eager_openings_are_the_openings_at_the_end() {
     let setup = common::shards_setup();
     let io = common::empty_io();
-    for per in [1, 2, 4] {
-        let cut = BatchCut {
-            per,
-            ..BatchCut::DEFAULT
-        };
-        let at_the_end =
-            opened_at_the_end(&setup, &common::shards_archive(&setup.program), cut.clone());
-        assert_eq!(
-            ranges(&at_the_end),
-            planned(&setup, at_the_end.shard_counts(), &cut),
-            "per {per}"
-        );
-        if per == 4 {
-            assert_eq!(ranges(&at_the_end), [[0, 1], [1, 5], [5, 6]]);
+    for k in [1, 2, 4, 5, 6, 7] {
+        let at_the_end = opened_at_the_end(&setup, &common::shards_archive(&setup.program), k);
+        assert_eq!(ranges(&at_the_end), planned(&at_the_end, k), "K = {k}");
+        match k {
+            4 => assert_eq!(ranges(&at_the_end), [[0, 4], [4, 6]]),
+            5 => assert_eq!(ranges(&at_the_end), [[0, 5], [5, 6]]),
+            6 | 7 => assert_eq!(ranges(&at_the_end), [[0, 6]]),
+            _ => {}
         }
         assert_eq!(
             verify_block(&setup.vk, &at_the_end, at_the_end.statement(), 0).map(|_| ()),
             Ok(()),
-            "per {per}"
+            "K = {k}"
         );
-        let streamed = common::streamed_cut(&setup, &io, cut.clone());
+        let streamed = common::streamed_k(&setup, &io, k);
         assert!(
             streamed.to_bytes() == at_the_end.to_bytes(),
-            "per {per}: the streamed block's eager openings are not the openings at the end"
+            "K = {k}: the streamed block's eager openings are not the openings at the end"
         );
         let mut archive = common::shards_archive(&setup.program);
         let plan = plan_shards(archive.cycle_profile(), &setup.program.config);
-        let archived = prove_block(&setup, &mut archive, &plan, cut.clone(), Resume::Refuse, 0)
+        let archived = prove_block(&setup, &mut archive, &plan, k, Resume::Refuse, 0)
             .expect("the archived block proves");
         assert!(
             archived.to_bytes() == at_the_end.to_bytes(),
-            "per {per}: the archived block's eager openings are not the openings at the end"
+            "K = {k}: the archived block's eager openings are not the openings at the end"
         );
     }
 }
 
-/// The block of `archive`'s execution under `cut`, its openings made at the
-/// end: every shard proved from the per-shard component in statement order
-/// and held, then every batch opened in batch order, as the prover did before
-/// its openings were eager.
-fn opened_at_the_end(setup: &ProverSetup, archive: &TraceArchive, cut: BatchCut) -> BlockProof {
+/// The block of `archive`'s execution in runs of `k`, its openings made at
+/// the end: every shard proved from the per-shard component in statement
+/// order and held, then every batch opened in batch order, as the prover did
+/// before its openings were eager.
+fn opened_at_the_end(setup: &ProverSetup, archive: &TraceArchive, k: u32) -> BlockProof {
     let inputs = statement_inputs(setup, archive).expect("the statement");
     let ctx = ProvingContext {
         setup,
         global: global_commit_phase(&setup.vk, &inputs, 0),
     };
     let (proofs, held): (Vec<ShardProof>, Vec<_>) =
-        statement_shards(&setup.program.config, &inputs.shard_counts)
+        order_shards(&setup.program.config, &inputs.order)
             .into_iter()
             .map(|(family, index)| {
                 let columns = shard_columns(setup, archive, family, index, &inputs.windows)
@@ -1479,22 +1029,65 @@ fn opened_at_the_end(setup: &ProverSetup, archive: &TraceArchive, cut: BatchCut)
             })
             .unzip();
     let mut held = held.into_iter();
-    let openings = setup
-        .statement_batches(&inputs.shard_counts, &cut)
-        .expect("the cut cuts the statement")
+    let openings = runs_of(proofs.len() as u32, k)
         .into_iter()
-        .map(|planned| {
-            let [start, end] = planned.range;
+        .map(|[start, end]| {
             let batch = held.by_ref().take((end - start) as usize).collect();
-            open_batch(&ctx, start, planned.shape, batch).0
+            open_batch(&ctx, start, batch).0
         })
         .collect();
     BlockProof {
         config: setup.vk.config.clone(),
-        statement: public_inputs(&ctx.global, &proofs),
+        statement: ctx.global.statement.clone(),
         shards: proofs,
         openings,
     }
+}
+
+/// **Each handed-over batch carries its boundary state** (`docs/spec/proof.md`
+/// §10.1, `docs/spec/streaming.md` §2): `guests/shards` at two shards a
+/// batch, its batches handed over as they open, each in batch order with its
+/// first position's global sponge, cursor and seal, which pass 1 recorded in
+/// its one pass over the statement — the nonfirst batches' among them, past
+/// the first add/sub shard — and each is the recomputation over the block's
+/// statement; the hook's batches are the block's own.
+#[test]
+#[ignore]
+fn each_handed_over_batch_carries_its_boundary_state() {
+    let setup = common::shards_setup();
+    let io = common::empty_io();
+    let mut handed: Vec<BatchReady> = Vec::new();
+    let (block, report) = prover::prove_block_streaming_events(
+        &setup,
+        &io,
+        2,
+        common::IN_FLIGHT,
+        |ready| handed.push(ready),
+        0,
+    )
+    .expect("the block proves");
+    assert_eq!(report.k, 2);
+    let (_, boundaries) = global_commit_bounded(&setup.vk, block.statement(), 0, 2);
+    assert_eq!(handed.len(), 3, "three runs of two");
+    handed.sort_by_key(|r| r.batch);
+    for (j, ready) in handed.iter().enumerate() {
+        assert_eq!(ready.batch, j);
+        assert_eq!(ready.batches, 3);
+        assert_eq!(ready.opening, block.openings[j], "batch {j}");
+        assert_eq!(
+            ready.start, boundaries.starts[j],
+            "batch {j}'s boundary state"
+        );
+        assert_eq!(ready.start.position, 2 * j as u32);
+        assert_eq!(*ready.statement, *block.statement());
+    }
+    // Batch 1 starts past both add/sub shards: its cursor counts them.
+    assert_eq!(handed[1].start.cursor.counts[ADD as usize], 2);
+    assert_eq!(handed[2].start.cursor.counts[JBS as usize], 1);
+    assert_eq!(
+        verify_block(&setup.vk, &block, block.statement(), 0).map(|_| ()),
+        Ok(())
+    );
 }
 
 /// A multi-family block. `guests/mem` touches six execution families —
@@ -1525,7 +1118,10 @@ fn a2_a_multi_family_block_proves_and_verifies() {
     assert_eq!(block.shard_count(INIT), 1);
     assert_eq!(block.shard_count(ZERO), 1, "mem writes above window 0");
 
-    let records = block.reconciliation().records;
+    let records = block
+        .reconciliation()
+        .expect("every proof has its roots")
+        .records;
     // `+ 4`: INIT_TEARDOWN, ZERO_WINDOWS, PUBLIC_INPUT and PUBLIC_OUTPUT,
     // each one shard beside the execution families'.
     assert_eq!(records.len(), execution.len() + 4);
@@ -1533,6 +1129,31 @@ fn a2_a_multi_family_block_proves_and_verifies() {
         assert_ne!(r.roots[0], Fp2::ZERO, "a read root is present");
         assert_ne!(r.roots[1], Fp2::ZERO, "a write root is present");
     }
+    assert_eq!(
+        verify_block(&setup.vk, &block, block.statement(), 0).map(|_| ()),
+        Ok(())
+    );
+}
+
+/// **An execution order that interleaves the families proves and verifies**
+/// (`docs/spec/proof.md` §1.2): `guests/fib` run 50,000 steps fills a
+/// word-access shard, then an add/sub one, then the rest at exit, so the
+/// statement lists a family's shards apart, other families' between them.
+/// In runs of three, a batch boundary among them, the block verifies.
+#[test]
+#[ignore = "proves guests/fib's block at 50,000 steps, its execution families at 2^20: the dev server"]
+fn an_interleaved_execution_order_proves_and_verifies() {
+    let setup = common::fib_setup();
+    let block = common::streamed_k(&setup, &common::fib_io(50_000), 3);
+    let order = &block.statement().order;
+    let apart = (0..order.len()).any(|p| {
+        order[p + 1..]
+            .iter()
+            .position(|&f| f == order[p])
+            .is_some_and(|q| q > 0)
+    });
+    assert!(apart, "a family's shards apart: {order:?}");
+    assert_eq!(ranges(&block), planned(&block, 3));
     assert_eq!(
         verify_block(&setup.vk, &block, block.statement(), 0).map(|_| ()),
         Ok(())

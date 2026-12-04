@@ -70,3 +70,48 @@ fn each_space_has_exactly_its_addresses() {
         assert!(!AddressSpace::Ram.holds(addr), "Ram: {addr:#x} is the hole");
     }
 }
+
+/// The running count of touched windows is `init_windows`' length at every
+/// height of the menu, as the state grows: pass 1's running row cap counts
+/// the zero windows its exit will add from it (`docs/spec/streaming.md` §2).
+#[test]
+fn the_running_window_count_is_the_window_lists_length() {
+    use constants::family::HEIGHT_MENU;
+    use trace::{init_windows, MemoryState};
+
+    let mut state = MemoryState::new();
+    let origin = guest_memory::RAM_ORIGIN;
+    // Addresses in ordinary RAM spread over windows of every height, some
+    // twice, and the public windows and the advice region, which are no zero
+    // window's.
+    let addresses = [
+        origin,
+        origin + 4,
+        origin + (1 << 14),
+        origin + (1 << 16) + 8,
+        origin + (1 << 20),
+        origin + (1 << 20) + 4,
+        origin + (3 << 22),
+        origin + (5 << 24) + 12,
+        guest_memory::PUBLIC_INPUT_ORIGIN,
+        guest_memory::ADVICE_ORIGIN,
+    ];
+    let mut ts = 4;
+    for (i, addr) in addresses.iter().enumerate() {
+        state.record(AddressSpace::Ram, *addr, ts, 0, i as u64 + 1);
+        ts += 4;
+        for h in HEIGHT_MENU {
+            assert_eq!(
+                state.touched_ram_window_count(h),
+                init_windows(&state, h).len() as u64,
+                "after {} addresses, at height {h}",
+                i + 1
+            );
+        }
+    }
+    // A height off the menu is counted the slow way, alike.
+    assert_eq!(
+        state.touched_ram_window_count(3 << 12),
+        init_windows(&state, 3 << 12).len() as u64
+    );
+}

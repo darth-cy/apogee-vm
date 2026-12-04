@@ -1464,7 +1464,13 @@ fn advice(src: &ShardSource) -> Result<Vec<(PolyAddress, MultilinearPoly)>, Stri
     ))
 }
 
+/// `values`, zero-padded to `height` rows, allocated at the height: the
+/// final capacity is reserved before the padding, since `resize` alone grows
+/// a partly filled column by doubling, three quarters of a shard to one and a
+/// half, past the height the held-memory estimate budgets and the counter
+/// reads.
 fn fp_column(mut values: Vec<Fp>, height: usize) -> MultilinearPoly {
+    values.reserve_exact(height.saturating_sub(values.len()));
     values.resize(height, Fp::ZERO);
     MultilinearPoly::new(PolyBacking::Fp(values))
 }
@@ -2708,4 +2714,26 @@ fn atomics(src: &ShardSource) -> Result<Vec<(PolyAddress, MultilinearPoly)>, Str
     }
     out.extend(w.finish(src.height));
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A partly filled shard's field column is allocated at the shard's
+    /// height and no more, however much of it the rows fill.
+    #[test]
+    fn a_partly_filled_field_column_is_allocated_at_its_height() {
+        let height = 1 << 12;
+        for rows in [0, 1, height / 2 + 1, 3 * height / 4, height - 1, height] {
+            let column = fp_column(vec![Fp::ONE; rows], height);
+            match column.backing() {
+                PolyBacking::Fp(v) => {
+                    assert_eq!(v.len(), height, "{rows} rows");
+                    assert_eq!(v.capacity(), height, "{rows} rows");
+                }
+                _ => unreachable!("a field column"),
+            }
+        }
+    }
 }

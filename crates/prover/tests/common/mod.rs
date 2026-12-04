@@ -42,9 +42,9 @@ use constants::{delegation, ecall, family, guest_memory};
 use emulator::{trace_run, GuestIo};
 use loader::load_elf;
 use program::{decode_program, ProgramParams};
-use prover::{BatchCut, Program, ProverSetup, StreamingReport};
+use prover::{Program, ProverSetup, StreamingReport};
 use trace::{IoStreams, PhaseTiming, TraceArchive};
-use verifier_core::{BlockProof, Kind, Opening, PublicInputs, ShardProof};
+use verifier_core::{runs_of, BlockProof, Kind, Opening, PublicInputs, ShardProof};
 
 /// The execution family's height: `2^20`, the smallest a family carrying a
 /// timestamp obligation can have (`docs/spec/lookup.md` §3).
@@ -334,16 +334,29 @@ pub fn archive_of(program: &Program, io: &GuestIo) -> TraceArchive {
     )
 }
 
-/// The kinds of the statement `setup` proves on `io`, in statement order:
-/// the shape of a profile that is that statement (`docs/spec/orchestration.md`
-/// §1.2), which a block bound for recursion is cut by
-/// (`prover::BatchCut::for_leaf`, `BatchCut::for_node`).
+/// The kinds of the statement `setup` proves on `io`, in statement order,
+/// the order its execution fills its shards in (`docs/spec/proof.md` §1.2):
+/// each position's family's circuit's kind.
 pub fn statement_kinds(setup: &ProverSetup, io: &GuestIo) -> Vec<Kind> {
     let archive = archive_of(&setup.program, io);
-    let counts = prover::statement_inputs(setup, &archive)
+    prover::statement_inputs(setup, &archive)
         .expect("the statement")
-        .shard_counts;
-    setup.statement_kinds(&counts)
+        .order
+        .iter()
+        .map(|&f| Kind::of_family(&setup.vk, f).expect("a config family"))
+        .collect()
+}
+
+/// Each position's memory roots, its proof's first two outputs: the fixed
+/// statement order's record chain and closing read them beside the
+/// statement, which lists none (`docs/spec/proof.md` §1.1); K-shard stage 4
+/// replaces both with the cursor's.
+pub fn roots_of(block: &BlockProof) -> Vec<[field::Fp2; 2]> {
+    block
+        .shards
+        .iter()
+        .map(|p| [p.outputs[0], p.outputs[1]])
+        .collect()
 }
 
 /// **The one proving path's backpressure, for the suites.**
@@ -384,45 +397,47 @@ pub fn public_io_io(advice: &[u8]) -> GuestIo {
     }
 }
 
+/// `K` where a suite's batches do not matter: the ceiling, so a small
+/// statement is one batch (`docs/spec/proof.md` §5.1).
+pub const WHOLE: u32 = verifier_core::MAX_BATCH_SHARDS;
+
+/// `K` of one: every shard opened alone.
+pub const ALONE: u32 = 1;
+
 /// **Prove one execution as a block, the way this repository proves.**
 ///
-/// `prover::prove_block_streaming` at [`IN_FLIGHT`], its shards opened in the
-/// batches of this machine's cut, which another machine may cut otherwise
-/// (`docs/spec/streaming.md` §2): a test that asserts the batches takes
-/// [`streamed_cut`]. The archived path, `prover::prove_block`, serves
-/// `checker`'s column-fill suites and `checker::TamperHarness` through its
-/// per-shard component, and `tests/block.rs` alone proves a whole block
-/// through it, to hold the two paths' bytes equal (`docs/spec/streaming.md`
-/// §6).
+/// `prover::prove_block_streaming` at [`IN_FLIGHT`], its shards opened in
+/// runs of [`WHOLE`]; a test that asserts other batches takes [`streamed_k`].
+/// The archived path, `prover::prove_block`, serves `checker`'s column-fill
+/// suites and `checker::TamperHarness` through its per-shard component, and
+/// `tests/block.rs` alone proves a whole block through it, to hold the two
+/// paths' bytes equal (`docs/spec/streaming.md` §6).
 pub fn streamed(setup: &ProverSetup, io: &GuestIo) -> BlockProof {
-    let (block, report) =
-        prover::prove_block_streaming(setup, io, IN_FLIGHT, 0).expect("the block proves");
-    in_bounds(setup, &block, &report);
-    block
+    streamed_k(setup, io, WHOLE)
 }
 
-/// [`streamed`], its shards opened in the batches `cut` makes, on any
-/// machine: a test's way to a block of several batches from a small
-/// statement (`docs/spec/proof.md` §5.1).
-pub fn streamed_cut(setup: &ProverSetup, io: &GuestIo, cut: BatchCut) -> BlockProof {
-    streamed_cut_at(setup, io, cut, 0)
+/// [`streamed`], its shards opened in runs of `k`, on any machine: a test's
+/// way to a block of several batches from a small statement
+/// (`docs/spec/proof.md` §5.1).
+pub fn streamed_k(setup: &ProverSetup, io: &GuestIo, k: u32) -> BlockProof {
+    streamed_k_at(setup, io, k, 0)
 }
 
-/// [`streamed_cut`] at `layer`. Every suite proves an app's block, at layer
-/// 0, but the one that holds a block to the layer it was proved at
+/// [`streamed_k`] at `layer`. Every suite proves an app's block, at layer 0,
+/// but the one that holds a block to the layer it was proved at
 /// (`docs/spec/proof.md` §2).
-pub fn streamed_cut_at(setup: &ProverSetup, io: &GuestIo, cut: BatchCut, layer: u32) -> BlockProof {
+pub fn streamed_k_at(setup: &ProverSetup, io: &GuestIo, k: u32, layer: u32) -> BlockProof {
     let (block, report) =
-        prover::prove_block_streaming_batched(setup, io, IN_FLIGHT, cut.clone(), layer)
-            .expect("the block proves");
-    assert_eq!(report.cut, cut, "the report's cut is the one given");
-    in_bounds(setup, &block, &report);
+        prover::prove_block_streaming(setup, io, k, IN_FLIGHT, layer).expect("the block proves");
+    assert_eq!(report.k, k, "the report's K is the one given");
+    in_bounds(&block, &report);
     block
 }
 
 /// The report's bounds: the shards in flight, both passes at the bound
-/// given, one batch counted per opening, and the cut the batches are of.
-fn in_bounds(setup: &ProverSetup, block: &BlockProof, report: &StreamingReport) {
+/// given, one batch counted per opening, and the batches the runs of its
+/// `K`.
+fn in_bounds(block: &BlockProof, report: &StreamingReport) {
     assert!(
         report.peak_in_flight <= IN_FLIGHT,
         "{} shards in flight above the bound {IN_FLIGHT}",
@@ -438,31 +453,13 @@ fn in_bounds(setup: &ProverSetup, block: &BlockProof, report: &StreamingReport) 
         block.openings.len(),
         "one batch per opening"
     );
-    // Each batch's range and shape, the shape the cut's menu planned it
-    // under if it had one.
-    let batches: Vec<_> = block
-        .openings
-        .iter()
-        .map(|o| ([o.start, o.end], o.shape.clone()))
-        .collect();
-    let planned = setup
-        .statement_batches(&block.statement.shard_counts, &report.cut)
-        .expect("the report's cut cuts the statement");
+    let ranges: Vec<[u32; 2]> = block.openings.iter().map(|o| [o.start, o.end]).collect();
     assert_eq!(
-        batches,
-        planned
-            .into_iter()
-            .map(|b| (b.range, b.shape))
-            .collect::<Vec<_>>(),
-        "the batches are the report's cut's"
+        ranges,
+        runs_of(block.shards.len() as u32, report.k),
+        "the batches are the runs of K"
     );
 }
-
-/// The cut of one shard a batch: every shard opened alone.
-pub const ALONE: BatchCut = BatchCut {
-    per: 1,
-    ..BatchCut::DEFAULT
-};
 
 /// The statement, its shard proofs, and each shard's opening: the opening of
 /// the batch of that shard alone, `[p, p + 1)` for its position `p`, which is
@@ -471,12 +468,12 @@ pub const ALONE: BatchCut = BatchCut {
 /// A `BlockProof` carries all three, in statement order, so a suite that
 /// verifies loose shards takes them from the block rather than from a second
 /// proving run (`docs/spec/proof.md` §1.3). It is proved at one shard a batch
-/// ([`ALONE`]), and this asserts the cut.
+/// ([`ALONE`]), and this asserts the batches.
 pub fn streamed_shards(
     setup: &ProverSetup,
     io: &GuestIo,
 ) -> (PublicInputs, Vec<ShardProof>, Vec<Opening>) {
-    let block = streamed_cut(setup, io, ALONE);
+    let block = streamed_k(setup, io, ALONE);
     let openings = block
         .openings
         .into_iter()

@@ -32,7 +32,7 @@ use constants::{ecall, family, lookup_channel};
 use constraints::add_sub::{compact_artifact, compact_channels, COMPACT_TRACE_VARS};
 use field::Fp;
 use loader::Slot;
-use prover::{prove_block, BatchCut, Resume};
+use prover::{prove_block, Resume};
 use trace::plan_shards;
 
 const ADD: u32 = family::ADD_SUB_LUI_AUIPC;
@@ -203,7 +203,7 @@ fn permuted(words: &[u32]) -> Vec<u32> {
 #[ignore = "proves the driver's statement twice: six shards of 2^16 rows or fewer"]
 fn the_driver_proves_at_the_compact_height_and_verifies() {
     let setup = common::driver_setup();
-    let block = common::streamed_cut(&setup, &common::empty_io(), BatchCut::DEFAULT);
+    let block = common::streamed_k(&setup, &common::empty_io(), common::WHOLE);
     verifier::verify_block(&setup.vk, &block, block.statement(), 0).expect("the block verifies");
     let statement = block.statement();
     assert_eq!(statement.exit_status, common::DRIVER_RESULT);
@@ -236,7 +236,7 @@ fn the_driver_proves_at_the_compact_height_and_verifies() {
         &setup,
         &mut archive,
         &plan,
-        BatchCut::DEFAULT,
+        common::WHOLE,
         Resume::Refuse,
         0,
     )

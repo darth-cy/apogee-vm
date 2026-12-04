@@ -1,6 +1,6 @@
 //! The memory event log: every memory query of one execution, in order.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 
 use constants::{address_space, guest_memory, memory};
@@ -138,7 +138,16 @@ pub struct MemoryState {
     ram: HashMap<u32, (u64, u64)>,
     /// The last timestamp recorded, so the order rule holds without the events.
     last_ts: Option<u64>,
+    /// The ordinary-RAM windows touched at the least height of the menu,
+    /// `2^12` words, kept as addresses are first touched: so the windows at
+    /// any height of the menu are counted without walking every address
+    /// ([`MemoryState::touched_ram_window_count`]).
+    fine_windows: BTreeSet<u32>,
 }
+
+/// The windows [`MemoryState`] keeps, of the menu's least height, `2^12`
+/// words: `2^14` bytes.
+const FINE_WINDOW_BITS: u32 = 14;
 
 impl MemoryState {
     pub fn new() -> MemoryState {
@@ -236,6 +245,38 @@ impl MemoryState {
         out
     }
 
+    /// How many windows of `4·height` bytes the execution has touched so far
+    /// in **ordinary** RAM, window 0 not counted: the `ZERO_WINDOWS` shards
+    /// `crate::init_windows` would give the state as it stands, without
+    /// walking every address. What pass 1's running row cap counts of the
+    /// window shards its exit will add (`docs/spec/streaming.md` §2).
+    ///
+    /// `height` is a power of two of at least `2^12`, as every height of the
+    /// menu is; another is counted the slow way, by
+    /// [`MemoryState::touched_ram_windows`].
+    pub fn touched_ram_window_count(&self, height: u32) -> u64 {
+        let bits = (4 * u64::from(height)).trailing_zeros();
+        if !height.is_power_of_two() || bits < FINE_WINDOW_BITS {
+            return self
+                .touched_ram_windows(height)
+                .iter()
+                .filter(|w| **w != 0)
+                .count() as u64;
+        }
+        let shift = bits - FINE_WINDOW_BITS;
+        let mut count = 0u64;
+        let mut last = None;
+        // Ascending fine windows group into ascending coarse ones.
+        for fine in &self.fine_windows {
+            let window = fine >> shift;
+            if window != 0 && last != Some(window) {
+                count += 1;
+            }
+            last = Some(window);
+        }
+        count
+    }
+
     /// Every address this state touched, ascending by space and address.
     pub fn touched_addresses(&self) -> Vec<(AddressSpace, u32)> {
         self.final_state()
@@ -297,7 +338,9 @@ impl MemoryState {
             AddressSpace::Reg => self.regs[e.addr as usize] = Some(last),
             AddressSpace::Pc => self.pc = Some(last),
             AddressSpace::Ram => {
-                self.ram.insert(e.addr, last);
+                if self.ram.insert(e.addr, last).is_none() && in_ram(e.addr) {
+                    self.fine_windows.insert(e.addr >> FINE_WINDOW_BITS);
+                }
             }
         }
     }

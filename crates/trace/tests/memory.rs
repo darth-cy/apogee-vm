@@ -320,3 +320,24 @@ fn the_first_word_of_a_window_is_that_windows_alone() {
     );
     assert!((1..h).all(|y| ts.get_base(y) == Fp::ZERO));
 }
+
+/// A partly filled column is allocated at its height in whichever backing
+/// holds it: the padding grows no backing past the height.
+#[test]
+fn a_partly_filled_column_is_allocated_at_its_height() {
+    let height = 1 << 12;
+    for max in [1u64, 200, 60_000, 1 << 31, 1 << 40] {
+        for rows in [1, 3 * height / 4, height] {
+            let column = trace::column(vec![max; rows], height);
+            let capacity = match column.backing() {
+                poly::PolyBacking::U1(limbs, _) => limbs.capacity() * 64,
+                poly::PolyBacking::U8(v) => v.capacity(),
+                poly::PolyBacking::U16(v) => v.capacity(),
+                poly::PolyBacking::U32(v) => v.capacity(),
+                poly::PolyBacking::Fp(v) => v.capacity(),
+                _ => unreachable!("an integer column's backing"),
+            };
+            assert_eq!(capacity, height, "{rows} rows of {max}");
+        }
+    }
+}
