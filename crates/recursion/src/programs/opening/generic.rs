@@ -1804,10 +1804,7 @@ impl<V: Copy> GPending<V> {
             zeta: head[1 + mu_max + rho_max],
             root: head[2 + mu_max + rho_max],
             nonce,
-            claim: Claim {
-                rho,
-                s: tail[0],
-            },
+            claim: Claim { rho, s: tail[0] },
             scan: tail[1],
             fused: [tail[2], tail[3]],
             target: tail[4],
@@ -1831,5 +1828,13 @@ impl<V: Copy> GPending<V> {
 /// its phase wrapper seals.
 pub fn state_lanes(mu_max: usize, rho_max: usize, terminal: bool) -> usize {
     let successor = if terminal { 2 * WIDTH } else { RATE };
-    2 * (3 + mu_max + rho_max) + 1 + 2 * SETUP_VARS + 2 * 12 + successor + RUNNING_LANES + 1 + 36 + 2 * RATE
+    2 * (3 + mu_max + rho_max)
+        + 1
+        + 2 * SETUP_VARS
+        + 2 * 12
+        + successor
+        + RUNNING_LANES
+        + 1
+        + 36
+        + 2 * RATE
 }

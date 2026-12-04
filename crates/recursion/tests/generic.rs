@@ -549,5 +549,9 @@ fn the_data_layout_is_layout_new_at_the_standard_heights() {
         batches.extend([mix, up, down]);
     }
     let checked = batches.iter().filter(|b| check_layout(b)).count();
-    assert!(checked >= batches.len() / 2, "{checked} of {} batches planned", batches.len());
+    assert!(
+        checked >= batches.len() / 2,
+        "{checked} of {} batches planned",
+        batches.len()
+    );
 }

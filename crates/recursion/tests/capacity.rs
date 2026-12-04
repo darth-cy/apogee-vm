@@ -966,7 +966,14 @@ fn what_other_menus_take() {
 ///   runs its data offsets build, emitted with `programs::opening::data`;
 /// - the class set: the superset (sound) and the sampled classes (a lower
 ///   bound), and the first fallback, `ROOT` and `ROOT_END` generic over `ρ`,
-///   one of each a `μ`.
+///   one of each a `μ`;
+/// - **the generic programs (stage 3), emitted** (the `GENERIC` lines): each
+///   body over its state as a program loads it — `GROUP(κ)` at every
+///   supported pair, `OPENSLICE`, the `D` profile, `OPENINGS`, `ROOT(μ)` at
+///   its widest `ρ` band and `ROOT_END(μ)` — each phase wrapper the compiled
+///   program's rows less its compiled body's, and the generic state's extra
+///   lanes loaded and sealed: the table and the worst run the design
+///   decides `K` from.
 #[test]
 #[ignore = "the K-shard table-fit probe: emits every tail, root, group and shard program"]
 fn the_k_shard_leaf_table_and_worst_run() {
@@ -1286,8 +1293,11 @@ fn the_k_shard_leaf_table_and_worst_run() {
         .map(|k| profile_len(&Root::new(std::slice::from_ref(k), GROUPING).unwrap().plan))
         .max()
         .unwrap();
-    let old_lanes = |plan: &recursion::programs::opening::Plan| 2 * (3 + plan.mu() + plan.tau1()) + 1 + 46 + 18 + 8;
-    let extra = |old: usize| sealed(2 * state_lanes(mu_top, rho_top, false).saturating_sub(old) as u64);
+    let old_lanes = |plan: &recursion::programs::opening::Plan| {
+        2 * (3 + plan.mu() + plan.tau1()) + 1 + 46 + 18 + 8
+    };
+    let extra =
+        |old: usize| sealed(2 * state_lanes(mu_top, rho_top, false).saturating_sub(old) as u64);
     let mut groups_gen = Vec::new();
     let mut wrap_min: Option<Rows> = None;
     for (i, kd) in kinds.iter().enumerate() {
@@ -1306,7 +1316,15 @@ fn the_k_shard_leaf_table_and_worst_run() {
             let mut p = GPending::load(b, &mut cur, mu_top, rho_top, false);
             let prof = b.load_ext(cur.take(2 * prof_len), prof_len);
             let mut gen = Gen::new(
-                b, &root0, mu_top, rho_top, fold_digits_max, p.alpha, &p.r2, &p.tau1, &p.claim.rho,
+                b,
+                &root0,
+                mu_top,
+                rho_top,
+                fold_digits_max,
+                p.alpha,
+                &p.r2,
+                &p.tau1,
+                &p.claim.rho,
             );
             let read = group_kappa(b, &ka, &mut gen, &mut p, &prof, &mut cur);
             let chi = b.load(cur.take(8), 8);
@@ -1329,7 +1347,15 @@ fn the_k_shard_leaf_table_and_worst_run() {
         let mut p = GPending::load(b, &mut cur, mu_top, rho_top, false);
         let fd = b.load_ext(cur.take(2 * n_fd), n_fd);
         let mut gen = Gen::new(
-            b, &root0, mu_top, rho_top, fold_digits_max, p.alpha, &p.r2, &p.tau1, &p.claim.rho,
+            b,
+            &root0,
+            mu_top,
+            rho_top,
+            fold_digits_max,
+            p.alpha,
+            &p.r2,
+            &p.tau1,
+            &p.claim.rho,
         );
         open_slice(b, &mut gen, &mut p, &fd, 16, &mut cur);
     })
@@ -1342,7 +1368,17 @@ fn the_k_shard_leaf_table_and_worst_run() {
             let rho = b.load_ext(cur.take(44), 22);
             let r2 = b.load_ext(cur.take(2 * mu_top), mu_top);
             let a = b.load_ext(cur.take(2), 1)[0];
-            let mut gen = Gen::new(b, &root0, mu_top, rho_top, fold_digits_max, a, &r2, &[], &rho);
+            let mut gen = Gen::new(
+                b,
+                &root0,
+                mu_top,
+                rho_top,
+                fold_digits_max,
+                a,
+                &r2,
+                &[],
+                &rho,
+            );
             let _ = gen.profile_d(b);
         }))
         .plus(&sealed(2 * n_fd as u64));
@@ -1384,7 +1420,10 @@ fn the_k_shard_leaf_table_and_worst_run() {
         let ks: Vec<Kind> = batch.iter().map(|&i| kinds[i]).collect();
         let root = Root::new(&ks, GROUPING).expect("it plans");
         let plan = &root.plan;
-        let band = bands.get(&mu).copied().unwrap_or((plan.tau1(), plan.tau1()));
+        let band = bands
+            .get(&mu)
+            .copied()
+            .unwrap_or((plan.tau1(), plan.tau1()));
         let band = (band.0.min(plan.tau1()), band.1.max(plan.tau1()));
         let old_body = data_rows("ROOT body", &|b| {
             let mut cur = Cursor(0);
@@ -1405,7 +1444,9 @@ fn the_k_shard_leaf_table_and_worst_run() {
             ..half
         };
         let (at4, one) = roots[&mu];
-        let root4 = minus(&at4, &times(&old_body, 4)).plus(&times(&gen_body, 4)).plus(&times(&half, 4));
+        let root4 = minus(&at4, &times(&old_body, 4))
+            .plus(&times(&gen_body, 4))
+            .plus(&times(&half, 4));
         let root1 = minus(&one, &old_body).plus(&gen_body).plus(&half);
         let end_body = data_rows("ROOT_END(μ) body", &|b| {
             let mut cur = Cursor(0);
@@ -1627,7 +1668,12 @@ fn the_k_shard_leaf_table_and_worst_run() {
         call_g(&fixed(names::merge(true)), 1, &mut run_g);
         call_g(&fixed(&names::batch_end(Sink::Segs)), 1, &mut run_g);
         let mut tail_calls_g = 0;
-        once(&tails[&mu_hi].0, tails[&mu_hi].1, &mut run_g, &mut tail_calls_g);
+        once(
+            &tails[&mu_hi].0,
+            tails[&mu_hi].1,
+            &mut run_g,
+            &mut tail_calls_g,
+        );
         run_g.chal = k as u64 * (258 + 12 * n_max as u64) + tails[&mu_hi].0.chal;
         let calls_g = calls_g + tail_calls_g;
         let over_g = run_over(class, &heights, &run_g, calls_g);
