@@ -157,6 +157,16 @@ impl<V: Copy, Bl> RunTables<V, Bl> {
     pub fn k(&self) -> usize {
         1 + self.high.k()
     }
+
+    /// `eq(r, x)` at one data index `x`: its digits, the low one's `READ` of
+    /// `T` and the high factors'.
+    pub fn at<B: Builder<V = V, Block = Bl>>(&self, b: &mut B, x: V, class: Class) -> V {
+        let (d, _) = digits(b, x, self.k(), class);
+        let t = b.block(&self.t);
+        let low = b.read(&t, d[0], class);
+        let high = self.high.at(b, &d[1..], class);
+        b.mul(low, high)
+    }
 }
 
 impl<V: Copy, Bl> Joined<V, Bl> {
