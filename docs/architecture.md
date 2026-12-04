@@ -82,9 +82,9 @@ How the core coordinates with the other Apogee components is canonical in apogee
    took and the challenges it ran under ([proof.md](spec/proof.md) §10.2). A **closing** holds a
    block's merged segments to its statement's header — both ends of the statement walk, the key,
    the strings' digests, the memory reconciliation — and makes them the block's claim (§10.3). A
-   leaf verifies one batch of at most `K` shards and closes its block when the batch is the whole
-   block; a join verifies at most `F` node proofs and closes the blocks they complete; and each
-   opening merges its setup claim into its node's. The claims go up the tree as one chain in block
+   leaf verifies one batch of at most `K` shards and passes its segment up open, closing no block;
+   a join verifies at most `F` node proofs and closes the blocks they complete; and each opening
+   merges its setup claim into its node's. The claims go up the tree as one chain in block
    order. The top node's proof, every segment closed, is the **final proof**; `verify_final`
    checks it, the claims chain, and the one setup claim every opening below it merged into
    (§10.4). Block slots and leaves run first, then, past a barrier, the joins of a tree fixed by
@@ -153,10 +153,11 @@ in the tree summed ([proof.md](spec/proof.md) §11).
   it inside the proved execution: for any hash, Fiat–Shamir admits false proofs of a circuit that
   computes its own verifier's challenges, which the layer rule keeps a node from doing
   ([transcript.md](spec/transcript.md) §5.3). Extraction recurses from the top, its cost multiplied
-  at each layer, so the argument weakens with depth: `1 + ⌈log_F M⌉` layers for `M` leaves at the
-  join's fan-in `F` ([orchestration.md](spec/orchestration.md) §3.1), up to 255 by the format. If it
-  fails, a final proof shows only that its top node accepted its advice, and a block claim can be
-  false with every check passing; a block checked by `verify_block` does not rest on it.
+  at each layer, so the argument weakens with depth: `1 + max(1, ⌈log_F M⌉)` layers for `M` leaves
+  at the join's fan-in `F` ([orchestration.md](spec/orchestration.md) §3.1), up to 255 by the
+  format. If it fails, a final proof shows only that its top node accepted its advice, and a block
+  claim can be false with every check passing; a block checked by `verify_block` does not rest on
+  it.
 - **What a verifier must obtain itself.** The program identity, and for a final proof the admitted
   list. A key loads under whatever identity its own contents give, so a key for another program is
   refused only by comparing identities: `verify_final` holds the top key's identity to the admitted

@@ -654,8 +654,9 @@ from the advice. Of another statement, or of none, they close nothing (§10.3).
 `[σ.a, τ.b)`: `σ`'s start state and cursor, `τ`'s end ones, the products multiplied, and each
 string's digest from the one that carries it. Merging is associative, so a block's segments
 merged in order, grouped any way, are one segment, of which §10.2's list holds position by
-position. A node passes up at most two open segments, one for each block across an end of its
-range, each its parts merged ([recursion.md](recursion.md) §4.4).
+position. A node passes up at most two open segments: a leaf its batch's one, which it never
+closes, and a join one for each block across an end of its range, each its parts merged
+([recursion.md](recursion.md) §4.4).
 `verifier_core::merge_segments(σ, τ)` is the native form, refusing a pair that does not agree or
 link as `Statement`, and a string carried twice as `MemoryArgument`.
 
@@ -700,39 +701,40 @@ function of the config. What each check stands for:
   setup claim merged up the tree and checked once by the final verifier (§10.4). **B4** binds
   nothing (§8) and is not held ([recursion.md](recursion.md) §7).
 
-A block held whole in one node runs the same checks with its batches' segments, in that node
-([recursion.md](recursion.md) §4). `verifier_core::close_segments(admitted, vk, public, segments)`
-is their native form: it merges `segments` in order, refusing as `merge_segments` does, and closes
-the merge, reading of `public` its header and its strings' `io_digest`; it answers with the block
-claim or the first check's refusal, and needs `admitted` for C1, which a node reads from its public
-input. A block cut into batches, each batch's segment made, the segments closed and every batch's
-setup claim held, is accepted exactly when `verify_block` accepts it except at B4 and 10a, B5 taken
-over the roots its proofs output, as C5 takes it: a closed block is one `verify_block` accepts with
-its proofs' roots listed, but at B4. A child node's block is closed the same way in the node that
-verifies it, at the child's layer and with its identity admitted ([recursion.md](recursion.md)
-§4.4).
+A block is closed in one join, the lowest whose run covers its leaves, with these checks over its
+batches' segments merged there ([recursion.md](recursion.md) §4.4).
+`verifier_core::close_segments(admitted, vk, public, segments)` is their native form: it merges
+`segments` in order, refusing as `merge_segments` does, and closes the merge, reading of `public`
+its header and its strings' `io_digest`; it answers with the block claim or the first check's
+refusal, and needs `admitted` for C1, which a node reads from its public input. A block cut into
+batches, each batch's segment made, the segments closed and every batch's setup claim held, is
+accepted exactly when `verify_block` accepts it except at B4 and 10a, B5 taken over the roots its
+proofs output, as C5 takes it: a closed block is one `verify_block` accepts with its proofs' roots
+listed, but at B4. A child node's block is closed the same way in the node that verifies it, at the
+child's layer and with its identity admitted ([recursion.md](recursion.md) §4.4).
 
 ### 10.4 Claims and the final proof
 
 **The claims chain.** A workload's block claims, in block order, its blocks' submission order
 ([orchestration.md](orchestration.md) §3.1), form one chain, as a statement's positions form one
 walk: `h_0 = 0`, and `h_{j+1}` is `digest()` of a fresh sponge after
-`append_scalars(BLOCK_CLAIM, [h_j] ++ identity_j ++ io_j)`, 24 lanes. A node carries the piece of
-it under it as a segment carries a piece of the walk (§10.2): its journal's `h_start` and `h_end`,
-the chain's values before and after the claims under it, in block order, and `nblocks`, their count
-([recursion.md](recursion.md) §1.2). A leaf's claim is its block's, where its batch is the whole
-block. A join **links** its children's chains in order, each child's `h_start` held to the chain's
-value after the claims before it and its `h_end` the value the chain goes on from, and extends the
-chain by the claim of each block it closes where the block falls: a block across children `i` to
-`j` after child `i`'s chain and before child `j`'s, the children between holding no claim
-([recursion.md](recursion.md) §4.4). A child of no claim adds nothing and is not linked, and a node
-of none has `h_start = h_end = 0`. A node's first claim fixes its `h_start`: a link's, its child's,
-and a closing's, the chain's value before the closed block's claim, which the node takes from the
-advice; its parent's link holds it, and at the top F6 does. So the chain from a node's `h_start`
-over the claims under it, in block order, ends at its `h_end`, and a join takes each child's claims
-as one link, whatever their number: its work is bounded by its fan-in. Two lists of claims that
-take one value of the chain to one value are a collision of the 512-bit digest (§11.1). No
-description of the tree travels with the claims.
+`append_scalars(BLOCK_CLAIM, [h_j] ++ identity_j ++ io_j)`, 24 lanes. A node carries the piece of it
+under it as a segment carries a piece of the walk (§10.2): its journal's `h_start` and `h_end`, the
+chain's values before and after the claims under it, in block order, and `nblocks`, their count
+([recursion.md](recursion.md) §1.2). A leaf closes no block: it passes its batch's segment up open,
+even where the batch is the whole block, and its chain is empty. Every block is closed by a join, in
+stage 2, once every block's claim is known ([orchestration.md](orchestration.md) §3.1). A join
+**links** its children's chains in order, each child's `h_start` held to the chain's value after the
+claims before it and its `h_end` the value the chain goes on from, and extends the chain by the
+claim of each block it closes in its place in block order among its children's claims, no child's
+chain holding a block the join closes ([recursion.md](recursion.md) §4.4). A child of no claim adds
+nothing and is not linked, and a node of none, every leaf among them, has `h_start = h_end = 0`. A
+join's first claim fixes its `h_start`: a link's, its child's, and a closing's, the chain's value
+before the closed block's claim, which the join takes from the advice; its parent's link holds it,
+and at the top F6 does. So the chain from a node's `h_start` over the claims under it, in block
+order, ends at its `h_end`, and a join takes each child's claims as one link, whatever their number:
+its work is bounded by its fan-in. Two lists of claims that take one value of the chain to one value
+are a collision of the 512-bit digest (§11.1). No description of the tree travels with the claims.
 
 A **final proof** is a top node's block and the claims under it, written by
 `verifier::proof_archive::write_final(dir, stem, vk, block, claims)` and read back by
@@ -858,9 +860,11 @@ error is the sum over its blocks and its nodes:
 
 each term at most §11.1's: a statement's memory term below `2^−89.5` at the `2^32`-row cap, a
 shard's GKR term below `2^−114`, a channel's `g` term at most `2^−98.1` and its `β` term at most
-`2^−102.8`, and a batch's `ε_int` about `2^−110` at the most. A tree of `L` leaves has at most
-`L − 1` joins, each of two proofs or more, whatever its shape, and at most `⌈(L − 1)/(F − 1)⌉` at
-the join's fan-in `F`. The sum is the same at every depth up to the format's 255 layers.
+`2^−102.8`, and a batch's `ε_int` about `2^−110` at the most. A tree of `L ≥ 2` leaves has at
+most `L − 1` joins, each of two proofs or more, whatever its shape, and at most
+`⌈(L − 1)/(F − 1)⌉` at the join's fan-in `F`; a tree of one leaf has one join, of that leaf alone,
+since every block closes in a join ([orchestration.md](orchestration.md) §3.1). The sum is the
+same at every depth up to the format's 255 layers.
 
 **A workload's totals.** A total is this sum at a workload's counts: its blocks' rows, shards,
 channels and batches, its leaves, joins and merges. The totals below are a retired calibration

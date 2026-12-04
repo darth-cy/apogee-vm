@@ -73,19 +73,19 @@ h_{j+1} = digest(BLOCK_CLAIM: [h_j, identity, io])        24 lanes;   h_0 = 0
 
 A node's journal holds the piece of it under the node, as a segment holds a piece of a statement's
 walk: `h_start` the chain before the node's first claim, `h_end` after its last, `nblocks` their
-count, and `h_start = h_end = 0` where it has none. Its claims are, in block order, those of the
-blocks it closes (`CLOSE(1, BASE)`, §4.4) and its children's, each child's taken as one **link**:
-the child's `h_start` held to the node's chain so far, and its `h_end` the chain from then on, a
-child of no claim not linked. The node's first claim sets its `h_start`: a link's, the child's,
-and a closing's, the chain's value before the closed block's claim, from the advice. Its parent's
-link holds that value, and at the top the final verifier does. `segs` is `g_n` of `g_0 = 0`,
-`g_{j+1} = digest(SEGMENT: [g_j, the segment's lanes])`. The claims under the node, in block
-order, and its `nsegs` segments, in order, travel beside the proof, never in it
-([proof.md](proof.md) §10.5). A reader holds the claims to `nblocks` and to the chain from
-`h_start` to `h_end`, and the segments to `nsegs` and `segs`; two lists with one chain are a
-collision of the 512-bit digest. So a child's claims are one link however many there are, and the
-final verifier recomputes the top's chain from the final proof's claims alone
-([proof.md](proof.md) §10.4).
+count, and `h_start = h_end = 0` where it has none, as a leaf's always is: a leaf closes no block
+(§4.4), so only joins carry claims. A join's claims are, in block order, those of the blocks it
+closes (`CLOSE(1, BASE)`, §4.4) and its children's, each child's taken as one **link**: the child's
+`h_start` held to the node's chain so far, and its `h_end` the chain from then on, a child of no
+claim not linked. The node's first claim sets its `h_start`: a link's, the child's, and a closing's,
+the chain's value before the closed block's claim, from the advice. Its parent's link holds that
+value, and at the top the final verifier does. `segs` is `g_n` of `g_0 = 0`,
+`g_{j+1} = digest(SEGMENT: [g_j, the segment's lanes])`. The claims under the node, in block order,
+and its `nsegs` segments, in order, travel beside the proof, never in it ([proof.md](proof.md)
+§10.5). A reader holds the claims to `nblocks` and to the chain from `h_start` to `h_end`, and the
+segments to `nsegs` and `segs`; two lists with one chain are a collision of the 512-bit digest. So a
+child's claims are one link however many there are, and the final verifier recomputes the top's
+chain from the final proof's claims alone ([proof.md](proof.md) §10.4).
 
 ### 1.3 What the journal claims
 
@@ -522,8 +522,9 @@ shard, then `verify_opening_batch` ([proof.md](proof.md) §6, B6) — and makes 
    The batch transcript ends at `TERMINAL`.
 4. `BATCH_END(sink)`: the segment, its `g_b` and `w_b` the walk's at `b`, then its **sink**, the
    advice's choice: into `ctx0`, empty, for a child's block, which `OPEN(0, NODE)` and
-   `CLOSE(0, NODE)` then close; into `ctx1`, the merge (§4.4); or appended to the node's `segs` as
-   its 102 lanes ([proof.md](proof.md) §10.2), `nsegs` and `items` counting it.
+   `CLOSE(0, NODE)` then close; or, a leaf's base batch, appended to the node's `segs` as its 102
+   lanes ([proof.md](proof.md) §10.2), `nsegs` and `items` counting it, open even where the batch
+   is its whole block: a leaf closes no block (§4.4).
 
 A child's block is one batch, its class's whole statement ([orchestration.md](orchestration.md)
 §1.1): its `BATCH` sinks into `ctx0`.
@@ -570,18 +571,21 @@ that covers its block is closed, `OPEN(1, BASE)` then `CLOSE(1, BASE)`, which al
 by the statement's `n` (C3); one that will not be is passed up: `PASS` appends it to the node's
 `segs`, `nsegs` and `items` counting it, and clears `ctx1`.
 
-**A node's items.** A leaf verifies one batch of a base block: its segment, sunk into `ctx1`, is
-closed there when the batch is its whole block, and is otherwise sunk into `segs`. A join takes
-up to `F` children in order ([orchestration.md](orchestration.md) §3.1): for each, `BATCH(ctx0)`,
-`OPEN(0, NODE)`, `CLOSE(0, NODE)` and the takeover, whose lists run in block order — a segment
-from `a > 0`, which continues the block `ctx1` holds or begins it where the join's range starts,
-then the child's link, then a segment from `0`, which begins a block. A block a child's first
-segment completes is closed before that child's link, its claim in the chain between the
-children's; one that began before the join's range is passed up before the next block begins, and
-the one open at the range's end after the last child. So a node passes up at most two segments,
-one for each end of its range, each merged into one, which `FINISH` asserts; its chain runs over
-its claims in block order; and a join closes at most `F − 1` blocks, one a boundary between its
-children. `items` counts each `CLOSE`, each link and each segment appended to `segs`.
+**A node's items.** A leaf verifies one batch of a base block and appends its segment to `segs`,
+open even where the batch is its whole block: a leaf closes no block, runs no `OPEN` or `CLOSE`,
+and its claims chain is empty, `nblocks = 0`. A join takes up to `F` children in order
+([orchestration.md](orchestration.md) §3.1): for each, `BATCH(ctx0)`, `OPEN(0, NODE)`,
+`CLOSE(0, NODE)` and the takeover, whose lists run in block order — a segment from `a > 0`, which
+continues the block `ctx1` holds or begins it where the join's range starts, then the child's link,
+then a segment from `0`, which begins a block. A block is closed as soon as `ctx1`'s merged segment
+covers it: one a child's segment from `a > 0` completes, before that child's link; one a leaf
+child holds whole, after the leaf's link, which is empty. Either way its claim falls in the chain
+in block order among the children's. One that began before the join's range is passed up before
+the next block begins, and the one open at the range's end after the last child. So a node passes
+up at most two segments, a leaf its one and a join one for each end of its range, each merged into
+one, which `FINISH` asserts; its chain runs over its claims in block order; and a join closes at
+most `F` blocks, at most one ending in each child. `items` counts each `CLOSE`, each link and each
+segment appended to `segs`.
 
 ### 4.5 Merges
 
@@ -618,7 +622,7 @@ claim, from the `BATCH` of its block, is merged there.
 
 `OPEN_END` returns to `IDLE` with `ctx_k` opened. `HEADER(k)` needs `ctx_k` holding a merged
 segment not yet opened and `R.batch` 0; `BATCH_BEGIN` no batch open; `BATCH_END` its sink's state,
-`ctx0` empty, or `ctx1` empty or holding a segment not opened; `CLOSE(k)` `ctx_k` opened; `PASS`
+`ctx0` empty where it sinks there; `CLOSE(k)` `ctx_k` opened; `PASS`
 `ctx1` holding a segment not opened; `TAKE_CLAIMS`, `TAKE_SEGMENTS` and `TAKE_END` `ctx0` at the
 takeover form's lists; `FINISH` nothing open. Each program asserts its phase and its blob's
 counters, so between `START` and `FINISH` the whole programs run only in the orders this table and
@@ -663,10 +667,10 @@ into calls by its blob's counters.
 `BATCH_BEGIN`, for each position a `STATEMENT`, a `SHARD` and a `SHARD_END`, the strings' `WORDS`
 where it holds a public window, `⌈B/2048⌉` `OPENINGS`, `ROOT`, `PROFILE`, `n` `GROUP`s,
 `⌈B/256⌉` `OPENSLICE`s, `ROOT_END`, its tail's `FOLD`s and `TERMINAL`, the response's walk,
-`MERGE` and `BATCH_END`; where its batch is its block, `OPEN(1, BASE)`'s `m + 6` calls, `m` the
-config's families, and `CLOSE`; and `FINISH`. That is `4n + ⌈B/256⌉ + ⌈B/2048⌉` phase calls and
-about 20 more beside the strings' and the closing's, each followed by its `FLIP`, within the
-class's `T − 2` prover slots (§6.4).
+`MERGE` and `BATCH_END`; and `FINISH`, with no `OPEN` or `CLOSE`, since a leaf closes no block. That
+is `4n + ⌈B/256⌉ + ⌈B/2048⌉` phase calls and about 20 more beside the strings', each followed by
+its `FLIP`, within the class's `T − 2` prover slots (§6.4). A closing, always a join's, is
+`OPEN(1, BASE)`'s `m + 6` calls, `m` the config's families, and its `CLOSE`.
 
 ### 5.1 The generic opening
 
@@ -776,8 +780,8 @@ returns the journal, the lists and every call's data and record, or the refusal,
 class and, at a call, the program and op: it is the node's verifier without the VM, and the plan's
 source. `class` is the node's, its supported pairs and batch bound (§6.4): a batch of more than
 `K` shards, or with a shard of a pair it does not support, is refused before `START`,
-`Refusal::Unsupported`. Its items: a base batch, its segment sunk into `ctx1` and closed where the
-batch is its block, or into `segs` (a leaf's); a child node's proof and its lists, `BATCH(ctx0)`,
+`Refusal::Unsupported`. Its items: a base batch, its segment appended to `segs`, open (a leaf's
+one item); a child node's proof and its lists, `BATCH(ctx0)`,
 `OPEN(0, NODE)`, `CLOSE(0, NODE)` and the takeover, its link taken and each segment merged into
 `ctx1` or appended to `segs`; a base block's closing, `OPEN(1, BASE)` and `CLOSE(1, BASE)` on
 `ctx1`'s merged segment, from the block's statement header, boundary and key; and a `PASS`. The
@@ -809,23 +813,23 @@ A table is a function of them, of the **batch bound** `K` its `BATCH_BEGIN` hold
 fan-in `F` alone — never of a workload, a profile or a guest's counts:
 
 - **The leaf class's** verifies one batch of at most `K` base shards, `K` the deployment's, at
-  most `MAX_BATCH_SHARDS` ([proof.md](proof.md) §5.1), and closes a block of one batch: for each
-  supported family, `SHARD(f, h_f)`, the `GROUP(κ)` of its kind, its `IDENTITY(f, h_f)` at each
-  position its configs give it, and the `STATEMENT`s of its memory commitment's length at every
-  position; one `PROFILE`, at the longest `B` view among the supported kinds; `OPENINGS` at its
-  positions and `OPENSLICE`; for every root class `c` that a batch of one to `K` supported shards
-  reaches, in any order of its shards, `ROOT(c, ·)` at its positions, `ROOT_END(c)` and the
-  class's tail (`FOLD`, `TERMINAL`), with the response's walk for each `w` the tails have; `WORDS`
-  for both strings; the closing of a base block, `HEADER`, `ADMIT` and
-  `GLOBAL` at each family count its configs have, `KEY`, `BOUNDARY` at each position, `OPEN_END`
-  and `CLOSE(1, BASE)`; and the fixed programs, `SHARD_END` at its four positions among them.
+  most `MAX_BATCH_SHARDS` ([proof.md](proof.md) §5.1), and closes no block: for each supported
+  family, `SHARD(f, h_f)`, the `GROUP(κ)` of its kind and the `STATEMENT`s of its memory
+  commitment's length at every position; one `PROFILE`, at the longest `B` view among the
+  supported kinds; `OPENINGS` at its positions and `OPENSLICE`; for every root class `c` that a
+  batch of one to `K` supported shards reaches, in any order of its shards, `ROOT(c, ·)` at its
+  positions, `ROOT_END(c)` and the class's tail (`FOLD`, `TERMINAL`), with the response's walk for
+  each `w` the tails have; `WORDS` for both strings; and the fixed programs, `SHARD_END` at its
+  four positions and `BATCH_END` into `segs` among them. It holds no `OPEN` or `CLOSE`.
 - **The join class's** verifies up to `F` node proofs and closes the base blocks they complete:
   the `NODE` path for both classes' statements — their `(f, h)` pairs' `SHARD`, `STATEMENT` and
   `GROUP`, their batches' root classes and tails, `OPEN(0, NODE)`'s header for the two node
   configs and `CLOSE(0, NODE)` — the takeover, `TAKE`, `TAKE_CLAIMS`, `TAKE_SEGMENTS` into each
-  sink, `TAKE_END` and `PASS`; the same closing of base blocks as the leaf's; and the fixed
-  programs. It holds no base shard's `SHARD` or `GROUP`. Its batch bound is the larger node
-  statement's shard count.
+  sink, `TAKE_END` and `PASS`; the closing of base blocks, for each supported family its
+  `IDENTITY(f, h_f)` at each position its configs give it, `HEADER`, `ADMIT` and `GLOBAL` at each
+  family count its configs have, `KEY`, `BOUNDARY` at each position, `OPEN_END` and
+  `CLOSE(1, BASE)`; and the fixed programs. It holds no base shard's `SHARD` or `GROUP`. Its batch
+  bound is the larger node statement's shard count.
 
 A block whose config's families are supported, each at its standard height, has every program its
 leaves and its closing call, whatever its counts: no program is chosen by a block's counts, and no
@@ -958,10 +962,10 @@ refused. It also holds each class's worst run within the class's capacity — it
 slots, its advice windows and one shard of each RX family at its heights
 ([orchestration.md](orchestration.md) §1, §1.4) — by `recursion::cost::estimate` over the table
 (§6.5), each resource a sum over a run's calls: the leaf's `K` shards, each of the supported family
-that costs most in that resource, under the reachable root class whose root and tail cost most, and
-the closing of the largest supported config; the join's `F` children of the costlier node
-statement, each with its link and two segments, and `F − 1` closings of base blocks, one a boundary
-between its children (§4.4). The root classes a batch reaches are enumerated over every order of
+that costs most in that resource, under the reachable root class whose root and tail cost most, at
+the largest strings; the join's `F` children of the costlier node statement, each with its link and
+two segments, and `F` closings of base blocks at the largest supported config, at most one ending
+in each child (§4.4). The root classes a batch reaches are enumerated over every order of
 its shards, not one: a root lays each group's response at a multiple of its plane after the group
 before it ([pcs.md](pcs.md) §4), so the same shards in another order may end at another length and
 reach another class. The worst run bounds `K` beside the servers
@@ -997,7 +1001,8 @@ RX_CHAL   =  Σ_P (258 + 12·n(f, h_f)) + Σ_{c ∈ C_K} t_c
 ```
 
 `RX_ARITH` is then about 2.3 to 3.4 million, 55 to 80% of `2^22`, the height menu's largest
-([program.md](program.md) §7), the classes' tails most of it, and `RX_CHAL` 0.12 to 0.3 million,
+([program.md](program.md) §7), the classes' tails most of it, the rest a little lower now the
+closing's programs are the join's, and `RX_CHAL` 0.12 to 0.3 million,
 within its `2^20` cap; and the last such hand count of a table ran 64% under its measurement. So
 the leaf's table may not fit at `2^22` with every reachable root class installed. `capacity.rs`
 measures it without proving, a light check, before the owner chooses what gives, in this order:
@@ -1035,9 +1040,10 @@ computes RX's own hints (`INV`, `SPLIT`, positions) itself ([rx.md](rx.md) §4.1
 ### 6.6 What holds the programs to `verifier_core`
 
 1. **Differential, native.** `recursion::native` against `verifier::verify_block` per block — its
-   leaves, at cuts into batches of every size up to `K`, and its closing, in a leaf or across
-   joins — on honest blocks and on every tamper twin of [circuits.md](circuits.md) §3: the same
-   acceptance and the same refusal class, but §7's exceptions. A class compares by its kind, a
+   leaves, at cuts into batches of every size up to `K`, and its closing, in the join above a
+   whole block's leaf or across joins — on honest blocks and on every tamper twin of
+   [circuits.md](circuits.md) §3: the same acceptance and the same refusal class, but §7's
+   exceptions. A class compares by its kind, a
    `Constraint`'s layer and a `Lookup`'s channel included; the node's `NonzeroExit` names no status
    (`u32::MAX`, a class being a program constant).
 2. **Differential, RX.** Each program's RX form, run by the emulator over the plan's advice,

@@ -21,7 +21,7 @@ the literature fixes (GKR, LogUp, RISC-V) are not listed.
 | canonical form | an element as its value below the modulus: an `Fp` in 8 bytes little-endian, an `Fp2` as its two coordinates' | [primitives.md §1](spec/primitives.md) |
 | challenge slot | a gate coefficient's challenge: drawn, or derived by the verifier | [gkr.md §3, §5](spec/gkr.md) |
 | channel | one LogUp identity over a shard's lookups into one table | [lookup.md §1](spec/lookup.md) |
-| claims chain | a workload's block claims hashed one after another in block order; a node's journal holds its piece of it, `h_start` to `h_end`, and the final verifier recomputes it over the final proof's claims | [proof.md §10.4](spec/proof.md) |
+| claims chain | a workload's block claims hashed one after another in block order; a join's journal holds its piece of it, `h_start` to `h_end`, a leaf's being empty, and the final verifier recomputes it over the final proof's claims | [proof.md §10.4](spec/proof.md) |
 | closing | holding a block's merged segment to its statement's header, C1–C5: the statement walk anchored at both ends, the key, the strings' digests, the memory reconciliation; it yields the block's claim | [proof.md §10.3](spec/proof.md) |
 | column claims | every committed column's base claim at one point, which the shard's opening batch opens | [proof.md §5](spec/proof.md) |
 | commitment, opening | Akita's commitment to one group of columns — `M`, `W` or `S` — and the one proof of every claim on the groups of an opening batch's shards | [pcs.md](spec/pcs.md), [proof.md §3, §5](spec/proof.md) |
@@ -50,7 +50,7 @@ the literature fixes (GKR, LogUp, RISC-V) are not listed.
 | live row, padding row | `m_pc = 1`, or a zero row; in a decoded table, an instruction, or −1 throughout | [memory.md §2](spec/memory.md), [program.md §5](spec/program.md) |
 | `M`, `W`, `S`, `V` | memory, witness and setup columns; virtual tables | [gkr.md §2](spec/gkr.md) |
 | multiplicity | a channel's `W` column counting each table row's lookups | [lookup.md §7](spec/lookup.md) |
-| node, leaf, join | a guest whose execution verifies batches of blocks and lower nodes' proofs, at a layer above theirs; a leaf verifies one batch of at most `K` shards, closing its block when the batch is the whole block, and a join at most `F` node proofs, closing the blocks they complete | [recursion.md](spec/recursion.md), [orchestration.md §3.1](spec/orchestration.md) |
+| node, leaf, join | a guest whose execution verifies batches of blocks and lower nodes' proofs, at a layer above theirs; a leaf verifies one batch of at most `K` shards and passes its segment up open, closing no block; a join verifies at most `F` node proofs and closes the blocks they complete, at most `F` | [recursion.md](spec/recursion.md), [orchestration.md §3.1](spec/orchestration.md) |
 | op program, park | the ops `MPT_ROOT` evaluates a pruned trie by, LOAD, SIB and JOIN; a park, the value an op leaves for a later JOIN | [precompiles.md §6.3](spec/precompiles.md) |
 | opening batch, batch transcript | a range `[a, b)` of at most 256 statement shards whose claims one Akita proof opens, a block's batches partitioning its shards; O1–O3, the fresh sponge it is opened in | [proof.md §5.1, §5.2](spec/proof.md) |
 | padding contract | `padding.row` makes row-local relations vanish and tree inputs 1 | [gkr.md §4](spec/gkr.md) |

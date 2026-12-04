@@ -114,9 +114,9 @@ global state digest and its shards' digests, then one Akita proof of every claim
 columns, which are dropped with it. The same thread then hands the batch to `handover`, a
 `BatchReady` ([orchestration.md](orchestration.md) §2): its place in batch order and the block's
 batch count; its shard proofs and opening; its part of pass 1's statement, its positions' families,
-windows and memory commitments, the strings where it holds their windows and, where it is the whole
-block, the block's header; `glob`; its boundary state, pass 1's at its first position; and the key
-and the layer. The hook may block, as a queue bounded in bytes does until a leaf takes an
+windows and memory commitments and the strings where it holds their windows, never the block's
+header, which no leaf reads; `glob`; its boundary state, pass 1's at its first position; and the
+key and the layer. The hook may block, as a queue bounded in bytes does until a leaf takes an
 older batch, and the next opening waits for it to return, so its calls come one at a time, in
 batch order. It reads what the block holds anyway and changes no byte of it.
 
