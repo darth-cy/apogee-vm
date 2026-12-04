@@ -591,3 +591,146 @@ fn the_takeover_s_lists_keep_the_node_s_chains() {
         io: io_digest(&public.input, &public.output),
     };
 }
+
+// ---------------------------------------------------------------------------
+// TAKE
+// ---------------------------------------------------------------------------
+
+/// The words of `bytes`, four bytes each, little-endian.
+fn words(bytes: &[u8]) -> Vec<Fp> {
+    bytes
+        .chunks(4)
+        .map(|c| Fp::from_u64(u32::from_le_bytes(c.try_into().unwrap()).into()))
+        .collect()
+}
+
+/// A child's journal at `layer` under the join's admitted list.
+fn journal(layer: u32, admitted: &[ProgramIdentity]) -> verifier_core::NodeJournal {
+    verifier_core::NodeJournal {
+        layer,
+        fam: fam_digest(admitted),
+        setup: pcs_verify::SetupClaim {
+            rho: core::array::from_fn(|i| Fp2::from(Fp::from_u64(i as u64 + 3))),
+            s: Fp2::from(Fp::from_u64(99)),
+        },
+        nblocks: 4,
+        nsegs: 2,
+        h_start: digest(50),
+        h_end: digest(51),
+        segs: digest(52),
+    }
+}
+
+/// `TAKE` over a form at stage `TAKE` holding the strings' digests of
+/// `input` and `journal`'s bytes, at the child's `layer`, in a join of
+/// layer 2: the form it left, or the refusal.
+fn take_over(
+    layer: u32,
+    input: &verifier_core::NodeInput,
+    j: &verifier_core::NodeJournal,
+    admitted: &[ProgramIdentity],
+) -> Result<Take<Fp>, Fail> {
+    let (ib, jb) = (input.to_bytes(), j.to_bytes());
+    let mut t = form(0, ZERO_DIGEST, ZERO_DIGEST, &[]);
+    t.stage = Fp::from_u64(take::stage::TAKE);
+    t.layer = Fp::from_u64(layer.into());
+    t.d_in = string_digest(tags::PUBLIC_INPUT_STREAM, &ib);
+    t.d_out = string_digest(tags::PUBLIC_OUTPUT_STREAM, &jb);
+    let mut lists = Lists::new(&t, join_node(admitted));
+    lists.record.phase = Fp::from_u64(constants::recursion::phase::TAKE);
+    lists.native = ledger_at(&lists.record);
+    let mut rest = lists.node.clone();
+    rest.extend(words(&ib));
+    rest.extend(words(&jb));
+    let l = ledger();
+    lists.run(&rest, |b| take::take(b, &l))?;
+    Ok(Take::from_lanes(&lists.form))
+}
+
+/// **`TAKE` reads a child's input and journal from their words**: their
+/// digests the context's strings', the input's layer the context's and its
+/// list the node's, and the journal's claim, counts and chains kept; and
+/// refuses another layer, another list, or bytes not the strings'.
+#[test]
+fn take_reads_a_child_s_input_and_journal() {
+    let admitted = admitted();
+    let input = verifier_core::NodeInput {
+        layer: 1,
+        admitted: admitted.clone(),
+    };
+    let j = journal(1, &admitted);
+    let t = take_over(1, &input, &j, &admitted).expect("TAKE accepts its child");
+    assert_eq!(t.stage, Fp::from_u64(take::stage::MERGE));
+    assert_eq!(t.nblocks, Fp::from_u64(4));
+    assert_eq!(t.nsegs, Fp::from_u64(2));
+    assert_eq!(
+        (t.h_start, t.h_end, t.segs),
+        (digest(50), digest(51), digest(52))
+    );
+    let claim: Vec<Fp> = node::claim_lanes(&j.setup);
+    assert_eq!(t.claim, seal_of(seal::CLAIM, &claim));
+
+    // The journal's layer, the input's list, and the layer's room.
+    let other = journal(2, &admitted);
+    assert_eq!(
+        class(take_over(1, &input, &other, &admitted)),
+        take::JOURNAL_LAYER
+    );
+    let elsewhere = verifier_core::NodeInput {
+        layer: 1,
+        admitted: vec![ProgramIdentity(digest(9))],
+    };
+    assert_eq!(
+        class(take_over(1, &elsewhere, &j, &admitted)),
+        take::INPUT_FAM
+    );
+    let level = verifier_core::NodeInput {
+        layer: 2,
+        admitted: admitted.clone(),
+    };
+    let j2 = journal(2, &admitted);
+    assert_eq!(
+        class(take_over(2, &level, &j2, &admitted)),
+        take::INPUT_LAYER
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The programs, emitted
+// ---------------------------------------------------------------------------
+
+/// **The join's closing programs are RX programs**: every one the join adds
+/// — `OPEN` of the synthetic key's config as a base block and as a child's,
+/// `IDENTITY` of each of its families, every sponge position, `CLOSE`, the
+/// takeover, `PASS` and `BATCH_END(ctx0)` — emits under the leaf class's
+/// layout, as the RX compiler admits it (`docs/spec/recursion.md` §6.3).
+#[test]
+fn the_join_s_closing_programs_emit() {
+    let vk = vk();
+    let pairs = vk.config.families.clone();
+    let m = pairs.len();
+    let programs = recursion::table::closing_programs(
+        recursion::class::Class::N22,
+        &pairs,
+        &[(BASE, m), (recursion::programs::frame::NODE, m)],
+    )
+    .expect("every closing program emits");
+    let names: Vec<&str> = programs.iter().map(|(n, _)| n.as_str()).collect();
+    for want in [
+        "KEY",
+        "PASS",
+        "TAKE",
+        "TAKE_END",
+        "CLOSE(0, NODE)",
+        "CLOSE(1, BASE, first)",
+    ] {
+        assert!(names.contains(&want), "{want} emitted");
+    }
+    let key = programs.iter().find(|(n, _)| n == "KEY").unwrap().1;
+    assert!(key > 0);
+    eprintln!(
+        "{} closing programs; KEY {key} ops; the largest {:?}",
+        programs.len(),
+        programs.iter().max_by_key(|(_, ops)| *ops)
+    );
+}

@@ -658,6 +658,111 @@ pub fn table(leaf: &Leaf) -> Result<Table, TableError> {
     })
 }
 
+/// The join's closing programs (`docs/spec/recursion.md` §4.2, §4.4) at
+/// `class`'s layout: `OPEN` of each `(kind, m)` in `configs` — a base
+/// block's into `ctx1`, a child's into `ctx0` — with `IDENTITY` for each
+/// `(family, height)` of `pairs` and `ADMIT`, `GLOBAL` and `BOUNDARY` at
+/// every position of their sponges; `CLOSE` of a base block, first or next;
+/// the takeover of a child, `CLOSE(0, NODE)`, `TAKE`, its `MERGE` and its
+/// lists; `PASS`; and `BATCH_END(ctx0)`. Each program's name and ops, or the
+/// first one the RX compiler refuses.
+pub fn closing_programs(
+    class: Class,
+    pairs: &[(u32, u32)],
+    configs: &[(u64, usize)],
+) -> Result<Vec<(String, u32)>, TableError> {
+    use crate::programs::frame::BASE;
+    use crate::programs::open::{self, Frame};
+    let layout = class.layout();
+    let ledger = layout.ledger;
+    let phase = specs::phase(&ledger);
+    let mut t = Emitted {
+        class,
+        entries: Vec::new(),
+        index: BTreeMap::new(),
+        circuits: BTreeMap::new(),
+        rpc: 0,
+    };
+    for &(kind, m) in configs {
+        let fr = Frame {
+            ledger,
+            ctx: if kind == BASE { 1 } else { 0 },
+        };
+        t.add(names::header(fr.ctx, kind, m), &phase, |b| {
+            open::header(b, &fr, kind, m);
+        })?;
+        for a in POSITIONS {
+            t.add(names::admit(kind, m, a), &phase, |b| {
+                open::admit(b, &ledger, kind, m, a);
+            })?;
+        }
+    }
+    for &(f, h) in pairs {
+        let c = Circuit::of(&registered(f, h)?);
+        for a in POSITIONS {
+            t.add(names::identity(f, h, a), &phase, |b| {
+                open::identity(b, &ledger, &c, a);
+            })?;
+        }
+    }
+    t.add(names::KEY.into(), &phase, |b| {
+        open::key(b, &ledger);
+    })?;
+    for g in POSITIONS {
+        t.add(names::global(g), &phase, |b| {
+            open::global(b, &ledger, g);
+        })?;
+        t.add(names::boundary(g), &phase, |b| {
+            open::boundary(b, &ledger, g);
+        })?;
+    }
+    for ctx in [0, 1] {
+        let fr = Frame { ledger, ctx };
+        t.add(names::open_end(ctx), &phase, |b| {
+            open::open_end(b, &fr);
+        })?;
+    }
+    for first in [true, false] {
+        t.add(names::close(first).into(), &phase, |b| {
+            node::close(b, &ledger, first);
+        })?;
+        t.add(names::take_merge(first).into(), &phase, |b| {
+            node::take::merge(b, &ledger, first);
+        })?;
+    }
+    t.add(names::CLOSE_NODE.into(), &phase, |b| {
+        node::take::close(b, &ledger);
+    })?;
+    t.add(names::TAKE.into(), &phase, |b| {
+        node::take::take(b, &ledger);
+    })?;
+    for link in [Link::None, Link::First, Link::Next] {
+        t.add(names::take_claims(link), &phase, |b| {
+            node::take::claims(b, &ledger, link);
+        })?;
+    }
+    for into in [TakeInto::Segs, TakeInto::First, TakeInto::Next] {
+        t.add(names::take_segments(into), &phase, |b| {
+            node::take::segments(b, &ledger, into);
+        })?;
+    }
+    t.add(names::TAKE_END.into(), &phase, |b| {
+        node::take::take_end(b, &ledger);
+    })?;
+    t.add(names::PASS.into(), &phase, |b| {
+        node::take::pass(b, &ledger);
+    })?;
+    t.add(names::batch_end(Sink::Ctx(0)), &phase, |b| {
+        batch::batch_end_to(b, &ledger, Sink::Ctx(0));
+    })?;
+    let mut named: Vec<(usize, String)> = t.index.into_iter().map(|(n, i)| (i, n)).collect();
+    named.sort();
+    Ok(named
+        .into_iter()
+        .map(|(i, name)| (name, t.entries[i].ops()))
+        .collect())
+}
+
 /// Every piece of a string: each bulk size, then each last size.
 fn every_piece() -> impl Iterator<Item = (usize, bool)> {
     (BULK.iter().map(|&n| (n, false))).chain((0..8).map(|n| (n, true)))
