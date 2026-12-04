@@ -31,27 +31,27 @@
 //! [`Table::circuits`], `verifier_core::circuit_digest` over the registry at
 //! emission (`open::Circuit::of`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::OnceLock;
 
-use constants::family;
-use constants::recursion::NODE_INPUT_BYTES;
 use field::Fp;
-use pcs_verify::params::GROUPING;
+use pcs_verify::params::Grouping;
 use program::rx::{IoMask, RxOp};
 use transcript::RATE;
-use verifier_core::node::legacy::NODE_JOURNAL_BYTES;
-use verifier_core::{Kind, Profile};
+use verifier_core::Kind;
 
 use crate::builder::LANE_BYTES;
-use crate::class::{Class, Menu, Rows, WINDOW_HEIGHT};
+use crate::class::{Class, Rows};
+use crate::classes;
 use crate::emit::{self, Emit, EmitError, Program, Spec};
 use crate::node::take::TAKE_MAX;
-use crate::node::{self, batch, specs, take, Layout, Sink};
-use crate::programs::frame::{BASE, NODE};
-use crate::programs::open::{self, rank, run::WINDOWS_MAX, Circuit, Frame};
-use crate::programs::opening::Root;
+use crate::node::{self, batch, specs, Layout, Sink};
+use crate::programs::open::Circuit;
+use crate::programs::opening::data::rank_steps;
+use crate::programs::opening::generic::KindAt;
+use crate::programs::opening::terms::profile_len;
+use crate::programs::opening::{Plan, Root};
 use crate::programs::response::pieces;
 use crate::programs::shard::{self, INPUT_STRING, OUTPUT_STRING};
 use crate::programs::terminal::Term;
@@ -63,13 +63,25 @@ use crate::programs::terminal::Term;
 /// `HEADER` and `STATEMENT_END` open, `ctx0` or `ctx1`, which no other `OPEN`
 /// program names; a position is a carried sponge's `absorbed` count, 1 to 8.
 pub mod names {
-    use super::{Sink, BASE};
+    use super::Sink;
+    use crate::programs::frame::BASE;
     use crate::programs::open::{is_kept, is_window};
 
     pub const START: &str = "START";
     pub const FINISH: &str = "FINISH";
     pub const FLIP: &str = "FLIP";
     pub const BATCH_BEGIN: &str = "BATCH_BEGIN";
+
+    /// `BATCH_BEGIN(K)`, `K` the leaf's batch bound.
+    pub fn batch_begin(k: usize) -> String {
+        format!("BATCH_BEGIN({k})")
+    }
+
+    /// `STATEMENT(ℓ, g)`: a position's G6a, its memory commitment of `ℓ`
+    /// lanes, the global sponge at `g`.
+    pub fn statement(ell: usize, g: u8) -> String {
+        format!("STATEMENT({ell}, {g})")
+    }
     pub const CLOSE_NODE: &str = "CLOSE(0, NODE)";
     pub const TAKE: &str = "TAKE";
 
@@ -402,7 +414,8 @@ fn data_of(records: &[loader::RxRecord]) -> u64 {
 #[derive(Clone, Debug)]
 pub struct Table {
     pub class: Class,
-    pub menu: Menu,
+    /// The leaf's parameters the table was emitted at.
+    pub leaf: Leaf,
     /// Where the class's image puts the frames and the ledger, which the
     /// programs address.
     pub layout: Layout,
@@ -411,8 +424,6 @@ pub struct Table {
     /// configs the table opens, the circuit digest among them.
     pub circuits: BTreeMap<(u32, u32), Circuit>,
     index: BTreeMap<String, usize>,
-    /// The menu's shapes, made once as the table is emitted.
-    shapes: Vec<Vec<Kind>>,
 }
 
 impl Table {
@@ -432,13 +443,6 @@ impl Table {
     /// Its programs' records, in order: the section `.apogee.rx`.
     pub fn programs(&self) -> impl Iterator<Item = &Program> {
         self.entries.iter().map(|e| &e.program)
-    }
-
-    /// The menu's shapes, as the native run takes them: `Menu::shapes`,
-    /// made once when the table was emitted, for each shape's kinds are its
-    /// families' circuits, built from the registry.
-    pub fn shapes(&self) -> Vec<Vec<Kind>> {
-        self.shapes.clone()
     }
 }
 
@@ -469,77 +473,6 @@ impl fmt::Display for TableError {
 }
 
 impl std::error::Error for TableError {}
-
-/// A config the class opens, as its `OPEN` programs see it: a node class's,
-/// whose counts are fixed, or a profile's, whose counts and strings vary
-/// from block to block.
-struct Opened {
-    kind: u64,
-    /// `(f, h)` in config order.
-    families: Vec<(u32, u32)>,
-    /// A node's statement: `(f, h, count)` in statement order. `None` for a
-    /// base config.
-    statement: Option<Vec<(u32, u32, u32)>>,
-    /// The `(f, h)` its blocks have shards of: its profile's counted
-    /// families. A family at 0 is walked by `OPEN` and has no position.
-    shards: Vec<(u32, u32)>,
-}
-
-/// The `(f, h)` of `profile`'s counted families.
-fn counted(profile: &Profile) -> Vec<(u32, u32)> {
-    profile
-        .families
-        .iter()
-        .filter(|&&(.., count)| count > 0)
-        .map(|&(f, h, _)| (f, h))
-        .collect()
-}
-
-impl Opened {
-    fn node(class: Class) -> Opened {
-        let profile = class.profile();
-        let mut statement = profile.families.clone();
-        statement.sort_by_key(|&(f, ..)| rank(f));
-        Opened {
-            kind: NODE,
-            families: class.config(),
-            statement: Some(statement),
-            shards: counted(&profile),
-        }
-    }
-
-    /// A profile's config, every family of it (`docs/spec/orchestration.md`
-    /// §1.2), a family at 0 among them: `HEADER(m)` counts them and the walk
-    /// takes each one's `IDENTITY` and `FAMILY`.
-    fn base(profile: &Profile) -> Opened {
-        let hw = profile
-            .families
-            .iter()
-            .find(|(f, ..)| *f == family::INIT_TEARDOWN)
-            .map_or(WINDOW_HEIGHT, |&(_, h, _)| h);
-        let mut families: Vec<(u32, u32)> =
-            profile.families.iter().map(|&(f, h, _)| (f, h)).collect();
-        // Every config holds the window families (`docs/spec/program.md` §7).
-        for (f, h) in [
-            (family::INIT_TEARDOWN, hw),
-            (family::ZERO_WINDOWS, hw),
-            (family::PUBLIC_INPUT, family::PUBLIC_WINDOW_HEIGHT),
-            (family::PUBLIC_OUTPUT, family::PUBLIC_WINDOW_HEIGHT),
-            (family::ADVICE_WINDOWS, hw),
-        ] {
-            if !families.iter().any(|&(g, _)| g == f) {
-                families.push((f, h));
-            }
-        }
-        families.sort_unstable();
-        Opened {
-            kind: BASE,
-            families,
-            statement: None,
-            shards: counted(profile),
-        }
-    }
-}
 
 /// The programs as they are emitted, each once, in order.
 struct Emitted {
@@ -581,17 +514,6 @@ impl Emitted {
         });
         Ok(())
     }
-
-    /// The table's view of `(f, h)`'s circuit.
-    fn circuit(&mut self, f: u32, h: u32) -> Result<Circuit, TableError> {
-        if let Some(c) = self.circuits.get(&(f, h)) {
-            return Ok(c.clone());
-        }
-        let fc = registered(f, h)?;
-        let c = Circuit::of(&fc);
-        self.circuits.insert((f, h), c.clone());
-        Ok(c)
-    }
 }
 
 /// The registry's circuit of family `f` at height `h`.
@@ -606,9 +528,98 @@ fn registered(f: u32, h: u32) -> Result<verifier_core::FamilyCircuit, TableError
     constraints::family_circuit(f, h.trailing_zeros()).ok_or(none)
 }
 
-/// The table of `class` at `menu` (`docs/spec/recursion.md` §6.4), its
-/// programs at the class's layout, or why it cannot be emitted.
-pub fn table(class: Class, menu: &Menu) -> Result<Table, TableError> {
+/// A leaf's parameters (`docs/spec/recursion.md` §4.3, §5.1, §6.4): its
+/// class, its batch bound `K`, the supported `(family, height)` pairs and
+/// their kinds, the generic opening's fixed widths, and each successor size
+/// `μ` its class set reaches — a batch's root plan at `μ`, which `ROOT(μ)`
+/// and the tail of `μ` are compiled from, and the band of `ρ` at `μ`. What
+/// [`table`] emits from and the native run names its calls by.
+#[derive(Clone, Debug)]
+pub struct Leaf {
+    pub class: Class,
+    pub k: usize,
+    pub pairs: Vec<(u32, u32)>,
+    pub kinds: Vec<KindAt>,
+    pub generic: batch::Generic,
+    pub roots: BTreeMap<usize, (Plan, (usize, usize))>,
+}
+
+impl Leaf {
+    /// The leaf of `class` over `pairs` at batch bound `k`: the class set a
+    /// conservative superset of every legal batch's — each `μ` a batch of 1
+    /// to `k` shards of one supported kind reaches, and those a sample of
+    /// mixed orders reaches, each with the layout bound's band of `ρ`
+    /// (`recursion::classes::Bounds`). A pair with no registered circuit, or
+    /// a kind no root level covers, is refused.
+    pub fn new(class: Class, pairs: &[(u32, u32)], k: usize) -> Result<Leaf, TableError> {
+        assert!(k >= 1, "a batch holds a shard");
+        let mut kinds = Vec::with_capacity(pairs.len());
+        for &(f, h) in pairs {
+            registered(f, h)?;
+            kinds.push(classes::kind_of(f, h).ok_or(TableError::NoCircuit {
+                family: f,
+                height: h,
+            })?);
+        }
+        let ats = kinds
+            .iter()
+            .map(|kd| KindAt::of(kd).ok_or_else(|| TableError::NoPlan(vec![*kd])))
+            .collect::<Result<Vec<_>, _>>()?;
+        let plan_of = |ks: &[Kind]| Root::new(ks, Grouping::Shard).map(|r| r.plan);
+        let longest = kinds
+            .iter()
+            .filter_map(|kd| plan_of(std::slice::from_ref(kd)))
+            .max_by_key(profile_len)
+            .ok_or_else(|| TableError::NoPlan(kinds.clone()))?;
+        let root = ats[0].level.clone();
+        let (first, steps) = rank_steps(&root);
+        let bounds = classes::Bounds::new(&kinds, k);
+        let generic = batch::Generic {
+            root,
+            mu_max: bounds.mu.1 as usize,
+            rho_max: bounds.rho.1 as usize,
+            fold_digits: ats.iter().map(|a| a.level.fold_digits).max().unwrap_or(0),
+            profile: profile_len(&longest),
+            fd: (first + steps.iter().map(|s| s.1).sum::<usize>()) * 256,
+            plan: longest,
+        };
+        let mut roots = BTreeMap::new();
+        let mut reach = |plan: Plan| {
+            let mu = plan.mu();
+            roots.entry(mu).or_insert_with(|| {
+                let (lo, hi) = bounds.band(mu as u32);
+                (plan, (lo as usize, hi as usize))
+            });
+        };
+        for kd in &kinds {
+            for n in 1..=k {
+                if let Some(plan) = plan_of(&vec![*kd; n]) {
+                    reach(plan);
+                }
+            }
+        }
+        let sampled = classes::sampled(&kinds, k, 60, 3);
+        for batch in sampled.classes.values() {
+            let ks: Vec<Kind> = batch.iter().map(|&i| kinds[i]).collect();
+            if let Some(plan) = plan_of(&ks) {
+                reach(plan);
+            }
+        }
+        Ok(Leaf {
+            class,
+            k,
+            pairs: pairs.to_vec(),
+            kinds: ats,
+            generic,
+            roots,
+        })
+    }
+}
+
+/// The leaf's table (`docs/spec/recursion.md` §6.4): its programs at its
+/// class's layout, or why one cannot be emitted.
+pub fn table(leaf: &Leaf) -> Result<Table, TableError> {
+    let class = leaf.class;
     let layout = class.layout();
     let ledger = layout.ledger;
     let phase = specs::phase(&ledger);
@@ -631,33 +642,25 @@ pub fn table(class: Class, menu: &Menu) -> Result<Table, TableError> {
         node::flip(b, &ledger)
     })?;
 
-    // OPEN, for each config the menu opens: a node class's into ctx0, a
-    // profile's into ctx0 and, to close its blocks from segments, ctx1.
-    let closes = !menu.profiles.is_empty();
-    let mut opened: Vec<Opened> = menu.classes.iter().map(|&c| Opened::node(c)).collect();
-    opened.extend(menu.profiles.iter().map(Opened::base));
-    for o in &opened {
-        let contexts: &[usize] = match o.kind {
-            BASE => &[0, 1],
-            _ => &[0],
-        };
-        for &k in contexts {
-            open_programs(&mut t, &phase, &Frame { ledger, ctx: k }, o)?;
-        }
-    }
-
-    // A batch: its begin, its shards, its walks.
-    t.add(names::BATCH_BEGIN.into(), &phase, |b| {
-        batch::batch_begin(b, &ledger);
+    // A batch: its begin, its positions, its shards, its walks.
+    let k = leaf.k;
+    t.add(names::batch_begin(k), &phase, |b| {
+        batch::batch_begin(b, &ledger, k);
     })?;
-    let mut shards: Vec<(u32, u32)> = opened.iter().flat_map(|o| o.shards.clone()).collect();
-    shards.sort_unstable();
-    shards.dedup();
-    for &(f, h) in &shards {
+    let mut ells = BTreeSet::new();
+    for &(f, h) in &leaf.pairs {
         let fc = registered(f, h)?;
+        ells.insert(shard::Shape::of(&fc.artifact).memory_lanes);
         t.add(names::shard(f, fc.artifact.trace_vars), &phase, |b| {
             shard::shard(b, &ledger, &fc);
         })?;
+    }
+    for &ell in &ells {
+        for g in POSITIONS {
+            t.add(names::statement(ell, g), &phase, |b| {
+                shard::statement(b, &ledger, ell, g);
+            })?;
+        }
     }
     for at in BATCH_POSITIONS {
         t.add(names::shard_end(at), &phase, |b| {
@@ -672,42 +675,21 @@ pub fn table(class: Class, menu: &Menu) -> Result<Table, TableError> {
         }
     }
 
-    // Each shape's root fold, and one tail a root class.
-    let shapes = menu.shapes();
-    let mut tails = BTreeMap::new();
-    for (s, kinds) in shapes.iter().enumerate() {
-        let root = Root::new(kinds, GROUPING).ok_or_else(|| TableError::NoPlan(kinds.clone()))?;
-        for at in BATCH_POSITIONS {
-            t.add(names::root(s, at), &phase, |b| {
-                batch::root(b, &ledger, &root, at);
-            })?;
-        }
-        t.add(names::profile(s), &phase, |b| {
-            batch::profile(b, &ledger, &root);
-        })?;
-        for g in 0..root.groups() {
-            t.add(names::group(s, g), &phase, |b| {
-                batch::group(b, &ledger, &root, g);
-            })?;
-        }
-        t.add(names::root_end(s), &phase, |b| {
-            batch::root_end(b, &ledger, &root);
-        })?;
-        let schedule = root.plan.schedule.clone();
-        tails
-            .entry(batch::root_class(&schedule).trailing_zeros())
-            .or_insert(schedule);
-    }
-    for (&mu, schedule) in &tails {
+    // The generic opening, and one tail a successor size.
+    let roots: Vec<(Plan, (usize, usize))> = leaf.roots.values().cloned().collect();
+    generic_programs(&mut t, &phase, &leaf.generic, &leaf.kinds, &roots)?;
+    for (&mu, (plan, _)) in &leaf.roots {
+        let schedule = plan.schedule.clone();
+        let mu = mu as u32;
         for h in 1..schedule.folds() {
             t.add(names::fold(mu, h, TAIL_AT), &phase, |b| {
-                batch::fold(b, &ledger, schedule, h, TAIL_AT);
+                batch::fold(b, &ledger, &schedule, h, TAIL_AT);
             })?;
         }
         t.add(names::terminal(mu, TAIL_AT), &phase, |b| {
-            batch::terminal(b, &ledger, schedule, TAIL_AT);
+            batch::terminal(b, &ledger, &schedule, TAIL_AT);
         })?;
-        let term = Term::new(schedule);
+        let term = Term::new(&schedule);
         let (bits, k, _) = term.lanes();
         let (bulk, r) = pieces(term.tm.m, k);
         for n in bulk {
@@ -724,219 +706,28 @@ pub fn table(class: Class, menu: &Menu) -> Result<Table, TableError> {
             batch::merge(b, &ledger, first);
         })?;
     }
-    let mut sinks = vec![Sink::Ctx(0), Sink::Segs];
-    if closes {
-        sinks.push(Sink::Ctx(1));
-    }
-    for &sink in &sinks {
-        t.add(names::batch_end(sink), &phase, |b| {
-            batch::batch_end_to(b, &ledger, sink);
-        })?;
-    }
-
-    // Closing, and a child's takeover.
-    let contexts: &[usize] = if closes { &[0, 1] } else { &[0] };
-    for &k in contexts {
-        t.add(names::close(k), &phase, |b| {
-            node::close(b, &ledger, k);
-        })?;
-    }
-    t.add(names::CLOSE_NODE.into(), &phase, |b| {
-        take::close(b, &ledger);
-    })?;
-    t.add(names::TAKE.into(), &phase, |b| {
-        take::take(b, &ledger);
-    })?;
-    for first in [true, false] {
-        t.add(names::take_merge(first).into(), &phase, |b| {
-            take::merge(b, &ledger, first);
-        })?;
-    }
-    for n in TAKE_SIZES {
-        t.add(names::take_claims(n, false), &phase, |b| {
-            take::claims(b, &ledger, n, false);
-        })?;
-    }
-    t.add(names::take_claims(0, true), &phase, |b| {
-        take::claims(b, &ledger, 0, true);
-    })?;
-    let mut into = vec![Sink::Segs];
-    if closes {
-        into.push(Sink::Ctx(1));
-    }
-    for &sink in &into {
-        for n in TAKE_SIZES {
-            t.add(names::take_segments(n, sink, false), &phase, |b| {
-                take::segments(b, &ledger, n, sink, false);
-            })?;
-        }
-    }
-    t.add(names::take_segments(0, Sink::Segs, true), &phase, |b| {
-        take::segments(b, &ledger, 0, Sink::Segs, true);
+    t.add(names::batch_end(Sink::Segs), &phase, |b| {
+        batch::batch_end_to(b, &ledger, Sink::Segs);
     })?;
 
     Ok(Table {
         class,
-        menu: menu.clone(),
+        leaf: leaf.clone(),
         layout,
         entries: t.entries,
         circuits: t.circuits,
         index: t.index,
-        shapes,
     })
 }
 
 /// Every piece of a string: each bulk size, then each last size.
 fn every_piece() -> impl Iterator<Item = (usize, bool)> {
-    every_piece_of(&BULK)
+    (BULK.iter().map(|&n| (n, false))).chain((0..8).map(|n| (n, true)))
 }
 
-/// Every piece of `OPEN`'s output: each of [`OUTPUT_BULK`], then each last
-/// size.
-fn every_output_piece() -> impl Iterator<Item = (usize, bool)> {
-    every_piece_of(&OUTPUT_BULK)
-}
-
-fn every_piece_of(bulk: &'static [usize]) -> impl Iterator<Item = (usize, bool)> {
-    bulk.iter()
-        .map(|&n| (n, false))
-        .chain((0..8).map(|n| (n, true)))
-}
-
-/// Every position a carried sponge may be at.
+/// A carried sponge's positions, 1 to 8: where a `STATEMENT` may resume
+/// the global sponge.
 const POSITIONS: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
-
-/// `OPEN(k, kind)`'s programs for the config `o` into `fr.ctx`, at their
-/// positions: `HEADER(k)` and `STATEMENT_END(k)`, then the walk, whose
-/// programs name no context and are added once for both
-/// (`docs/spec/recursion.md` §4.2). Each message is framed by two lanes
-/// (`transcript.md` §3), so from the header's messages:
-///
-/// - the identity sponge holds `2m + 9` lanes after `HEADER(m)`, each
-///   `IDENTITY` then adds its setup commitment's `2 + lanes`, and `ADMIT`
-///   reads it after the last;
-/// - the global sponge holds `3m + 11` after `HEADER(m)`, where every
-///   `WINDOW` call but the last absorbs 8; then the window ids, `GLOBAL`'s
-///   20 and each `COMMITMENT`'s memory commitment, `2 + lanes`;
-/// - the input's sponge holds 2 after `ADMIT`, its bulk pieces keep it
-///   there; the output's holds 2, and `io`'s `4 +` the input's last piece's
-///   lanes once the input ends, `2 + 148 + 2` after a child's input.
-///
-/// A node's counts and strings are fixed, so its positions are exact; a base
-/// block's window count moves the global sponge, and its input's length
-/// `io`'s, so those programs are at every position. `POSITION`, `FAMILY` and
-/// an empty last piece of the output absorb nothing, and are at none.
-fn open_programs(t: &mut Emitted, phase: &Spec, fr: &Frame, o: &Opened) -> Result<(), TableError> {
-    let k = fr.ctx;
-    let ledger = fr.ledger;
-    let m = o.families.len();
-    let kind = o.kind;
-    t.add(names::header(k, kind, m), phase, |b| {
-        open::header(b, fr, kind, m);
-    })?;
-    t.add(names::statement_end(k), phase, |b| {
-        open::statement_end(b, fr);
-    })?;
-    let mut a = 2 * m + 9;
-    for &(f, h) in &o.families {
-        let c = t.circuit(f, h)?;
-        t.add(names::identity(f, h, position(a)), phase, |b| {
-            open::identity(b, &ledger, &c, position(a));
-        })?;
-        a += 2 + c.setup_lanes;
-    }
-    t.add(names::admit(kind, m, position(a)), phase, |b| {
-        open::admit(b, &ledger, kind, m, position(a));
-    })?;
-    for &(f, _) in &o.families {
-        t.add(names::family(f), phase, |b| {
-            open::family(b, &ledger, f);
-        })?;
-    }
-    for &(f, h) in &o.shards {
-        let c = t.circuit(f, h)?;
-        t.add(names::position(f, h), phase, |b| {
-            open::position_shard(b, &ledger, &c);
-        })?;
-    }
-    let g0 = 3 * m + 11;
-    let out_c = 2;
-    match &o.statement {
-        // A node's statement: no window, its strings a node input and a
-        // node journal, its counts its class's.
-        Some(statement) => {
-            let input = NODE_INPUT_BYTES.div_ceil(7);
-            let a_out = position(2 + input + 2);
-            t.add(names::child_input(2), phase, |b| {
-                open::child_input(b, &ledger, 2);
-            })?;
-            for (n, last) in output_pieces(NODE_JOURNAL_BYTES.div_ceil(7)) {
-                t.add(names::output(n, a_out, out_c, last), phase, |b| {
-                    open::string_out(b, &ledger, n, a_out, out_c, last);
-                })?;
-            }
-            let mut g = g0;
-            t.add(names::global(position(g)), phase, |b| {
-                open::global(b, &ledger, position(g));
-            })?;
-            g += 20;
-            for &(f, h, count) in statement {
-                let lanes = t.circuit(f, h)?.memory_lanes;
-                for _ in 0..count {
-                    t.add(names::commitment(lanes, position(g)), phase, |b| {
-                        open::commitment(b, &ledger, lanes, position(g));
-                    })?;
-                    g += 2 + lanes;
-                }
-            }
-            t.add(names::boundary(position(g)), phase, |b| {
-                open::boundary(b, &ledger, position(g));
-            })?;
-        }
-        // A base block's: the window ids, any strings, any counts.
-        None => {
-            if o.shards.iter().any(|&(f, _)| f == family::ZERO_WINDOWS) {
-                for n in 1..=WINDOWS_MAX {
-                    t.add(names::window(n, position(g0)), phase, |b| {
-                        open::window(b, &ledger, n, position(g0));
-                    })?;
-                }
-            }
-            for (n, last) in every_piece() {
-                t.add(names::input(n, 2, last), phase, |b| {
-                    open::string_in(b, &ledger, n, 2, last);
-                })?;
-            }
-            for a in POSITIONS {
-                for (n, last) in every_output_piece() {
-                    t.add(names::output(n, a, out_c, last), phase, |b| {
-                        open::string_out(b, &ledger, n, a, out_c, last);
-                    })?;
-                }
-            }
-            let mut lengths = Vec::new();
-            for &(f, h) in &o.shards {
-                lengths.push(t.circuit(f, h)?.memory_lanes);
-            }
-            lengths.sort_unstable();
-            lengths.dedup();
-            for g in POSITIONS {
-                t.add(names::global(g), phase, |b| {
-                    open::global(b, &ledger, g);
-                })?;
-                for &lanes in &lengths {
-                    t.add(names::commitment(lanes, g), phase, |b| {
-                        open::commitment(b, &ledger, lanes, g);
-                    })?;
-                }
-                t.add(names::boundary(g), phase, |b| {
-                    open::boundary(b, &ledger, g);
-                })?;
-            }
-        }
-    }
-    Ok(())
-}
 
 /// Payloads an `OPENINGS` call absorbs: a power of two up to 128, so a
 /// batch's `o` payloads are its binary pieces.
@@ -951,15 +742,11 @@ pub const OPENINGS_PIECES: [usize; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
 pub fn generic_leaf(
     class: Class,
     g: &batch::Generic,
-    kinds: &[crate::programs::opening::generic::KindAt],
-    roots: &[(crate::programs::opening::Plan, (usize, usize))],
+    kinds: &[KindAt],
+    roots: &[(Plan, (usize, usize))],
 ) -> Result<Vec<Entry>, TableError> {
     let layout = class.layout();
-    let ledger = layout.ledger;
-    let phase = Spec {
-        limits: class.limits(),
-        ..specs::phase(&ledger)
-    };
+    let phase = specs::phase(&layout.ledger);
     let mut t = Emitted {
         class,
         entries: Vec::new(),
@@ -967,10 +754,23 @@ pub fn generic_leaf(
         circuits: BTreeMap::new(),
         rpc: 0,
     };
+    generic_programs(&mut t, &phase, g, kinds, roots)?;
+    Ok(t.entries)
+}
+
+/// [`generic_leaf`]'s programs, added to `t`.
+fn generic_programs(
+    t: &mut Emitted,
+    phase: &Spec,
+    g: &batch::Generic,
+    kinds: &[KindAt],
+    roots: &[(Plan, (usize, usize))],
+) -> Result<(), TableError> {
+    let ledger = t.class.layout().ledger;
     for at in BATCH_POSITIONS {
         for n in OPENINGS_PIECES {
             for first in [true, false] {
-                t.add(names::openings(at, n, first), &phase, |b| {
+                t.add(names::openings(at, n, first), phase, |b| {
                     batch::openings(b, &ledger, at, n, first);
                 })?;
             }
@@ -979,26 +779,26 @@ pub fn generic_leaf(
     for (plan, band) in roots {
         let mu = plan.mu();
         for at in BATCH_POSITIONS {
-            t.add(names::root_mu(mu, at), &phase, |b| {
+            t.add(names::root_mu(mu, at), phase, |b| {
                 batch::root_mu_phase(b, &ledger, g, plan, at, *band);
             })?;
         }
-        t.add(names::root_end_mu(mu), &phase, |b| {
+        t.add(names::root_end_mu(mu), phase, |b| {
             batch::root_end_generic(b, &ledger, g, mu, plan.terminal_next());
         })?;
     }
-    t.add(names::PROFILE.into(), &phase, |b| {
+    t.add(names::PROFILE.into(), phase, |b| {
         batch::profile_generic(b, &ledger, g);
     })?;
     for k in kinds {
-        t.add(names::group_kind(&k.kind), &phase, |b| {
+        t.add(names::group_kind(&k.kind), phase, |b| {
             batch::group_generic(b, &ledger, g, k);
         })?;
     }
     for first in [true, false] {
-        t.add(names::openslice(first), &phase, |b| {
+        t.add(names::openslice(first), phase, |b| {
             batch::slice_generic(b, &ledger, g, first);
         })?;
     }
-    Ok(t.entries)
+    Ok(())
 }

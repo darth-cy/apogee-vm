@@ -21,7 +21,7 @@ pub mod schedule;
 
 pub use graph::{JobGraph, Node, State};
 pub use job::{Closing, Content, Edge, Job, JobId, Leaf, Open, Unit};
-pub use node::{fan_in, opening_allowance, routes, NodeSetup, NodeSetupError, Route};
+pub use node::{opening_allowance, routes, NodeSetup, NodeSetupError, Route};
 pub use prove::{prove, FinalProof, JobReport, Options, RoutedBatch, TreeError};
 pub use schedule::{ClassPolicy, Fit, Policy, ScheduleError, Scheduler, Started, Unbounded};
 
@@ -39,8 +39,8 @@ use verifier_core::{NodeInput, Profile, ProgramIdentity, MAX_BATCH_SHARDS};
 #[derive(Clone, Debug)]
 pub struct Deployed {
     pub class: Class,
-    /// Its table at its menu, `table.menu`: what its image holds, and where
-    /// a plan finds each call's program.
+    /// Its table: what its image holds, and where a plan finds each call's
+    /// program.
     pub table: Table,
     /// Its image, read and derived: the class's R-profile at its heights,
     /// which its prover setup is built from.
@@ -50,11 +50,6 @@ pub struct Deployed {
 }
 
 impl Deployed {
-    /// Its menu (`docs/spec/orchestration.md` §1.2).
-    pub fn menu(&self) -> &Menu {
-        &self.table.menu
-    }
-
     /// `recursion::cost` of a node of it under `input`, over `items`.
     pub fn cost(&self, input: &NodeInput, items: &[Item]) -> Result<Cost, PlanError> {
         recursion::cost(&self.table, input, items)
@@ -405,10 +400,17 @@ impl Deployment {
     }
 }
 
-/// `class` at `menu`: its table, its image read and derived, its identity.
-fn deploy(class: Class, menu: &Menu) -> Result<Deployed, DeploymentError> {
-    let table =
-        recursion::table(class, menu).map_err(|error| DeploymentError::Table { class, error })?;
+/// The leaf batch bound the deployment's tables are emitted at until stage
+/// 5b's deployment carries its own `K` (`docs/spec/orchestration.md` §1).
+pub const LEAF_K: usize = 8;
+
+/// `class`'s table, its image read and derived, its identity: the leaf's
+/// table over the standard pairs at [`LEAF_K`] until stage 5b's deployment
+/// carries its supported pairs, `K` and `F`, and stage 4b a join's table.
+fn deploy(class: Class, _menu: &Menu) -> Result<Deployed, DeploymentError> {
+    let leaf = recursion::table::Leaf::new(class, &recursion::classes::standard_pairs(), LEAF_K)
+        .map_err(|error| DeploymentError::Table { class, error })?;
+    let table = recursion::table(&leaf).map_err(|error| DeploymentError::Table { class, error })?;
     let image = loader::load_elf(&recursion::image(&table))
         .map_err(|error| DeploymentError::Load { class, error })?;
     let (tables, config) = program::decode_program(&image, &class.params())

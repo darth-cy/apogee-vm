@@ -97,9 +97,9 @@ impl<V: Copy> Record<V> {
     }
 }
 
-/// The node blob `N`, 36 lanes (§3.4): `layer`, `fam`, `items`, `claim`,
-/// `nblocks`, `blocks`, `nsegs`, `segs`. Where `fam` lies in it.
-pub const NODE_LANES: usize = 36;
+/// The node blob `N`, 44 lanes (§3.4): `layer`, `fam`, `items`, `claim`,
+/// `nblocks`, `h_start`, `h_end`, `nsegs`, `segs`. Where `fam` lies in it.
+pub const NODE_LANES: usize = 44;
 pub const NODE_FAM: usize = 1;
 
 /// `START`'s node blob for a node of `layer` admitting the digest `fam`:

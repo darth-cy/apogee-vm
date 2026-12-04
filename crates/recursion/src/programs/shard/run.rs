@@ -14,13 +14,14 @@ use constants::transcript_tags as tags;
 use field::{Fp, Fp2};
 use transcript::{Digest as LaneDigest, RATE};
 use verifier_core::{
-    commitment_digest, opening_shape, public_io_words, shard_window, statement_shards,
-    GlobalChallenges, Kind, PublicInputs, ShardProof, VerifyError, VerifyingKey, ZERO_DIGEST,
+    commitment_digest, key_path, key_root, opening_shape, position_window, public_io_words,
+    BoundaryState, Commitment, GlobalChallenges, GlobalSponge, Kind, PublicInputs, ShardProof,
+    VerifyError, VerifyingKey, VmConfig, ZERO_DIGEST,
 };
 
 use super::{
-    piece_words, public as public_window, shard, shard_end, stage, words, Batch, Left, Pending,
-    Shape, Shard,
+    piece_words, public as public_window, shard, shard_end, stage, statement, words, Batch, Left,
+    Pending, Shape, Shard, KEY_DEPTH,
 };
 use crate::builder::{Builder, Ledger, LANE_BYTES};
 use crate::native::{Fail, Native, Tape};
@@ -31,11 +32,16 @@ use verifier_core::FamilyCircuit;
 /// `OPEN`'s `STRING` cuts a string.
 pub const PIECE_MAX: usize = 256;
 
-/// One call: its program and parameters but the batch sponge's position,
-/// which the batch blob carries, and its data as raw lanes. `SHARD_END`
-/// reads only the pending state its `SHARD` left.
+/// One call: its program and parameters but the sponges' positions, which
+/// the batch blob carries, and its data as raw lanes. `SHARD_END` reads
+/// only the pending state its `SHARD` left, and `SHARD` the pending state
+/// its `STATEMENT` left and the cursor beside `B`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
+    Statement {
+        ell: usize,
+        data: Vec<u64>,
+    },
     Shard {
         circuit: Box<FamilyCircuit>,
         data: Vec<u64>,
@@ -50,9 +56,11 @@ pub enum Step {
 }
 
 impl Step {
-    /// The program's name, as a refusal reports it.
-    pub fn name(&self, at: u8) -> String {
+    /// The program's name, as a refusal reports it: `at` the batch sponge's
+    /// position, `g` the global sponge's.
+    pub fn name(&self, at: u8, g: u8) -> String {
         match self {
+            Step::Statement { ell, .. } => crate::table::names::statement(*ell, g),
             Step::Shard { circuit, .. } => {
                 crate::table::names::shard(circuit.family, circuit.artifact.trace_vars)
             }
@@ -67,21 +75,55 @@ impl Step {
     }
 }
 
+/// A statement position as a batch's handoff carries it
+/// (`docs/spec/orchestration.md` §2): its family, its window and its memory
+/// commitment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Position {
+    pub family: u32,
+    pub window: u32,
+    pub memory: Commitment,
+}
+
+/// The positions `[start.position, end)` of `public` under `config`, their
+/// windows by the cursor walked from `start`, as the handoff carries them.
+pub fn positions(
+    config: &VmConfig,
+    public: &PublicInputs,
+    start: &BoundaryState,
+    end: u32,
+) -> Vec<Position> {
+    let mut counts = start.cursor.counts;
+    (start.position..end)
+        .map(|p| {
+            let family = public.order[p as usize];
+            let window = position_window(config, &public.windows, family, counts[family as usize]);
+            counts[family as usize] += 1;
+            Position {
+                family,
+                window,
+                memory: public.memory_commitments[p as usize].clone(),
+            }
+        })
+        .collect()
+}
+
 fn ext(x: Fp2) -> [u64; 2] {
     [x.c0.to_u64(), x.c1.to_u64()]
 }
 
-/// The data of a `SHARD` call for `proof` at its position: the module's
-/// layout, `d_M` and `d_S` the statement's and the key's digests. Refuses,
-/// as `verify_shard_local` does, a proof of another shape than `c`'s: as
-/// step 4 or 5 where those fail first, else as step 6.
+/// The data of a `SHARD` call for `proof` past its pending state and the
+/// cursor: `d_S`, the key entry's path, then the proof as the program reads
+/// it, and `len` for a public window. Refuses, as `verify_shard_local`
+/// does, a proof of another shape than `c`'s: as step 4 or 5 where those
+/// fail first, else as step 6.
 pub fn shard_data(
     c: &FamilyCircuit,
     proof: &ShardProof,
-    public: &PublicInputs,
     glob: &GlobalChallenges,
-    d_m: &LaneDigest,
     d_s: &LaneDigest,
+    path: &[LaneDigest; KEY_DEPTH],
+    len: Option<usize>,
 ) -> Result<Vec<u64>, VerifyError> {
     let artifact = &c.artifact;
     let shape = Shape::of(artifact);
@@ -116,17 +158,8 @@ pub fn shard_data(
         return Err(e);
     }
 
-    let mut out = vec![u64::from(proof.shard_index)];
-    if c.family == constants::family::ZERO_WINDOWS {
-        let w = shard_window(
-            c.family,
-            proof.shard_index,
-            &public.windows,
-            artifact.trace_vars,
-        )
-        .expect("a ZERO_WINDOWS shard has a window");
-        out.push(w.into());
-    }
+    let mut out: Vec<u64> = d_s.iter().map(|x| x.to_u64()).collect();
+    out.extend(path.iter().flatten().map(|x| x.to_u64()));
     out.extend(ext(proof.global_digest));
     out.extend(proof.ts_window);
     out.extend(
@@ -144,20 +177,10 @@ pub fn shard_data(
         }
         out.extend(layer.final_evals.iter().flat_map(|x| ext(*x)));
     }
-    out.extend(d_m.iter().map(|x| x.to_u64()));
-    out.extend(d_s.iter().map(|x| x.to_u64()));
-    if let Some((string, ..)) = public_window(c.family) {
-        let bytes = string_of(public, string);
-        out.push(bytes.len() as u64);
+    if let Some(len) = len {
+        out.push(len as u64);
     }
     Ok(out)
-}
-
-fn string_of(public: &PublicInputs, string: u64) -> &[u8] {
-    match string {
-        super::INPUT_STRING => &public.input,
-        _ => &public.output,
-    }
 }
 
 /// The `WORDS` calls of a public string: bulk pieces of `8·2^j` lanes, at
@@ -199,61 +222,79 @@ pub fn words_steps(string: u64, bytes: &[u8]) -> Vec<Step> {
     }
 }
 
-/// The calls of the shards `proofs`, at positions `start` on, under `vk`
-/// and `public` whose global phase is `glob`: one `SHARD` and its
-/// `SHARD_END` each, a public window's followed by its `WORDS`. `public` is a statement
-/// `derive_global_phase` accepts under `vk`; anything else may panic.
+/// The calls of the shards `proofs` at `positions`, from the boundary
+/// state `start`, under `vk` and `glob`: one `STATEMENT`, its `SHARD` and
+/// that `SHARD_END` a position, a public window's followed by its `WORDS`
+/// over `input` or `output`. Refuses before any call, with the native
+/// verifier's class, a proof that is not its position's shard — of another
+/// family, or naming another index than the cursor's — or of another shape
+/// than its circuit's.
 pub fn plan(
     vk: &VerifyingKey,
-    public: &PublicInputs,
+    positions: &[Position],
+    [input, output]: [&[u8]; 2],
     glob: &GlobalChallenges,
     proofs: &[ShardProof],
-    start: u32,
+    start: &BoundaryState,
 ) -> Result<Vec<Step>, VerifyError> {
-    let shards = statement_shards(&vk.config, public);
+    let not_its = VerifyError::Malformed("the proof names a shard the statement does not have");
+    if proofs.len() != positions.len() {
+        return Err(not_its);
+    }
+    let mut counts = start.cursor.counts;
     let mut steps = Vec::new();
-    for (i, proof) in proofs.iter().enumerate() {
-        let position = start as usize + i;
-        if shards.get(position) != Some(&(proof.family, proof.shard_index)) {
-            return Err(VerifyError::Malformed(
-                "the proof names a shard the statement does not have",
-            ));
-        }
+    for (proof, position) in proofs.iter().zip(positions) {
+        let f = position.family;
         let j = vk
             .config
             .families
             .iter()
-            .position(|(f, _)| *f == proof.family)
-            .expect("a statement shard's family is a config family");
+            .position(|(g, _)| *g == f)
+            .ok_or(not_its)?;
+        if proof.family != f || proof.shard_index != counts[f as usize] {
+            return Err(not_its);
+        }
+        counts[f as usize] += 1;
+        let lanes: Vec<Fp> = position.memory.0.concat();
+        let mut data = vec![u64::from(f), u64::from(position.window)];
+        data.extend(lanes.iter().map(|x| x.to_u64()));
+        steps.push(Step::Statement {
+            ell: lanes.len(),
+            data,
+        });
+
         let circuit = vk.circuits[j].clone();
-        let d_m = commitment_digest(
-            tags::MEMORY_COMMITMENT,
-            &public.memory_commitments[position],
-        );
         let d_s = commitment_digest(tags::SETUP_COMMITMENT, &vk.setup_commitments[j]);
-        let data = shard_data(&circuit, proof, public, glob, &d_m, &d_s)?;
-        let walk = public_window(circuit.family);
+        let path = key_path(vk, f).expect("a config family has a key slot");
+        let walk = public_window(f);
+        let string = walk.map(|(string, ..)| match string {
+            super::INPUT_STRING => input,
+            _ => output,
+        });
+        let data = shard_data(&circuit, proof, glob, &d_s, &path, string.map(<[u8]>::len))?;
         steps.push(Step::Shard {
             circuit: Box::new(circuit),
             data,
         });
         steps.push(Step::ShardEnd);
-        if let Some((string, ..)) = walk {
-            steps.extend(words_steps(string, string_of(public, string)));
+        if let (Some((s, ..)), Some(bytes)) = (walk, string) {
+            steps.extend(words_steps(s, bytes));
         }
     }
     Ok(steps)
 }
 
 /// The batch blob as `BATCH_BEGIN` leaves it for `[a, b)` of the block of
-/// `identity` under `glob`, its chain at `h_a`, both its start and its
-/// cursor: the shards' stage, `s = a`, products 1, no claim, no string, no
-/// walk, and the batch transcript after O1 (`docs/spec/proof.md` §5.2).
+/// `identity` and key root `kt` under `glob`, from the boundary state
+/// `start`: the shards' stage, `s = a`, the walk's state at `a` both its
+/// start and its own, products 1, no claim, no string, no walk, and the
+/// batch transcript after O1 (`docs/spec/proof.md` §5.2).
 pub fn begin(
     identity: &LaneDigest,
+    kt: &LaneDigest,
     glob: &GlobalChallenges,
     [a, b]: [u32; 2],
-    h_a: &LaneDigest,
+    start: &BoundaryState,
 ) -> Vec<Fp> {
     let mut native = Native::new(Tape::default());
     let saved = native
@@ -273,11 +314,15 @@ pub fn begin(
     let u = |x: u64| Fp::from_u64(x);
     let mut out = vec![u(stage::SHARDS), u(a.into()), u(b.into()), u(a.into())];
     out.extend_from_slice(identity);
+    out.extend_from_slice(kt);
     for x in glob.memory.iter().chain([&glob.digest]) {
         out.extend([x.c0, x.c1]);
     }
-    out.extend_from_slice(h_a);
-    out.extend_from_slice(h_a);
+    for _ in 0..2 {
+        out.extend(sponge_lanes(&start.global));
+    }
+    out.extend_from_slice(&start.seal);
+    out.extend_from_slice(&start.seal);
     out.extend([Fp::ONE, Fp::ZERO, Fp::ONE, Fp::ZERO]);
     out.extend_from_slice(&ZERO_DIGEST);
     out.extend([Fp::ZERO; crate::programs::opening::generic::RUNNING_LANES]);
@@ -286,6 +331,14 @@ pub fn begin(
     out.push(u(saved.absorbed.into()));
     out.extend(saved.lanes.iter().map(|x| x.c0));
     assert_eq!(out.len(), Batch::<()>::LANES);
+    out
+}
+
+/// A global sponge as the batch blob carries it: its position, then its 16
+/// lanes.
+pub fn sponge_lanes(g: &GlobalSponge) -> Vec<Fp> {
+    let mut out = vec![Fp::from_u64(g.at.into())];
+    out.extend_from_slice(&g.lanes);
     out
 }
 
@@ -313,8 +366,8 @@ pub fn claim_link(
     verifier_core::seal(seal::LINK, &lanes)
 }
 
-/// `SHARD`, `SHARD_END` and `WORDS` over one ledger in the `BATCH` phase,
-/// natively.
+/// `STATEMENT`, `SHARD`, `SHARD_END` and `WORDS` over one ledger in the
+/// `BATCH` phase, natively.
 pub struct Runner {
     pub native: Native,
     pub ledger: Ledger,
@@ -327,14 +380,17 @@ pub struct Runner {
     /// A public window's walk blob, from its `SHARD` until its `SHARD_END`
     /// leaves its seal pending.
     pub walk: Vec<Fp>,
+    /// The cursor's lanes beside `B`, under `B.w_s`.
+    pub cursor: Vec<Fp>,
     /// The calls run.
     pub calls: usize,
 }
 
 impl Runner {
-    /// A ledger in the `BATCH` phase over the batch blob `batch`: `R` holds
-    /// its seal, and `Σ` at `LEDGER_IN` is `R`'s.
-    pub fn new(ledger: Ledger, batch: Vec<Fp>) -> Runner {
+    /// A ledger in the `BATCH` phase over the batch blob `batch` and the
+    /// cursor's lanes `cursor` beside it: `R` holds its seal, and `Σ` at
+    /// `LEDGER_IN` is `R`'s.
+    pub fn new(ledger: Ledger, batch: Vec<Fp>, cursor: Vec<Fp>) -> Runner {
         let record = Record {
             phase: Fp::from_u64(phase::BATCH),
             node: ZERO_DIGEST,
@@ -353,6 +409,7 @@ impl Runner {
             batch,
             pending: Vec::new(),
             walk: Vec::new(),
+            cursor,
             calls: 0,
         }
     }
@@ -365,8 +422,12 @@ impl Runner {
     /// The batch sponge's position, which picks a `SHARD_END` call's
     /// variant.
     pub fn at(&self) -> u8 {
-        u8::try_from(self.batch[Batch::<()>::LANES - 1 - transcript::WIDTH].to_u64())
-            .expect("a carried position is at most 8")
+        batch_at(&self.batch)
+    }
+
+    /// The global sponge's position, which picks a `STATEMENT` call's.
+    pub fn g(&self) -> u8 {
+        global_at(&self.batch)
     }
 
     /// One call: `step`'s program over `R`, the blobs it reads and its data.
@@ -378,37 +439,20 @@ impl Runner {
     /// [`Runner::step`], a `SHARD_END` call at the position `at` where
     /// given: the variant a prover who picks another runs.
     pub fn step_at(&mut self, step: &Step, at: Option<u8>) -> Result<Option<Shard<Fp2>>, Fail> {
-        let mut advice: Vec<u64> = self.record.lanes().iter().map(|x| x.to_u64()).collect();
-        advice.extend(self.batch.iter().map(|x| x.to_u64()));
-        match step {
-            Step::Shard { data, .. } => advice.extend_from_slice(data),
-            Step::ShardEnd => advice.extend(self.pending.iter().map(|x| x.to_u64())),
-            Step::Words { words, .. } => {
-                advice.extend(self.pending.iter().map(|x| x.to_u64()));
-                advice.extend_from_slice(words);
-            }
-        }
+        let advice = lay(&self.record, &self.batch, &self.pending, &self.cursor, step);
         let tape = self.native.tape_mut();
-        tape.advice = advice.iter().flat_map(|x| x.to_le_bytes()).collect();
+        tape.advice = advice
+            .iter()
+            .flat_map(|x| x.to_u64().to_le_bytes())
+            .collect();
         tape.dp = ADVICE_ORIGIN;
 
         let ledger = self.ledger;
         let at = at.unwrap_or_else(|| self.at());
-        let (left, computed): (Left<Fp2>, Option<Shard<Fp2>>) =
-            self.native
-                .call(step.name(at), ADVICE_ORIGIN, |b| match step {
-                    Step::Shard { circuit, .. } => {
-                        let s = shard(b, &ledger, circuit);
-                        (s.left.clone(), Some(s))
-                    }
-                    Step::ShardEnd => (shard_end(b, &ledger, at), None),
-                    Step::Words {
-                        string,
-                        lanes,
-                        last,
-                        ..
-                    } => (words(b, &ledger, *string, *lanes, *last), None),
-                })?;
+        let g = self.g();
+        let (left, computed) = self.native.call(step.name(at, g), ADVICE_ORIGIN, |b| {
+            exec(b, &ledger, step, at, g)
+        })?;
         self.calls += 1;
         // FLIP: LEDGER_OUT to LEDGER_IN.
         for j in 0..RATE as u32 {
@@ -420,19 +464,27 @@ impl Runner {
             assert_eq!(v.c1, Fp::ZERO, "a record's lanes are base values");
             v.c0
         });
+        self.absorb(&left, computed.as_ref(), step);
+        Ok(computed)
+    }
+
+    /// What a call left, taken as the next call reads it.
+    pub fn absorb(&mut self, left: &Left<Fp2>, computed: Option<&Shard<Fp2>>, step: &Step) {
         self.batch = native_lanes(&left.batch);
         self.pending = left
             .pending
             .as_deref()
             .map(native_lanes)
             .unwrap_or_default();
-        if let Some(s) = &computed {
+        if let Some(cursor) = &left.cursor {
+            self.cursor = cursor.iter().map(|x| x.c0).collect();
+        }
+        if let Some(s) = computed {
             self.walk = s.walk.as_deref().map(native_lanes).unwrap_or_default();
         }
         if matches!(step, Step::ShardEnd) {
             self.pending = std::mem::take(&mut self.walk);
         }
-        Ok(computed)
     }
 
     /// Every step in order: what each `SHARD` computed.
@@ -444,6 +496,71 @@ impl Runner {
             }
         }
         Ok(out)
+    }
+}
+
+/// The batch sponge's position in the batch blob's lanes `batch`.
+pub fn batch_at(batch: &[Fp]) -> u8 {
+    u8::try_from(batch[Batch::<()>::LANES - 1 - transcript::WIDTH].to_u64())
+        .expect("a carried position is at most 8")
+}
+
+/// The global sponge's position at `s` in the batch blob's lanes `batch`.
+pub fn global_at(batch: &[Fp]) -> u8 {
+    u8::try_from(batch[super::G_S_AT].to_u64()).expect("a carried position is at most 8")
+}
+
+/// A call's lanes past `R`, as a prover lays them: `B`, then a `STATEMENT`'s
+/// data; a `SHARD`'s pending state, the cursor and its data; a
+/// `SHARD_END`'s pending state; a `WORDS`' pending blob and its words.
+pub fn lay(
+    record: &Record<Fp>,
+    batch: &[Fp],
+    pending: &[Fp],
+    cursor: &[Fp],
+    step: &Step,
+) -> Vec<Fp> {
+    let mut out = record.lanes();
+    out.extend_from_slice(batch);
+    let u = |x: &u64| Fp::from_u64(*x);
+    match step {
+        Step::Statement { data, .. } => out.extend(data.iter().map(u)),
+        Step::Shard { data, .. } => {
+            out.extend_from_slice(pending);
+            out.extend_from_slice(cursor);
+            out.extend(data.iter().map(u));
+        }
+        Step::ShardEnd => out.extend_from_slice(pending),
+        Step::Words { words, .. } => {
+            out.extend_from_slice(pending);
+            out.extend(words.iter().map(u));
+        }
+    }
+    out
+}
+
+/// `step`'s program over the builder: what it left and, for a `SHARD`, what
+/// it computed.
+pub fn exec<B: Builder>(
+    b: &mut B,
+    ledger: &Ledger,
+    step: &Step,
+    at: u8,
+    g: u8,
+) -> (Left<B::V>, Option<Shard<B::V>>) {
+    match step {
+        Step::Statement { ell, .. } => (statement(b, ledger, *ell, g), None),
+        Step::Shard { circuit, .. } => {
+            let s = shard(b, ledger, circuit);
+            (s.left.clone(), Some(s))
+        }
+        Step::ShardEnd => (shard_end(b, ledger, at), None),
+        Step::Words {
+            string,
+            lanes,
+            last,
+            ..
+        } => (words(b, ledger, *string, *lanes, *last), None),
     }
 }
 
@@ -466,24 +583,35 @@ impl Refusal {
     }
 }
 
-/// The shards `proofs` of the batch `[start, start + len)` of `public` under
-/// `vk`, planned and run natively from `BATCH_BEGIN`'s blob over `glob`, its
-/// chain at `h_a`: the batch blob they leave, and what each `SHARD`
-/// computed.
+/// What [`shards`] leaves: the batch blob, the cursor's lanes beside it,
+/// and what each `SHARD` computed.
+pub type Ran = (Batch<Fp2>, Vec<Fp>, Vec<Shard<Fp2>>);
+
+/// The shards `proofs` at `positions` of a block of `vk` under `glob`,
+/// planned and run natively from `BATCH_BEGIN`'s blob at the boundary state
+/// `start`: the batch blob they leave, the cursor's lanes beside it, and
+/// what each `SHARD` computed.
 pub fn shards(
     ledger: Ledger,
     vk: &VerifyingKey,
-    public: &PublicInputs,
+    positions: &[Position],
+    strings: [&[u8]; 2],
     glob: &GlobalChallenges,
     proofs: &[ShardProof],
-    start: u32,
-    h_a: &LaneDigest,
-) -> Result<(Batch<Fp2>, Vec<Shard<Fp2>>), Refusal> {
-    let steps = plan(vk, public, glob, proofs, start).map_err(Refusal::Plan)?;
-    let end = start + u32::try_from(proofs.len()).expect("a batch is at most 256 shards");
-    let mut runner = Runner::new(ledger, begin(&vk.identity.0, glob, [start, end], h_a));
+    start: &BoundaryState,
+) -> Result<Ran, Refusal> {
+    let steps = plan(vk, positions, strings, glob, proofs, start).map_err(Refusal::Plan)?;
+    let end = start.position + u32::try_from(proofs.len()).expect("a batch is below 2^32 shards");
+    let blob = begin(
+        &vk.identity.0,
+        &key_root(vk),
+        glob,
+        [start.position, end],
+        start,
+    );
+    let mut runner = Runner::new(ledger, blob, start.cursor.lanes().to_vec());
     let computed = runner.run(&steps).map_err(Refusal::Call)?;
-    Ok((runner.blob(), computed))
+    Ok((runner.blob(), runner.cursor.clone(), computed))
 }
 
 /// The pending blob, as values, of a runner mid-walk: none between a

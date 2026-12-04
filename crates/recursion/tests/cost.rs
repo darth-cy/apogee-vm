@@ -4,6 +4,9 @@
 //! class's price over its statement, and, recorded at the first run, the
 //! two prices beside the design's §8.2. Ignored, with the proving suites:
 //! the cost grows with the items of a proved block.
+//!
+//! **Compiled out** until stage 3: the menu tables' cost, which the leaf's table replaces (K-shard stage 3b).
+#![cfg(any())]
 
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;

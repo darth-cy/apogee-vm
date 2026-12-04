@@ -12,12 +12,11 @@ use constants::guest_memory::ADVICE_ORIGIN;
 use constants::transcript_tags as tags;
 use field::{Fp, Fp2};
 use recursion::programs::frame;
-use recursion::programs::shard::run::{claim_link, shards};
+use recursion::programs::shard::run::{claim_link, positions, shards, sponge_lanes};
 use recursion::programs::shard::{INPUT_STRING, OUTPUT_STRING};
-use verifier_core::node::legacy::record_chain;
 use verifier_core::{
-    commitment_digest, derive_global_phase, statement_shards, string_digest, verify_shard_local,
-    Kind, ZERO_DIGEST,
+    commitment_digest, derive_global_phase, global_commit_bounded, statement_shards, string_digest,
+    verify_shard_local, walk_positions, Kind, ZERO_DIGEST,
 };
 
 /// `guests/public-io`'s advice in its own suite: 64 bytes.
@@ -30,7 +29,8 @@ fn advice() -> Vec<u8> {
 /// **Every batch of a proved block runs as `verify_shard_local` and the
 /// statement say**: each shard accepted with the native digest, point and
 /// values; each batch's chain from `h_a` to `h_b`, its products the
-/// statement's roots', its claim chain the native claims' links; the input
+/// statement's roots', its walk from its boundary state to `walk_positions`'
+/// at `b`, its claim chain the native claims' links; the input
 /// and output strings' digests recorded by the batch that holds their
 /// windows, and no walk left pending.
 #[test]
@@ -41,7 +41,8 @@ fn a_proved_blocks_shards_run_as_verify_shard_local() {
     let (vk, public) = (&setup.vk, block.statement());
     let glob = derive_global_phase(vk, public, 0).expect("the statement is the key's");
     let roots = common::roots_of(&block);
-    let chain = record_chain(vk, public, &roots);
+    let k = block.openings()[0].end - block.openings()[0].start;
+    let (_, bounds) = global_commit_bounded(vk, public, 0, k);
     let order = statement_shards(&vk.config, public);
     let ledger = frame::ledger(ADVICE_ORIGIN - 128, ADVICE_ORIGIN - 64);
     let digest2 = |d: &transcript::Digest| d.map(Fp2::from);
@@ -50,7 +51,10 @@ fn a_proved_blocks_shards_run_as_verify_shard_local() {
     for batch in block.openings() {
         let (a, b) = (batch.start as usize, batch.end as usize);
         let proofs = &block.shard_proofs()[a..b];
-        let (blob, computed) = shards(ledger, vk, public, &glob, proofs, batch.start, &chain[a])
+        let start = bounds.starts[a / k as usize];
+        let held = positions(&vk.config, public, &start, batch.end);
+        let strings = [public.input.as_slice(), public.output.as_slice()];
+        let (blob, _, computed) = shards(ledger, vk, &held, strings, &glob, proofs, &start)
             .expect("SHARD accepts a proved shard");
         assert_eq!(computed.len(), b - a);
 
@@ -87,7 +91,13 @@ fn a_proved_blocks_shards_run_as_verify_shard_local() {
                 *p *= r;
             }
         }
-        assert_eq!(blob.chain, digest2(&chain[b]), "[{a}, {b}): h_b");
+        let end = walk_positions(&vk.config, public, &start, batch.end).expect("the walk");
+        assert_eq!(
+            blob.g_s.map(|x| x.c0).to_vec(),
+            sponge_lanes(&end.global),
+            "[{a}, {b}): g_b"
+        );
+        assert_eq!(blob.w_s, digest2(&end.seal), "[{a}, {b}): w_b");
         assert_eq!(blob.products, products, "[{a}, {b}): the products");
         assert_eq!(blob.claims, digest2(&claims), "[{a}, {b}): the claim chain");
         assert_eq!(blob.pending, [Fp2::ZERO; 8], "[{a}, {b}): no walk pending");

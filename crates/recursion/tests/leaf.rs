@@ -4,6 +4,9 @@
 //! held to the executor's layout; and, `#[ignore]`d for the dev server, a
 //! leaf proved and verified at layer 1 (`recursion::prove_leaf`), its
 //! journal read back, over `guests/public-io`'s block.
+//!
+//! **Compiled out** until stage 3: a leaf proved over its handoff (dev box) (K-shard stage 3b).
+#![cfg(any())]
 
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;

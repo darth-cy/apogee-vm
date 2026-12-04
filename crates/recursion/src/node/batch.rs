@@ -56,7 +56,7 @@ use field::Fp;
 use pcs_verify::params::{Grouping, Schedule};
 use pcs_verify::relation::Layout;
 use transcript::{Digest as LaneDigest, RATE, WIDTH};
-use verifier_core::{VerifyError, MAX_BATCH_SHARDS};
+use verifier_core::VerifyError;
 
 use super::take::{self, Seg};
 use super::{Blob, Left, Node, Sink, RECORD_BYTES};
@@ -310,15 +310,18 @@ fn set<B: Builder>(b: &mut B, x: u64) -> B::V {
 
 // -- BATCH_BEGIN ---------------------------------------------------------------------
 
-/// `BATCH_BEGIN` (§4.3 item 1). Its data: `R`, then the block's `identity`,
-/// `glob` (six values, two lanes each), `a`, `b` and `h_a`.
+/// `BATCH_BEGIN(K)` (§4.3 item 1), `K` the table's batch bound. Its data:
+/// `R`, then the block's `identity` and key root `kt`, `glob` (six values,
+/// two lanes each), `a` and `b`, the global sponge at `a` (its position,
+/// then its 16 lanes) and the cursor's 34 lanes at `a`.
 ///
 /// In phase `IDLE` with no batch open: `a` and `b` below `2^32` and
-/// `0 < b − a ≤ MAX_BATCH_SHARDS`; O1 into a fresh batch transcript; the
-/// batch blob of the shards' stage at `s = a`, its chain at `h_a` both its
-/// start and its cursor, products 1, nothing else. Nothing it reads is
-/// trusted here: `BATCH_END` holds the segment to its sink.
-pub fn batch_begin<B: Builder>(b: &mut B, ledger: &Ledger) -> Left<B::V> {
+/// `0 < b − a ≤ K`; `w_a`, the cursor's seal; O1 into a fresh batch
+/// transcript; the batch blob of the shards' stage at `s = a`, the walk's
+/// state at `a` both its start and its own, products 1, nothing else; the
+/// cursor's lanes beside it. Nothing it reads is held here: closing holds
+/// the segment (§4.4).
+pub fn batch_begin<B: Builder>(b: &mut B, ledger: &Ledger, k: usize) -> Left<B::V> {
     let e = enter(b, ledger);
     let mut r = e.record;
     assert_is(b, r.phase, phase::IDLE, ORDER);
@@ -326,33 +329,42 @@ pub fn batch_begin<B: Builder>(b: &mut B, ledger: &Ledger) -> Left<B::V> {
         b.assert_zero(x, ORDER);
     }
     let mut cur = Cursor(RECORD_BYTES);
-    let identity = b.load(cur.take(RATE), RATE);
+    let head = b.load(cur.take(2 * RATE), 2 * RATE);
     let glob = b.load_ext(cur.take(12), 6);
     let ends = b.load(cur.take(2), 2);
-    let h_a = b.load(cur.take(RATE), RATE);
+    let g_a = b.load(cur.take(1 + WIDTH), 1 + WIDTH);
+    let cursor = b.load(cur.take(shard::CURSOR_LANES), shard::CURSOR_LANES);
     let (a, end) = (ends[0], ends[1]);
     b.range(a, 32, BATCH_LEN);
     b.range(end, 32, BATCH_LEN);
     let one = b.one();
     let n = b.sub(end, a);
-    let n = b.sub(n, one);
-    const _: () = assert!(MAX_BATCH_SHARDS.is_power_of_two());
-    b.bound(n, MAX_BATCH_SHARDS.ilog2(), BATCH_LEN);
+    let short = b.sub(n, one);
+    b.bound(short, 32, BATCH_LEN);
+    let most = b.base(k as u64);
+    let room = b.sub(most, n);
+    b.bound(room, 32, BATCH_LEN);
+    let lanes: Vec<Lane<B::V>> = cursor.iter().map(|&x| Lane::Base(x)).collect();
+    let w_a = seal_lanes(b, seal::CURSOR, &lanes);
 
     let mut sp = b.fresh();
     opening::o1(b, &mut sp, glob[5], a, end);
     let sponge = shard::park(b, sp);
     let z = b.zero();
     let digest = |xs: &[B::V]| -> Digest<B::V> { core::array::from_fn(|j| xs[j]) };
+    let g_a: [B::V; 1 + WIDTH] = core::array::from_fn(|j| g_a[j]);
     let batch = Batch {
         stage: set(b, stage::SHARDS),
         a,
         b: end,
         s: a,
-        identity: digest(&identity),
+        identity: digest(&head),
+        kt: digest(&head[RATE..]),
         glob: core::array::from_fn(|j| glob[j]),
-        chain_a: digest(&h_a),
-        chain: digest(&h_a),
+        g_a,
+        g_s: g_a,
+        w_a,
+        w_s: w_a,
         products: [one, one],
         claims: [z; RATE],
         totals: [z; crate::programs::opening::generic::RUNNING_LANES],
@@ -361,7 +373,7 @@ pub fn batch_begin<B: Builder>(b: &mut B, ledger: &Ledger) -> Left<B::V> {
         sponge,
     };
     r.phase = set(b, phase::BATCH);
-    finish(b, ledger, r, e.anchor, &batch, Vec::new())
+    finish(b, ledger, r, e.anchor, &batch, vec![(Blob::Cursor, lanes)])
 }
 
 // -- the opening ---------------------------------------------------------------------

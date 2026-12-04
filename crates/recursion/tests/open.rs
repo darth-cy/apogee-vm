@@ -8,6 +8,9 @@
 //! a family out of order, a count unused or overrun, a family skipped, an
 //! admitted identity, a stale record or blob, a program's other variant — is
 //! refused. `tests/open_recorded.rs` opens a proved statement.
+//!
+//! **Compiled out** until stage 4b: `OPEN`'s header walk for the join's closing (K-shard stage 3b).
+#![cfg(any())]
 
 use std::mem::discriminant;
 

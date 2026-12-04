@@ -10,7 +10,7 @@ use std::fmt;
 use prover::{FamilyRegistration, ProverError, ProverSetup};
 use recursion::class::Class;
 use recursion::native::Item;
-use recursion::{NodeProof, ProveError, Table};
+use recursion::{NodeProof, ProveError};
 use verifier_core::{Kind, NodeInput, Profile, ProgramIdentity, VmConfig};
 
 use crate::{Deployment, JobRecord, Planning};
@@ -27,14 +27,6 @@ pub const BYTES_PER_ENTRY: u64 = 32;
 /// simultaneous allocations. A node job's estimate reads it.
 pub fn opening_allowance(shape: &[Kind]) -> u64 {
     prover::opening_bytes_of(shape)
-}
-
-/// A deployed class's fan-in (`docs/spec/orchestration.md` §1, §1.4): the
-/// most children a join of it takes, as its table at its menu estimates
-/// them, `recursion::cost::fan_in`. What a join's capacity holds is
-/// `recursion::cost`'s, asked as each join forms.
-pub fn fan_in(table: &Table) -> usize {
-    recursion::cost::fan_in(table)
 }
 
 /// A route of a block bound for recursion (`docs/spec/orchestration.md` §4,

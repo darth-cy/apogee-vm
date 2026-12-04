@@ -44,10 +44,9 @@ use verifier::{
     BlockClaim, BlockProof, NodeInput, NodeJournal, ProgramIdentity, PublicInputs, SetupClaim,
     VerifyingKey,
 };
-use verifier_core::wire::Writer;
 use verifier_core::{
-    claims_chain, write_claims, BoundaryFinals, Commitment, GkrProof, Opening, OpeningBatch,
-    ShardProof, SETUP_VARS, ZERO_DIGEST,
+    claims_chain, BoundaryFinals, Commitment, GkrProof, Opening, OpeningBatch, ShardProof,
+    SETUP_VARS, ZERO_DIGEST,
 };
 
 /// The usage line, which names the one form.
@@ -59,7 +58,11 @@ const F1: &str = "statement: the key's identity is not an admitted one";
 const F2: &str = "statement: the node's admitted identities are not the verifier's";
 const F4: &str = "statement: the journal lists an open segment";
 const F5: &str = "opening: the setup claim does not hold";
+// Kept for stage 4b's final-proof test over a leaf and its join.
+#[allow(dead_code)]
 const F6_COUNT: &str = "statement: the claims are not as many as the journal's";
+// Kept for stage 4b's final-proof test over a leaf and its join.
+#[allow(dead_code)]
 const F6_CHAIN: &str = "statement: the claims are not the journal's chain";
 
 // ---------------------------------------------------------------------------
@@ -146,6 +149,8 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+// Kept for stage 4b's final-proof test over a leaf and its join.
+#[allow(dead_code)]
 /// A claim as the CLI prints it: `<identity> <io>`, each digest's lanes'
 /// canonical bytes in order as lowercase hex, then a newline.
 fn claim_line(claim: &BlockClaim) -> String {
@@ -545,6 +550,8 @@ fn a_synthetic_final_proof_is_refused_at_f1_f2_and_f3() {
 // A real final proof
 // ---------------------------------------------------------------------------
 
+// Kept for stage 4b's final-proof test over a leaf and its join.
+#[allow(dead_code)]
 /// `guests/public-io`'s advice, as `crates/recursion/tests/leaf.rs` proves
 /// it.
 fn public_io_advice() -> Vec<u8> {
@@ -567,6 +574,7 @@ fn public_io_advice() -> Vec<u8> {
 /// a verifier admitting the app, its statement is not a node's (F2).
 #[test]
 #[ignore = "K-shard stage 3/4: the fixed order's N20 leaf verifies no run of K. Proves guests/public-io's block (a 2^20 statement), sets up N20's image and proves an N20 leaf, about 1.5 billion cells (orchestration.md §1.4): the dev server, --release --test-threads=1"]
+#[cfg(any())]
 fn a_final_proof_is_accepted_from_its_files_and_refused_altered() {
     use recursion::class::{Class, Menu};
     use recursion::native::Item;
@@ -683,6 +691,15 @@ fn a_final_proof_is_accepted_from_its_files_and_refused_altered() {
     final_form(&admitted_file(&dir, "app", &[vk.identity]), &dir, "base")
         .refused("statement: truncated");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Stage 4b rewrites [`a_final_proof_is_accepted_from_its_files_and_refused_altered`]
+/// over a leaf and the join that closes its block: a leaf closes none
+/// (`docs/spec/recursion.md` §4.4), so no leaf alone is a final proof's top.
+#[test]
+#[ignore = "K-shard stage 4b: a final proof's top is a join, which closes the block a leaf leaves open"]
+fn a_final_proof_waits_for_its_join() {
+    panic!("stage 4b: the final proof over a leaf and its join");
 }
 
 // ---------------------------------------------------------------------------

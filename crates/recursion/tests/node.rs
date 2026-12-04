@@ -8,6 +8,9 @@
 //! of §6.6), a padded batch among them, with the mask's and the kinds'
 //! refusals (§5.1) and `Refusal::Menu`, `#[ignore]`d with the proving
 //! suites.
+//!
+//! **Compiled out** until stage 4b: a join over its children and closings (K-shard stage 3b).
+#![cfg(any())]
 
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;

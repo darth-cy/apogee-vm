@@ -16,6 +16,9 @@
 //! rows as `recursion::cost` counts them: every batch's positions marked, a
 //! base block's strings empty, a child's lists one claim and no segment.
 //! `recursion::cost` over a proved block or child is the measure.
+//!
+//! **Compiled out** until stage 3: the probe over the menu tables, which the leaf's table replaces (K-shard stage 3b).
+#![cfg(any())]
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;

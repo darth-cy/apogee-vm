@@ -91,7 +91,7 @@ pub enum PlanError {
 /// layout, then [`lay`]. A batch under no shape, or one off the menu, is
 /// refused before the run, `Refusal::Menu`.
 pub fn plan(table: &Table, input: &NodeInput, items: &[Item]) -> Result<Plan, PlanError> {
-    let run = run_in(table.layout, input, &table.shapes(), items).map_err(PlanError::Refused)?;
+    let run = run_in(table.layout, input, &table.leaf, items).map_err(PlanError::Refused)?;
     lay(table, run)
 }
 

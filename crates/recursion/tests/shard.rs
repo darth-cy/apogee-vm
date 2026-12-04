@@ -18,20 +18,23 @@ use constraints::{family_circuit, CircuitArtifact, Coeff, PolyAddress, VirtualKi
 use field::{Fp, Fp2};
 use gkr::{BaseLayer, ExternalChallenges};
 use poly::{eq_eval, MultilinearPoly, PolyBacking};
+use recursion::node::take::Seg;
 use recursion::programs::frame;
-use recursion::programs::shard::run::{begin, claim_link, plan, shards, words_steps, Runner, Step};
+use recursion::programs::shard::run::{
+    begin, claim_link, plan, positions, shards, sponge_lanes, words_steps, Position, Runner, Step,
+};
 use recursion::programs::shard::{
     self as sh, last_words, piece_words, Batch, Challenges, Literals, INPUT, INPUT_STRING, OUTPUT,
     OUTPUT_STRING, PUBLIC_VARS,
 };
 use recursion::{Builder, Lane, Ledger, Native, Saved, Tape};
 use test_support::Rng;
-use verifier_core::node::legacy::{record_link, statement_records};
 use verifier_core::{
-    batch_transcript, commitment_digest, derive_global_phase, identity_digest, public_io_words,
-    shard_challenges, shard_transcript, string_digest, verify_shard_local, Commitment,
-    GlobalChallenges, Kind, PublicInputs, Setup, ShardProof, VerifyError, VerifyingKey, VmConfig,
-    TRIVIAL_TS_WINDOW, ZERO_DIGEST,
+    batch_transcript, commitment_digest, derive_global_phase, global_commit_bounded,
+    identity_digest, key_root, public_io_words, shard_challenges, shard_transcript, string_digest,
+    verify_shard_local, walk_positions, BoundaryState, Commitment, Cursor, GlobalChallenges,
+    GlobalSponge, Kind, PublicInputs, Segment, Setup, ShardProof, VerifyError, VerifyingKey,
+    VmConfig, TRIVIAL_TS_WINDOW, ZERO_DIGEST,
 };
 
 fn fp2(rng: &mut Rng) -> Fp2 {
@@ -273,14 +276,15 @@ fn both(
 ) -> (Result<(), VerifyError>, Result<(), VerifyError>) {
     let glob = derive_global_phase(vk, public, 0).expect("the statement is the key's");
     let native = verify_shard_local(vk, &glob, proof, public).map(|_| ());
+    let start = start_at(vk, public, position);
     let node = shards(
         ledger(),
         vk,
-        public,
+        &handoff(vk, public, &start, position + 1),
+        [&public.input, &public.output],
         &glob,
         core::slice::from_ref(proof),
-        position,
-        &ZERO_DIGEST,
+        &start,
     )
     .map(|_| ())
     .map_err(|r| *r.class());
@@ -290,6 +294,61 @@ fn both(
 fn digest2(d: &transcript::Digest) -> [Fp2; 8] {
     d.map(Fp2::from)
 }
+
+/// The boundary state at position `p` of `public` under `vk`: where a batch
+/// of one shard there starts, from the prover's one pass.
+fn start_at(vk: &VerifyingKey, public: &PublicInputs, p: u32) -> BoundaryState {
+    let (_, b) = global_commit_bounded(vk, public, 0, 1);
+    b.starts.get(p as usize).copied().unwrap_or(b.end)
+}
+
+/// Positions `[start, end)` as the batch's handoff carries them.
+fn handoff(
+    vk: &VerifyingKey,
+    public: &PublicInputs,
+    start: &BoundaryState,
+    end: u32,
+) -> Vec<Position> {
+    positions(&vk.config, public, start, end)
+}
+
+/// `BATCH_BEGIN`'s blob for `[start, end)` of `vk`'s block under `glob`,
+/// and the cursor's lanes beside it.
+fn begun(
+    vk: &VerifyingKey,
+    glob: &GlobalChallenges,
+    start: &BoundaryState,
+    end: u32,
+) -> (Vec<Fp>, Vec<Fp>) {
+    (
+        begin(
+            &vk.identity.0,
+            &key_root(vk),
+            glob,
+            [start.position, end],
+            start,
+        ),
+        start.cursor.lanes().to_vec(),
+    )
+}
+
+/// A boundary state of no statement: the zero sponge and cursor, for a
+/// blob whose walk no call reads.
+fn no_walk() -> BoundaryState {
+    BoundaryState {
+        position: 0,
+        global: GlobalSponge {
+            lanes: [Fp::ZERO; 16],
+            at: 0,
+        },
+        cursor: Cursor::ZERO,
+        seal: Cursor::ZERO.seal(),
+    }
+}
+
+/// Where `B.pending` lies in the batch blob's lanes: just before the batch
+/// sponge's 17.
+const PENDING_LANE: usize = Batch::<()>::LANES - 17 - 8;
 
 /// **An honest shard's run is `verify_shard_local`'s.** `SHARD` accepts it
 /// with the native digest, point and values; its record extends the chain
@@ -303,14 +362,15 @@ fn an_honest_shard_is_verify_shard_locals_claims() {
     let glob = derive_global_phase(&vk, &public, 0).unwrap();
     let claims =
         verify_shard_local(&vk, &glob, &proof, &public).expect("the native verifier accepts");
-    let (batch, computed) = shards(
+    let start = start_at(&vk, &public, 0);
+    let (batch, cursor, computed) = shards(
         ledger(),
         &vk,
-        &public,
+        &handoff(&vk, &public, &start, 1),
+        [&public.input, &public.output],
         &glob,
         core::slice::from_ref(&proof),
-        0,
-        &ZERO_DIGEST,
+        &start,
     )
     .expect("SHARD accepts");
     let s = &computed[0];
@@ -319,12 +379,14 @@ fn an_honest_shard_is_verify_shard_locals_claims() {
     assert_eq!(s.values, claims.values, "the values");
 
     let roots = [[proof.outputs[0], proof.outputs[1]]];
-    let records = statement_records(&vk, &public, &roots);
+    let end = walk_positions(&vk.config, &public, &start, 1).expect("the walk past position 0");
     assert_eq!(
-        batch.chain,
-        digest2(&record_link(&ZERO_DIGEST, &records[0])),
-        "h_1"
+        batch.g_s.map(|x| x.c0).to_vec(),
+        sponge_lanes(&end.global),
+        "g_1, walk_positions'"
     );
+    assert_eq!(batch.w_s, digest2(&end.seal), "w_1, the cursor's seal");
+    assert_eq!(cursor, end.cursor.lanes().to_vec(), "the cursor's lanes");
     assert_eq!(batch.products, roots[0], "the products");
     let j = vk
         .config
@@ -365,6 +427,188 @@ fn an_honest_shard_is_verify_shard_locals_claims() {
         got,
         digest2(&t.digest()),
         "O2's sponge is the batch transcript's"
+    );
+}
+
+/// **The statement walk is `walk_positions`', the segment
+/// `segment_of_batch`'s** (`docs/spec/recursion.md` §4.3, §6.6). The
+/// fixture's init shard and public windows, its input empty, beside three
+/// zero-window shards at ids 1, 2 and 5, their order interleaved at random
+/// (each a padded shard the native verifier accepts): at every batch split of
+/// `K = 1, 2, 3` and of the whole statement, each batch run from its
+/// boundary state alone — the prover's one pass, the handoff's positions —
+/// leaves the cursor's lanes and the segment `BATCH_END` takes: the walk's
+/// state at `b` and the cursor's seal there `walk_positions`', the products
+/// the batch's roots' and each string's digest where the batch holds its
+/// window, as `segment_of_batch` makes them.
+#[test]
+fn the_walk_is_walk_positions_at_every_split_and_order() {
+    let mut rng = Rng::new(17);
+    let vk = vc::vk();
+    let zero = vk
+        .config
+        .families
+        .iter()
+        .position(|(f, _)| *f == vc::ZERO)
+        .unwrap();
+    let add = vk
+        .config
+        .families
+        .iter()
+        .position(|(f, _)| *f == vc::ADD)
+        .unwrap();
+    for trial in 0..4 {
+        let mut public = vc::statement();
+        public.input.clear();
+        public.shard_counts[add] = 0;
+        public.shard_counts[zero] = 3;
+        public.windows = vec![1, 2, 5];
+        let mut pairs: Vec<(u32, Commitment)> = public
+            .order
+            .iter()
+            .copied()
+            .zip(public.memory_commitments.iter().cloned())
+            .filter(|(f, _)| *f != vc::ADD)
+            .collect();
+        pairs.extend((0..3).map(|_| (vc::ZERO, vc::memory_zeros(vc::ZERO, 16))));
+        if trial > 0 {
+            for i in (1..pairs.len()).rev() {
+                pairs.swap(i, rng.next_u64() as usize % (i + 1));
+            }
+        }
+        public.order = pairs.iter().map(|p| p.0).collect();
+        public.memory_commitments = pairs.into_iter().map(|p| p.1).collect();
+        let glob = derive_global_phase(&vk, &public, 0).expect("every interleaving is a statement");
+        let mut counts = std::collections::BTreeMap::<u32, u32>::new();
+        let order = public.order.clone();
+        let proofs: Vec<ShardProof> = order
+            .iter()
+            .map(|&f| {
+                let index = counts.entry(f).or_default();
+                let proof = padded(&vk, &mut public, f, *index, |_| {});
+                *index += 1;
+                proof
+            })
+            .collect();
+        for proof in &proofs {
+            verify_shard_local(&vk, &glob, proof, &public)
+                .expect("a padded shard the native accepts");
+        }
+        let n = order.len() as u32;
+        for k in [1, 2, 3, n] {
+            let (_, bounds) = global_commit_bounded(&vk, &public, 0, k);
+            for start in &bounds.starts {
+                let (a, b) = (start.position, (start.position + k).min(n));
+                let range = a as usize..b as usize;
+                let (batch, cursor, _) = shards(
+                    ledger(),
+                    &vk,
+                    &handoff(&vk, &public, start, b),
+                    [&public.input, &public.output],
+                    &glob,
+                    &proofs[range.clone()],
+                    start,
+                )
+                .unwrap_or_else(|r| panic!("an honest batch [{a}, {b}) of {order:?}: {r:?}"));
+                let end = walk_positions(&vk.config, &public, start, b).unwrap();
+                assert_eq!(cursor, end.cursor.lanes().to_vec(), "the cursor at {b}");
+                let (read, write) = proofs[range.clone()]
+                    .iter()
+                    .fold((Fp2::ONE, Fp2::ONE), |(r, w), p| {
+                        (r * p.outputs[0], w * p.outputs[1])
+                    });
+                let holds = |f: u32| order[range.clone()].contains(&f);
+                let want = Segment {
+                    identity: vk.identity,
+                    kt: key_root(&vk),
+                    glob,
+                    a,
+                    b,
+                    g_a: start.global,
+                    g_b: end.global,
+                    w_a: start.seal,
+                    w_b: end.seal,
+                    read,
+                    write,
+                    input: holds(vc::PIN)
+                        .then(|| string_digest(tags::PUBLIC_INPUT_STREAM, &public.input)),
+                    output: holds(vc::POUT)
+                        .then(|| string_digest(tags::PUBLIC_OUTPUT_STREAM, &public.output)),
+                };
+                assert_eq!(
+                    Seg::of(&batch).segment(),
+                    want,
+                    "trial {trial}, K = {k}, [{a}, {b}) of {order:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A zero window's id is the cursor's to hold (`docs/spec/recursion.md`
+/// §4.3): a position whose id is not above the last one taken is refused as
+/// a window not its shard's, though its proof is honest.
+#[test]
+fn a_zero_window_not_above_the_last_is_refused() {
+    let vk = vc::vk();
+    let zero = vk
+        .config
+        .families
+        .iter()
+        .position(|(f, _)| *f == vc::ZERO)
+        .unwrap();
+    let mut public = vc::statement();
+    public.input.clear();
+    public.shard_counts[zero] = 2;
+    public.windows = vec![3, 4];
+    public.order.extend([vc::ZERO, vc::ZERO]);
+    public
+        .memory_commitments
+        .extend((0..2).map(|_| vc::memory_zeros(vc::ZERO, 16)));
+    let add = public.order.iter().position(|f| *f == vc::ADD).unwrap();
+    public.order.remove(add);
+    public.memory_commitments.remove(add);
+    let a_index = vk
+        .config
+        .families
+        .iter()
+        .position(|(f, _)| *f == vc::ADD)
+        .unwrap();
+    public.shard_counts[a_index] = 0;
+    let glob = derive_global_phase(&vk, &public, 0).expect("the statement");
+    let n = public.order.len() as u32;
+    let proofs: Vec<ShardProof> = [(vc::ZERO, 0), (vc::ZERO, 1)]
+        .iter()
+        .map(|&(f, i)| padded(&vk, &mut public, f, i, |_| {}))
+        .collect();
+    let (_, bounds) = global_commit_bounded(&vk, &public, 0, n);
+    let start = bounds.starts[0];
+    let mut pos = handoff(&vk, &public, &start, n);
+    // The second window's id the first's: not above the last.
+    let (first, second) = (n as usize - 2, n as usize - 1);
+    pos[second].window = pos[first].window;
+    let mut all: Vec<ShardProof> = Vec::new();
+    let mut counts = std::collections::BTreeMap::<u32, u32>::new();
+    for p in &pos[..first] {
+        let index = counts.entry(p.family).or_default();
+        all.push(padded(&vk, &mut public, p.family, *index, |_| {}));
+        *index += 1;
+    }
+    all.extend(proofs);
+    let refused = shards(
+        ledger(),
+        &vk,
+        &pos,
+        [&public.input, &public.output],
+        &glob,
+        &all,
+        &start,
+    )
+    .unwrap_err();
+    assert_eq!(
+        *refused.class(),
+        sh::WINDOW,
+        "a zero window not above the last"
     );
 }
 
@@ -481,26 +725,42 @@ fn a_channel_that_does_not_balance_is_refused_at_its_channel() {
 fn another_variant_is_refused() {
     let (vk, public, proof) = init();
     let glob = derive_global_phase(&vk, &public, 0).unwrap();
-    let steps = plan(&vk, &public, &glob, core::slice::from_ref(&proof), 0).unwrap();
-    assert!(matches!(steps[..], [Step::Shard { .. }, Step::ShardEnd]));
-    let mut runner = Runner::new(ledger(), begin(&vk.identity.0, &glob, [0, 1], &ZERO_DIGEST));
+    let start = start_at(&vk, &public, 0);
+    let pos = handoff(&vk, &public, &start, 1);
+    let strings = [public.input.as_slice(), public.output.as_slice()];
+    let steps = plan(
+        &vk,
+        &pos,
+        strings,
+        &glob,
+        core::slice::from_ref(&proof),
+        &start,
+    )
+    .unwrap();
+    assert!(matches!(
+        steps[..],
+        [Step::Statement { .. }, Step::Shard { .. }, Step::ShardEnd]
+    ));
+    let (blob, cursor) = begun(&vk, &glob, &start, 1);
+    let mut runner = Runner::new(ledger(), blob, cursor);
     assert_eq!(runner.at(), 6, "O1 is 6 lanes");
     let sponge = runner.blob().sponge;
-    runner.step(&steps[0]).expect("SHARD");
+    runner.step(&steps[0]).expect("STATEMENT");
+    runner.step(&steps[1]).expect("SHARD");
     assert_eq!(runner.blob().sponge, sponge, "SHARD absorbs no O2");
     assert_eq!(
         runner.blob().stage,
         Fp2::from(Fp::from_u64(sh::stage::SHARD_END))
     );
     for at in [2, 4, 8] {
-        let fail = runner.step_at(&steps[1], Some(at)).unwrap_err();
+        let fail = runner.step_at(&steps[2], Some(at)).unwrap_err();
         assert_eq!(fail.class, frame::ORDER, "at {at}");
     }
-    runner.step(&steps[1]).expect("the blob's own variant");
+    runner.step(&steps[2]).expect("the blob's own variant");
     assert_eq!(runner.at(), 8, "O2 is 10 lanes");
     assert!(
         runner.step(&steps[0]).is_err(),
-        "a shard past the batch's end"
+        "a position past the batch's end"
     );
 }
 
@@ -511,18 +771,33 @@ fn another_variant_is_refused() {
 fn shard_end_runs_after_each_shard_and_only_then() {
     let (vk, public, proof) = init();
     let glob = derive_global_phase(&vk, &public, 0).unwrap();
-    let steps = plan(&vk, &public, &glob, core::slice::from_ref(&proof), 0).unwrap();
-    let blob = begin(&vk.identity.0, &glob, [0, 2], &ZERO_DIGEST);
+    let start = start_at(&vk, &public, 0);
+    let pos = handoff(&vk, &public, &start, 1);
+    let strings = [public.input.as_slice(), public.output.as_slice()];
+    let steps = plan(
+        &vk,
+        &pos,
+        strings,
+        &glob,
+        core::slice::from_ref(&proof),
+        &start,
+    )
+    .unwrap();
+    let (blob, cursor) = begun(&vk, &glob, &start, 2);
 
-    // A SHARD_END with no SHARD before it: the stage is SHARDS.
-    let mut runner = Runner::new(ledger(), blob.clone());
-    let fail = runner.step(&steps[1]).unwrap_err();
+    // A SHARD_END with no SHARD before it, and a SHARD with no STATEMENT:
+    // the stage is SHARDS.
+    let mut runner = Runner::new(ledger(), blob.clone(), cursor.clone());
+    let fail = runner.step(&steps[2]).unwrap_err();
     assert_eq!(fail.class, frame::ORDER, "SHARD_END first");
+    let fail = runner.step(&steps[1]).unwrap_err();
+    assert_eq!(fail.class, frame::ORDER, "SHARD before its STATEMENT");
 
     // Two SHARDs with no SHARD_END between: the stage is SHARD_END.
-    let mut runner = Runner::new(ledger(), blob.clone());
-    runner.step(&steps[0]).expect("SHARD");
-    let fail = runner.step(&steps[0]).unwrap_err();
+    let mut runner = Runner::new(ledger(), blob.clone(), cursor.clone());
+    runner.step(&steps[0]).expect("STATEMENT");
+    runner.step(&steps[1]).expect("SHARD");
+    let fail = runner.step(&steps[1]).unwrap_err();
     assert_eq!(fail.class, frame::ORDER, "SHARD twice");
 
     // A WORDS before the SHARD_END: the stage is SHARD_END.
@@ -531,10 +806,11 @@ fn shard_end_runs_after_each_shard_and_only_then() {
     assert_eq!(fail.class, frame::ORDER, "WORDS before SHARD_END");
 
     // A pending state not the one SHARD sealed.
-    let mut tampered = Runner::new(ledger(), blob);
-    tampered.step(&steps[0]).expect("SHARD");
+    let mut tampered = Runner::new(ledger(), blob, cursor);
+    tampered.step(&steps[0]).expect("STATEMENT");
+    tampered.step(&steps[1]).expect("SHARD");
     tampered.pending[3] += Fp::ONE;
-    let fail = tampered.step(&steps[1]).unwrap_err();
+    let fail = tampered.step(&steps[2]).unwrap_err();
     assert_eq!(fail.class, frame::BLOB, "a digest not SHARD's");
 }
 
@@ -568,7 +844,7 @@ fn shard_end_absorbs_the_digest_and_leaves_the_walk_pending() {
         for d in earlier {
             t.append_scalars(tags::SHARD_DIGEST, d);
         }
-        let mut blob = begin(&ZERO_DIGEST, &glob, [0, 4], &ZERO_DIGEST);
+        let mut blob = begin(&ZERO_DIGEST, &ZERO_DIGEST, &glob, [0, 4], &no_walk());
         let sponge = native(|b| {
             let mut sp = b.fresh();
             let lanes = [glob.digest.c0, glob.digest.c1, Fp::ZERO, Fp::from_u64(4)].map(Fp2::from);
@@ -588,14 +864,12 @@ fn shard_end_absorbs_the_digest_and_leaves_the_walk_pending() {
         end.extend_from_slice(&walk);
         blob[0] = Fp::from_u64(sh::stage::SHARD_END);
         blob[3] = Fp::from_u64((shards_before + 1).into());
-        // `B.pending`: after the head, `glob`, the two chains, the products,
-        // the claims and the two strings.
-        let at = 12 + 12 + 16 + 4 + 8 + 9 + 18;
+        let at = PENDING_LANE;
         blob[at..at + 8].copy_from_slice(&verifier_core::seal(
             constants::recursion::seal::BATCH,
             &end,
         ));
-        let mut runner = Runner::new(ledger(), blob.clone());
+        let mut runner = Runner::new(ledger(), blob.clone(), Cursor::ZERO.lanes().to_vec());
         runner.pending = end;
         let position = runner.at();
         assert_eq!(position, [6, 8, 2, 4][shards_before as usize]);
@@ -622,8 +896,8 @@ fn shard_end_absorbs_the_digest_and_leaves_the_walk_pending() {
         assert_eq!(got, digest2(&want), "O2 at position {position}");
         let before = Batch::from_lanes(&blob);
         assert_eq!(
-            (after.a, after.b, after.s, after.chain, after.claims),
-            (before.a, before.b, before.s, before.chain, before.claims),
+            (after.a, after.b, after.s, after.g_s, after.claims),
+            (before.a, before.b, before.s, before.g_s, before.claims),
             "nothing else moves"
         );
     }
@@ -703,15 +977,13 @@ fn walk(rng: &mut Rng, string: u64, bytes: &[u8], v_shift: Fp2) -> Runner {
         memory: core::array::from_fn(|_| fp2(rng)),
         digest: fp2(rng),
     };
-    let mut batch = begin(&ZERO_DIGEST, &glob, [0, 1], &ZERO_DIGEST);
-    // `B.pending`: after the head, `glob`, the two chains, the products,
-    // the claims and the two strings.
-    let at = 12 + 12 + 16 + 4 + 8 + 9 + 18;
+    let mut batch = begin(&ZERO_DIGEST, &ZERO_DIGEST, &glob, [0, 1], &no_walk());
+    let at = PENDING_LANE;
     batch[at..at + 8].copy_from_slice(&verifier_core::seal(
         constants::recursion::seal::BATCH,
         &pending,
     ));
-    let mut runner = Runner::new(ledger(), batch);
+    let mut runner = Runner::new(ledger(), batch, Cursor::ZERO.lanes().to_vec());
     runner.pending = pending;
     runner
 }

@@ -34,6 +34,9 @@
 //! suites, proves `guests/public-io`'s block and runs nodes over it: the
 //! block whole, and its batch as a leaf takes it, closed in `ctx1`, then
 //! sunk into `segs`.
+//!
+//! **Compiled out** until stage 3: RX against native over the leaf's table (K-shard stage 3b).
+#![cfg(any())]
 
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;

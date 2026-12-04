@@ -4,6 +4,9 @@
 //! admitted under its spec within its class's heights; a plan's frames flip
 //! after every phase call and run nothing past the last; and, recorded at
 //! the first run, each table's rows against §6.4.
+//!
+//! **Compiled out** until stage 3: the menu tables' tests, which the leaf's table replaces (K-shard stage 3b).
+#![cfg(any())]
 
 use std::collections::BTreeMap;
 
