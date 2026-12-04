@@ -21,7 +21,9 @@ pub mod run;
 pub mod server;
 pub mod sizes;
 
-pub use claims::{Chain, ClaimStream, Claims, ClaimsError, Storage};
+pub use claims::{
+    get_bytes, put_bytes, Chain, ClaimStream, Claims, ClaimsError, NodeStore, Storage, Stored,
+};
 pub use deployment::{
     check_guest, check_parameters, supports, Deployed, Deployment, DeploymentError, GuestLimit,
     JobRecord, RecordError, WINDOW_FAMILIES,

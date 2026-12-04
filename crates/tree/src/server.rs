@@ -8,14 +8,20 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use emulator::GuestIo;
-use prover::{BatchReady, ClosingInputs, Handover, Limits, ProverError, ProverSetup, SizeOf};
+use std::io::{self, Read, Write};
+
+use prover::{BatchReady, Handover, Limits, ProverError, ProverSetup, SizeOf, StreamingReport};
 use recursion::NodeProof;
 use verifier::proof_archive::{write_final, FinalPaths};
+// `recursion::NodeProof` carries the legacy lists and journal until K-shard
+// stage 4b moves the node to the new forms.
+use verifier_core::node::legacy::{NodeJournal, NodeLists};
 use verifier_core::{
-    BlockClaim, BlockProof, ProgramIdentity, PublicInputs, VerifyError, VerifyingKey,
+    BlockClaim, BlockProof, ClosingInputs, ProgramIdentity, PublicInputs, VerifyError,
+    VerifyingKey, ZERO_DIGEST,
 };
 
-use crate::claims::{ClaimStream, Claims, Storage};
+use crate::claims::{get_bytes, put_bytes, ClaimStream, Claims, Storage, Stored};
 use crate::deployment::{Deployment, JobRecord};
 use crate::fixed::Join;
 use crate::queue::Halt;
@@ -225,8 +231,20 @@ impl Work for Proving<'_> {
         };
         let summary =
             prover::prove_block_streaming(setup, io, d.k, self.server.params.s, &mut hook, 0)?;
+        // What a join's closing reads of the block once its positions are
+        // gone (`docs/spec/orchestration.md` §2): its header, its config the
+        // key's, and `z_n`.
+        let header = summary.closing.header;
+        let closing = ClosingInputs {
+            input: header.input,
+            output: header.output,
+            exit_status: header.exit_status,
+            shard_counts: header.shard_counts,
+            boundary: header.boundary,
+            last_zero_window: summary.closing.z_n,
+        };
         Ok(BlockDone {
-            closing: (summary.closing, summary.key),
+            closing: (closing, summary.key),
             claim: BlockClaim {
                 identity: summary.claim.0,
                 io: summary.claim.1,
@@ -275,6 +293,52 @@ impl Work for Proving<'_> {
             report: Vec::new(),
             begun: Instant::now(),
         })
+    }
+}
+
+fn invalid(why: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, why)
+}
+
+/// A node proof in storage: its block and its lists, its journal beside
+/// them; what its readers, a join and `Final`, read. Its rows and report are
+/// measurements, which storage does not keep.
+impl Stored for NodeProof {
+    fn store(&self, out: &mut dyn Write) -> io::Result<()> {
+        put_bytes(out, &self.block.to_bytes())?;
+        put_bytes(out, &self.lists.to_bytes())?;
+        put_bytes(out, &self.journal.to_bytes())
+    }
+
+    fn restore(input: &mut dyn Read) -> io::Result<NodeProof> {
+        let block = BlockProof::from_bytes(&get_bytes(input)?).map_err(invalid)?;
+        let lists = NodeLists::from_bytes(&get_bytes(input)?).map_err(invalid)?;
+        let journal = NodeJournal::from_bytes(&get_bytes(input)?).map_err(invalid)?;
+        Ok(NodeProof {
+            block,
+            lists,
+            journal,
+            rows: Default::default(),
+            report: StreamingReport::default(),
+        })
+    }
+}
+
+/// A block's closing inputs and its key's handle in storage.
+impl Stored for (ClosingInputs, ProgramIdentity) {
+    fn store(&self, out: &mut dyn Write) -> io::Result<()> {
+        put_bytes(out, &self.0.to_bytes())?;
+        let key = BlockClaim {
+            identity: self.1,
+            io: ZERO_DIGEST,
+        };
+        put_bytes(out, &key.to_bytes())
+    }
+
+    fn restore(input: &mut dyn Read) -> io::Result<(ClosingInputs, ProgramIdentity)> {
+        let inputs = ClosingInputs::from_bytes(&get_bytes(input)?).map_err(invalid)?;
+        let key = BlockClaim::from_bytes(&get_bytes(input)?).map_err(invalid)?;
+        Ok((inputs, key.identity))
     }
 }
 

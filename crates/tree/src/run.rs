@@ -8,7 +8,7 @@
 //! estimated or decided here: the slot counts and the queue's bound are the
 //! server's, held to the machine once as it starts (§4.4).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -19,7 +19,7 @@ use prover::ProverError;
 use transcript::Digest;
 use verifier_core::{BlockClaim, VerifyError};
 
-use crate::claims::{Claims, ClaimsError, Storage};
+use crate::claims::{Claims, ClaimsError, NodeStore, Storage, Stored};
 use crate::fixed::{FixedError, FixedTree, Join, Proof};
 use crate::queue::{Age, Halt, Queue};
 use crate::RecordError;
@@ -35,9 +35,11 @@ pub trait Work: Sync {
     type Batch: Send;
     /// What a block's job leaves in storage for the join closing it: its
     /// closing inputs and its key's handle.
-    type Closing: Send;
-    /// A node proof and its lists, in storage until its reader starts.
-    type Proof: Send;
+    type Closing: Stored;
+    /// A node proof and its lists, in storage until its reader starts: a
+    /// leaf's or a join's job writes it there and frees it, and its reader
+    /// loads it (§4.3).
+    type Proof: Stored;
     /// The final proof.
     type Final;
 
@@ -424,10 +426,12 @@ pub fn run<W: Work>(
         queue: &queue,
     };
     let reports: Mutex<Vec<JobReport>> = Mutex::new(Vec::new());
-    // Storage of stage 1's outputs: each block's closing inputs and batch
-    // count, and each leaf's proof by its batch's age.
-    let ended: Mutex<BTreeMap<u64, (W::Closing, u64)>> = Mutex::new(BTreeMap::new());
-    let leaves: Mutex<BTreeMap<Age, W::Proof>> = Mutex::new(BTreeMap::new());
+    // Storage of stage 1's outputs (§4.3): each block's closing inputs and
+    // key and each leaf's proof, written as its job ends and freed, read back
+    // by the join that reads it. Memory keeps a block's batch count alone.
+    let nodes = NodeStore::create(storage).map_err(|e| TreeError::Storage(e.to_string()))?;
+    let ended: Mutex<BTreeMap<u64, u64>> = Mutex::new(BTreeMap::new());
+    let leaves: Mutex<BTreeSet<Age>> = Mutex::new(BTreeSet::new());
 
     thread::scope(|scope| {
         for _ in 0..params.b {
@@ -456,8 +460,10 @@ pub fn run<W: Work>(
                                 );
                             } else if let Err(e) = claims.write(b, &done.claim) {
                                 failure.fail(job, e.into());
+                            } else if let Err(e) = nodes.put(&closing_name(b), &done.closing) {
+                                failure.fail(job, TreeError::Storage(e.to_string()));
                             } else {
-                                lock(&ended).insert(b, (done.closing, done.batches));
+                                lock(&ended).insert(b, done.batches);
                             }
                             lock(&reports).push(JobReport {
                                 job,
@@ -495,9 +501,13 @@ pub fn run<W: Work>(
                     let start_ns = ns(begun);
                     let job = Job::Leaf { block: b, batch: j };
                     match catch_unwind(AssertUnwindSafe(|| work.leaf(b, j, item))) {
-                        Ok(Ok(proof)) => {
-                            lock(&leaves).insert((b, j), proof);
-                        }
+                        // The proof to storage, and freed.
+                        Ok(Ok(proof)) => match nodes.put(&leaf_name(b, j), &proof) {
+                            Ok(()) => {
+                                lock(&leaves).insert((b, j));
+                            }
+                            Err(e) => failure.fail(job, TreeError::Storage(e.to_string())),
+                        },
                         Ok(Err(error)) => failure.fail(
                             job,
                             TreeError::Leaf {
@@ -529,19 +539,19 @@ pub fn run<W: Work>(
     let barrier_ns = ns(begun);
     let queue_max = queue.max_used();
     let admissions = queue.log();
-    let mut ended = ended.into_inner().unwrap_or_else(|e| e.into_inner());
-    let mut leaves = leaves.into_inner().unwrap_or_else(|e| e.into_inner());
+    let ended = ended.into_inner().unwrap_or_else(|e| e.into_inner());
+    let leaves = leaves.into_inner().unwrap_or_else(|e| e.into_inner());
     let mut batches = Vec::with_capacity(blocks as usize);
     for b in 0..blocks {
-        let Some((_, n)) = ended.get(&b) else {
+        let Some(&n) = ended.get(&b) else {
             return Err(TreeError::Missing { block: b, batch: 0 });
         };
-        batches.push(*n);
+        batches.push(n);
     }
     let tree = FixedTree::new(&batches, params.f).map_err(TreeError::Tree)?;
     for (b, &n) in batches.iter().enumerate() {
         for j in 0..n as usize {
-            if !leaves.contains_key(&(b as u64, j)) {
+            if !leaves.contains(&(b as u64, j)) {
                 return Err(TreeError::Missing {
                     block: b as u64,
                     batch: j,
@@ -549,26 +559,22 @@ pub fn run<W: Work>(
             }
         }
     }
+    drop(leaves);
     let chain = claims.chain()?;
 
-    // Stage 2: the fixed tree's joins, then `Final`.
+    // Stage 2: the fixed tree's joins, then `Final`. Each join loads its
+    // children and its closings from storage, and writes its proof there.
     let joins = tree.joins();
-    let mut leaf_proofs: Vec<Option<W::Proof>> = Vec::with_capacity(tree.leaves() as usize);
-    for (b, &n) in batches.iter().enumerate() {
-        for j in 0..n as usize {
-            leaf_proofs.push(leaves.remove(&(b as u64, j)));
-        }
-    }
-    let closings: Vec<Option<W::Closing>> = (0..blocks)
-        .map(|b| ended.remove(&b).map(|(c, _)| c))
-        .collect();
     let state = Mutex::new(Stage2 {
-        leaves: leaf_proofs,
-        joins: (0..joins.len()).map(|_| None).collect(),
-        closings,
+        done: vec![false; joins.len()],
         started: vec![false; joins.len()],
     });
     let changed = Condvar::new();
+    let leaf_name_of = |l: u64| {
+        let b = tree.block_of(l) as u64;
+        let first = tree.leaf(b, 0).expect("a block has a leaf");
+        leaf_name(b, (l - first) as usize)
+    };
     thread::scope(|scope| {
         for _ in 0..params.n_j {
             scope.spawn(|| loop {
@@ -580,8 +586,8 @@ pub fn run<W: Work>(
                     let ready = (0..joins.len()).find(|&i| {
                         !s.started[i]
                             && joins[i].children.iter().all(|c| match *c {
-                                Proof::Leaf(l) => s.leaves[l as usize].is_some(),
-                                Proof::Join(j) => s.joins[j].is_some(),
+                                Proof::Leaf(_) => true,
+                                Proof::Join(j) => s.done[j],
                             })
                     });
                     match ready {
@@ -595,56 +601,49 @@ pub fn run<W: Work>(
                     return;
                 };
                 s.started[i] = true;
-                let join = &joins[i];
-                let children: Vec<W::Proof> = join
-                    .children
-                    .iter()
-                    .map(|c| match *c {
-                        Proof::Leaf(l) => s.leaves[l as usize].take(),
-                        Proof::Join(j) => s.joins[j].take(),
-                    })
-                    .map(|p| p.expect("a ready join's children exist"))
-                    .collect();
-                let mut inputs = Vec::with_capacity(join.closes.len());
-                for &b in &join.closes {
-                    let c = s.closings[b as usize]
-                        .take()
-                        .expect("a block is closed once");
-                    inputs.push((b, c));
-                }
                 drop(s);
+                let join = &joins[i];
                 let job = Job::Join {
                     level: join.level,
                     index: join.index,
                 };
                 let start_ns = ns(begun);
-                let mut closing = Vec::with_capacity(inputs.len());
-                let mut storage_error = None;
-                for (block, c) in inputs {
-                    match chain.before(block) {
-                        Ok(h) => closing.push(Closing {
-                            block,
-                            inputs: c,
-                            chain: h,
-                        }),
-                        Err(e) => storage_error = Some(e),
+                let result = (|| {
+                    let storage = |e: std::io::Error| TreeError::Storage(e.to_string());
+                    let mut children = Vec::with_capacity(join.children.len());
+                    for c in &join.children {
+                        let name = match *c {
+                            Proof::Leaf(l) => leaf_name_of(l),
+                            Proof::Join(j) => join_name(j),
+                        };
+                        children.push(nodes.take::<W::Proof>(&name).map_err(storage)?);
                     }
-                }
-                let result = match storage_error {
-                    Some(e) => Err(TreeError::from(e)),
-                    None => {
+                    let mut closing = Vec::with_capacity(join.closes.len());
+                    for &block in &join.closes {
+                        closing.push(Closing {
+                            block,
+                            inputs: nodes
+                                .take::<W::Closing>(&closing_name(block))
+                                .map_err(storage)?,
+                            chain: chain.before(block)?,
+                        });
+                    }
+                    let proof =
                         match catch_unwind(AssertUnwindSafe(|| work.join(join, children, closing)))
                         {
-                            Ok(Ok(p)) => Ok(p),
-                            Ok(Err(error)) => Err(TreeError::Join {
-                                level: join.level,
-                                index: join.index,
-                                error,
-                            }),
-                            Err(_) => Err(TreeError::Panic { job }),
-                        }
-                    }
-                };
+                            Ok(Ok(p)) => p,
+                            Ok(Err(error)) => {
+                                return Err(TreeError::Join {
+                                    level: join.level,
+                                    index: join.index,
+                                    error,
+                                })
+                            }
+                            Err(_) => return Err(TreeError::Panic { job }),
+                        };
+                    // The proof to storage, and freed.
+                    nodes.put(&join_name(i), &proof).map_err(storage)
+                })();
                 lock(&reports).push(JobReport {
                     job,
                     layer: join.layer,
@@ -655,7 +654,7 @@ pub fn run<W: Work>(
                 });
                 let mut s = lock(&state);
                 match result {
-                    Ok(p) => s.joins[i] = Some(p),
+                    Ok(()) => s.done[i] = true,
                     Err(e) => failure.fail(job, e),
                 }
                 drop(s);
@@ -666,8 +665,9 @@ pub fn run<W: Work>(
     if let Some(e) = failure.take() {
         return Err(e);
     }
-    let mut s = state.into_inner().unwrap_or_else(|e| e.into_inner());
-    let top = s.joins[tree.top()].take().expect("every join has finished");
+    let top = nodes
+        .take::<W::Proof>(&join_name(tree.top()))
+        .map_err(|e| TreeError::Storage(e.to_string()))?;
     let start_ns = ns(begun);
     let output = match catch_unwind(AssertUnwindSafe(|| work.finish(top, &claims))) {
         Ok(r) => r?,
@@ -693,11 +693,23 @@ pub fn run<W: Work>(
     })
 }
 
-/// Stage 2's storage: each proof until its reader starts, each block's
-/// closing inputs until the join closing it starts.
-struct Stage2<P, C> {
-    leaves: Vec<Option<P>>,
-    joins: Vec<Option<P>>,
-    closings: Vec<Option<C>>,
+/// A leaf's proof's name in storage.
+fn leaf_name(block: u64, batch: usize) -> String {
+    format!("leaf-{block}-{batch}")
+}
+
+/// A join's proof's name in storage.
+fn join_name(join: usize) -> String {
+    format!("join-{join}")
+}
+
+/// A block's closing inputs' name in storage.
+fn closing_name(block: u64) -> String {
+    format!("closing-{block}")
+}
+
+/// Stage 2's progress: which joins have started and which are in storage.
+struct Stage2 {
+    done: Vec<bool>,
     started: Vec<bool>,
 }

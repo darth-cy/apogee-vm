@@ -74,10 +74,15 @@ fn the_oldest_waiting_batch_is_admitted_first() {
         rx.try_recv().is_err(),
         "nothing is admitted past the waiting old batch"
     );
-    // A leaf takes the 8: the old batch is admitted, then the younger.
+    // A leaf takes the 8: the old batch is admitted, then the younger, as
+    // the queue's log records; their threads may report in either order.
     assert_eq!(q.take().unwrap(), ((2, 0), "young, in"));
-    assert_eq!(rx.recv_timeout(WAIT).unwrap(), "old");
-    assert_eq!(rx.recv_timeout(WAIT).unwrap(), "young");
+    let mut woke = [
+        rx.recv_timeout(WAIT).unwrap(),
+        rx.recv_timeout(WAIT).unwrap(),
+    ];
+    woke.sort_unstable();
+    assert_eq!(woke, ["old", "young"]);
     older.join().unwrap();
     younger.join().unwrap();
     assert_eq!(q.log().unwrap(), vec![(2, 0), (0, 0), (1, 0)]);

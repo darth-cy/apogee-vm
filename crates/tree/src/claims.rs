@@ -264,3 +264,74 @@ impl Iterator for ClaimStream {
         })
     }
 }
+
+/// A value a run keeps in storage between its jobs (`docs/spec/orchestration.md`
+/// §4.3): a node proof and its lists, from its job's end until its reader
+/// starts, and a block's closing inputs and key, until the join closing it
+/// starts. Written whole and read back whole; nothing of it stays in memory
+/// between.
+pub trait Stored: Sized + Send {
+    fn store(&self, out: &mut dyn std::io::Write) -> io::Result<()>;
+    fn restore(input: &mut dyn Read) -> io::Result<Self>;
+}
+
+/// Write `bytes` behind their length.
+pub fn put_bytes(out: &mut dyn std::io::Write, bytes: &[u8]) -> io::Result<()> {
+    out.write_all(&(bytes.len() as u64).to_le_bytes())?;
+    out.write_all(bytes)
+}
+
+/// [`put_bytes`]'s reader.
+pub fn get_bytes(input: &mut dyn Read) -> io::Result<Vec<u8>> {
+    let mut len = [0u8; 8];
+    input.read_exact(&mut len)?;
+    let len = usize::try_from(u64::from_le_bytes(len))
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "a stored length past memory"))?;
+    let mut out = vec![0u8; len];
+    input.read_exact(&mut out)?;
+    Ok(out)
+}
+
+/// A run's node store: one file a stored value, under the run's storage,
+/// removed as its reader takes it.
+#[derive(Debug)]
+pub struct NodeStore {
+    dir: PathBuf,
+    _storage: Arc<Storage>,
+}
+
+impl NodeStore {
+    pub fn create(storage: &Arc<Storage>) -> io::Result<NodeStore> {
+        let dir = storage.dir().join("nodes");
+        fs::create_dir_all(&dir)?;
+        Ok(NodeStore {
+            dir,
+            _storage: Arc::clone(storage),
+        })
+    }
+
+    /// Store `value` as `name`.
+    pub fn put<T: Stored>(&self, name: &str, value: &T) -> io::Result<()> {
+        let file = File::create(self.dir.join(name))?;
+        let mut out = std::io::BufWriter::new(file);
+        value.store(&mut out)?;
+        std::io::Write::flush(&mut out)
+    }
+
+    /// Take `name` back, removing it from storage.
+    pub fn take<T: Stored>(&self, name: &str) -> io::Result<T> {
+        let path = self.dir.join(name);
+        let value = T::restore(&mut BufReader::new(File::open(&path)?))?;
+        fs::remove_file(&path)?;
+        Ok(value)
+    }
+
+    /// The values it holds.
+    pub fn len(&self) -> io::Result<usize> {
+        Ok(fs::read_dir(&self.dir)?.count())
+    }
+
+    pub fn is_empty(&self) -> io::Result<bool> {
+        Ok(self.len()? == 0)
+    }
+}

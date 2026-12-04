@@ -17,10 +17,12 @@ use std::time::Duration;
 
 use field::Fp;
 use prover::ProverError;
+use std::io::{self, Read, Write};
 use transcript::Digest;
+
 use tree::{
     run, BlockDone, Claims, Closing, FixedTree, Job, Join, NodeError, Out, Proof, RunParams,
-    Storage, TreeError, Work, MAX_WORKLOAD_BLOCKS,
+    Storage, Stored, TreeError, Work, MAX_WORKLOAD_BLOCKS,
 };
 use verifier_core::{claim_link, BlockClaim, ProgramIdentity, ZERO_DIGEST};
 
@@ -60,6 +62,55 @@ struct Node {
     covers: [u64; 2],
     layer: u32,
     closed: Vec<u64>,
+}
+
+fn u64s(out: &mut dyn Write, xs: &[u64]) -> io::Result<()> {
+    out.write_all(&(xs.len() as u64).to_le_bytes())?;
+    xs.iter().try_for_each(|x| out.write_all(&x.to_le_bytes()))
+}
+
+fn read_u64(input: &mut dyn Read) -> io::Result<u64> {
+    let mut b = [0u8; 8];
+    input.read_exact(&mut b)?;
+    Ok(u64::from_le_bytes(b))
+}
+
+fn read_u64s(input: &mut dyn Read) -> io::Result<Vec<u64>> {
+    let n = read_u64(input)?;
+    (0..n).map(|_| read_u64(input)).collect()
+}
+
+impl Stored for Node {
+    fn store(&self, out: &mut dyn Write) -> io::Result<()> {
+        u64s(
+            out,
+            &[self.covers[0], self.covers[1], u64::from(self.layer)],
+        )?;
+        u64s(out, &self.closed)
+    }
+
+    fn restore(input: &mut dyn Read) -> io::Result<Node> {
+        let head = read_u64s(input)?;
+        Ok(Node {
+            covers: [head[0], head[1]],
+            layer: head[2] as u32,
+            closed: read_u64s(input)?,
+        })
+    }
+}
+
+/// A stand-in block's closing inputs: its place.
+#[derive(Debug, PartialEq, Eq)]
+struct BlockId(u64);
+
+impl Stored for BlockId {
+    fn store(&self, out: &mut dyn Write) -> io::Result<()> {
+        out.write_all(&self.0.to_le_bytes())
+    }
+
+    fn restore(input: &mut dyn Read) -> io::Result<BlockId> {
+        Ok(BlockId(read_u64(input)?))
+    }
 }
 
 /// What to break.
@@ -138,7 +189,7 @@ impl Drop for Running<'_> {
 
 impl Work for StandIn {
     type Batch = (u64, usize, u64);
-    type Closing = u64;
+    type Closing = BlockId;
     type Proof = Node;
     type Final = (u32, Digest);
 
@@ -146,7 +197,7 @@ impl Work for StandIn {
         &self,
         b: u64,
         out: &mut (dyn Out<Self::Batch> + Send),
-    ) -> Result<BlockDone<u64>, ProverError> {
+    ) -> Result<BlockDone<BlockId>, ProverError> {
         let _r = self.enter(0);
         if let Some(&(_, delay)) = self.faults.block.iter().find(|(fb, _)| *fb == b) {
             thread::sleep(Duration::from_millis(delay));
@@ -163,7 +214,7 @@ impl Work for StandIn {
                 .map_err(|h| ProverError::Batch(format!("{h:?}")))?;
         }
         Ok(BlockDone {
-            closing: b,
+            closing: BlockId(b),
             claim: claim(b),
             batches: self.batches[b as usize],
             paused: 0,
@@ -194,7 +245,7 @@ impl Work for StandIn {
         &self,
         join: &Join,
         children: Vec<Node>,
-        closings: Vec<Closing<u64>>,
+        closings: Vec<Closing<BlockId>>,
     ) -> Result<Node, NodeError> {
         let _r = self.enter(2);
         if self.faults.join == Some((join.level, join.index)) {
@@ -221,7 +272,7 @@ impl Work for StandIn {
         let blocks: Vec<u64> = closings.iter().map(|c| c.block).collect();
         assert_eq!(blocks, join.closes);
         for c in &closings {
-            assert_eq!(c.inputs, c.block);
+            assert_eq!(c.inputs, BlockId(c.block));
             let mut h = ZERO_DIGEST;
             for b in 0..c.block {
                 h = claim_link(&h, &claim(b));
