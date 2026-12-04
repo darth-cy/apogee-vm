@@ -186,12 +186,17 @@ impl<T, R> Eager<T, R> {
 
     /// Whether a claim of the shard at statement position `at`, of batch `m`,
     /// is admitted by the pause rule: batch `m − 2` opened and handed over,
-    /// or `m < 2`; a stop admits everything, so no claim waits on it. A claim
-    /// held back is counted, once.
+    /// or `m < 2`. After a stop nothing is admitted, and no wait lasts
+    /// ([`Eager::wait_admitted`]): the claim's pipeline sees the stop and
+    /// claims nothing more, so no shard is held past the bound. A claim held
+    /// back is counted, once.
     pub(crate) fn admits(&self, at: usize) -> bool {
         let mut state = self.lock();
         let m = state.batch_of[at];
-        if state.stopped || m < state.next + 2 {
+        if state.stopped {
+            return false;
+        }
+        if m < state.next + 2 {
             return true;
         }
         if state.paused_at != Some(at) {
@@ -202,7 +207,7 @@ impl<T, R> Eager<T, R> {
     }
 
     /// Wait, holding no other lock, until the pause rule admits a claim of
-    /// the shard at `at`, or the openings stop.
+    /// the shard at `at`, or the openings stop, which ends it at once.
     pub(crate) fn wait_admitted(&self, at: usize) {
         let mut state = self.lock();
         let m = state.batch_of[at];
@@ -219,6 +224,11 @@ impl<T, R> Eager<T, R> {
     pub(crate) fn stop(&self) {
         self.lock().stopped = true;
         self.handed.notify_all();
+    }
+
+    /// Whether the openings have stopped.
+    pub(crate) fn stopped(&self) -> bool {
+        self.lock().stopped
     }
 
     /// The batches opened and handed over so far: a prefix, in batch order.
@@ -589,7 +599,7 @@ mod tests {
                     let (at, wait) = {
                         let mut claims = claims.lock().unwrap();
                         let at = claims.0;
-                        if at == n || error.lock().unwrap().is_some() {
+                        if at == n || eager.stopped() {
                             return;
                         }
                         if !eager.admits(at) {
@@ -675,10 +685,11 @@ mod tests {
         assert_eq!(handed, [0, 1, 2, 3], "nothing past the failed batch");
     }
 
-    /// **A stop admits every claim.** A claim the rule holds back is admitted
-    /// once the openings stop, so a failure never leaves a worker waiting.
+    /// **A stop ends every wait and admits nothing.** A claim the rule holds
+    /// back is woken by the stop and admitted no more, so a failure never
+    /// leaves a worker waiting, nor lets one claim past the bound.
     #[test]
-    fn a_stop_admits_every_claim() {
+    fn a_stop_ends_every_wait_and_admits_nothing() {
         let eager: Eager<usize, Opening> = Eager::new(verifier_core::runs_of(9, 2), 9);
         assert!(eager.admits(3), "batch 1 needs nothing handed over");
         assert!(!eager.admits(4), "batch 2 waits for batch 0");
@@ -693,7 +704,8 @@ mod tests {
             eager.stop();
         });
         assert_eq!(woken.load(Ordering::SeqCst), 1, "the stop woke it");
-        assert!(eager.admits(8));
+        assert!(!eager.admits(3), "nothing is admitted after a stop");
+        eager.wait_admitted(8);
         assert_eq!(eager.handed_over(), 0);
     }
 

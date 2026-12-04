@@ -963,16 +963,20 @@ fn pass2<H: Handover>(
     report.batches = args.batches.len();
     let handoff = Handoff {
         setup,
-        statement: &global.statement,
-        order: &order,
-        boundaries: args.boundaries,
-        glob: GlobalChallenges {
-            memory: global.memory_challenges,
-            digest: global.digest,
+        shared: Shared {
+            config,
+            statement: &global.statement,
+            order: &order,
+            boundaries: args.boundaries,
+            glob: GlobalChallenges {
+                memory: global.memory_challenges,
+                digest: global.digest,
+            },
+            key: setup.vk.identity,
+            layer: args.layer,
+            batches: args.batches.len(),
+            k,
         },
-        layer: args.layer,
-        batches: args.batches.len(),
-        k,
         limits: args
             .hook
             .lock()
@@ -1148,12 +1152,12 @@ fn pass2<H: Handover>(
 /// admitted once batch `m − 2` has been opened and handed over; refused, its
 /// worker waits outside the pipeline's lock, the shard left unclaimed and the
 /// executor unstepped, until a hand-over or a stop.
-struct PauseRule<'e> {
-    eager: &'e Eager<(ShardProof, HeldShard), ()>,
+struct PauseRule<'e, T, R> {
+    eager: &'e Eager<T, R>,
     at: &'e HashMap<ShardId, usize>,
 }
 
-impl Gate for PauseRule<'_> {
+impl<T: Send, R: Send> Gate for PauseRule<'_, T, R> {
     fn reserve(&self, id: ShardId) -> Result<(), u64> {
         let at = self.at[&id];
         match self.eager.admits(at) {
@@ -1167,20 +1171,87 @@ impl Gate for PauseRule<'_> {
     fn stop(&self) {
         self.eager.stop();
     }
+    fn stopped(&self) -> bool {
+        self.eager.stopped()
+    }
 }
 
 /// What every batch of a block hands over shares, fixed once pass 1 has fixed
-/// the statement, and the hook it hands them to.
-struct Handoff<'a, 'h, H> {
-    setup: &'a ProverSetup,
+/// the statement: what [`Shared::ready`] makes each [`BatchReady`] of.
+struct Shared<'a> {
+    config: &'a VmConfig,
     statement: &'a PublicInputs,
     /// The statement's shards, `(family, index)` a position.
     order: &'a [ShardId],
     boundaries: &'a Boundaries,
     glob: GlobalChallenges,
+    key: ProgramIdentity,
     layer: u32,
     batches: usize,
     k: u32,
+}
+
+impl Shared<'_> {
+    /// The batch at `start`, its proofs `proofs` and its opening `opening`,
+    /// as it is handed over: every buffer its own, at its final length — its
+    /// positions the statement's, its boundary state pass 1's at `start`, the
+    /// strings where it holds their windows, the key by its handle.
+    fn ready(&self, start: u32, proofs: &[ShardProof], opening: &OpeningBatch) -> BatchReady {
+        let batch = (start / self.k) as usize;
+        let positions: Vec<Position> = (opening.start as usize..opening.end as usize)
+            .map(|p| {
+                let (family, index) = self.order[p];
+                Position {
+                    family,
+                    window: position_window(self.config, &self.statement.windows, family, index),
+                    memory: self.statement.memory_commitments[p].clone(),
+                }
+            })
+            .collect();
+        let holds = |family: FamilyId| positions.iter().any(|p| p.family == family);
+        let strings = Strings {
+            input: holds(constants::family::PUBLIC_INPUT).then(|| self.statement.input.clone()),
+            output: holds(constants::family::PUBLIC_OUTPUT).then(|| self.statement.output.clone()),
+        };
+        BatchReady {
+            block: 0,
+            batch,
+            batches: self.batches,
+            shards: proofs.to_vec(),
+            opening: opening.clone(),
+            positions,
+            glob: self.glob,
+            start: self.boundaries.starts[batch],
+            strings,
+            key: self.key,
+            layer: self.layer,
+        }
+    }
+}
+
+/// Hold a handed-over batch's bytes to the limits' `P`
+/// (`docs/spec/orchestration.md` §4.6, §7.1).
+fn held_to(limits: &Limits, ready: &BatchReady) -> Result<(), ProverError> {
+    let Some(bound) = limits.batch else {
+        return Ok(());
+    };
+    let size = ready.bytes();
+    match size > bound {
+        true => Err(ProverError::Sizing {
+            batch: ready.batch,
+            of: SizeOf::Batch,
+            size,
+            bound,
+        }),
+        false => Ok(()),
+    }
+}
+
+/// [`Shared`], the setup, the hook's limits and the hook a block's batches
+/// are handed to.
+struct Handoff<'a, 'h, H> {
+    setup: &'a ProverSetup,
+    shared: Shared<'a>,
     limits: Limits,
     hook: &'a Mutex<&'h mut H>,
 }
@@ -1203,7 +1274,7 @@ impl<H: Handover> Handoff<'_, '_, H> {
         let size = crate::opening_allowance(&kinds);
         match size > bound {
             true => Err(ProverError::Sizing {
-                batch: (start / self.k) as usize,
+                batch: (start / self.shared.k) as usize,
                 of: SizeOf::Opening,
                 size,
                 bound,
@@ -1221,58 +1292,13 @@ impl<H: Handover> Handoff<'_, '_, H> {
         proofs: Vec<ShardProof>,
         opening: OpeningBatch,
     ) -> Result<(), ProverError> {
-        let ready = self.ready(start, &proofs, &opening);
-        if let Some(bound) = self.limits.batch {
-            let size = ready.bytes();
-            if size > bound {
-                return Err(ProverError::Sizing {
-                    batch: ready.batch,
-                    of: SizeOf::Batch,
-                    size,
-                    bound,
-                });
-            }
-        }
+        let ready = self.shared.ready(start, &proofs, &opening);
+        held_to(&self.limits, &ready)?;
         // The openings run one at a time, so the hook's lock is never
         // contended; a poisoned one is a panic in another opener, which the
         // caller re-raises.
         let mut hook = self.hook.lock().unwrap_or_else(PoisonError::into_inner);
         hook.handover(ready)
-    }
-
-    /// The batch at `start`, its proofs `proofs` and its opening `opening`, as
-    /// it is handed over: every buffer its own, at its final length.
-    fn ready(&self, start: u32, proofs: &[ShardProof], opening: &OpeningBatch) -> BatchReady {
-        let batch = (start / self.k) as usize;
-        let config = &self.setup.program.config;
-        let positions: Vec<Position> = (opening.start as usize..opening.end as usize)
-            .map(|p| {
-                let (family, index) = self.order[p];
-                Position {
-                    family,
-                    window: position_window(config, &self.statement.windows, family, index),
-                    memory: self.statement.memory_commitments[p].clone(),
-                }
-            })
-            .collect();
-        let holds = |family: FamilyId| positions.iter().any(|p| p.family == family);
-        let strings = Strings {
-            input: holds(constants::family::PUBLIC_INPUT).then(|| self.statement.input.clone()),
-            output: holds(constants::family::PUBLIC_OUTPUT).then(|| self.statement.output.clone()),
-        };
-        BatchReady {
-            block: 0,
-            batch,
-            batches: self.batches,
-            shards: proofs.to_vec(),
-            opening: opening.clone(),
-            positions,
-            glob: self.glob,
-            start: self.boundaries.starts[batch],
-            strings,
-            key: self.setup.vk.identity,
-            layer: self.layer,
-        }
     }
 }
 
@@ -1537,6 +1563,11 @@ trait Gate: Sync {
     fn wait(&self, ticket: u64);
     /// The pipeline has stopped: end every wait, and refuse nothing.
     fn stop(&self);
+    /// Whether the gate has stopped on its own — a failure where its waits
+    /// are kept — so the pipeline claims nothing more.
+    fn stopped(&self) -> bool {
+        false
+    }
 }
 
 /// No gate: every claim at once, as without a cap.
@@ -1814,6 +1845,13 @@ impl<'a, E> Source<'a, E> {
     /// claimed if `gate` admits it ([`Source::claim`]); refused if not, the
     /// shard left waiting; or none.
     fn turn(&mut self, gate: &dyn Gate) -> Result<(u64, ShardChunk), NoShard> {
+        // A gate stopped by a failure of its own — an opening's — claims
+        // nothing more: it admits nothing after the stop and its waits end at
+        // once, so a refused claim comes back here and stops. The failure is
+        // recorded as its worker gives its shard back.
+        if gate.stopped() {
+            self.stop = true;
+        }
         let Some(id) = self.next() else {
             return Err(NoShard::Done { stopped: self.stop });
         };
@@ -2377,5 +2415,321 @@ mod tests {
             .map_err(|panic| panic.downcast_ref::<&str>().copied())
         });
         assert_eq!(outcome, Err(Some("the fifth")), "the panic, as itself");
+    }
+
+    // -----------------------------------------------------------------------
+    // The hand-over (`docs/spec/orchestration.md` §2)
+    // -----------------------------------------------------------------------
+
+    use constants::family::{
+        ADD_SUB_LUI_AUIPC as ADD, ADVICE_WINDOWS as ADV, INIT_TEARDOWN as INIT,
+        PUBLIC_INPUT as PIN, PUBLIC_OUTPUT as POUT, ZERO_WINDOWS as ZERO,
+    };
+    use constants::transcript_tags as tags;
+    use field::Fp;
+    use transcript::{Transcript, TranscriptSnapshot};
+    use verifier_core::{
+        absorb_commitment, global_commit_bounded, GlobalSponge, Opening, Setup, VerifyingKey,
+    };
+
+    /// A key of `config` with no circuit: all the global transcript reads of
+    /// one is its config and its identity.
+    fn bare_key(config: VmConfig) -> VerifyingKey {
+        VerifyingKey {
+            code_version: family::CODE_VERSION,
+            config,
+            entry_pc: 0x1_0000,
+            identity: ProgramIdentity([Fp::from_u64(7); 8]),
+            setup_commitments: Vec::new(),
+            circuits: Vec::new(),
+            pcs: Setup::default(),
+        }
+    }
+
+    /// A statement whose execution order interleaves its families, as any
+    /// order the occurrence rule admits may (`docs/spec/proof.md` §1.2):
+    /// three add/sub shards, an init, zero windows 5 and 9 and the public
+    /// pair, each memory commitment a distinct dummy.
+    fn interleaved() -> (VmConfig, PublicInputs) {
+        let config = VmConfig {
+            families: vec![
+                (ADD, 1 << 20),
+                (INIT, 1 << 16),
+                (ZERO, 1 << 16),
+                (PIN, family::PUBLIC_WINDOW_HEIGHT),
+                (POUT, family::PUBLIC_WINDOW_HEIGHT),
+                (ADV, 1 << 16),
+            ],
+            bytecode_size_words: 1 << 20,
+        };
+        let statement = PublicInputs {
+            input: vec![1, 2, 3],
+            output: vec![4, 5],
+            exit_status: 0,
+            shard_counts: vec![3, 1, 2, 1, 1, 0],
+            order: vec![ADD, ZERO, ADD, INIT, ZERO, PIN, ADD, POUT],
+            windows: vec![5, 9],
+            boundary: BoundaryFinals {
+                reg_ts: [0; 32],
+                pc_ts: 120,
+                reg_values: [0; 31],
+            },
+            memory_commitments: (0..8u64)
+                .map(|p| Commitment(vec![vec![Fp::from_u64(p + 1); 4]]))
+                .collect(),
+        };
+        (config, statement)
+    }
+
+    /// `interleaved`'s batches at `K = 3` as the prover hands them over,
+    /// their proofs left out and their openings empty: what is under test is
+    /// the rest; and the statement's boundary states.
+    fn handed_over() -> (VmConfig, PublicInputs, Boundaries, Vec<BatchReady>) {
+        let (config, statement) = interleaved();
+        let vk = bare_key(config.clone());
+        let k = 3;
+        let (global, boundaries) = global_commit_bounded(&vk, &statement, 0, k);
+        let order = statement_shards(&config, &statement);
+        let batches = runs_of(statement.order.len() as u32, k);
+        let shared = Shared {
+            config: &config,
+            statement: &statement,
+            order: &order,
+            boundaries: &boundaries,
+            glob: GlobalChallenges {
+                memory: global.memory,
+                digest: global.digest,
+            },
+            key: vk.identity,
+            layer: 0,
+            batches: batches.len(),
+            k,
+        };
+        let readies = batches
+            .iter()
+            .map(|&[a, b]| {
+                let opening = OpeningBatch {
+                    start: a,
+                    end: b,
+                    opening: Opening::default(),
+                };
+                shared.ready(a, &[], &opening)
+            })
+            .collect();
+        (config, statement, boundaries, readies)
+    }
+
+    /// The transcript a boundary state's global sponge resumes: it has only
+    /// absorbed, so its squeeze position is the rate's.
+    fn resumed(global: GlobalSponge) -> Transcript {
+        let mut buf = [0u8; 256];
+        let state = (global.lanes, global.at as u8, transcript::RATE as u8);
+        let bytes = postcard::to_slice(&state, &mut buf).expect("a snapshot encodes");
+        let snapshot: TranscriptSnapshot = postcard::from_bytes(bytes).expect("and decodes");
+        Transcript::restore(&snapshot)
+    }
+
+    /// **A nonfirst batch's handoff carries what its leaf needs**
+    /// (`docs/spec/orchestration.md` §2, `docs/spec/recursion.md` §4.3):
+    /// from the handoff alone — no other batch, no statement — the cursor's
+    /// values are what their seal seals, and walking the batch's own
+    /// positions from its boundary state, the global sponge through each
+    /// position's G6a messages and the cursor past each, reaches the next
+    /// batch's boundary state, or the statement's end after the last. Its
+    /// strings are the ones it holds the windows of, and its key goes by its
+    /// handle.
+    #[test]
+    fn a_nonfirst_batch_carries_what_its_leaf_needs() {
+        let (_, statement, boundaries, readies) = handed_over();
+        assert_eq!(readies.len(), 3, "runs of three over eight positions");
+        for (j, ready) in readies.iter().enumerate().skip(1) {
+            assert_eq!(
+                ready.start.cursor.seal(),
+                ready.start.seal,
+                "batch {j}'s seal"
+            );
+            let next = readies.get(j + 1).map_or(boundaries.end, |r| r.start);
+            let mut cursor = ready.start.cursor;
+            let mut t = resumed(ready.start.global);
+            for p in &ready.positions {
+                t.append_scalars(
+                    tags::SHARD_POSITION,
+                    &[Fp::from_u64(p.family.into()), Fp::from_u64(p.window.into())],
+                );
+                absorb_commitment(&mut t, tags::MEMORY_COMMITMENT, &p.memory);
+                cursor.take(p.family, p.window);
+            }
+            assert_eq!(
+                cursor, next.cursor,
+                "batch {j}'s walk reaches the next start"
+            );
+            assert_eq!(
+                GlobalSponge::of(&t.snapshot()),
+                next.global,
+                "batch {j}'s sponge reaches the next start"
+            );
+            assert_eq!(ready.batch, j);
+            assert_eq!(ready.batches, 3);
+            assert_eq!(ready.key, ProgramIdentity([Fp::from_u64(7); 8]));
+        }
+        // Batch 1 starts past two add/sub shards and zero window 5.
+        assert_eq!(readies[1].start.cursor.counts[ADD as usize], 2);
+        assert_eq!(readies[1].start.cursor.last_zero, 5);
+        assert_eq!(boundaries.end.cursor.last_zero, 9, "z_n");
+        assert_eq!(readies[0].strings, Strings::default());
+        assert_eq!(
+            readies[1].strings,
+            Strings {
+                input: Some(statement.input.clone()),
+                output: None
+            },
+            "batch 1 holds the public input's window"
+        );
+        assert_eq!(
+            readies[2].strings,
+            Strings {
+                input: None,
+                output: Some(statement.output.clone())
+            },
+            "batch 2 holds the journal's"
+        );
+    }
+
+    /// **`Collect` assembles the statement its batches spell**
+    /// (`docs/spec/streaming.md` §1): the header and the batches' positions
+    /// in batch order give back the statement whole — its order, its zero
+    /// windows and its memory commitments — and the openings in batch order.
+    #[test]
+    fn collect_assembles_the_statement_its_batches_spell() {
+        let (config, statement, boundaries, readies) = handed_over();
+        let mut collect = Collect::default();
+        for ready in readies {
+            collect.handover(ready).expect("collected");
+        }
+        let identity = ProgramIdentity([Fp::from_u64(7); 8]);
+        let summary = BlockSummary {
+            closing: ClosingInputs {
+                header: BlockHeader {
+                    config,
+                    input: statement.input.clone(),
+                    output: statement.output.clone(),
+                    exit_status: statement.exit_status,
+                    shard_counts: statement.shard_counts.clone(),
+                    boundary: statement.boundary,
+                },
+                z_n: boundaries.end.cursor.last_zero,
+            },
+            key: identity,
+            claim: (
+                identity,
+                verifier_core::io_digest(&statement.input, &statement.output),
+            ),
+            batches: 3,
+            report: StreamingReport::default(),
+        };
+        let block = collect.into_block(&summary);
+        assert_eq!(block.statement, statement);
+        let ranges: Vec<[u32; 2]> = block.openings.iter().map(|o| [o.start, o.end]).collect();
+        assert_eq!(ranges, [[0, 3], [3, 6], [6, 8]]);
+    }
+
+    /// **A batch past `P` is a sizing error, and its bytes are what it
+    /// holds** (`docs/spec/orchestration.md` §4.6, §7.1): held to a bound one
+    /// byte under its bytes, a batch is refused naming both; at its bytes, or
+    /// with no bound, it passes; and its strings are counted at their
+    /// capacity.
+    #[test]
+    fn a_batch_past_its_bound_is_a_sizing_error() {
+        let (_, _, _, readies) = handed_over();
+        let ready = &readies[1];
+        let bytes = ready.bytes();
+        let limits = |batch| Limits {
+            opening: None,
+            batch,
+        };
+        assert_eq!(
+            held_to(&limits(Some(bytes - 1)), ready),
+            Err(ProverError::Sizing {
+                batch: 1,
+                of: SizeOf::Batch,
+                size: bytes,
+                bound: bytes - 1
+            })
+        );
+        assert_eq!(held_to(&limits(Some(bytes)), ready), Ok(()));
+        assert_eq!(held_to(&limits(None), ready), Ok(()));
+        let mut bare = ready.clone();
+        bare.strings = Strings::default();
+        let input = ready
+            .strings
+            .input
+            .as_ref()
+            .expect("batch 1 holds the input");
+        assert_eq!(bytes - bare.bytes(), input.capacity() as u64);
+    }
+
+    /// **The pause rule in the pipeline** (`docs/spec/streaming.md` §2, §5):
+    /// `guests/shards`' filled shards, four workers, runs of two, each shard
+    /// placed as it is worked and each batch "opened" by a stand-in. Every
+    /// batch is handed over, in batch order, with at most `2K` held, the bound
+    /// asserted at every placing; whether claims are held back is the
+    /// schedule's, which `eager`'s simulation holds to the rule. Then the same
+    /// with batch 2's opening failing with a
+    /// sizing error while claims wait on it: the pipeline returns the error,
+    /// no wait outlasting it.
+    #[test]
+    fn the_pause_rule_holds_the_pipeline_and_a_sizing_error_ends_it() {
+        let (measured, error) = within_a_minute(|| {
+            let guest = shards();
+            let (want, _) = reference(&guest);
+            let order: Vec<ShardId> = want.iter().map(|(id, _)| *id).collect();
+            let at = positions(&order);
+            let k = 2;
+            let run_with = |fail: Option<u32>| {
+                let eager: Eager<usize, ()> = Eager::bounded(
+                    runs_of(order.len() as u32, k),
+                    order.len(),
+                    Some(2 * k as usize),
+                );
+                let gate = PauseRule {
+                    eager: &eager,
+                    at: &at,
+                };
+                // Openings slower than the executor fills most shards, so
+                // claims tend to run two batches ahead and wait.
+                let open = |start: u32, _: Vec<usize>| -> Result<(), ProverError> {
+                    std::thread::sleep(Duration::from_millis(20));
+                    match Some(start / k) == fail {
+                        true => Err(ProverError::Sizing {
+                            batch: (start / k) as usize,
+                            of: SizeOf::Batch,
+                            size: 2,
+                            bound: 1,
+                        }),
+                        false => Ok(()),
+                    }
+                };
+                let piped = pipeline(2, run(&guest), 4, &gate, None, |chunk| {
+                    let p = at[&(chunk.family, chunk.index)];
+                    eager.place_or(p, p, 1, &open)
+                });
+                (piped.map(|_| ()), eager)
+            };
+            let (clean, eager) = run_with(None);
+            clean.expect("nothing fails");
+            let (_, measured) = eager.finish();
+            let (failed, _) = run_with(Some(2));
+            (measured, failed.err())
+        });
+        assert!(measured.held_shards <= 4, "{measured:?}");
+        assert_eq!(
+            error,
+            Some(ProverError::Sizing {
+                batch: 2,
+                of: SizeOf::Batch,
+                size: 2,
+                bound: 1
+            })
+        );
     }
 }
