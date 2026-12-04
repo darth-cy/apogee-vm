@@ -232,17 +232,8 @@ impl Work for Proving<'_> {
         // What a join's closing reads of the block once its positions are
         // gone (`docs/spec/orchestration.md` §2): its header, its config the
         // key's, and `z_n`.
-        let header = summary.closing.header;
-        let closing = ClosingInputs {
-            input: header.input,
-            output: header.output,
-            exit_status: header.exit_status,
-            shard_counts: header.shard_counts,
-            boundary: header.boundary,
-            last_zero_window: summary.closing.z_n,
-        };
         Ok(BlockDone {
-            closing: (closing, summary.key),
+            closing: (summary.closing, summary.key),
             claim: BlockClaim {
                 identity: summary.claim.0,
                 io: summary.claim.1,

@@ -1063,7 +1063,10 @@ fn each_handed_over_batch_carries_its_boundary_state() {
     let block = batches.into_block(&summary);
     let (_, boundaries) = global_commit_bounded(&setup.vk, block.statement(), 0, 2);
     assert_eq!(handed.len(), 3, "three runs of two");
-    assert_eq!(summary.closing.z_n, boundaries.end.cursor.last_zero);
+    assert_eq!(
+        summary.closing.last_zero_window,
+        boundaries.end.cursor.last_zero
+    );
     assert_eq!(summary.key, setup.vk.identity);
     for (j, ready) in handed.iter().enumerate() {
         assert_eq!(ready.batch, j, "handed over in batch order");

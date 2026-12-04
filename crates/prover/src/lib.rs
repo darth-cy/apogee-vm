@@ -114,9 +114,9 @@ use verifier_core::{
 pub use fill::{family_fill, Fill, ShardRows, ShardSource};
 pub use phases::{advance, finish, prove_block, Resume};
 pub use streaming::{
-    prove_block_streaming, witness_block_streaming, BatchReady, BlockHeader, BlockSummary,
-    ClosingInputs, Collect, Handover, Limits, Position, ShardWitness, StreamingReport, Strings,
-    WitnessError, WitnessedBlock, DEFAULT_MAX_IN_FLIGHT,
+    prove_block_streaming, witness_block_streaming, BatchReady, BlockSummary, ClosingInputs,
+    Collect, Handover, Limits, Position, ShardWitness, StreamingReport, Strings, WitnessError,
+    WitnessedBlock, DEFAULT_MAX_IN_FLIGHT,
 };
 
 /// What a sizing invariant holds (`docs/spec/orchestration.md` §4.6, §7.1).

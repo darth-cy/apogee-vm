@@ -388,7 +388,7 @@ impl Collect {
             summary.batches,
             "Collect: every batch of the block is handed over before it is assembled"
         );
-        let header = &summary.closing.header;
+        let header = &summary.closing;
         let mut order = Vec::new();
         let mut windows = Vec::new();
         let mut memory_commitments = Vec::new();
@@ -406,7 +406,7 @@ impl Collect {
             openings.push(batch.opening);
         }
         BlockProof {
-            config: header.config.clone(),
+            config: summary.config.clone(),
             statement: PublicInputs {
                 input: header.input.clone(),
                 output: header.output.clone(),
@@ -423,34 +423,19 @@ impl Collect {
     }
 }
 
-/// A block's **header** (`docs/spec/orchestration.md` §2): its statement but
-/// its positions — its config and counts, its strings, its exit status and
-/// its boundary.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BlockHeader {
-    pub config: VmConfig,
-    pub input: Vec<u8>,
-    pub output: Vec<u8>,
-    pub exit_status: u32,
-    pub shard_counts: Vec<u32>,
-    pub boundary: BoundaryFinals,
-}
-
-/// A block's **closing inputs** (`docs/spec/orchestration.md` §2): what its
-/// closing reads of its statement once the positions are gone — its header,
-/// and `z_n`, its last `ZERO_WINDOWS` window id, 0 where it has none, which
-/// the final cursor seals beside the counts (`docs/spec/proof.md` §10.1).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ClosingInputs {
-    pub header: BlockHeader,
-    pub z_n: u32,
-}
+/// A block's **closing inputs** (`docs/spec/orchestration.md` §2) are
+/// `verifier_core::ClosingInputs`: its header but its config, which is the
+/// key's, and `z_n`, its last `ZERO_WINDOWS` window id.
+pub use verifier_core::ClosingInputs;
 
 /// What [`prove_block_streaming`] returns of a block whose batches it handed
 /// over (`docs/spec/streaming.md` §1): never the block, which a server never
 /// assembles.
 #[derive(Clone, Debug)]
 pub struct BlockSummary {
+    /// Its config, the key's: what [`Collect::into_block`] puts beside the
+    /// statement.
+    pub config: VmConfig,
     /// Its closing inputs.
     pub closing: ClosingInputs,
     /// Its key's handle: the key's identity.
@@ -607,16 +592,14 @@ pub fn prove_block_streaming<H: Handover>(
     let io_digest = verifier_core::io_digest(&statement.input, &statement.output);
     let identity = setup.vk.identity;
     Ok(BlockSummary {
+        config: setup.program.config.clone(),
         closing: ClosingInputs {
-            header: BlockHeader {
-                config: setup.program.config.clone(),
-                input: statement.input,
-                output: statement.output,
-                exit_status: statement.exit_status,
-                shard_counts: statement.shard_counts,
-                boundary: statement.boundary,
-            },
-            z_n: boundaries.end.cursor.last_zero,
+            input: statement.input,
+            output: statement.output,
+            exit_status: statement.exit_status,
+            shard_counts: statement.shard_counts,
+            boundary: statement.boundary,
+            last_zero_window: boundaries.end.cursor.last_zero,
         },
         key: identity,
         claim: (identity, io_digest),
@@ -2608,16 +2591,14 @@ mod tests {
         }
         let identity = ProgramIdentity([Fp::from_u64(7); 8]);
         let summary = BlockSummary {
+            config,
             closing: ClosingInputs {
-                header: BlockHeader {
-                    config,
-                    input: statement.input.clone(),
-                    output: statement.output.clone(),
-                    exit_status: statement.exit_status,
-                    shard_counts: statement.shard_counts.clone(),
-                    boundary: statement.boundary,
-                },
-                z_n: boundaries.end.cursor.last_zero,
+                input: statement.input.clone(),
+                output: statement.output.clone(),
+                exit_status: statement.exit_status,
+                shard_counts: statement.shard_counts.clone(),
+                boundary: statement.boundary,
+                last_zero_window: boundaries.end.cursor.last_zero,
             },
             key: identity,
             claim: (
