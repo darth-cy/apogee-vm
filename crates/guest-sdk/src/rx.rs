@@ -77,7 +77,8 @@ pub const fn back(t: usize, of: usize) -> u64 {
 }
 
 /// Op `op`'s lane slot `j`, a port: `K·op + LANE + j`. An `RX_IO` op has
-/// eight, a `TABLE` or a `CHECK` two.
+/// eight, a `TABLE` or a `CHECK` two, a data `CHECK` three (its coordinate at
+/// slot 2).
 pub const fn lane(op: usize, j: usize) -> u64 {
     stamp(op) + LANE + j as u64
 }
@@ -413,6 +414,15 @@ pub const fn check(t: usize, root: usize, fam64: bool, i: u64) -> Record {
     [family::RX_CHAL as u64, 1 << kind, back(t, root), 0, 0, i, 0]
 }
 
+/// [`check`] in the data mode (`docs/spec/rx.md` §5.4): its coordinate the
+/// lane at its lane slot 2, [`lane`]`(t, 2)`, which exactly one earlier
+/// `OUT1` writes before the challenge's first `PICK`; its `i` 0.
+pub const fn check_at(t: usize, root: usize, fam64: bool) -> Record {
+    let kind = if fam64 { ck::K64 } else { ck::K128 };
+    let mask = 1 << kind | 1 << ck::DYN;
+    [family::RX_CHAL as u64, mask, back(t, root), 0, 0, 0, 0]
+}
+
 // ---------------------------------------------------------------------------
 // Programs and the section
 // ---------------------------------------------------------------------------
@@ -549,6 +559,28 @@ impl<const N: usize> Program<N> {
             r += 1;
         }
         let c = self.push(check(self.len, root, fam64, i));
+        self.in2(lane(c, 0))
+    }
+
+    /// [`Program::challenge`] at the coordinate op `coordinate`'s value, a
+    /// base value the program computed: an `OUT1` of it to the `CHECK`'s
+    /// lane slot 2, then the [`picks`] `PICK`s and the data `CHECK`
+    /// ([`check_at`]), then the `IN2` of `c(α)`. Returns the `IN2`'s index.
+    pub const fn challenge_at(
+        &mut self,
+        fam64: bool,
+        block: usize,
+        root: usize,
+        coordinate: usize,
+    ) -> usize {
+        let c = self.len + 1 + picks(fam64);
+        self.out1(coordinate, lane(c, ck::COORDINATE as usize));
+        let mut r = 0;
+        while r < picks(fam64) {
+            self.push(pick(self.len, block, fam64, r));
+            r += 1;
+        }
+        let c = self.push(check_at(self.len, root, fam64));
         self.in2(lane(c, 0))
     }
 

@@ -614,6 +614,7 @@ impl Call<'_, '_> {
             slots: [ChalSlot::default(); SLOTS],
             lanes: [0; 4],
             k: 0,
+            ic: 0,
         });
         Ok(())
     }

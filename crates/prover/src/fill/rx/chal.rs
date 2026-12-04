@@ -77,6 +77,8 @@ struct Row {
     slots: [Slot; SLOTS],
     u: [Fp; WIDTH],
     lanes: [u64; 4],
+    /// A data `CHECK`'s coordinate, the lane at its port; 0 elsewhere.
+    ic: Fp,
     x: [u64; CHUNKS],
     inv: [Fp; LANES],
     top: [bool; LANES],
@@ -145,6 +147,15 @@ fn chal_row(ops: &[RxOp], values: &[u64], call: u64) -> Result<Row, String> {
     if kind != ChalKind::Pick && (mask.first || mask.fam64 || mask.bin.contains(&true)) {
         return Err(at(format!("its mask {:#x} sets a PICK's bits", op.mask)));
     }
+    if mask.data && !matches!(kind, ChalKind::Check128 | ChalKind::Check64) {
+        return Err(at(format!("its mask {:#x} sets dyn off a CHECK", op.mask)));
+    }
+    // `ic` is a data `CHECK`'s port's lane, canonical as every lane is, and 0
+    // on every other row, as `coordinate` holds it.
+    let ic = match Fp::from_canonical(x.ic) {
+        Some(ic) if mask.data || ic == Fp::ZERO => ic,
+        _ => return Err(at(format!("it carries the coordinate lane {:#x}", x.ic))),
+    };
     let ai = x.sums.to_values().map(Fp::from_u64);
     let mut row = Row {
         stamp: stamp(x.i).map_err(at)?,
@@ -158,6 +169,7 @@ fn chal_row(ops: &[RxOp], values: &[u64], call: u64) -> Result<Row, String> {
         slots: slots(&x, &mask, ai[J]),
         u: [Fp::ZERO; WIDTH],
         lanes: [0; 4],
+        ic,
         x: [0; CHUNKS],
         inv: [Fp::ZERO; LANES],
         top: [false; LANES],
@@ -253,7 +265,8 @@ fn pick(x: &ChalCarry, row: &mut Row) -> Result<(), String> {
     Ok(())
 }
 
-/// A `CHECK` (§2.4, §5.4): seeded from its root and nonce, the permutation's
+/// A `CHECK` (§2.4, §5.4): seeded from its root, its nonce and its
+/// coordinate `i + ic`, the permutation's
 /// input `u = M_E·Y` of the coordinate's block `Y`; its lanes split into
 /// canonical halfwords; its quotient below `K`, its family's twos, and the
 /// identity `2^δ·(N − sb) = 2^32·(k·G + Σ_r 2^{32r}·s_r)` held digit by digit.
@@ -280,7 +293,8 @@ fn check(x: &ChalCarry, fam64: bool, row: &mut Row) -> Result<(), String> {
     }
     let mut y = [Fp::ZERO; WIDTH];
     let [root, nonce] = [row.slots[0].p, row.slots[1].p];
-    y[..4].copy_from_slice(&[root.c0, root.c1, nonce.c0, Fp::from_u64(row.op.i)]);
+    let coordinate = Fp::from_u64(row.op.i) + row.ic;
+    y[..4].copy_from_slice(&[root.c0, root.c1, nonce.c0, coordinate]);
     y[5] = Fp::from_u64(DOMAIN);
     transcript::external(&mut y);
     row.u = y;
@@ -398,8 +412,9 @@ struct Columns {
     ao: Vec<usize>,
     u: Vec<usize>,
     l: [usize; 4],
-    /// `table pick check rdacc`.
-    kinds: [usize; 4],
+    ic: usize,
+    /// `table pick check rdacc dyn`.
+    kinds: [usize; 5],
     /// `mask d kb w i`.
     fields: [usize; 5],
     /// `first fam64 k128 k64`.
@@ -430,7 +445,8 @@ impl Columns {
             ao: sums("ao", w),
             u: (0..WIDTH).map(|n| w.fcol(&format!("u_{n}"))).collect(),
             l: ["l0", "l1", "l2", "l3"].map(|n| w.col(n)),
-            kinds: ["table", "pick", "check", "rdacc"].map(|n| w.col(n)),
+            ic: w.fcol("ic"),
+            kinds: ["table", "pick", "check", "rdacc", "dyn"].map(|n| w.col(n)),
             fields: ["mask", "d", "kb", "w", "i"].map(|n| w.col(n)),
             flags: ["first", "fam64", "k128", "k64"].map(|n| w.col(n)),
             bin: (0..SLOTS).map(|q| w.col(&format!("bin_{q}"))).collect(),
@@ -474,10 +490,15 @@ impl Columns {
         for (c, value) in self.l.iter().zip(row.lanes) {
             w.put(*c, r, value);
         }
+        w.put_fp(self.ic, r, row.ic);
         let m = &row.mask;
         let check = m.k128 || m.k64;
         let rdacc = (m.pick && !m.first) || check;
-        for (c, on) in self.kinds.iter().zip([m.table, m.pick, check, rdacc]) {
+        for (c, on) in self
+            .kinds
+            .iter()
+            .zip([m.table, m.pick, check, rdacc, m.data])
+        {
             w.put(*c, r, on as u64);
         }
         let f = &row.op;

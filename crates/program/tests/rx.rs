@@ -493,7 +493,8 @@ fn an_arith_mask_is_one_kinds_bit() {
     }
 }
 
-/// `RX_CHAL`'s mask at §5.4's weights, every value below `2^13` one mask.
+/// `RX_CHAL`'s mask at §5.4's weights, `dyn` at `2^13`, every value below
+/// `2^14` one mask.
 #[test]
 fn the_chal_mask_is_at_the_pages_weights() {
     let one = |set: fn(&mut ChalMask)| {
@@ -512,11 +513,14 @@ fn the_chal_mask_is_at_the_pages_weights() {
         m.bin[q] = true;
         assert_eq!(m.pack(), 1 << (6 + q), "bin_{q}");
     }
-    for mask in 0..1u64 << 13 {
-        let m = ChalMask::unpack(mask).expect("below 2^13");
+    assert_eq!(one(|m| m.data = true), 1 << 13);
+    for mask in 0..1u64 << 14 {
+        let m = ChalMask::unpack(mask).expect("below 2^14");
         assert_eq!(m.pack(), mask);
     }
-    assert_eq!(ChalMask::unpack(1 << 13), None);
+    assert_eq!(ChalMask::unpack(1 << 14), None);
+    let data = ChalMask::unpack(4 + (1 << 13)).unwrap();
+    assert_eq!((data.kind(), data.data), (Some(ChalKind::Check128), true));
 
     let pick = ChalMask::unpack(2 + 16 + (0b111 << 6)).unwrap();
     assert_eq!(
@@ -549,7 +553,7 @@ fn the_carries_are_laid_out_as_the_page_lists() {
             family::RX_ROUNDS
         ]
         .map(delegation_carry),
-        [28, 11, 51, 18]
+        [28, 11, 52, 18]
     );
     let mut rng = Rng::new(0x5eed_0007);
     let mut lane = || rng.next_u64() % P;
@@ -611,8 +615,10 @@ fn the_carries_are_laid_out_as_the_page_lists() {
         }),
         lanes: [lane(), lane(), lane(), lane()],
         k: lane(),
+        ic: lane(),
     };
     let v = chal.to_carry();
+    assert_eq!(v.len(), 52, "rx.md §7: an RX_CHAL entry carries 52 values");
     assert_eq!(v[..3], [5, 19, 0x2_0000]);
     let s = &chal.sums;
     assert_eq!(
@@ -629,6 +635,7 @@ fn the_carries_are_laid_out_as_the_page_lists() {
     }
     assert_eq!(v[46..50], chal.lanes);
     assert_eq!(v[50], chal.k);
+    assert_eq!(v[51], chal.ic);
     assert_eq!(ChalCarry::from_carry(&v), chal);
     assert_eq!(
         ChalSums::START.to_values(),

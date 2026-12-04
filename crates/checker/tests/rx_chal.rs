@@ -18,7 +18,10 @@
 //!   holds the rounds). Each `CHECK` sends `c(α)` of its draw's member, and a
 //!   `CHECK` filled here by hand — its halfwords, bounds, quotient, carries
 //!   and inverses computed from the draw alone — is the fill's, cell for
-//!   cell. Every gate and lookup bites on some one-cell edit;
+//!   cell. Every odd draw's `CHECK` is in the data mode (§5.4): its `i` 0,
+//!   its coordinate, a full lane `p − 1 − n`, at its port `s + 10`, which an
+//!   `OUT1` of another family writes. Every gate and lookup bites on some
+//!   one-cell edit;
 //! - **the refusals**: each of the plan's, by the rule the page names, the
 //!   row's dependent cells recomputed so that nothing else sees it — `k = K`,
 //!   a lane `v < 59` split as `v + p`, a sign flipped, two positions swapped,
@@ -106,6 +109,16 @@ fn weight(sign: bool, two: bool) -> Fp {
 /// reads.
 fn lane3(n: usize) -> u64 {
     0x1_0000_0000 + n as u64
+}
+
+/// Challenge `n`'s coordinate, and whether its `CHECK` takes it in the data
+/// mode: an even draw's `n`, its op's `i`; an odd draw's a full lane,
+/// `p − 1 − n`, at its port.
+fn coordinate(n: usize) -> (u64, bool) {
+    match n % 2 {
+        0 => (n as u64, false),
+        _ => ((Fp::MINUS_ONE - f(n as u64)).to_u64(), true),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -254,6 +267,7 @@ fn carry(
     slots: [ChalSlot; SLOTS],
     lanes: [u64; 4],
     k: u64,
+    ic: u64,
 ) -> ChalCarry {
     ChalCarry {
         i: i as u64,
@@ -264,6 +278,7 @@ fn carry(
         slots,
         lanes,
         k,
+        ic,
     }
 }
 
@@ -294,7 +309,15 @@ fn call(draws: &[Draw]) -> Call {
             ..ChalOp::default()
         });
         let reads = [pair(*v); SLOTS];
-        let entry = carry(i, ChalSums::default(), reads, Default::default(), [0; 4], 0);
+        let entry = carry(
+            i,
+            ChalSums::default(),
+            reads,
+            Default::default(),
+            [0; 4],
+            0,
+            0,
+        );
         t.push(CALL, 0, &[], &entry.to_carry());
         for (j, c) in pair(*v).into_iter().enumerate() {
             theirs_written.push([rx, CALL, K * i as u64 + 8 + j as u64, c, 0]);
@@ -346,14 +369,16 @@ fn call(draws: &[Draw]) -> Call {
                 w: 1 << (SLOTS * r),
                 i: 0,
             });
-            let entry = carry(i, sums_in, reads, slots, [0; 4], 0);
+            let entry = carry(i, sums_in, reads, slots, [0; 4], 0, 0);
             t.push(CALL, 0, &[], &entry.to_carry());
         }
 
         let i = ops.len();
+        let (at, data) = coordinate(n);
         let mask = ChalMask {
             k128: !d.fam64,
             k64: d.fam64,
+            data,
             ..ChalMask::default()
         };
         ops.push(ChalOp {
@@ -361,8 +386,9 @@ fn call(draws: &[Draw]) -> Call {
             d: K * (i - ROOT_OP) as u64,
             kb: 0,
             w: 0,
-            i: n as u64,
+            i: if data { 0 } else { at },
         });
+        let ic = if data { at } else { 0 };
         let mut slots = [ChalSlot::default(); SLOTS];
         slots[1].c = 1;
         let mut reads = [pair(root); SLOTS];
@@ -372,17 +398,21 @@ fn call(draws: &[Draw]) -> Call {
             CALL,
             0,
             &[],
-            &carry(i, sums, reads, slots, lanes, d.k).to_carry(),
+            &carry(i, sums, reads, slots, lanes, d.k, ic).to_carry(),
         );
 
-        // The stream's block: the permutation of `[root, nonce, n, 0, 2, 0,
-        // …]`, its input `u = M_E·Y` read by `RX_ROUNDS`' row 0, its output's
-        // pairs 0 and 1 written by row 14.
+        // The stream's block: the permutation of `[root, nonce, coordinate,
+        // 0, 2, 0, …]`, its input `u = M_E·Y` read by `RX_ROUNDS`' row 0, its
+        // output's pairs 0 and 1 written by row 14; a data `CHECK`'s
+        // coordinate at its port, an `OUT1`'s.
         let mut u = [Fp::ZERO; 16];
-        u[..4].copy_from_slice(&[root.c0, root.c1, f(NONCE), f(n as u64)]);
+        u[..4].copy_from_slice(&[root.c0, root.c1, f(NONCE), f(at)]);
         u[5] = f(2);
         transcript::external(&mut u);
         let at = K * i as u64;
+        if data {
+            theirs_written.push([rx, CALL, at + 10, ic, 0]);
+        }
         for m in 0..8 {
             let (a, b) = (u[2 * m].to_u64(), u[2 * m + 1].to_u64());
             theirs_read.push([rx, CALL, at + 16 + m as u64, a, b]);
@@ -955,6 +985,11 @@ fn every_constraint_bites() {
     let (_, check64) = c.challenges[nth(&draws, true, 7)];
     let rows: Vec<Vec<Fp>> = (0..s.live).map(|r| s.row(r)).collect();
     let mut samples = BTreeSet::from([0, first128, check128 - 1, check128, check64, s.live]);
+    // A data `CHECK` of each family, whichever of the two above is not.
+    for fam64 in [false, true] {
+        let data = (0..draws.len()).find(|n| draws[*n].fam64 == fam64 && coordinate(*n).1);
+        samples.extend(data.map(|n| c.challenges[n].1));
+    }
     for q in 0..SLOTS {
         let bin = s.at(&format!("bin_{q}"));
         for name in ["sg", "t", "b0", "b1", "b2"] {
@@ -1159,4 +1194,12 @@ fn an_entry_the_circuit_cannot_hold_is_refused_by_the_fill() {
 
     let e = refused(&|t| t.carry[ChalCarry::RPC][check] = 1 << 20);
     assert!(e.contains("no RX_CHAL op has the rpc"), "{e}");
+
+    // `ic` is a data `CHECK`'s alone, and a lane below `p`.
+    let constant = c.challenges[(0..draws.len()).find(|n| !coordinate(*n).1).unwrap()].1;
+    let e = refused(&|t| t.carry[ChalCarry::IC][constant] = 7);
+    assert!(e.contains("carries the coordinate lane 0x7"), "{e}");
+    let data = c.challenges[(0..draws.len()).find(|n| coordinate(*n).1).unwrap()].1;
+    let e = refused(&|t| t.carry[ChalCarry::IC][data] = u64::MAX);
+    assert!(e.contains("carries the coordinate lane"), "{e}");
 }

@@ -33,7 +33,8 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use constants::delegation::rx::{binomial as bn, chal::SLOTS, io::LANES, K, MAX_OPS};
+use constants::delegation::rx::chal::{COORDINATE, SLOTS};
+use constants::delegation::rx::{binomial as bn, io::LANES, K, MAX_OPS};
 use constants::{ecall, family};
 use field::{Fp, Fp2};
 use loader::{ProgramImage, RxRecord};
@@ -1317,22 +1318,58 @@ impl Builder for Emit {
 
     /// The fold's root block, two `TABLE`s recorded at the fold's first
     /// challenge; then the challenge's `PICK`s, all reading `powers`, its
-    /// `CHECK` reading the root block, and the `IN2` of its value.
+    /// `CHECK` reading the root block at coordinate `i`, and the `IN2` of its
+    /// value.
     fn chal_eval(&mut self, root: Value, nonce: Value, i: u32, powers: &Powers, _: Class) -> Value {
+        let block = self.root_block(root, nonce);
+        self.picks(powers);
+        self.chal_check(powers, block, i as u64, false)
+    }
+
+    /// [`Emit::chal_eval`] in the data mode: after the root block, an `OUT1`
+    /// of the coordinate `i` to the `CHECK`'s lane slot 2, before the
+    /// challenge's first `PICK`; the `CHECK` under `dyn`, its `i` 0.
+    fn chal_eval_at(
+        &mut self,
+        root: Value,
+        nonce: Value,
+        i: Value,
+        powers: &Powers,
+        _: Class,
+    ) -> Value {
+        let block = self.root_block(root, nonce);
+        let check = self.at() + 1 + positions(powers.fam64).div_ceil(SLOTS) as u32;
+        let k0 = back(self.at(), check, LANE + COORDINATE);
+        let coordinate = self.op_of(i);
+        self.arith(Out1, [Some(coordinate), None, None], k0, 0);
+        self.picks(powers);
+        debug_assert_eq!(self.at(), check, "the CHECK follows the PICKs");
+        self.chal_check(powers, block, 0, true)
+    }
+}
+
+impl Emit {
+    /// The first `TABLE` of the block holding the fold's `root` and `nonce`:
+    /// recorded at the fold's first challenge, an `OUT2` each to two
+    /// `TABLE`s, and shared by every later one.
+    fn root_block(&mut self, root: Value, nonce: Value) -> u32 {
         let key = (self.op_of(root), self.op_of(nonce));
-        let block = match self.roots.get(&key) {
-            Some(&b) => b,
-            None => {
-                let b = self.at() + 2;
-                let k0 = back(self.at(), b, LANE);
-                self.arith(Out2, [Some(key.0), None, None], k0, 0);
-                self.arith(Out2, [Some(key.1), None, None], k0, 0);
-                self.table();
-                self.table();
-                self.roots.insert(key, b);
-                b
-            }
-        };
+        if let Some(&b) = self.roots.get(&key) {
+            return b;
+        }
+        let b = self.at() + 2;
+        let k0 = back(self.at(), b, LANE);
+        self.arith(Out2, [Some(key.0), None, None], k0, 0);
+        self.arith(Out2, [Some(key.1), None, None], k0, 0);
+        self.table();
+        self.table();
+        self.roots.insert(key, b);
+        b
+    }
+
+    /// A challenge's `PICK`s over `powers`: the `r`-th at `kb = 7r`, `w =
+    /// 2^kb`, `min(7, P − kb)` slots, the first marked `first`.
+    fn picks(&mut self, powers: &Powers) {
         let s = positions(powers.fam64);
         for r in 0..s.div_ceil(SLOTS) {
             let kb = SLOTS * r;
@@ -1352,9 +1389,16 @@ impl Builder for Emit {
                 i: 0,
             }));
         }
+    }
+
+    /// A challenge's `CHECK` over the root block from op `block`, at the
+    /// constant coordinate `i` or, under `data`, at its port's; then the
+    /// `IN2` of its value, `c(α)`.
+    fn chal_check(&mut self, powers: &Powers, block: u32, i: u64, data: bool) -> Value {
         let mask = ChalMask {
             k128: !powers.fam64,
             k64: powers.fam64,
+            data,
             ..ChalMask::default()
         };
         let t = self.at();
@@ -1363,7 +1407,7 @@ impl Builder for Emit {
             d: back(t, block, 0),
             kb: 0,
             w: 0,
-            i: i as u64,
+            i,
         }));
         let u = self.port_in(In2, t, LANE);
         self.def(u)

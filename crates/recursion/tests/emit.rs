@@ -626,6 +626,42 @@ fn a_challenge_is_tables_picks_and_a_check() {
     );
 }
 
+/// A data-mode challenge (rx.md §5.4): after the fold's root block, an
+/// `OUT1` of the computed coordinate to the `CHECK`'s lane slot 2, then the
+/// `PICK`s, the `CHECK` under `dyn` at `i = 0`, and the `IN2` of its value;
+/// the compiler admits it, `program::rx_check` pairing the port.
+#[test]
+fn a_data_challenge_sends_its_coordinate_to_its_check() {
+    let p = emitted(|b| {
+        let alpha = b.constant(fp2(11, 13)); // 0
+        let powers = b.chal_powers(FAMILY_64, alpha); // 1 CONST, 2–63 MUL, 64–127 OUT2, 128–191 TABLE
+        let root = b.constant(fp2(17, 19)); // 192
+        let nonce = b.base(23); // 193
+        let (x, y) = (b.base(1 << 40), b.base(9)); // 194, 195
+        let i = b.add(x, y); // 196
+        b.chal_eval_at(root, nonce, i, &powers, CLASS); // 197–198 OUT2, 199–200 TABLE, 201 OUT1, 202–207 PICK, 208, 209 IN2
+        b.chal_eval(root, nonce, 4, &powers, CLASS); // 210–215 PICK, 216, 217
+    });
+    let ops = ops(&p);
+    assert_eq!(ops.len(), 218);
+    let (kind, out) = arith(&ops[201]);
+    assert_eq!(kind, ArithKind::Out1);
+    assert_eq!(
+        (out.da, out.k0),
+        (K * (201 - 196), back(201, 208, 10)),
+        "op 196's value to op 208's lane slot 2"
+    );
+    for (t, op) in ops.iter().enumerate().take(208).skip(202) {
+        assert_eq!(chal(op).0.kind(), Some(ChalKind::Pick), "op {t}");
+    }
+    let (m, c) = chal(&ops[208]);
+    assert_eq!((m.kind(), m.data), (Some(ChalKind::Check64), true));
+    assert_eq!((c.d, c.kb, c.w, c.i), (K * (208 - 199), 0, 0, 0));
+    assert_eq!(arith(&ops[209]).0, ArithKind::In2);
+    let (m, c) = chal(&ops[216]);
+    assert_eq!((m.kind(), m.data, c.i), (Some(ChalKind::Check64), false, 4));
+}
+
 #[test]
 fn ledger_programs_are_admitted() {
     // A phase program: Σ at op 0, its record checked, Σ′ stored last.

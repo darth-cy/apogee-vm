@@ -38,6 +38,8 @@ const K: u64 = constants::delegation::rx::K as u64;
 const IO_PORTS: u64 = iok::LANES as u64;
 /// A `TABLE`'s or `CHECK`'s lane slots, the two lanes of its value.
 const CHAL_PORTS: u64 = 2;
+/// A data `CHECK`'s lane slots: its value's two, then its coordinate's.
+const DATA_PORTS: u64 = ck::COORDINATE + 1;
 /// A `CHECK`'s block: its root and its nonce.
 const ROOT_BLOCK: u64 = 2;
 /// The longest block a `READ` indexes, `len ≤ 2^16`.
@@ -98,6 +100,10 @@ pub enum RxRefusal {
     PickCoordinate,
     /// A `CHECK`'s `kb` or `w` not 0.
     CheckFields,
+    /// `dyn` on an op that is not a `CHECK`.
+    DynBits,
+    /// A data `CHECK`'s `i` not 0: its coordinate is its port's lane.
+    DataCoordinate,
 
     // Rule 2, a read of something an earlier op of the program wrote.
     /// An `RX_ARITH` operand the op uses at an offset naming no earlier
@@ -170,7 +176,9 @@ impl RxRefusal {
             | SlotsGap
             | TableFields
             | PickCoordinate
-            | CheckFields => 1,
+            | CheckFields
+            | DynBits
+            | DataCoordinate => 1,
             Operand | UnusedOperand | InverseOperand | ReadBlock | PortRead | PortWritten
             | StateRead | StateWritten | StoreBlock => 2,
             FirstMark | PickOffset | PickWeight | SlotsUsed | MixedFamily | PickBlocks
@@ -216,6 +224,8 @@ impl fmt::Display for RxRefusal {
             TableFields => "a TABLE's d, kb, w or i is not 0",
             PickCoordinate => "a PICK's i is not 0",
             CheckFields => "a CHECK's kb or w is not 0",
+            DynBits => "an RX_CHAL op that is not a CHECK has dyn",
+            DataCoordinate => "a data CHECK's i is not 0",
             Operand => "an RX_ARITH operand its op uses names no earlier RX_ARITH op",
             UnusedOperand => "an RX_ARITH operand its op does not use is at an offset other than 0",
             InverseOperand => "INV's b is at an offset other than 0",
@@ -278,11 +288,13 @@ enum Op {
     Arith(ArithOp, ArithKind),
     Table,
     Pick(ChalOp, ChalMask),
-    /// A `CHECK`: its root's distance, and its family, `FAMILY_64`'s where
-    /// `fam64`.
+    /// A `CHECK`: its root's distance, its family, `FAMILY_64`'s where
+    /// `fam64`, and whether it is in the data mode, reading its coordinate
+    /// at its lane slot 2.
     Check {
         d: u64,
         fam64: bool,
+        data: bool,
     },
 }
 
@@ -390,6 +402,9 @@ fn chal_form(op: ChalOp) -> Result<Op, RxRefusal> {
     if kind != ChalKind::Pick && (mask.first || mask.fam64 || slots != 0) {
         return Err(PickBits);
     }
+    if mask.data && !matches!(kind, ChalKind::Check128 | ChalKind::Check64) {
+        return Err(DynBits);
+    }
     if mask.used() != slots {
         return Err(SlotsGap);
     }
@@ -399,9 +414,11 @@ fn chal_form(op: ChalOp) -> Result<Op, RxRefusal> {
         ChalKind::Pick if op.i != 0 => Err(PickCoordinate),
         ChalKind::Pick => Ok(Op::Pick(op, mask)),
         ChalKind::Check128 | ChalKind::Check64 if op.kb != 0 || op.w != 0 => Err(CheckFields),
+        ChalKind::Check128 | ChalKind::Check64 if mask.data && op.i != 0 => Err(DataCoordinate),
         ChalKind::Check128 | ChalKind::Check64 => Ok(Op::Check {
             d: op.d,
             fam64: kind == ChalKind::Check64,
+            data: mask.data,
         }),
     }
 }
@@ -455,8 +472,8 @@ fn outputs(op: &Op) -> bool {
 /// §4.2).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Port {
-    /// A lane slot: one of an `RX_IO` op's eight, or of a `TABLE`'s or
-    /// `CHECK`'s two.
+    /// A lane slot: one of an `RX_IO` op's eight, of a `TABLE`'s or
+    /// `CHECK`'s two, or a data `CHECK`'s three.
     Lane,
     /// One of an `RX_IO` op's squeezed lanes.
     Squeeze,
@@ -468,6 +485,7 @@ fn port(ops: &[Op], at: u64) -> Option<Port> {
     let slot = at % K;
     let lanes = match op {
         Op::Io(..) => IO_PORTS,
+        Op::Check { data: true, .. } => DATA_PORTS,
         Op::Table | Op::Check { .. } => CHAL_PORTS,
         Op::Arith(..) | Op::Pick(..) => return None,
     };
@@ -512,7 +530,12 @@ fn accesses(ops: &[Op], t: usize) -> Vec<Access> {
             }
         }
         Op::Table => out.extend((0..CHAL_PORTS).map(|j| own(s + LANE + j, false))),
-        Op::Check { .. } => out.extend((0..CHAL_PORTS).map(|j| own(s + LANE + j, true))),
+        Op::Check { data, .. } => {
+            if data {
+                out.push(own(s + LANE + ck::COORDINATE, false));
+            }
+            out.extend((0..CHAL_PORTS).map(|j| own(s + LANE + j, true)));
+        }
         Op::Arith(op, kind) => {
             let (lanes, write) = match kind {
                 ArithKind::In1 => (1, false),

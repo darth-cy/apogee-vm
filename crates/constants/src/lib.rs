@@ -1481,7 +1481,7 @@ pub mod delegation {
         /// (`docs/spec/rx.md` §2.4, §5.4):
         ///
         /// ```text
-        /// mask = table + 2·pick + 4·k128 + 8·k64 + 16·first + 32·fam64 + Σ_{q<7} 2^{6+q}·bin_q
+        /// mask = table + 2·pick + 4·k128 + 8·k64 + 16·first + 32·fam64 + Σ_{q<7} 2^{6+q}·bin_q + 2^13·dyn
         /// ```
         pub mod chal {
             /// `TABLE`: the op defines an entry of the call's challenge store.
@@ -1500,8 +1500,15 @@ pub mod delegation {
             pub const BIN: u32 = 6;
             /// A `PICK`'s slots: slot `q` is position `kb + q + 1`.
             pub const SLOTS: usize = 7;
+            /// `dyn`: a `CHECK` in the **data mode**, its coordinate the lane
+            /// at its lane slot [`COORDINATE`], which one earlier `OUT1` of
+            /// its program writes, and its `i` 0 (`docs/spec/rx.md` §5.4).
+            pub const DYN: u32 = BIN + SLOTS as u32;
+            /// The lane slot a data `CHECK` reads its coordinate from: port
+            /// `s + LANE + COORDINATE`, `s + 10`.
+            pub const COORDINATE: u64 = 2;
             /// The mask's bits, so a mask is below `2^BITS`.
-            pub const BITS: u32 = BIN + SLOTS as u32;
+            pub const BITS: u32 = DYN + 1;
         }
 
         /// `RX_CHAL`'s binomial table, `RX_BINOMIAL`'s: rows
