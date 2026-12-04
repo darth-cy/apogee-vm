@@ -37,7 +37,7 @@ use constants::guest_memory::{ADVICE_ORIGIN, PUBLIC_INPUT_ORIGIN, PUBLIC_OUTPUT_
 use field::{Fp, Fp2};
 use pcs_verify::params::{Grouping, SETUP_VARS};
 use pcs_verify::SetupClaim;
-use transcript::{Digest, WIDTH};
+use transcript::Digest;
 use verifier_core::{
     committed_groups, derive_global_phase, global_commit_bounded, key_root, public_io_words,
     BlockProof, BoundaryState, ClosingInputs, GlobalChallenges, NodeInput, NodeJournal, NodeLists,
@@ -1113,14 +1113,4 @@ pub fn failure(run: &Result<Run, Refusal>) -> Option<&crate::native::Fail> {
         Err(Refusal::Call(fail)) => Some(fail),
         _ => None,
     }
-}
-
-#[allow(dead_code)]
-fn width_of_sponge() -> usize {
-    1 + WIDTH
-}
-
-#[allow(dead_code)]
-fn digest_of(d: &[Fp2; transcript::RATE]) -> Digest {
-    d.map(|x| x.c0)
 }

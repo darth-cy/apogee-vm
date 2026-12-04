@@ -16,8 +16,8 @@
 //! programs' frame, `OPEN`, `SHARD`, the opening's folds, its terminal, the
 //! response's walk and the merges), and the node they make ([`node`]: `START`, `FINISH`,
 //! `FLIP`, the batch's phase programs, `CLOSE`, a child's takeover, and the
-//! node's native run, §3, §4); and what makes a node of them: its classes and
-//! their menus ([`class`]), a class's table of programs ([`table`], §6.4), its
+//! node's native run, §3, §4); and what makes a node of them: its classes
+//! ([`class`]), a class's table of programs ([`table`], §6.4), its
 //! image ([`image`], §2), the plan of a run ([`plan`], §6.5), what a node
 //! costs ([`cost`], `docs/spec/orchestration.md` §1.4) and a node proved
 //! over its plan ([`prove`], `docs/spec/orchestration.md` §2.1).

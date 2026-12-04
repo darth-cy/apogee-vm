@@ -179,12 +179,6 @@ pub enum ProverError {
         size: u64,
         bound: u64,
     },
-    /// The job does not fit its worker even idle at its least concurrency,
-    /// one shard in flight: it needs `required` bytes there, and the worker
-    /// has `available`, its usable memory ([`usable_memory`]): a worker too
-    /// small, and the caller may retry on a larger one. The prover makes
-    /// none itself; a scheduler that sizes its workers does.
-    Capacity { required: u64, available: u64 },
 }
 
 impl std::fmt::Display for ProverError {
@@ -229,19 +223,6 @@ impl std::fmt::Display for ProverError {
                     SizeOf::Batch => "hand-over",
                 }
             ),
-            ProverError::Capacity {
-                required,
-                available,
-            } => {
-                let gib = |b: u64| b as f64 / (1u64 << 30) as f64;
-                write!(
-                    f,
-                    "the job needs {required} bytes ({:.2} GiB) at one shard in flight and the \
-                     worker has {available} ({:.2} GiB): it runs only on a larger worker",
-                    gib(*required),
-                    gib(*available)
-                )
-            }
         }
     }
 }
@@ -1199,13 +1180,6 @@ fn opener_bytes(o: &Opener) -> usize {
     slices + inner + commitment
 }
 
-/// What a worker of `memory` bytes gives its jobs: all but an eighth, which
-/// is left to the system, the executor's tables and the allocator: a
-/// scheduler's budget.
-pub fn usable_memory(memory: u64) -> u64 {
-    memory - memory / 8
-}
-
 /// The environment variable that delays every opening of pass 2
 /// (`docs/spec/streaming.md` §2, "The opening delay"): a whole number of
 /// milliseconds each batch sleeps before its opening starts, in the one
@@ -1269,13 +1243,6 @@ pub fn machine_memory() -> Option<u64> {
     } else {
         None
     }
-}
-
-/// The cores this process may use, `std::thread::available_parallelism`,
-/// which on Linux reads the affinity mask and the cgroup's CPU quota; 1
-/// where it does not say.
-pub fn machine_cores() -> usize {
-    std::thread::available_parallelism().map_or(1, usize::from)
 }
 
 /// `MemTotal` in bytes, from `/proc/meminfo`'s text: its line
@@ -1577,10 +1544,10 @@ pub fn held_bytes_of(families: &[FamilyRegistration], config: &VmConfig, counts:
 
 /// The `max_in_flight` largest held bounds among the shards of a statement
 /// of `config` and shard counts `counts`, its families registered as
-/// `families` ([`register`]): the most that many claims reserve under a held
-/// cap while their shards are in flight, each at its family's
+/// `families` ([`register`]): the most that many claims reserve while their
+/// shards are in flight, each at its family's
 /// [`FamilyRegistration::held_bytes`] (`docs/spec/streaming.md` §2, "What a
-/// capped pass 2 holds"). [`ProverSetup::held_window`] over a setup's own; it
+/// block costs"). [`ProverSetup::held_window`] over a setup's own; it
 /// needs no key.
 pub fn held_window_of(
     families: &[FamilyRegistration],
@@ -1597,17 +1564,17 @@ pub fn held_window_of(
     )
 }
 
-/// Pass 2's in-flight window **beside a held cap**, of a statement of
+/// Pass 2's in-flight window **beside its held shards**, of a statement of
 /// `config` and shard counts `counts` at `max_in_flight`, its families
 /// registered as `families` ([`register`]): its `max_in_flight` costliest
 /// shards' [`FamilyRegistration::shard_bytes`] less their held bounds, which
-/// the cap reserves for each from its claim (`docs/spec/streaming.md` §2,
-/// "What a capped pass 2 holds"): what a shard in flight holds past its
+/// each claim reserves for its shard (`docs/spec/streaming.md` §2, "What a
+/// block costs"): what a shard in flight holds past its
 /// reservation at the most of its stages. Its held bound, its committed
 /// columns and its `M` and `W` openers, is within its `shard_bytes`, each
 /// charged once, and reserved from its claim, before the openers exist. The
-/// cap, this and one opening ([`opening_bytes_of`]) are what a capped pass 2
-/// holds at most. [`ProverSetup::window_beside_held`] over a setup's own; it
+/// held shards, at most `2K` under the pause rule, this and one opening
+/// ([`opening_bytes_of`]) are what pass 2 holds at most. [`ProverSetup::window_beside_held`] over a setup's own; it
 /// needs no key.
 pub fn window_beside_held_of(
     families: &[FamilyRegistration],
@@ -1652,7 +1619,7 @@ impl ProverSetup {
         held_window_of(&self.families, &self.vk.config, counts, max_in_flight)
     }
 
-    /// Pass 2's in-flight window beside a held cap, of a statement of shard
+    /// Pass 2's in-flight window beside its held shards, of a statement of shard
     /// counts `counts` at `max_in_flight` ([`window_beside_held_of`]).
     pub fn window_beside_held(&self, counts: &[u32], max_in_flight: usize) -> u64 {
         window_beside_held_of(&self.families, &self.vk.config, counts, max_in_flight)
@@ -1980,7 +1947,6 @@ mod tests {
         if cfg!(any(target_os = "linux", target_os = "macos")) {
             assert!(machine_memory().is_some_and(|m| m > 0));
         }
-        assert!(machine_cores() >= 1);
     }
 
     /// A statement of more than `2^32` rows is refused once its counts exist
@@ -1996,32 +1962,6 @@ mod tests {
         assert_eq!(
             check_rows(&config, &[1025]),
             Err(ProverError::Rows { rows: 1025 << 22 })
-        );
-    }
-
-    /// **A worker gives its jobs all but an eighth**: 56 GiB of 64, 84 of
-    /// 96.
-    #[test]
-    fn a_worker_gives_its_jobs_all_but_an_eighth() {
-        assert_eq!(usable_memory(64 * GIB), 56 * GIB);
-        assert_eq!(usable_memory(96 * GIB), 84 * GIB);
-        assert_eq!(usable_memory(0), 0);
-        assert_eq!(usable_memory(7), 7, "an eighth of 7 bytes is none");
-        assert_eq!(usable_memory(u64::MAX), u64::MAX - u64::MAX / 8);
-    }
-
-    /// A capacity refusal names what the job needs at one shard in flight
-    /// and what its worker has.
-    #[test]
-    fn a_capacity_refusal_names_both_sizes() {
-        let refused = ProverError::Capacity {
-            required: 40 * GIB,
-            available: 28 * GIB,
-        };
-        assert_eq!(
-            refused.to_string(),
-            "the job needs 42949672960 bytes (40.00 GiB) at one shard in flight and the worker \
-             has 30064771072 (28.00 GiB): it runs only on a larger worker"
         );
     }
 
@@ -2071,7 +2011,7 @@ mod tests {
     /// fill's rows, gone once the fill has read them, in none of it, and its
     /// held bound, the columns and both openers, within it once, so a shard
     /// holds its GKR pass's layers past its reservation. The reference
-    /// statement's window at 1, 2 and 8 in flight, and beside a held cap at 8,
+    /// statement's window at 1, 2 and 8 in flight, and beside its held shards at 8,
     /// are the page's.
     #[test]
     fn a_pass_2_shard_is_the_most_of_its_three_stages() {

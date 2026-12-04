@@ -70,10 +70,9 @@ pub struct Plan {
     pub rows: Rows,
 }
 
-/// Why no plan: the native run refused (the items' class, or a batch off
-/// the menu, [`Refusal::Menu`]); the run needs more than the class holds
-/// (`docs/spec/orchestration.md` §1's capacity); or a call's program is not
-/// in the table.
+/// Why no plan: the native run refused (the items' class); the run needs
+/// more than the class holds (`docs/spec/orchestration.md` §1's capacity);
+/// or a call's program is not in the table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlanError {
     Refused(Refusal),
@@ -86,10 +85,9 @@ pub enum PlanError {
     NoProgram(String),
 }
 
-/// The plan of the node of `input` over `items`, its class's and menu's
-/// `table` (`docs/spec/recursion.md` §6.5): the native run in the class's
-/// layout, then [`lay`]. A batch under no shape, or one off the menu, is
-/// refused before the run, `Refusal::Menu`.
+/// The plan of the node of `input` over `items`, its class's `table`
+/// (`docs/spec/recursion.md` §6.5): the native run in the class's layout,
+/// then [`lay`].
 pub fn plan(table: &Table, input: &NodeInput, items: &[Item]) -> Result<Plan, PlanError> {
     let run = run_in(table.layout, input, &table.leaf, items).map_err(PlanError::Refused)?;
     lay(table, run)

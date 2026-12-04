@@ -221,13 +221,12 @@ impl Cost {
     }
 }
 
-/// What a node of `table`'s class, at its menu, takes to verify `items`
+/// What a node of `table`'s class takes to verify `items`
 /// under `input`, and its proof's price (`docs/spec/orchestration.md` §1.4):
 /// the plan's native run, counted as the plan lays it out and never refused
 /// for its size, which [`Cost::over`] holds to the class. Refused as the plan
-/// refuses but for the capacity: the native run's refusal, a batch off the
-/// menu among them (`Refusal::Menu`), or a call whose program the table
-/// lacks.
+/// refuses but for the capacity: the native run's refusal, or a call whose
+/// program the table lacks.
 pub fn cost(table: &Table, input: &NodeInput, items: &[Item]) -> Result<Cost, PlanError> {
     let run = run_in(table.layout, input, &table.leaf, items).map_err(PlanError::Refused)?;
     cost_of(table, &run)
@@ -339,7 +338,7 @@ pub fn fan_in(table: &Table) -> Result<usize, PlanError> {
 /// phase calls as the join's native run makes them (`node::run`), each part
 /// at its most, so that no child's run passes it:
 ///
-/// - its proof's batch into `ctx0` ([`node_batch`]): over every node class
+/// - its proof's batch into `ctx0` (`node_batch`): over every node class
 ///   the table's leaf verifies, each program the most any of them calls;
 /// - `OPEN(0, NODE)` of its header at that class's config, then
 ///   `CLOSE(0, NODE)`, `TAKE` and the costlier takeover `MERGE`;

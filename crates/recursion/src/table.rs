@@ -1,5 +1,5 @@
 //! A class's table, `docs/spec/recursion.md` §6.4: the programs
-//! [`table`] emits for a class and its menu, in a fixed order, which the
+//! [`table`] emits for a class and its leaf's parameters, in a fixed order, which the
 //! image concatenates into `.apogee.rx` (§2.2) and the plan's frames name by
 //! their offsets (§6.5).
 //!
@@ -10,7 +10,7 @@
 //!
 //! ```text
 //! START, FINISH, FLIP                       the fixed slots and the flip, at the class's layout
-//! OPEN(k, kind)                             for each config the menu opens: a node class's,
+//! OPEN(k, kind)                             for each config the table opens: a node class's,
 //!                                           NODE into ctx0; a profile's, BASE into ctx0 and ctx1
 //!   HEADER(k), STATEMENT_END(k)             a context's; the walk between them is both's
 //!   IDENTITY, ADMIT, WINDOW                 at the positions the config fixes
@@ -20,7 +20,7 @@
 //!   FAMILY, POSITION                        one each for the families the key table holds;
 //!                                           FAMILY(f) of INIT_TEARDOWN and ZERO_WINDOWS, and
 //!                                           POSITION(f, h) a window family's (f, h)
-//! BATCH_BEGIN, SHARD(f, h), SHARD_END(at)   a SHARD a (f, h) of the menu's shapes; at 2, 4, 6, 8
+//! BATCH_BEGIN, SHARD(f, h), SHARD_END(at)   a SHARD a (f, h) of the leaf's pairs; at 2, 4, 6, 8
 //! WORDS(string, n, last)                    both public strings, every piece
 //! ROOT, PROFILE, GROUP, ROOT_END            a shape's (§5.1), ROOT at 2, 4, 6, 8
 //! FOLD, TERMINAL, RESPONSE, RESPONSE_END    one tail a root class, at position 4; its walk
@@ -347,7 +347,7 @@ fn data_of(records: &[loader::RxRecord]) -> u64 {
     end
 }
 
-/// A class's table at its menu: its programs in order, op `t` of program `j`
+/// A class's table: its programs in order, op `t` of program `j`
 /// at rpc `entries[j].rpc + t`.
 #[derive(Clone, Debug)]
 pub struct Table {

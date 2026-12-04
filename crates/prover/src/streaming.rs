@@ -2226,7 +2226,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // A gate on the claims (`docs/spec/streaming.md` §2, "The held cap")
+    // A gate on the claims (`docs/spec/streaming.md` §2, "The pause rule.")
     // -----------------------------------------------------------------------
 
     /// A gate that refuses every claim, with the ticket 7.
@@ -2269,8 +2269,8 @@ mod tests {
     }
 
     /// A gate that admits one claim at a time: a claim waits while another
-    /// is reserved, until that one's work releases it — a held cap of one
-    /// shard, the work standing in for its opening. A stop ends its waits
+    /// is reserved, until that one's work releases it — one shard held at a
+    /// time, the work standing in for its opening. A stop ends its waits
     /// and admits everything.
     #[derive(Default)]
     struct OneAtATime {
