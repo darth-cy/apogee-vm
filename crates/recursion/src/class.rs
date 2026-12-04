@@ -155,8 +155,8 @@ impl Class {
 
     /// Its node's statement as a profile (`docs/spec/orchestration.md`
     /// §1.1, §1.2): one shard of every family but `ADVICE_WINDOWS`, `k` of
-    /// it, and `ZERO_WINDOWS`, at 0, as a profile names a family of no shard;
-    /// `Profile::of` its config at a node's shard counts.
+    /// it, and `ZERO_WINDOWS`, at 0, as a profile names a family of no shard:
+    /// its config at a node's shard counts.
     pub fn profile(self) -> Profile {
         let families = self
             .config()

@@ -4,7 +4,8 @@
 //! every opening slice's `D` and, with compression, every chain's `F₁` and
 //! `F₂`, each its own terms at `ρ`. `common::check_fold` holds every fold the
 //! other tests walk to the same — the planner's batches and synthetic levels
-//! here, the menu and the reference block in `verifier-core`. These levels
+//! here, the menu and the standard heights' batches in `verifier-core`. These
+//! levels
 //! reach what a planner does not make: `B` and `D` rows that start between two
 //! multiples of `δ̂`, at every `b⋆`; images of up to three rows; up to three
 //! outer and opening rows; groups whose `A` and `B` views differ; slices cut

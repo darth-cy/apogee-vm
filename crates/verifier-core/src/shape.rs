@@ -4,11 +4,10 @@
 //! schedule.
 //!
 //! Every kind is held to its bounds ([`Kind::bounded`]) before anything is
-//! sized from it. And a deployment's [`Profile`]: an app config's families
-//! at their heights and counts, whose statement order at those counts is a
-//! node class's shape.
+//! sized from it. And a node class's [`Profile`]: its config's families at
+//! their heights and counts, whose statement order at those counts is the
+//! class's shape.
 
-use alloc::vec;
 use alloc::vec::Vec;
 use core::ops::RangeInclusive;
 
@@ -105,11 +104,10 @@ impl Kind {
     }
 }
 
-/// A deployment's **profile** (`docs/spec/orchestration.md` §1.2): an app
-/// config's families, each at its height with a count, a family of no shard
-/// at 0. Its [`Profile::shape`] is its statement order at those counts, each
-/// position the kind of its family's circuit at its height: a batch shape a
-/// block of that config bound for recursion is cut by.
+/// A node class's **profile**: its config's families, each at its height
+/// with a count, a family of no shard at 0. Its [`Profile::shape`] is its
+/// statement order at those counts, each position the kind of its family's
+/// circuit at its height.
 ///
 /// A family at 0 has no position but stays: a block's `OPEN` walks every
 /// family of its config, so a class's table opens each of a profile's
@@ -122,75 +120,6 @@ pub struct Profile {
 }
 
 impl Profile {
-    /// The profile of `config` at `counts`, one count per config family:
-    /// every family of the config at its height and count, a family of no
-    /// shard at 0. Counts that are not one per family are a caller's error
-    /// and panic.
-    pub fn of(config: &crate::VmConfig, counts: &[u32]) -> Profile {
-        assert_eq!(
-            config.families.len(),
-            counts.len(),
-            "Profile::of: one count per config family"
-        );
-        let families = config
-            .families
-            .iter()
-            .zip(counts)
-            .map(|(&(f, h), &c)| (f, h, c))
-            .collect();
-        Profile { families }
-    }
-
-    /// The reference deployment's one profile, the reference block's
-    /// statement (`docs/spec/orchestration.md` §1.2, the recursion design's
-    /// `data/reference-block-model.py`): 43 shards, its shape's leaf class
-    /// `N20`. It serves the reference run's config, which is these 21
-    /// families at these heights and no other ([`Profile::serves`]).
-    pub fn reference() -> Profile {
-        use family as x;
-        const W: u32 = 1 << 16;
-        let families = vec![
-            (x::INIT_TEARDOWN, W, 1),
-            (x::ZERO_WINDOWS, W, 6),
-            (x::ADD_SUB_LUI_AUIPC, 1 << 22, 1),
-            (x::JUMP_BRANCH_SLT, 1 << 20, 1),
-            (x::BITWISE, 1 << 20, 1),
-            (x::MUL_DIV, 1 << 20, 1),
-            (x::MEM_WORD, 1 << 20, 2),
-            (x::MEM_SUBWORD, 1 << 20, 1),
-            (x::PUBLIC_INPUT, x::PUBLIC_WINDOW_HEIGHT, 1),
-            (x::PUBLIC_OUTPUT, x::PUBLIC_WINDOW_HEIGHT, 1),
-            (x::ADVICE_WINDOWS, W, 6),
-            (x::POSEIDON2, W, 1),
-            (x::POSEIDON2_ROUNDS, W, 9),
-            (x::FALCON, W, 1),
-            (x::FALCON_SPLIT, W, 1),
-            (x::FALCON_PRODUCT, W, 1),
-            (x::FALCON_SAMPLE, W, 1),
-            (x::FALCON_DECODE, W, 4),
-            (x::MPT, W, 1),
-            (x::MPT_NODES, W, 1),
-            (x::MPT_ROUNDS, W, 1),
-        ];
-        Profile { families }
-    }
-
-    /// Whether it **serves** `config`, a profile of it
-    /// (`docs/spec/orchestration.md` §1.2): it names exactly `config`'s
-    /// families, each once and at `config`'s height for it, a family of no
-    /// shard at 0 among them — none left out, none `config` lacks, none at
-    /// another height. A block of `config` is cut by the shapes of the
-    /// profiles that serve it alone: one of a family more or fewer names
-    /// another config, whose `OPEN` walks other families
-    /// (`docs/spec/recursion.md` §6.4), even where the two shapes agree.
-    pub fn serves(&self, config: &crate::VmConfig) -> bool {
-        let mut named: Vec<(u32, u32)> = self.families.iter().map(|&(f, h, _)| (f, h)).collect();
-        let mut families = config.families.clone();
-        named.sort_unstable();
-        families.sort_unstable();
-        named == families
-    }
-
     /// Its shard count: its counts' sum.
     pub fn shards(&self) -> u64 {
         self.families.iter().map(|&(.., c)| u64::from(c)).sum()
@@ -225,6 +154,7 @@ impl Profile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
     use pcs_verify::{Schedule, GROUPING};
 
     fn kind(v: u32, m: usize, w: usize, s: usize) -> Kind {
@@ -293,37 +223,21 @@ mod tests {
         assert!(kinds > 0, "the registry has circuits");
     }
 
-    /// A profile names its config's every family, one of no shard at 0
-    /// (`docs/spec/orchestration.md` §1.2): `Profile::of` keeps it in config
-    /// order, where it adds no position to the shape and no shard to the
-    /// count, and the profile still serves the config.
+    /// A profile names its config's every family, one of no shard at 0,
+    /// which adds no position to the shape and no shard to the count.
     #[test]
     fn a_profile_keeps_a_family_of_no_shard() {
-        let config = crate::VmConfig {
+        let p = Profile {
             families: vec![
-                (family::ADD_SUB_LUI_AUIPC, 1 << 20),
-                (family::BITWISE, 1 << 20),
-                (family::INIT_TEARDOWN, 1 << 16),
-                (family::ZERO_WINDOWS, 1 << 16),
-                (family::PUBLIC_INPUT, family::PUBLIC_WINDOW_HEIGHT),
-                (family::PUBLIC_OUTPUT, family::PUBLIC_WINDOW_HEIGHT),
-            ],
-            bytecode_size_words: 1 << 20,
-        };
-        let p = Profile::of(&config, &[2, 0, 1, 0, 1, 1]);
-        assert_eq!(
-            p.families,
-            [
                 (family::ADD_SUB_LUI_AUIPC, 1 << 20, 2),
                 (family::BITWISE, 1 << 20, 0),
-                (family::INIT_TEARDOWN, 1 << 16, 1),
-                (family::ZERO_WINDOWS, 1 << 16, 0),
+                (family::INIT_TEARDOWN, 1 << 18, 1),
+                (family::ZERO_WINDOWS, 1 << 18, 0),
                 (family::PUBLIC_INPUT, family::PUBLIC_WINDOW_HEIGHT, 1),
                 (family::PUBLIC_OUTPUT, family::PUBLIC_WINDOW_HEIGHT, 1),
-            ]
-        );
+            ],
+        };
         assert_eq!(p.shards(), 5);
-        assert!(p.serves(&config));
         // The counted families alone place positions: the shape is the one
         // of the profile without the families at 0.
         let counted = Profile {
@@ -332,71 +246,5 @@ mod tests {
         let shape = p.shape().expect("the registry's circuits");
         assert_eq!(Some(&shape), counted.shape().as_ref());
         assert_eq!(shape.len(), 5);
-    }
-
-    /// **A profile serves exactly its config** (`docs/spec/orchestration.md`
-    /// §1.2): `Profile::of`'s serves its config, its families in any order,
-    /// and no profile serves the config with a family left out — one of no
-    /// shard among them, whose shape is the same — or with a family the
-    /// config lacks, at another height or named twice. The reference
-    /// profile serves the config of its 21 families at its heights, one
-    /// `VmConfig::from_bytes` admits, and not that config with `ATOMICS`
-    /// beside them, though each of its families is one of that config's.
-    #[test]
-    fn a_profile_serves_exactly_its_config() {
-        let config = crate::VmConfig {
-            families: vec![
-                (family::ADD_SUB_LUI_AUIPC, 1 << 20),
-                (family::BITWISE, 1 << 20),
-                (family::INIT_TEARDOWN, 1 << 16),
-                (family::ZERO_WINDOWS, 1 << 16),
-                (family::PUBLIC_INPUT, family::PUBLIC_WINDOW_HEIGHT),
-                (family::PUBLIC_OUTPUT, family::PUBLIC_WINDOW_HEIGHT),
-            ],
-            bytecode_size_words: 1 << 20,
-        };
-        let p = Profile::of(&config, &[2, 0, 1, 0, 1, 1]);
-        assert!(p.serves(&config));
-        let mut reversed = p.clone();
-        reversed.families.reverse();
-        assert!(reversed.serves(&config));
-
-        let without = |f: u32| Profile {
-            families: p.families.iter().copied().filter(|g| g.0 != f).collect(),
-        };
-        assert_eq!(without(family::BITWISE).shape(), p.shape());
-        assert!(!without(family::BITWISE).serves(&config));
-        assert!(!without(family::ADD_SUB_LUI_AUIPC).serves(&config));
-        let mut extra = p.clone();
-        extra.families.push((family::MUL_DIV, 1 << 20, 0));
-        assert!(!extra.serves(&config));
-        let mut taller = p.clone();
-        taller.families[1].1 = 1 << 22;
-        assert!(!taller.serves(&config));
-        let mut twice = p.clone();
-        twice.families.push(p.families[0]);
-        assert!(!twice.serves(&config));
-
-        let reference = Profile::reference();
-        let mut families: Vec<(u32, u32)> =
-            reference.families.iter().map(|&(f, h, _)| (f, h)).collect();
-        families.sort_unstable();
-        let own = crate::VmConfig {
-            families,
-            bytecode_size_words: family::DEFAULT_BYTECODE_SIZE_WORDS,
-        };
-        assert_eq!(
-            crate::VmConfig::from_bytes(&own.to_bytes()).as_ref(),
-            Some(&own)
-        );
-        assert!(reference.serves(&own));
-        let mut more = own.clone();
-        more.families.push((family::ATOMICS, 1 << 20));
-        more.families.sort_unstable();
-        assert!(reference
-            .families
-            .iter()
-            .all(|&(f, h, _)| more.height(f) == Some(h)));
-        assert!(!reference.serves(&more));
     }
 }

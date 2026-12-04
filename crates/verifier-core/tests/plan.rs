@@ -1,5 +1,6 @@
 //! The planner over the menu (`docs/spec/pcs.md` §5): every registered shape
-//! alone, the reference block as one batch, and batches of `MAX_BATCH_SHARDS`
+//! alone, every supported family at its standard height as one batch, and
+//! batches of `MAX_BATCH_SHARDS`
 //! shards — of every menu shape, and of the menu's largest together — plan
 //! under either grouping, every view within the setup a key carries; the
 //! ceiling's room under the planner's own limit (`docs/spec/proof.md` §5.1);
@@ -105,40 +106,18 @@ fn every_menu_successor_is_aligned_and_its_tail_its_class() {
     );
 }
 
-/// The reference block's 43 shards (a block measured on 2026-11-22)
-/// open as one batch, within the setup, under either grouping, every fold's
-/// successor aligned.
+/// One shard of every supported application family at its standard height
+/// (`docs/spec/circuits.md` §1.1, `family::DEFAULT_HEIGHTS`; every family
+/// neither retired nor `RX`'s, which have no standard height) opens as one
+/// batch, within the setup, under either grouping, every fold's successor
+/// aligned.
 #[test]
-fn the_reference_block_plans_as_one_batch() {
-    use family as x;
-    let block = [
-        (x::ADD_SUB_LUI_AUIPC, 22, 1),
-        (x::JUMP_BRANCH_SLT, 20, 1),
-        (x::BITWISE, 20, 1),
-        (x::MUL_DIV, 20, 1),
-        (x::MEM_WORD, 20, 2),
-        (x::MEM_SUBWORD, 20, 1),
-        (x::INIT_TEARDOWN, 16, 1),
-        (x::ZERO_WINDOWS, 16, 6),
-        (x::PUBLIC_INPUT, 12, 1),
-        (x::PUBLIC_OUTPUT, 12, 1),
-        (x::ADVICE_WINDOWS, 16, 6),
-        (x::POSEIDON2, 16, 1),
-        (x::POSEIDON2_ROUNDS, 16, 9),
-        (x::FALCON, 16, 1),
-        (x::FALCON_SPLIT, 16, 1),
-        (x::FALCON_PRODUCT, 16, 1),
-        (x::FALCON_SAMPLE, 16, 1),
-        (x::FALCON_DECODE, 16, 4),
-        (x::MPT, 16, 1),
-        (x::MPT_NODES, 16, 1),
-        (x::MPT_ROUNDS, 16, 1),
-    ];
-    let shapes: Vec<Shape> = block
-        .iter()
-        .flat_map(|&(f, vars, count)| vec![shape_of(f, vars); count])
+fn every_standard_family_plans_as_one_batch() {
+    let shapes: Vec<Shape> = (0..family::COUNT)
+        .filter(|f| !family::RETIRED.contains(f) && *f < family::RX_IO)
+        .map(|f| shape_of(f, family::DEFAULT_HEIGHTS[f as usize].trailing_zeros()))
         .collect();
-    assert_eq!(shapes.len(), 43);
+    assert!(!shapes.is_empty());
     for g in GROUPINGS {
         assert!(plans(&shapes, g), "{g:?}");
         let s = Schedule::new(&shapes, g).unwrap();

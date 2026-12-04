@@ -1,6 +1,7 @@
-//! The Fiat–Shamir budget over the format (`docs/spec/pcs.md` §5.1): the
-//! reference block's batch, every menu shape alone and `MAX_BATCH_SHARDS` of
-//! it, and the bounded worst batches — `MAX_BATCH_SHARDS` kinds of
+//! The Fiat–Shamir budget over the format (`docs/spec/pcs.md` §5.1): mixed
+//! batches of the supported families at their standard heights, every menu
+//! shape alone and `MAX_BATCH_SHARDS` of it, and the bounded worst batches —
+//! `MAX_BATCH_SHARDS` kinds of
 //! `MAX_KIND_COLUMNS` columns at every height `Kind::bounded` admits — plan
 //! within (219) and (172), each case's margins printed and the least
 //! reported. A schedule past either is refused in `pcs-verify`'s
@@ -9,9 +10,37 @@
 use constants::family;
 use constraints::family_circuit;
 use pcs_verify::{Grouping, Ledger, Schedule, Shape, GROUPING};
-use verifier_core::{opening_shape, Kind, Profile, MAX_BATCH_SHARDS, MAX_KIND_COLUMNS};
+use verifier_core::{opening_shape, Kind, MAX_BATCH_SHARDS, MAX_KIND_COLUMNS};
 
 const GROUPINGS: [Grouping; 2] = [Grouping::Shard, Grouping::Commitment];
+
+/// Every supported application family's shard at its standard height
+/// (`docs/spec/circuits.md` §1.1, `family::DEFAULT_HEIGHTS`): every family
+/// neither retired nor `RX`'s, which have no standard height.
+fn standard() -> Vec<(u32, Shape)> {
+    (0..family::COUNT)
+        .filter(|f| !family::RETIRED.contains(f) && *f < family::RX_IO)
+        .map(|f| {
+            let vars = family::DEFAULT_HEIGHTS[f as usize].trailing_zeros();
+            let c = family_circuit(f, vars)
+                .unwrap_or_else(|| panic!("family {f} has a circuit at its standard height"));
+            (f, opening_shape(&c.artifact))
+        })
+        .collect()
+}
+
+/// SplitMix64, for seeded mixes without a dependency.
+struct Rng(u64);
+
+impl Rng {
+    fn u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+}
 
 /// The least margins seen, each with its case.
 struct Least {
@@ -62,22 +91,43 @@ impl Least {
     }
 }
 
-/// **The reference block and the menu are within the budget**: the
-/// reference block's 43 shards as one batch under either grouping, and
-/// every registered family at every menu height it has a circuit for, alone
-/// under either grouping and `MAX_BATCH_SHARDS` of it under `GROUPING`.
+/// **Mixed standard batches and the menu are within the budget**: one shard
+/// of every supported family at its standard height as one batch, and
+/// seeded mixes of them, 1 to `MAX_BATCH_SHARDS` shards in random order,
+/// under either grouping; and every registered family at every menu height
+/// it has a circuit for, alone under either grouping and `MAX_BATCH_SHARDS`
+/// of it under `GROUPING`.
 #[test]
-fn the_reference_block_and_the_menu_are_within_the_budget() {
+fn mixed_standard_batches_and_the_menu_are_within_the_budget() {
     let mut least = Least::new();
-    let reference: Vec<Shape> = Profile::reference()
-        .shape()
-        .expect("the registry holds the reference profile's circuits")
-        .iter()
-        .map(Kind::shape)
-        .collect();
-    assert_eq!(reference.len(), 43);
+    let standard = standard();
+    let every: Vec<Shape> = standard.iter().map(|(_, s)| s.clone()).collect();
     for g in GROUPINGS {
-        least.plan("the reference block", &reference, g, true);
+        least.plan(
+            "every supported family at its standard height",
+            &every,
+            g,
+            true,
+        );
+    }
+    let mut rng = Rng(0x5354_414e_4441_5244);
+    for round in 0..8 {
+        let n = 1 + (rng.u64() % u64::from(MAX_BATCH_SHARDS)) as usize;
+        let mix: Vec<Shape> = (0..n)
+            .map(|_| {
+                standard[(rng.u64() % standard.len() as u64) as usize]
+                    .1
+                    .clone()
+            })
+            .collect();
+        for g in GROUPINGS {
+            least.plan(
+                &format!("standard mix {round} of {n} shards"),
+                &mix,
+                g,
+                false,
+            );
+        }
     }
     let mut shapes = 0;
     for f in (0..family::COUNT).filter(|f| !family::RETIRED.contains(f)) {

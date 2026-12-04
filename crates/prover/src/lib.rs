@@ -1965,23 +1965,24 @@ mod tests {
         );
     }
 
-    /// The reference profile's config, its families registered without a
-    /// key, and its shard counts in config order.
-    fn reference_config() -> (VmConfig, Vec<FamilyRegistration>, Vec<u32>) {
-        let profile = verifier_core::Profile::reference();
-        let mut families: Vec<(u32, u32)> =
-            profile.families.iter().map(|&(f, h, _)| (f, h)).collect();
-        families.sort_unstable();
+    /// Every supported application family at its standard height
+    /// (`docs/spec/circuits.md` §1.1, `family::DEFAULT_HEIGHTS`; every family
+    /// neither retired nor `RX`'s, which have no standard height), its
+    /// families registered without a key, and shard counts of 1 to 3 in
+    /// config order, so that a window can take several of one family.
+    fn standard_config() -> (VmConfig, Vec<FamilyRegistration>, Vec<u32>) {
+        let families: Vec<(u32, u32)> = (0..family::COUNT)
+            .filter(|f| !family::RETIRED.contains(f) && *f < family::RX_IO)
+            .map(|f| (f, family::DEFAULT_HEIGHTS[f as usize]))
+            .collect();
         let config = VmConfig {
             families,
             bytecode_size_words: 0,
         };
         let registered = register(&config).expect("every family registers");
-        let count = |f: FamilyId| {
-            let at = profile.families.iter().find(|p| p.0 == f);
-            at.map_or(0, |p| p.2)
-        };
-        let counts = config.families.iter().map(|&(f, _)| count(f)).collect();
+        let counts = (0..config.families.len() as u32)
+            .map(|i| 1 + i % 3)
+            .collect();
         (config, registered, counts)
     }
 
@@ -2004,18 +2005,18 @@ mod tests {
     }
 
     /// **A pass-2 shard is the most of its three stages**
-    /// (`docs/spec/streaming.md` §1). For every family of the reference
-    /// config, `shard_bytes` is the largest of the shard's fill, its
+    /// (`docs/spec/streaming.md` §1). For every supported family at its
+    /// standard height, `shard_bytes` is the largest of the shard's fill, its
     /// commitments and its GKR pass, each recomputed here; every base column
     /// is committed; and above `2^12` rows the GKR pass is the largest, its
     /// fill's rows, gone once the fill has read them, in none of it, and its
     /// held bound, the columns and both openers, within it once, so a shard
-    /// holds its GKR pass's layers past its reservation. The reference
-    /// statement's window at 1, 2 and 8 in flight, and beside its held shards at 8,
-    /// are the page's.
+    /// holds its GKR pass's layers past its reservation. A statement's window
+    /// at 1, 2 and 8 in flight, and beside its held shards at 8, is its
+    /// costliest shards', recomputed here.
     #[test]
     fn a_pass_2_shard_is_the_most_of_its_three_stages() {
-        let (config, registered, counts) = reference_config();
+        let (config, registered, counts) = standard_config();
         for f in &registered {
             let a = &f.circuit.artifact;
             let name = program::family_name(f.family);
@@ -2056,26 +2057,43 @@ mod tests {
                 assert_eq!(f.shard_bytes() - f.held_bytes(), layers, "{name}");
             }
         }
-        let gib = |b: u64| format!("{:.2}", b as f64 / GIB as f64);
-        let window = |k| gib(window_bytes_of(&registered, &config, &counts, k));
-        assert_eq!(
-            [window(1), window(2), window(8)],
-            ["15.57", "22.78", "49.48"]
-        );
+        // A window is the costliest shards, each family's cost its count of
+        // times, whatever their order.
+        let heaviest = |cost: &dyn Fn(&FamilyRegistration) -> u64, k: usize| -> u64 {
+            let mut all: Vec<u64> = config
+                .families
+                .iter()
+                .zip(&counts)
+                .flat_map(|(&(family, _), &count)| {
+                    let f = registered.iter().find(|f| f.family == family);
+                    let f = f.expect("every config family is registered");
+                    std::iter::repeat_n(cost(f), count as usize)
+                })
+                .collect();
+            all.sort_unstable_by(|a, b| b.cmp(a));
+            all.iter().take(k).sum()
+        };
+        for k in [1, 2, 8] {
+            let window = window_bytes_of(&registered, &config, &counts, k);
+            assert_eq!(window, heaviest(&FamilyRegistration::shard_bytes, k), "{k}");
+            println!("{k} in flight: {:.2} GiB", window as f64 / GIB as f64);
+        }
         let beside = window_beside_held_of(&registered, &config, &counts, 8);
-        assert_eq!(gib(beside), "42.38");
+        let past = |f: &FamilyRegistration| f.shard_bytes().saturating_sub(f.held_bytes());
+        assert_eq!(beside, heaviest(&past, 8));
     }
 
     /// **Pass 1 holds less than pass 2** (`docs/spec/streaming.md` §1). Over
-    /// the reference profile's config every family's pass-1 shard is at most
-    /// its `shard_bytes` but the two public windows', of `2^12` rows, whose
-    /// `M` commitment's fixed tables are more than `shard_bytes` counts, no
-    /// commitment at all: without it, each is within. And the reference
-    /// statement's pass-1 window is within its window at every count in
-    /// flight up to its 43 shards. The page's figures are printed.
+    /// every supported family at its standard height, every family's pass-1
+    /// shard is at most its `shard_bytes` but the two public windows', of
+    /// `2^12` rows, whose `M` commitment's fixed tables are more than
+    /// `shard_bytes` counts, no commitment at all: without it, each is
+    /// within. And a statement of them has its pass-1 window within its
+    /// window at every count in flight up to its shards. The largest figures
+    /// are printed.
     #[test]
     fn pass_1_holds_less_than_pass_2() {
-        let (config, registered, counts) = reference_config();
+        let (config, registered, counts) = standard_config();
         let mut figures: Vec<(u64, u64, FamilyId)> = Vec::new();
         for f in &registered {
             let (pass1, pass2) = (f.pass1_shard_bytes(), f.shard_bytes());
@@ -2106,7 +2124,6 @@ mod tests {
             );
         }
         let shards = counts.iter().map(|c| *c as usize).sum::<usize>();
-        assert_eq!(shards, 43, "the reference statement");
         for k in 1..=shards {
             let pass1 = pass1_window_bytes_of(&registered, &config, &counts, k);
             let pass2 = window_bytes_of(&registered, &config, &counts, k);

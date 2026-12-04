@@ -1,7 +1,8 @@
 //! The Fiat–Shamir budget (`docs/spec/pcs.md` §5.1): `Tree`'s products are
 //! rounded the way each check needs, a schedule past (219) or (172) is
 //! refused with its ledger, and the planner's refusals are what they were.
-//! The reference block, the menu and the format's bounded batches are
+//! Mixed batches at the standard heights, the menu and the format's bounded
+//! batches are
 //! `verifier-core`'s `tests/budget.rs`.
 
 use pcs_verify::budget::Approx;
