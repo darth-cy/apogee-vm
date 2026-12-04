@@ -427,8 +427,11 @@ pub fn streamed_k(setup: &ProverSetup, io: &GuestIo, k: u32) -> BlockProof {
 /// but the one that holds a block to the layer it was proved at
 /// (`docs/spec/proof.md` §2).
 pub fn streamed_k_at(setup: &ProverSetup, io: &GuestIo, k: u32, layer: u32) -> BlockProof {
-    let (block, report) =
-        prover::prove_block_streaming(setup, io, k, IN_FLIGHT, layer).expect("the block proves");
+    let mut batches = prover::Collect::default();
+    let summary = prover::prove_block_streaming(setup, io, k, IN_FLIGHT, &mut batches, layer)
+        .expect("the block proves");
+    let report = summary.report.clone();
+    let block = batches.into_block(&summary);
     assert_eq!(report.k, k, "the report's K is the one given");
     in_bounds(&block, &report);
     block
@@ -458,6 +461,11 @@ fn in_bounds(block: &BlockProof, report: &StreamingReport) {
         ranges,
         runs_of(block.shards.len() as u32, report.k),
         "the batches are the runs of K"
+    );
+    assert!(
+        report.held_shards <= 2 * report.k as usize,
+        "{} proved shards held, past the pause rule's 2K",
+        report.held_shards
     );
 }
 

@@ -172,8 +172,14 @@ pub fn prove(
             status: execution.exit_code as u32,
         }));
     }
-    let (block, report) =
-        prover::prove_block_streaming(setup, io, k, max_in_flight, 0).map_err(refused)?;
+    // The two at layer 0: the streaming prover hands each batch over as it
+    // opens, and a standalone caller collects them into the block
+    // (`docs/spec/streaming.md` §1).
+    let mut batches = prover::Collect::default();
+    let summary = prover::prove_block_streaming(setup, io, k, max_in_flight, &mut batches, 0)
+        .map_err(refused)?;
+    let block = batches.into_block(&summary);
+    let report = summary.report;
     // The statement is where the execution's own facts live: these are the
     // values the proof binds rather than the check's reading of them.
     // `x10`'s final value, which the statement carries as a `u32` and the

@@ -42,10 +42,11 @@ use program::rx::{
     ArithCarry, ArithKind, ArithOp, ChalCarry, ChalKind, ChalMask, ChalOp, ChalSlot, ChalSums,
     IoCarry, IoMask, IoOp, RoundsCarry, RxOp,
 };
+use program::FamilyId;
 use trace::Query;
 use transcript::WIDTH;
 
-use super::{EmuError, Invocation, Machine, Recorder};
+use super::{EmuError, Flush, Invocation, Machine, Recorder};
 
 /// A state's pairs, two lanes each.
 const PAIRS: usize = WIDTH / 2;
@@ -655,72 +656,89 @@ impl Recorder<'_> {
         Ok(())
     }
 
-    /// Push `call`'s entries of delegation buffer `at`'s family, one of
-    /// `RX_RUN`'s four, at `cycle` (`docs/spec/rx.md` §7): for `RX_IO` the
-    /// frame's, its words `frame` and the rest absent, then each IO op's, its
-    /// words `io`; for the others their carries alone, base 0.
-    ///
-    /// An `RX_IO` or `RX_ROUNDS` entry is pushed as any delegation's, so a
-    /// streaming run may cut a shard of either inside a call. A call's
-    /// `RX_ARITH` or `RX_CHAL` entries go in whole ([`Recorder::push_call`]).
-    pub(crate) fn push_rx(
-        &mut self,
-        at: usize,
-        cycle: u64,
-        call: &Invocation,
-        frame: &[Query],
-        io: &[Vec<Query>],
-    ) {
+    /// How many units `call` pushes onto `family`'s buffer, one of
+    /// `RX_RUN`'s four (`docs/spec/rx.md` §7): `RX_IO`'s frame entry and an
+    /// entry an IO op; `RX_ROUNDS`' an entry a permutation; and for
+    /// `RX_ARITH` or `RX_CHAL`, whose entries go in whole, two — the short
+    /// hand-over where they would not fit, then the entries — or none for a
+    /// call with no entries of the family.
+    pub(crate) fn rx_units(&self, family: FamilyId, call: &Invocation) -> usize {
         let rx = &call.rx;
-        match self.traces.delegations[at].family {
-            family::RX_IO => {
-                let mut words = frame.to_vec();
-                words.resize(IO_WORDS, Query::ABSENT);
-                self.push_entry(at, cycle, call.base, &words, &IoCarry::FRAME.to_carry());
-                for (op, words) in rx.io.iter().zip(io) {
-                    self.push_entry(at, cycle, op.base, words, &op.carry.to_carry());
-                }
-            }
-            family::RX_ARITH => {
-                let carries: Vec<[u64; ArithCarry::LEN]> =
-                    rx.arith.iter().map(ArithCarry::to_carry).collect();
-                self.push_call(at, cycle, &carries);
-            }
-            family::RX_CHAL => {
-                let carries: Vec<[u64; ChalCarry::LEN]> =
-                    rx.chal.iter().map(ChalCarry::to_carry).collect();
-                self.push_call(at, cycle, &carries);
-            }
-            family::RX_ROUNDS => {
-                for carry in &rx.rounds {
-                    self.push_entry(at, cycle, 0, &[], &carry.to_carry());
-                }
-            }
+        match family {
+            family::RX_IO => 1 + rx.io.len(),
+            family::RX_ARITH => 2 * usize::from(!rx.arith.is_empty()),
+            family::RX_CHAL => 2 * usize::from(!rx.chal.is_empty()),
+            family::RX_ROUNDS => rx.rounds.len(),
             other => unreachable!("family {other} records no RX_RUN entry"),
         }
     }
 
-    /// Push one entry onto delegation buffer `at`, count it and flush a full
-    /// buffer.
-    fn push_entry(&mut self, at: usize, cycle: u64, base: u32, words: &[Query], carry: &[u64]) {
-        self.traces.delegations[at].push(cycle, base, words, carry);
-        self.calls[at] += 1;
-        self.flush_calls(at);
+    /// Push unit `unit` of `call`'s entries of delegation buffer `at`'s
+    /// family, one of `RX_RUN`'s four, at `cycle` (`docs/spec/rx.md` §7): for
+    /// `RX_IO` the frame's, its words `frame` and the rest absent, then each
+    /// IO op's, its words `io`; for the others their carries alone, base 0.
+    /// Returns the flush it leaves suspended, if any
+    /// (`docs/spec/streaming.md` §4).
+    ///
+    /// An `RX_IO` or `RX_ROUNDS` entry is pushed as any delegation's, so a
+    /// streaming run may cut a shard of either inside a call. A call's
+    /// `RX_ARITH` or `RX_CHAL` entries go in whole ([`Recorder::push_call`]).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn push_rx_unit(
+        &mut self,
+        at: usize,
+        family: FamilyId,
+        cycle: u64,
+        call: &Invocation,
+        frame: &[Query],
+        io: &[Vec<Query>],
+        unit: usize,
+    ) -> Option<Flush> {
+        let rx = &call.rx;
+        match family {
+            family::RX_IO => match unit {
+                0 => {
+                    let mut words = frame.to_vec();
+                    words.resize(IO_WORDS, Query::ABSENT);
+                    self.push_entry(at, cycle, call.base, &words, &IoCarry::FRAME.to_carry())
+                }
+                i => {
+                    let op = &rx.io[i - 1];
+                    self.push_entry(at, cycle, op.base, &io[i - 1], &op.carry.to_carry())
+                }
+            },
+            family::RX_ARITH => {
+                let carries: Vec<[u64; ArithCarry::LEN]> =
+                    rx.arith.iter().map(ArithCarry::to_carry).collect();
+                self.push_call(at, cycle, &carries, unit)
+            }
+            family::RX_CHAL => {
+                let carries: Vec<[u64; ChalCarry::LEN]> =
+                    rx.chal.iter().map(ChalCarry::to_carry).collect();
+                self.push_call(at, cycle, &carries, unit)
+            }
+            family::RX_ROUNDS => self.push_entry(at, cycle, 0, &[], &rx.rounds[unit].to_carry()),
+            other => unreachable!("family {other} records no RX_RUN entry"),
+        }
     }
 
-    /// Push one call's entries onto whole-call buffer `at`, `RX_ARITH`'s or
-    /// `RX_CHAL`'s, each its carry alone, base 0 (`docs/spec/rx.md` §7): a
-    /// streaming run first hands the buffer over short where they would not
-    /// fit in what is left of its shard, then they go in together, so no
-    /// shard cuts the call, and a full buffer is handed over after. The call
-    /// is kept for the profile, whose plan replays these flushes; a call with
-    /// no entries of the family moves nothing and is not kept.
+    /// Unit `unit` of one call's entries onto whole-call buffer `at`,
+    /// `RX_ARITH`'s or `RX_CHAL`'s, each its carry alone, base 0
+    /// (`docs/spec/rx.md` §7): unit 0 hands the buffer over short where they
+    /// would not fit in what is left of its shard, unit 1 puts them in
+    /// together, so no shard cuts the call, and hands a full buffer over
+    /// after. The call is kept for the profile, whose plan replays these
+    /// flushes. Either flush, onto a family with a shard waiting, is the one
+    /// it leaves suspended (`docs/spec/streaming.md` §4).
     ///
     /// [`Recorder::rx_whole`] refused a call above a shard before its cycle.
-    fn push_call<const N: usize>(&mut self, at: usize, cycle: u64, carries: &[[u64; N]]) {
-        if carries.is_empty() {
-            return;
-        }
+    fn push_call<const N: usize>(
+        &mut self,
+        at: usize,
+        cycle: u64,
+        carries: &[[u64; N]],
+        unit: usize,
+    ) -> Option<Flush> {
         let buffer = &self.traces.delegations[at];
         let per = (buffer.height / program::delegation_rows(buffer.family)) as usize;
         assert!(
@@ -728,14 +746,20 @@ impl Recorder<'_> {
             "push_rx: a call of {} entries, above the {per} a shard holds, which rx_run refuses",
             carries.len()
         );
-        if self.streaming() && buffer.len() + carries.len() > per {
-            self.hand_over(at);
+        if unit == 0 {
+            if self.streaming() && buffer.len() + carries.len() > per {
+                if self.waits(buffer.family) {
+                    return Some(Flush::Short(at));
+                }
+                self.hand_over(at);
+            }
+            return None;
         }
         for carry in carries {
             self.traces.delegations[at].push(cycle, 0, &[], carry);
         }
         self.calls[at] += carries.len() as u64;
         self.whole[at].push(carries.len() as u64);
-        self.flush_calls(at);
+        self.flush_calls(at)
     }
 }

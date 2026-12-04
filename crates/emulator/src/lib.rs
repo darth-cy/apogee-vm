@@ -393,15 +393,31 @@ impl<'a> StreamingRun<'a> {
 
     /// Step the guest until at least one shard is ready, or until it exits.
     ///
-    /// The shards are returned in the order they filled, which is **not**
-    /// statement order: a caller that needs statement order places them by
-    /// `(family, index)`. An empty result means the guest has exited and
-    /// [`StreamingRun::finish`] is what comes next.
+    /// The shards are returned in the order they filled, which is statement
+    /// order's head (`docs/spec/proof.md` §1.2). An empty result means the
+    /// guest has exited and [`StreamingRun::finish`] is what comes next.
+    ///
+    /// **At most one shard of a family is returned at once**
+    /// (`docs/spec/streaming.md` §4). One step can fill many buffers of one
+    /// family — a raw `MPT_ROOT` call of `2^20` ops, an `RX_RUN` call's
+    /// permutations — and a flush onto a family that already has a shard
+    /// waiting suspends the step there, mid-call, its full buffer kept and
+    /// the call's place held; the next call resumes it before stepping on.
+    /// So a caller that calls again only once it has taken what was
+    /// returned holds at most one filled shard a family, whatever one call
+    /// emits, and the shards, their order and every row are those of a run
+    /// that never stopped.
     pub fn next_shards(&mut self) -> Result<Vec<ShardChunk>, EmuError> {
         loop {
             let recorder = self.recorder();
             if !recorder.ready.is_empty() {
                 return Ok(std::mem::take(&mut self.recorder().ready));
+            }
+            // A call suspended at a flush resumes where it stopped, the
+            // shards it waited on taken (`docs/spec/streaming.md` §4).
+            if let Some(pending) = recorder.pending.take() {
+                recorder.pending = recorder.emit(pending);
+                continue;
             }
             if self.machine.exit.is_some() {
                 return Ok(Vec::new());
@@ -430,6 +446,10 @@ impl<'a> StreamingRun<'a> {
             recorder.ready.is_empty(),
             "StreamingRun::finish with {} shards not taken",
             recorder.ready.len()
+        );
+        assert!(
+            recorder.pending.is_none(),
+            "StreamingRun::finish with a call suspended"
         );
         let tail = recorder.flush_partial();
         let profile = recorder.profile();
@@ -742,7 +762,7 @@ impl<'a> Machine<'a> {
         }
         let mut cycle = Cycle::new();
         let next_pc = self.execute(&mut cycle, instr, pc, fall)?;
-        self.commit(&cycle, instr, pc, next_pc)
+        self.commit(cycle, instr, pc, next_pc)
     }
 
     /// Close a cycle: check the clock and the cap, hand the queries to the recorder, and
@@ -750,7 +770,7 @@ impl<'a> Machine<'a> {
     /// slot 0 — is the recorder's to log, since every cycle has one.
     fn commit(
         &mut self,
-        cycle: &Cycle,
+        cycle: Cycle,
         instr: Instr,
         pc: u32,
         next_pc: u32,
@@ -1192,7 +1212,7 @@ impl<'a> Machine<'a> {
                     }
                 }
                 row.delegation = Some(self.delegate(n, family, pc, base)?);
-                return self.commit(&row, instr, pc, fall);
+                return self.commit(row, instr, pc, fall);
             }
             // Every other number is unassigned or retired: answered, and the
             // row refused at proving (`docs/spec/ecall-abi.md` §4).
@@ -1204,7 +1224,7 @@ impl<'a> Machine<'a> {
         } else {
             fall
         };
-        self.commit(&row, instr, pc, next_pc)
+        self.commit(row, instr, pc, next_pc)
     }
 
     /// Execute delegation `family`, ecall `number`, over the frame at `base`,
@@ -1858,6 +1878,54 @@ struct Recorder<'a> {
     /// Shards a streaming run has filled and the caller has not taken.
     /// [`Keep::Whole`] never fills it: it holds every row to the end.
     ready: Vec<ShardChunk>,
+    /// A delegation cycle suspended at a flush, the call's place held: its
+    /// entries and row still to push, resumed once its family's waiting
+    /// shard is taken (`docs/spec/streaming.md` §4).
+    pending: Option<Box<Emission>>,
+    /// Whether a flush onto a family with a shard waiting suspends: always,
+    /// but in the test that holds a suspended run's shards to one that never
+    /// stops.
+    #[cfg(test)]
+    suspends: bool,
+}
+
+/// A call's memory queries, recorded at its cycle, beside the call: what its
+/// entries carry ([`Recorder::call_words`]).
+struct CallWords {
+    call: Invocation,
+    words: Vec<Query>,
+    arrays: Vec<Query>,
+    stream: Vec<Query>,
+    ops: Vec<Vec<Query>>,
+    rx_io: Vec<Vec<Query>>,
+    /// The number's families, in the order its entries go to them.
+    families: Vec<FamilyId>,
+}
+
+/// A delegation cycle's entries and its row on their way to their buffers,
+/// and where they stand: the call's family, the unit of it next, whether the
+/// row is pushed, and the flush a streaming run suspended them at
+/// (`docs/spec/streaming.md` §4).
+struct Emission {
+    cycle: u64,
+    call: CallWords,
+    row: Row,
+    /// The row's family buffer.
+    owner: usize,
+    family: usize,
+    unit: usize,
+    row_pushed: bool,
+    deferred: Option<Flush>,
+}
+
+/// A flush a streaming run suspended an emission at, done first when it
+/// resumes: delegation buffer `at`, full; whole-call buffer `at`, handed over
+/// short before the call's entries, which follow; family buffer `at`, full.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Flush {
+    Full(usize),
+    Short(usize),
+    Row(usize),
 }
 
 /// How much of the memory argument a recorder keeps.
@@ -1919,12 +1987,22 @@ impl<'a> Recorder<'a> {
             whole: vec![Vec::new(); traces.delegations.len()],
             traces,
             ready: Vec::new(),
+            pending: None,
+            #[cfg(test)]
+            suspends: true,
         }
     }
 
     /// Log one cycle's queries — the pc query, then each role's in role
     /// order — and route its row to the family that owns its pc.
-    fn record(&mut self, cycle: u64, pc: u32, next_pc: u32, instr: Instr, queries: &Cycle) {
+    ///
+    /// A delegation call's entries go to its families before the row, each
+    /// family's in order ([`Emission`]): a streaming run suspends them at a
+    /// flush onto a family that already has a shard waiting, and
+    /// [`StreamingRun::next_shards`] resumes them there once it is taken
+    /// (`docs/spec/streaming.md` §4). A cycle of no call pushes its row
+    /// alone, which never waits: each step begins with no shard waiting.
+    fn record(&mut self, cycle: u64, pc: u32, next_pc: u32, instr: Instr, queries: Cycle) {
         let base = memory::TS_STEP * cycle;
         self.memory
             .record(AddressSpace::Pc, 0, base, pc as u64, next_pc as u64);
@@ -1932,108 +2010,14 @@ impl<'a> Recorder<'a> {
         // `delegation::FRAME_DELTA`, 0: after the pc query, before the roles,
         // its arrays', its stream's or its ops' after its frame's. Every
         // family of the number records the call, its arrays, its frame and
-        // stream, each of its ops, or each of its hash ops.
-        if let Some(call) = &queries.delegation {
-            let memory = &mut self.memory;
-            let mut query = |addr: u32, read: u32, write: u32| {
-                let (read, write) = (read as u64, write as u64);
-                let ts = base + delegation::FRAME_DELTA;
-                let event = memory.record(AddressSpace::Ram, addr, ts, read, write);
-                Query {
-                    addr,
-                    read_ts: event.read_ts,
-                    read_value: read,
-                    write_value: write,
-                }
-            };
-            let words: Vec<Query> = call.frame.iter().map(|&(a, r, w)| query(a, r, w)).collect();
-            let arrays: Vec<Query> = call.arrays.iter().map(|&(a, w)| query(a, w, w)).collect();
-            let stream: Vec<Query> = call
-                .stream
-                .iter()
-                .map(|&(a, r, w)| query(a, r, w))
-                .collect();
-            // An op's info and arg, then its block's words, or for a JOIN,
-            // which reads none, slots `Query::ABSENT`, which no event records.
-            let mut ops: Vec<Vec<Query>> = Vec::with_capacity(call.ops.len());
-            for op in &call.ops {
-                let mut words = vec![query(op.at, op.info, op.info)];
-                words.push(query(op.at + 4, op.arg, op.arg));
-                match op.block {
-                    Some(block) => {
-                        for (j, w) in (0..).zip(block) {
-                            words.push(query(op.arg + 4 * j, w, w));
-                        }
-                    }
-                    None => words.resize(delegation::mpt::OP_WORDS, Query::ABSENT),
-                }
-                ops.push(words);
-            }
-            // An `RX_RUN` call's `RX_IO` ops' words, op by op after its
-            // frame's, the slots an op does not access `Query::ABSENT`.
-            let rx_io: Vec<Vec<Query>> = call
-                .rx
-                .io
-                .iter()
-                .map(|op| {
-                    let word = |slot: &Option<(u32, u32, u32)>| match *slot {
-                        Some((a, r, w)) => query(a, r, w),
-                        None => Query::ABSENT,
-                    };
-                    op.words.iter().map(word).collect()
-                })
-                .collect();
-            for family in program::delegation_families(call.number) {
-                let at = self
-                    .traces
-                    .delegations
-                    .iter()
-                    .position(|t| t.family == family)
-                    .expect("a declared number declares all its families");
-                let per = program::delegation_per(family);
-                match per {
-                    Per::Call => {
-                        self.traces.delegations[at].push(cycle, call.base, &words, &call.carry);
-                        self.calls[at] += 1;
-                        self.flush_calls(at);
-                    }
-                    // One entry: the frame's words, then the stream's, the
-                    // source slots past the words it read `Query::ABSENT`,
-                    // which no event records.
-                    Per::Decode => {
-                        let mut entry = [&words[..], &stream[..]].concat();
-                        entry.resize(delegation::falcon_decode::WORDS, Query::ABSENT);
-                        self.traces.delegations[at].push(cycle, call.base, &entry, &[]);
-                        self.calls[at] += 1;
-                        self.flush_calls(at);
-                    }
-                    // One entry an op, or a hash op, its base the op's address.
-                    Per::Op | Per::Hash => {
-                        for (op, words) in call.ops.iter().zip(&ops) {
-                            if per == Per::Hash && op.info & 3 == delegation::mpt::LOAD {
-                                continue;
-                            }
-                            let buffer = &mut self.traces.delegations[at];
-                            buffer.push(cycle, op.at, words, &op.carry);
-                            self.calls[at] += 1;
-                            self.flush_calls(at);
-                        }
-                    }
-                    // One entry, its base the first array's: `s2`'s.
-                    Per::Arrays => {
-                        let base = call.arrays.first().expect("a call's arrays").0;
-                        self.traces.delegations[at].push(cycle, base, &arrays, &[]);
-                        self.calls[at] += 1;
-                        self.flush_calls(at);
-                    }
-                    // The call's frame and its `RX_IO` ops, its `RX_ARITH` or
-                    // `RX_CHAL` ops, or its permutations, one entry each.
-                    Per::RxIo | Per::RxOp | Per::RxPermutation => {
-                        self.push_rx(at, cycle, call, &words, &rx_io);
-                    }
-                }
-            }
-        }
+        // stream, each of its ops, or each of its hash ops. Every event is
+        // recorded here, before any entry or row is pushed, and a push
+        // records none, so where a call is suspended moves no event.
+        let Cycle {
+            queries: roles,
+            delegation,
+        } = queries;
+        let call = delegation.map(|call| self.call_words(base, call));
         let mut row = Row {
             cycle,
             pc,
@@ -2042,7 +2026,7 @@ impl<'a> Recorder<'a> {
             queries: [Query::ABSENT; 8],
         };
         for role in ROLES {
-            if let Some((addr, read, write)) = queries.queries[role as usize] {
+            if let Some((addr, read, write)) = roles[role as usize] {
                 let event =
                     self.memory
                         .record(role.space(), addr, base + role.delta(), read, write);
@@ -2062,9 +2046,239 @@ impl<'a> Recorder<'a> {
             .iter()
             .position(|t| t.family == owner)
             .expect("the owning family has a buffer");
-        self.traces.families[at].push(&row);
-        self.family_rows[at] += 1;
-        self.flush_family(at);
+        match call {
+            None => {
+                self.traces.families[at].push(&row);
+                self.family_rows[at] += 1;
+                self.flush_family(at);
+            }
+            Some(call) => {
+                let emission = Box::new(Emission {
+                    cycle,
+                    call,
+                    row,
+                    owner: at,
+                    family: 0,
+                    unit: 0,
+                    row_pushed: false,
+                    deferred: None,
+                });
+                debug_assert!(self.pending.is_none(), "a step with a call suspended");
+                self.pending = self.emit(emission);
+            }
+        }
+    }
+
+    /// Record `call`'s memory events at its cycle's `base` timestamp, in
+    /// entry order, and keep their queries beside it for its entries.
+    fn call_words(&mut self, base: u64, call: Invocation) -> CallWords {
+        let memory = &mut self.memory;
+        let mut query = |addr: u32, read: u32, write: u32| {
+            let (read, write) = (read as u64, write as u64);
+            let ts = base + delegation::FRAME_DELTA;
+            let event = memory.record(AddressSpace::Ram, addr, ts, read, write);
+            Query {
+                addr,
+                read_ts: event.read_ts,
+                read_value: read,
+                write_value: write,
+            }
+        };
+        let words: Vec<Query> = call.frame.iter().map(|&(a, r, w)| query(a, r, w)).collect();
+        let arrays: Vec<Query> = call.arrays.iter().map(|&(a, w)| query(a, w, w)).collect();
+        let stream: Vec<Query> = call
+            .stream
+            .iter()
+            .map(|&(a, r, w)| query(a, r, w))
+            .collect();
+        // An op's info and arg, then its block's words, or for a JOIN,
+        // which reads none, slots `Query::ABSENT`, which no event records.
+        let mut ops: Vec<Vec<Query>> = Vec::with_capacity(call.ops.len());
+        for op in &call.ops {
+            let mut words = vec![query(op.at, op.info, op.info)];
+            words.push(query(op.at + 4, op.arg, op.arg));
+            match op.block {
+                Some(block) => {
+                    for (j, w) in (0..).zip(block) {
+                        words.push(query(op.arg + 4 * j, w, w));
+                    }
+                }
+                None => words.resize(delegation::mpt::OP_WORDS, Query::ABSENT),
+            }
+            ops.push(words);
+        }
+        // An `RX_RUN` call's `RX_IO` ops' words, op by op after its
+        // frame's, the slots an op does not access `Query::ABSENT`.
+        let rx_io: Vec<Vec<Query>> = call
+            .rx
+            .io
+            .iter()
+            .map(|op| {
+                let word = |slot: &Option<(u32, u32, u32)>| match *slot {
+                    Some((a, r, w)) => query(a, r, w),
+                    None => Query::ABSENT,
+                };
+                op.words.iter().map(word).collect()
+            })
+            .collect();
+        let families = program::delegation_families(call.number).collect();
+        CallWords {
+            call,
+            words,
+            arrays,
+            stream,
+            ops,
+            rx_io,
+            families,
+        }
+    }
+
+    /// Push a delegation cycle's entries, each of its families' in turn, then
+    /// its row, from where `e` stands: `None` once every one is pushed, or `e`
+    /// back, suspended at a flush onto a family that already has a shard
+    /// waiting, its full buffer kept (`docs/spec/streaming.md` §4). A
+    /// suspended emission resumes with that flush, so it pushes the same
+    /// entries and hands over the same shards in the same order as one that
+    /// never stopped.
+    fn emit(&mut self, mut e: Box<Emission>) -> Option<Box<Emission>> {
+        if let Some(flush) = e.deferred.take() {
+            if self.waits(self.flush_family_id(flush)) {
+                e.deferred = Some(flush);
+                return Some(e);
+            }
+            self.perform(flush);
+        }
+        while e.family < e.call.families.len() {
+            let family = e.call.families[e.family];
+            let at = self
+                .traces
+                .delegations
+                .iter()
+                .position(|t| t.family == family)
+                .expect("a declared number declares all its families");
+            while e.unit < self.units(&e.call, family) {
+                let unit = e.unit;
+                e.unit += 1;
+                if let Some(flush) = self.push_unit(&e.call, e.cycle, family, at, unit) {
+                    e.deferred = Some(flush);
+                    return Some(e);
+                }
+            }
+            e.family += 1;
+            e.unit = 0;
+        }
+        if !e.row_pushed {
+            e.row_pushed = true;
+            let at = e.owner;
+            self.traces.families[at].push(&e.row);
+            self.family_rows[at] += 1;
+            let buffer = &self.traces.families[at];
+            if self.streaming()
+                && buffer.len() >= buffer.height as usize
+                && self.waits(buffer.family)
+            {
+                e.deferred = Some(Flush::Row(at));
+                return Some(e);
+            }
+            self.flush_family(at);
+        }
+        None
+    }
+
+    /// How many units `call` pushes onto `family`'s buffer: an entry each,
+    /// or for a whole-call family its short hand-over and its entries
+    /// together ([`Recorder::push_unit`]).
+    fn units(&self, call: &CallWords, family: FamilyId) -> usize {
+        match program::delegation_per(family) {
+            Per::Call | Per::Decode | Per::Arrays => 1,
+            Per::Op | Per::Hash => call.call.ops.len(),
+            Per::RxIo | Per::RxOp | Per::RxPermutation => self.rx_units(family, &call.call),
+        }
+    }
+
+    /// Push unit `unit` of `call`'s entries onto delegation buffer `at`, of
+    /// `family`, at `cycle`: the flush it leaves suspended, if any.
+    fn push_unit(
+        &mut self,
+        call: &CallWords,
+        cycle: u64,
+        family: FamilyId,
+        at: usize,
+        unit: usize,
+    ) -> Option<Flush> {
+        let c = &call.call;
+        let per = program::delegation_per(family);
+        match per {
+            Per::Call => self.push_entry(at, cycle, c.base, &call.words, &c.carry),
+            // One entry: the frame's words, then the stream's, the source
+            // slots past the words it read `Query::ABSENT`, which no event
+            // records.
+            Per::Decode => {
+                let mut entry = [&call.words[..], &call.stream[..]].concat();
+                entry.resize(delegation::falcon_decode::WORDS, Query::ABSENT);
+                self.push_entry(at, cycle, c.base, &entry, &[])
+            }
+            // One entry an op, or a hash op, its base the op's address.
+            Per::Op | Per::Hash => {
+                let op = &c.ops[unit];
+                if per == Per::Hash && op.info & 3 == delegation::mpt::LOAD {
+                    return None;
+                }
+                self.push_entry(at, cycle, op.at, &call.ops[unit], &op.carry)
+            }
+            // One entry, its base the first array's: `s2`'s.
+            Per::Arrays => {
+                let base = c.arrays.first().expect("a call's arrays").0;
+                self.push_entry(at, cycle, base, &call.arrays, &[])
+            }
+            // The call's frame and its `RX_IO` ops, its `RX_ARITH` or
+            // `RX_CHAL` ops, or its permutations, one entry each.
+            Per::RxIo | Per::RxOp | Per::RxPermutation => {
+                self.push_rx_unit(at, family, cycle, c, &call.words, &call.rx_io, unit)
+            }
+        }
+    }
+
+    /// Push one entry onto delegation buffer `at`, count it, and flush a full
+    /// buffer: the flush it leaves suspended, if any.
+    fn push_entry(
+        &mut self,
+        at: usize,
+        cycle: u64,
+        base: u32,
+        words: &[Query],
+        carry: &[u64],
+    ) -> Option<Flush> {
+        self.traces.delegations[at].push(cycle, base, words, carry);
+        self.calls[at] += 1;
+        self.flush_calls(at)
+    }
+
+    /// Whether a flush onto `family` must wait: a streaming run's, with a
+    /// shard of the family already filled and not taken
+    /// (`docs/spec/streaming.md` §4).
+    fn waits(&self, family: FamilyId) -> bool {
+        #[cfg(test)]
+        if !self.suspends {
+            return false;
+        }
+        self.streaming() && self.ready.iter().any(|c| c.family == family)
+    }
+
+    /// The family a suspended flush hands over a shard of.
+    fn flush_family_id(&self, flush: Flush) -> FamilyId {
+        match flush {
+            Flush::Full(at) | Flush::Short(at) => self.traces.delegations[at].family,
+            Flush::Row(at) => self.traces.families[at].family,
+        }
+    }
+
+    /// Do a flush a suspended emission resumes with.
+    fn perform(&mut self, flush: Flush) {
+        match flush {
+            Flush::Full(at) | Flush::Short(at) => self.hand_over(at),
+            Flush::Row(at) => self.flush_family(at),
+        }
     }
 
     /// Hand `traces.families[at]` away if it has just reached its height, so a
@@ -2094,17 +2308,25 @@ impl<'a> Recorder<'a> {
     }
 
     /// Hand `traces.delegations[at]` away if it holds a shard's entries: its
-    /// height over the family's rows an entry. As [`Recorder::flush_family`].
-    fn flush_calls(&mut self, at: usize) {
+    /// height over the family's rows an entry, as [`Recorder::flush_family`];
+    /// or, where a shard of the family waits, keep it full and return the
+    /// flush the emission suspends at.
+    fn flush_calls(&mut self, at: usize) -> Option<Flush> {
         if !self.streaming() {
-            return;
+            return None;
         }
         let buffer = &self.traces.delegations[at];
         let per = (buffer.height / program::delegation_rows(buffer.family)) as usize;
         if buffer.len() < per {
-            return;
+            return None;
+        }
+        // A shard of the family waits: the full buffer is kept, and the
+        // emission suspended here (`docs/spec/streaming.md` §4).
+        if self.waits(buffer.family) {
+            return Some(Flush::Full(at));
         }
         self.hand_over(at);
+        None
     }
 
     /// Hand `traces.delegations[at]` away as its family's next shard and start
@@ -2233,6 +2455,7 @@ impl<'a> Recorder<'a> {
 mod tests {
     use super::*;
     use loader::Segment;
+    use program::ProgramParams;
 
     /// `addi a0, a0, 1` then `jal x0, -4`: an endless loop, two cycles a lap.
     fn spin() -> ProgramImage {
@@ -2263,6 +2486,180 @@ mod tests {
             ],
             delegations: Vec::new(),
             rx: Vec::new(),
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Incremental emission (`docs/spec/streaming.md` §4)
+    // -----------------------------------------------------------------------
+
+    /// `guests/precompiles` as `tests/streaming.rs` streams it: its
+    /// delegation families at `2^12`, Falcon's at `2^16`, every other family
+    /// at `2^18`; one trie scenario-free run whose long program of 4,100 hash
+    /// ops fills sixteen `MPT_ROUNDS` shards and an `MPT_NODES` one inside
+    /// one call.
+    fn precompiles() -> (ProgramImage, ProgramParams, GuestIo) {
+        use constants::family::{FALCON, FALCON_PRODUCT, FALCON_SPLIT};
+        let image = loader::load_elf(&test_support::guest_elf("precompiles")).expect("loads");
+        let mut params = ProgramParams {
+            heights: [1 << 18; constants::family::COUNT as usize],
+            ..ProgramParams::defaults()
+        };
+        for (family, ..) in delegation::TYPES {
+            params.heights[family as usize] = match family {
+                FALCON | FALCON_SPLIT | FALCON_PRODUCT => 1 << 16,
+                _ => 1 << 12,
+            };
+        }
+        let input = [
+            1u32.to_le_bytes().as_slice(),
+            &[0u8; 64],
+            &[0u8; 3 * 1024],
+            &1024u32.to_le_bytes(),
+            &0u32.to_le_bytes(),
+        ]
+        .concat();
+        // The long program's advice: 4,100 duplex steps, as
+        // `tests/common`'s `precompiles_advice` builds them, no scenario.
+        let steps = 4_100u32;
+        let start: [u64; 16] = std::array::from_fn(|k| match k {
+            7 => u64::MAX,
+            11 => field::A64_C5,
+            _ => (k as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15),
+        });
+        let mut advice = steps.to_le_bytes().to_vec();
+        advice.extend(start.iter().flat_map(|l| l.to_le_bytes()));
+        let mut state = start.map(Fp::from_u64);
+        for s in 1..steps {
+            let x: [Fp; 8] = std::array::from_fn(|k| state[k]);
+            transcript::poseidon2_permute(&mut state);
+            for (lane, x) in state.iter_mut().zip(x) {
+                *lane += x;
+            }
+            state[0] += Fp::from_u64(s as u64 % 512 + 1);
+            advice.extend(state[8..].iter().flat_map(|x| x.to_u64().to_le_bytes()));
+        }
+        advice.extend(0u32.to_le_bytes());
+        (image, params, GuestIo { input, advice })
+    }
+
+    /// `guests/rx-chain` at `2^16`: 4,000 links then 4,200, whose long call
+    /// fills two `RX_ROUNDS` shards.
+    fn rx_chain() -> (ProgramImage, ProgramParams, GuestIo) {
+        let image = loader::load_elf(&test_support::guest_elf("rx-chain")).expect("loads");
+        let mut params = ProgramParams {
+            heights: [1 << 16; constants::family::COUNT as usize],
+            ..ProgramParams::defaults()
+        };
+        if let Err(program::ProgramError::CompactWordForm { .. }) =
+            program::decode_program(&image, &params)
+        {
+            params.heights[constants::family::ADD_SUB_LUI_AUIPC as usize] = 1 << 18;
+        }
+        let seed: [u64; 8] = [
+            0,
+            1,
+            1 << 32,
+            field::A64_C5 - 1,
+            0x1234_5678_9abc_def0,
+            7,
+            1 << 63,
+            42,
+        ];
+        let mut input: Vec<u8> = [40u32, 1].iter().flat_map(|c| c.to_le_bytes()).collect();
+        input.extend(seed.iter().flat_map(|l| l.to_le_bytes()));
+        (
+            image,
+            params,
+            GuestIo {
+                input,
+                advice: Vec::new(),
+            },
+        )
+    }
+
+    /// Every chunk a streaming run of `image` hands over, grouped by the
+    /// `next_shards` call that returned it, the tail last; `suspends` false
+    /// for a run whose calls never stop at a flush.
+    fn drain(
+        image: &ProgramImage,
+        params: &ProgramParams,
+        io: &GuestIo,
+        suspends: bool,
+    ) -> Vec<Vec<ShardChunk>> {
+        let (tables, config) = program::decode_program(image, params).expect("decodes");
+        let mut run = StreamingRun::new(image, io, &tables, &config).expect("starts");
+        run.recorder().suspends = suspends;
+        let mut returns = Vec::new();
+        loop {
+            let ready = run.next_shards().expect("streams");
+            if ready.is_empty() {
+                break;
+            }
+            returns.push(ready);
+        }
+        let (tail, done) = run.finish().expect("finishes");
+        assert_eq!(done.execution.exit_code, 0);
+        returns.push(tail);
+        returns
+    }
+
+    /// The most chunks of one family a single return held.
+    fn most_of_a_family(returns: &[Vec<ShardChunk>]) -> usize {
+        returns
+            .iter()
+            .flat_map(|chunks| {
+                chunks
+                    .iter()
+                    .map(|c| chunks.iter().filter(|d| d.family == c.family).count())
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// **A suspended call hands over what a call that never stops does**
+    /// (`docs/spec/streaming.md` §4). `precompiles`' long trie call fills
+    /// sixteen `MPT_ROUNDS` shards and `rx-chain`'s long call two
+    /// `RX_ROUNDS` ones, each inside one step: run through, a return holds
+    /// several shards of one family. Suspended at each flush onto a family
+    /// with a shard waiting, no return holds two, and the shards, their order
+    /// and every row and entry are the same — the statement's order and every
+    /// byte with them.
+    #[test]
+    fn a_suspended_call_hands_over_the_same_shards_in_the_same_order() {
+        for (name, (image, params, io)) in
+            [("precompiles", precompiles()), ("rx-chain", rx_chain())]
+        {
+            let through = drain(&image, &params, &io, false);
+            let stopping = drain(&image, &params, &io, true);
+            assert!(
+                most_of_a_family(&through) >= 2,
+                "{name}: a call that runs through hands several shards of one family over at once"
+            );
+            assert!(
+                most_of_a_family(&stopping[..stopping.len() - 1]) == 1,
+                "{name}: suspended, a return holds at most one shard of a family"
+            );
+            assert!(
+                stopping.len() > through.len(),
+                "{name}: the suspended run stopped more often"
+            );
+            let flat = |returns: Vec<Vec<ShardChunk>>| -> Vec<(FamilyId, u32, FamilyTrace, Option<DelegationTrace>)> {
+                returns
+                    .into_iter()
+                    .flatten()
+                    .map(|c| (c.family, c.index, c.rows, c.calls))
+                    .collect()
+            };
+            let (through, stopping) = (flat(through), flat(stopping));
+            assert_eq!(
+                through.len(),
+                stopping.len(),
+                "{name}: the same shard count"
+            );
+            for (a, b) in through.iter().zip(&stopping) {
+                assert!(a == b, "{name}: shard ({}, {}) differs", a.0, a.1);
+            }
         }
     }
 

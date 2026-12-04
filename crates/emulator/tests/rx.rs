@@ -4,8 +4,9 @@
 //! - `guests/rx-chain`'s journal is the chain the native permutation makes,
 //!   and its calls record one `RX_IO` entry an op, its frame's beside, and
 //!   one `RX_ROUNDS` entry a link, nothing of `RX_ARITH` or `RX_CHAL`;
-//!   streamed, its long call, one step of the executor, hands over two
-//!   `RX_ROUNDS` shards together (`docs/spec/streaming.md` §4);
+//!   streamed, its long call, one step of the executor, fills two
+//!   `RX_ROUNDS` shards, handed over one at a time (`docs/spec/streaming.md`
+//!   §4);
 //! - `guests/rx-ops`' journal is every value its ops define over `Fp2` and
 //!   both challenges' `c(α)` as `pcs_verify`'s sampler draws them, and its
 //!   one call's entries are its ops', family by family;
@@ -159,12 +160,12 @@ fn rx_chain_journals_the_native_chain_one_op_and_one_permutation_a_link() {
 }
 
 /// Streamed at `2^16`, `rx-chain`'s 8,200 permutations are three
-/// `RX_ROUNDS` shards, the first two ending inside its long call, so that
-/// call's one step hands both over at once, the one place an executor step
-/// fills two shards of one family (`docs/spec/streaming.md` §4); every
-/// other step hands over one of it at most.
+/// `RX_ROUNDS` shards, the first two ending inside its long call: that one
+/// step fills two shards of one family, and emission being incremental, the
+/// call is suspended at the second's flush until the first is taken, so they
+/// are handed over one a return (`docs/spec/streaming.md` §4).
 #[test]
-fn rx_chains_long_call_hands_over_two_rx_rounds_shards_in_one_step() {
+fn rx_chains_long_call_hands_its_two_rx_rounds_shards_over_one_at_a_time() {
     let image = image("rx-chain");
     let (tables, config) = decoded(&image, "rx-chain");
     let guest_io = io(&rx_chain_input());
@@ -186,7 +187,11 @@ fn rx_chains_long_call_hands_over_two_rx_rounds_shards_in_one_step() {
     let (tail, done) = run.finish().expect("rx-chain finishes");
     assert_eq!(done.execution.exit_code, 0);
     let rounds: Vec<&Vec<u32>> = steps.iter().filter(|s| !s.is_empty()).collect();
-    assert_eq!(rounds, [&vec![0, 1]], "one step, two shards");
+    assert_eq!(
+        rounds,
+        [&vec![0], &vec![1]],
+        "one step's two shards, one a return"
+    );
     let last: Vec<u32> = tail
         .iter()
         .filter(|c| c.family == family::RX_ROUNDS)

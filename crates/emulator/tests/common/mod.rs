@@ -149,8 +149,9 @@ pub const RX_CHAIN_LONG: u32 = 4_200;
 
 /// `guests/rx-chain`'s calls here, short and long: 4,000 links then 4,200,
 /// 8,200 `RX_ROUNDS` permutations, three shards at `2^16` of 4,096 each.
-/// The long call holds the ends of the first two, so its one step hands over
-/// two shards of one family.
+/// The long call holds the ends of the first two, so its one step fills two
+/// shards of one family, handed over one at a time (`docs/spec/streaming.md`
+/// §4).
 pub const RX_CHAIN_CALLS: [u32; 2] = [40, 1];
 
 /// `guests/rx-chain`'s public input: [`RX_CHAIN_CALLS`], and a seed of eight

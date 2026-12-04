@@ -209,9 +209,18 @@ pub fn prove_node(
     let k = u32::try_from(node.shape.len())
         .unwrap_or(u32::MAX)
         .clamp(1, verifier_core::MAX_BATCH_SHARDS);
-    let (block, report) =
-        prover::prove_block_streaming(&node.setup, &io, k, max_in_flight, input.layer)
-            .map_err(ProveError::Prover)?;
+    let mut batches = prover::Collect::default();
+    let summary = prover::prove_block_streaming(
+        &node.setup,
+        &io,
+        k,
+        max_in_flight,
+        &mut batches,
+        input.layer,
+    )
+    .map_err(ProveError::Prover)?;
+    let block = batches.into_block(&summary);
+    let report = summary.report;
     let journal =
         NodeJournal::from_bytes(&block.statement().output).map_err(|_| ProveError::Journal)?;
     if journal != plan.run.journal {
