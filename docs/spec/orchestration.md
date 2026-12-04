@@ -82,6 +82,13 @@ a supported family at another height, is refused before any job, `TreeError::Uns
 and a guest whose code a standard height cannot hold ([program.md](program.md) §5, §7) has no setup
 at it. No other refusal depends on a guest's config.
 
+**Diagnostics.** `tree::Deployment::check_guest(program)` names, before any setup, each standard
+height a guest cannot meet: an instruction family's code past its height
+([program.md](program.md) §5), a family the deployment does not support, and the image's file bytes
+past window 0, which at the standard window height `2^18` spans 960 KiB from `RAM_ORIGIN`
+(`ImageOutsideWindow`, [program.md](program.md) §7). Each is a compatibility limit of the
+deployment, never of a workload, reported by name rather than met as a setup's failure.
+
 **Batches.** A supported block's statement of `n` shards is cut into the batches
 `[jK, min((j + 1)K, n))`, `j` from 0: runs of statement order, which is execution order — the
 shards the execution fills, in fill order, then those that exist only at exit

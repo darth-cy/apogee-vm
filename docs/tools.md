@@ -168,7 +168,9 @@ identity. `<name>` is the ELF's stem; `--out` defaults to the working directory.
 
 `tables` prints the `VmConfig`, each instruction's pc, `next_pc`, family, mnemonic and decoded
 fields, and the program identity, at `ProgramParams::defaults()` ([program.md](spec/program.md)
-§8), which commits every column it lists.
+§8), which commits every column it lists, and the image's file-byte span beside window 0's at the
+standard window height, 960 KiB from `RAM_ORIGIN`, the limit a deployment's diagnostics name
+([orchestration.md](spec/orchestration.md) §1.2).
 
 ## 6. The verifier CLI
 
