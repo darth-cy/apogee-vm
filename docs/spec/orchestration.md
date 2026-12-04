@@ -93,10 +93,11 @@ function of its statement and `K` alone; a block of at most `K` shards is one ba
 **`K` — TODO.** `K` is a parameter of the deployment with no value yet, to be chosen with the
 server sizes. A block slot, whose size grows with `K` as `2K·H + O_K` (§4.1), must fit the servers
 the deployment runs on (§4.4), and every batch of at most `K` supported shards must fit the leaf's
-capacity, its table holding every root class such a batch reaches in any order (§1.3, §1.4);
-`RX_CHAL`'s `2^20` cap alone keeps `K` below about 232 at the standard heights
-([recursion.md](recursion.md) §6.4). A larger `K` makes fewer leaves a block; §7's measurements
-give both sides at each candidate.
+capacity, its table holding every root class of its class set, which covers every such batch in
+any order (§1.3, §1.4); `RX_CHAL`'s `2^20` cap alone keeps `K` below about 232 at the standard
+heights ([recursion.md](recursion.md) §6.4). A larger `K` makes fewer leaves a block. `K` is chosen
+only after the gate of [recursion.md](recursion.md) §6.4 passes at it, the leaf's table emitted over
+its class set and measured, rows and worst run, and §7's sizes give both sides at each candidate.
 
 ### 1.3 What a table holds
 
@@ -104,11 +105,12 @@ A class's table is a function of the deployment ([recursion.md](recursion.md) §
 RX family's part of it must stay below the family's height ([rx.md](rx.md) §3.2):
 
 - the **leaf**'s, of the supported pairs and `K`: `SHARD(f, h)` and `GROUP(κ)` for every supported
-  pair; `STATEMENT` at every memory commitment length a supported pair has; `ROOT(c)`,
-  `ROOT_END(c)` and a tail for every root class `c` a batch of at most `K` supported shards
-  reaches in any order of its shards, enumerated over every order since the order can move a
-  batch's class ([recursion.md](recursion.md) §6.4), and the opening's walks; and the fixed
-  programs. A leaf closes no block, so its table holds no closing;
+  pair; `STATEMENT` at every memory commitment length a supported pair has; `ROOT(c)` and
+  `ROOT_END(c)` for every root class `c` of its class set, every class a batch of at most `K`
+  supported shards reaches in any order of its shards, or a conservative superset, since the order
+  can move a batch's class, and a tail for every successor size among them, shared by its classes
+  ([recursion.md](recursion.md) §6.4); the opening's walks; and the fixed programs. A leaf closes no
+  block, so its table holds no closing;
 - the **join**'s, of the two classes' statements and the supported pairs: the programs that verify
   a node's one batch of either class, the takeover and the merge of segments, the closing's header
   programs, which serve every config of supported families, and the fixed programs.
@@ -626,6 +628,14 @@ recorded with it, `tree::Sizes`: a shard's measured on shards built to reach it,
 derived from the format over every batch the deployment admits, which measurement confirms and
 never sets. None is a sample workload's.
 
+**The order of the work.** The contracts come first: the handoff and the closing inputs (§2), the
+key's lifetime and what is resident (§4.4), the claims' one record and the streamed final proof
+(§3.1, §4.3), and the derived sizes (§7.1). Beside them, a feasibility prototype of the generic
+root's emitter and its RX arithmetic ([recursion.md](recursion.md) §5.1, §6.4) emits the tables.
+`K` and `F` come last, once the emitted programs fit their tables at the candidates, the
+mixed-layout bounds hold against the planner (§7.2), and the slots' ownership checks pass (§4.4):
+a value chosen before them is a guess.
+
 ### 7.1 The sizes
 
 | size | the most it bounds | how |
@@ -695,13 +705,15 @@ every waiter (§4.5, §4.6).
 Run locally, without proving at full heights:
 
 - `capacity.rs`: each class's table with every supported pair, below its heights (§1.3); the
-  leaf's bound at `K` and the join's at `F` (§1.4);
+  leaf's bound at `K` and the join's at `F` (§1.4); at each candidate `K` and `F`, the gate they
+  are chosen behind: the leaf's table emitted over its class set, its rows and its worst run
+  ([recursion.md](recursion.md) §6.4);
 - the startup check against recorded `Sizes` (§4.4);
 - the derivation against the planner: `Sizes::derive` at the deployment, then random and
   adversarial batches of 1 to `K` supported shards planned natively, without proving — the
   costliest kind repeated, orders that push each group's response furthest, short batches — each
-  one's class at most `c_K`, its handoff's bytes at most `P` and its opening's model at most
-  `O_K` (§7.1);
+  one's class in the class set and at most `c_K`, its handoff's bytes at most `P` and its
+  opening's model at most `O_K` (§7.1; [recursion.md](recursion.md) §6.4);
 - the pause rule's model, a random simulation of claims, proofs, openings and hand-overs: at most
   two batches' shards held, every wait ends, batches opened and handed over in order;
 - the emitter at its bursts, at small heights: a raw `MPT_ROOT` call that fills many shards of its
