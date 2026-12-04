@@ -3,7 +3,8 @@
 //!
 //! - a program of every op form is admitted: every `RX_ARITH` kind with its
 //!   ports both ways, a duplex's `RX_IO` ops, a `TABLE`, a challenge of each
-//!   family and two in a row;
+//!   family and two in a row, at a constant coordinate and in the data mode,
+//!   its coordinate an `OUT1`'s at the `CHECK`'s lane slot 2;
 //! - each clause of rules 1–3 refuses a program at its boundary, named by its
 //!   rule, its clause and its op's rpc, beside a twin on the other side of
 //!   that boundary, which it admits;
@@ -205,6 +206,18 @@ fn check_op(fam64: bool, d: u64) -> RxRecord {
     chal(mask, d, 0, 0, 3)
 }
 
+/// [`check_op`] in the data mode: `dyn`, `i` 0, its coordinate at its lane
+/// slot 2.
+fn data_check_op(fam64: bool, d: u64) -> RxRecord {
+    let mask = ChalMask {
+        k128: !fam64,
+        k64: fam64,
+        data: true,
+        ..ChalMask::default()
+    };
+    chal(mask, d, 0, 0, 0)
+}
+
 /// `program` and then `more`.
 fn joined(program: &[RxRecord], more: &[RxRecord]) -> Vec<RxRecord> {
     [program, more].concat()
@@ -388,6 +401,51 @@ fn challenges(fam64: bool, count: u64) -> Challenges {
     }
 }
 
+/// [`challenges`] in the data mode: before each challenge's first `PICK`
+/// an `OUT1` of op 0's value, `(5, 0)`, a base value, to its `CHECK`'s lane
+/// slot 2, and its `CHECK` under `dyn` at `i = 0`. `pick` and `check` are the
+/// first challenge's; its `OUT1` is the op before `pick`.
+fn data_challenges(fam64: bool, count: u64) -> Challenges {
+    let (positions, dim): (u64, u64) = if fam64 { (41, 64) } else { (31, 128) };
+    let picks = positions.div_ceil(7);
+    let n = dim + 2;
+    let powers = 1 + n;
+    let root = powers + dim;
+    let mut ops = vec![konst(5)];
+    for k in 0..n {
+        ops.push(port_op(
+            ArithKind::Out2,
+            1 + k,
+            back(1 + k),
+            lane_slot(powers + k, 0),
+        ));
+    }
+    ops.extend((0..n).map(|_| table()));
+    let first = ops.len() as u64;
+    for _ in 0..count {
+        let out = ops.len() as u64;
+        let check = out + 1 + picks;
+        ops.push(port_op(
+            ArithKind::Out1,
+            out,
+            back(out),
+            lane_slot(check, 2),
+        ));
+        for r in 0..picks {
+            ops.push(pick(fam64, r, back(out + 1 + r - powers)));
+        }
+        ops.push(data_check_op(fam64, back(check - root)));
+        ops.push(port_op(ArithKind::In2, check + 1, 0, lane_slot(check, 0)));
+    }
+    Challenges {
+        ops,
+        pick: first + 1,
+        check: first + 1 + picks,
+        powers,
+        root,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Twins
 // ---------------------------------------------------------------------------
@@ -449,6 +507,16 @@ fn a_program_of_every_op_form_is_admitted() {
         ("a FAMILY_64 challenge", challenges(true, 1).ops),
         ("two FAMILY_128 challenges", challenges(false, 2).ops),
         ("two FAMILY_64 challenges", challenges(true, 2).ops),
+        ("a FAMILY_128 data challenge", data_challenges(false, 1).ops),
+        ("a FAMILY_64 data challenge", data_challenges(true, 1).ops),
+        (
+            "two FAMILY_128 data challenges",
+            data_challenges(false, 2).ops,
+        ),
+        (
+            "two FAMILY_64 data challenges",
+            data_challenges(true, 2).ops,
+        ),
         ("no op", Vec::new()),
     ];
     for (what, program) in &programs {
@@ -873,14 +941,16 @@ fn each_chal_form_is_refused_at_its_boundary() {
     let raw_table = |mask: u64| with(&tabled, 2, [family::RX_CHAL as u64, mask, 0, 0, 0, 0, 0]);
     let table_edit = |edit: fn(&mut ChalOp, &mut ChalMask)| edit_chal(&tabled, 2, edit);
     let chal_edit = |t: u64, edit: fn(&mut ChalOp, &mut ChalMask)| edit_chal(&c.ops, t, edit);
+    let d = data_challenges(false, 1);
+    let data_edit = |t: u64, edit: fn(&mut ChalOp, &mut ChalMask)| edit_chal(&d.ops, t, edit);
     holds(
         1,
         vec![
-            // The packing's top bit is bin_6, which c's first PICK uses.
+            // The packing's top bit is dyn, bit 13, which d's CHECK uses.
             twin(
                 "a bit past the packing",
-                c.ops.clone(),
-                raw_table(1 | 1 << 13),
+                d.ops.clone(),
+                raw_table(1 | 1 << 14),
                 2,
                 ChalPacking,
             ),
@@ -990,6 +1060,27 @@ fn each_chal_form_is_refused_at_its_boundary() {
                 chk,
                 CheckFields,
             ),
+            twin(
+                "a TABLE under dyn",
+                tabled.clone(),
+                table_edit(|_, m| m.data = true),
+                2,
+                DynBits,
+            ),
+            twin(
+                "a PICK under dyn",
+                d.ops.clone(),
+                data_edit(d.pick, |_, m| m.data = true),
+                d.pick,
+                DynBits,
+            ),
+            twin(
+                "a data CHECK's i",
+                d.ops.clone(),
+                data_edit(d.check, |o, _| o.i = 3),
+                d.check,
+                DataCoordinate,
+            ),
         ],
     );
 }
@@ -1036,6 +1127,10 @@ fn each_read_is_of_an_earlier_write() {
     let c = challenges(false, 1);
     let c64 = challenges(true, 1);
     let (pick, chk) = (c.pick, c.check);
+    let data = data_challenges(false, 1);
+    // Two data challenges, the second's OUT1 the op after the first's IN2.
+    let data2 = data_challenges(false, 2);
+    let second_out = data2.check + 2;
     // The FAMILY_128 challenge's PICKs over the block from `start`, and the
     // FAMILY_64 one's: every PICK of a challenge reads its one power block,
     // as rule 3 asks, so the admitted twin keeps rule 3 too.
@@ -1251,6 +1346,48 @@ fn each_read_is_of_an_earlier_write() {
                 c.ops[..c.ops.len() - 1].to_vec(),
                 chk,
                 PortWritten,
+            ),
+            // The data mode's port, a CHECK's lane slot 2.
+            twin(
+                "a data CHECK's coordinate no op writes",
+                c.ops.clone(),
+                edit_chal(&c.ops, chk, |o, m| (o.i, m.data) = (0, true)),
+                chk,
+                PortRead,
+            ),
+            twin(
+                "an OUT1 to a constant CHECK's lane slot 2",
+                data.ops.clone(),
+                edit_chal(&data.ops, data.check, |_, m| m.data = false),
+                data.pick - 1,
+                PortWritten,
+            ),
+            twin(
+                "a data CHECK's coordinate read twice",
+                data.ops.clone(),
+                with(
+                    &data.ops,
+                    data.check + 1,
+                    port_op(In1, data.check + 1, 0, lane_slot(data.check, 2)),
+                ),
+                data.pick - 1,
+                PortWritten,
+            ),
+            twin(
+                "a data CHECK's coordinate written twice",
+                data2.ops.clone(),
+                with(
+                    &data2.ops,
+                    second_out,
+                    port_op(
+                        Out1,
+                        second_out,
+                        back(second_out),
+                        lane_slot(data2.check, 2),
+                    ),
+                ),
+                data2.check,
+                PortRead,
             ),
             // States.
             twin(

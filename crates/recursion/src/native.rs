@@ -613,7 +613,39 @@ impl Builder for Native {
 
     fn chal_eval(&mut self, root: Fp2, nonce: Fp2, i: u32, powers: &Powers, class: Class) -> Fp2 {
         self.op();
-        let key = [root.c0, root.c1, nonce.c0, Fp::from_u64(i as u64)];
+        self.chal_value_at(root, nonce, Fp::from_u64(i as u64), powers, class)
+    }
+
+    fn chal_eval_at(
+        &mut self,
+        root: Fp2,
+        nonce: Fp2,
+        i: Fp2,
+        powers: &Powers,
+        class: Class,
+    ) -> Fp2 {
+        self.op();
+        if i.c1 != Fp::ZERO {
+            self.refuse(class);
+            return Fp2::ZERO;
+        }
+        self.chal_value_at(root, nonce, i.c0, powers, class)
+    }
+}
+
+impl Native {
+    /// `c(α)` of coordinate `i`'s challenge at `root` and `nonce`, as
+    /// `pcs_verify::sample` draws it; a refusal of `class` where the
+    /// coordinate refuses its nonce.
+    fn chal_value_at(
+        &mut self,
+        root: Fp2,
+        nonce: Fp2,
+        i: Fp,
+        powers: &Powers,
+        class: Class,
+    ) -> Fp2 {
+        let key = [root.c0, root.c1, nonce.c0, i];
         let block = Stream::block(key, CHALLENGE_DOMAIN, 0);
         let value = chal_value(
             self.shell(powers.family),

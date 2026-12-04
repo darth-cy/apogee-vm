@@ -9,14 +9,14 @@
 //! ```text
 //! M   live call stamp rpc dp v0 v1
 //!     ai.acc0 ai.acc1 ai.s0 ai.s1 ai.s2 ai.sb ai.last ai.j      ao.* the same eight
-//!     u_k (k < 16)   l0 l1 l2 l3   table pick check rdacc
+//!     u_k (k < 16)   l0 l1 l2 l3   ic   table pick check rdacc dyn
 //! W   mask d kb w i   first fam64 k128 k64 bin_q (q < 7)
 //!     c_q sg_q t_q tj_q P_q0 P_q1 m_q b0_q b1_q b2_q (q < 7)
 //!     x_0 … x_28   inv_j top_j (j < 3)   inv_k
 //!     mult_range16 mult_decoder mult_rx_value mult_rx_binomial
 //! S   the program table (6), the binomial table (4)
 //!
-//! mask = table + 2·pick + 4·k128 + 8·k64 + 16·first + 32·fam64 + Σ_q 2^{6+q}·bin_q
+//! mask = table + 2·pick + 4·k128 + 8·k64 + 16·first + 32·fam64 + Σ_q 2^{6+q}·bin_q + 2^13·dyn
 //! kinds      check − k128 − k64      rdacc − pick + first − check                each boolean
 //! store      entry (stamp, call, v0, v1);   reads (stamp − d + K·c_q, call, P_q0, P_q1), q < 7, under live
 //! TABLE      read (RX, call, stamp + 8, v0, 0), (RX, call, stamp + 9, v1, 0) under table
@@ -35,7 +35,8 @@
 //!
 //! CHECK:
 //!   seed       check·c_0, check·(c_1 − 1)                 slot 0 reads root, slot 1 (nonce, 0)
-//!              check·(u_k − M_E[k][0]·P_00 − M_E[k][1]·P_01 − M_E[k][2]·P_10 − M_E[k][3]·i − 2·M_E[k][5])
+//!              check·(u_k − M_E[k][0]·P_00 − M_E[k][1]·P_01 − M_E[k][2]·P_10 − M_E[k][3]·(i + ic) − 2·M_E[k][5])
+//!   coordinate ic − ic·dyn;   read (RX, call, stamp + 10, ic, 0) under dyn          the data mode's, 0 else
 //!   send       (RX, call, stamp + 16 + m, u_2m, u_2m+1), m < 8, under check
 //!   receive    (RX, call, stamp + 256, l0, l1), (RX, call, stamp + 257, l2, l3) under check
 //!   halves     check·(l_j − h_{2j} − 2^32·h_{2j+1}), j < 3:   h_{2j} = x_{4j} + 2^16·x_{4j+1},  h_{2j+1} = x_{4j+2} + 2^16·x_{4j+3}
@@ -63,12 +64,18 @@
 //! `canonical_{j}`, `digit_{t}`, `below`, `twos_128`; the lookups
 //! `decode_row`, `value_{q}`, `binomial_{q}` and `x_{n}_range`.
 //!
+//! A `CHECK` takes its coordinate from its `i` (the **constant mode**, `ic`
+//! held 0 by `coordinate`) or, under `dyn` (the **data mode**, its `i` 0 by
+//! its form), from the lane at its lane slot 2, port `stamp + 10`, which one
+//! earlier `OUT1` of its program writes: the seed's lane 3 is `i + ic`.
+//!
 //! Every leaf's mask has its own `m − m·m` gate, as
 //! `constraints::memory::check_memory` asks of a leaf mask
-//! (`docs/spec/memory.md` §8): `table`, `pick`, `check` and `rdacc`, each
-//! beside the kind rule that already implies it. 183 committed columns (47
-//! `M`, 126 `W`, 10 `S`), 146 gates, 29 `RANGE16` obligations, a `DECODER`
-//! lookup, 7 `RX_VALUE` reads and 7 `RX_BINOMIAL` lookups, 9 and 15 leaves.
+//! (`docs/spec/memory.md` §8): `table`, `pick`, `check`, `rdacc` and `dyn`,
+//! each beside the kind rule or form that already implies it. 185 committed
+//! columns (49 `M`, 126 `W`, 10 `S`), 148 gates, 29 `RANGE16` obligations, a
+//! `DECODER` lookup, 7 `RX_VALUE` reads and 7 `RX_BINOMIAL` lookups, 10 and
+//! 15 leaves.
 
 use alloc::format;
 use alloc::vec::Vec;
@@ -137,7 +144,9 @@ const SLOTS: usize = bit::SLOTS;
 
 const _: () = {
     assert!(CARRIES + 2 * (DIGITS - 1) == CHUNKS);
-    assert!(SLOTS == 7 && bit::BITS == bit::BIN + SLOTS as u32);
+    assert!(SLOTS == 7 && bit::DYN == bit::BIN + SLOTS as u32 && bit::BITS == bit::DYN + 1);
+    // A data `CHECK`'s coordinate is its lane slot 2, past its value's two.
+    assert!(bit::COORDINATE == 2);
     // The key `1 + fam64 + 4k + 2^8·c + 2^30·j`: the tag is FAMILY_128's plus
     // `fam64`.
     assert!(bn::TAG_64 == bn::TAG_128 + 1 && bn::KEY_K == 4);
@@ -179,8 +188,9 @@ fn chal_row() -> Builder {
     let ao = SUM_NAMES.map(|n| b.mcol(&format!("ao_{n}")));
     let u: Vec<PolyAddress> = (0..WIDTH).map(|n| b.mcol(&format!("u_{n}"))).collect();
     let l = ["l0", "l1", "l2", "l3"].map(|n| b.mcol(n));
-    let [table, pick, check, rdacc] =
-        ["table", "pick", "check", "rdacc"].map(|n| rx::mask_column(&mut b, n));
+    let ic = b.mcol("ic");
+    let [table, pick, check, rdacc, data] =
+        ["table", "pick", "check", "rdacc", "dyn"].map(|n| rx::mask_column(&mut b, n));
 
     // `W`: the program table's fields, the mask's other bits, the slots, the
     // chunks, the canonical tests and the quotient's inverse.
@@ -223,6 +233,7 @@ fn chal_row() -> Builder {
         (bit::K64, k64),
         (bit::FIRST, first),
         (bit::FAM64, fam64),
+        (bit::DYN, data),
     ]);
     bits.extend(
         bin.iter()
@@ -331,17 +342,32 @@ fn chal_row() -> Builder {
     }
 
     // `CHECK`: the stream's permutation, seeded from its root, nonce and
-    // coordinate; its lanes received and split.
+    // coordinate `i + ic`; its lanes received and split.
     b.gate("seed_c0", check * slots[0].c);
     b.gate("seed_c1", check * (slots[1].c - k(1)));
-    let seed = [slots[0].p[0], slots[0].p[1], slots[1].p[0], i];
+    let seed: [Expr; 4] = [
+        slots[0].p[0].into(),
+        slots[0].p[1].into(),
+        slots[1].p[0].into(),
+        Expr::from(i) + ic,
+    ];
     for (n, un) in u.iter().enumerate() {
         let e = seed.iter().enumerate().fold(
             Expr::from(*un) - k(DOMAIN) * external_entry(n, DOMAIN_LANE),
-            |e, (lane, y)| e - Expr::from(*y) * external_entry(n, lane),
+            |e, (lane, y)| e - y.clone() * external_entry(n, lane),
         );
         b.gate(&format!("seed_u_{n}"), check * e);
     }
+    // The data mode's coordinate: the lane at slot 2, which an `OUT1` wrote;
+    // `ic` 0 in the constant mode.
+    b.gate("coordinate", Expr::from(ic) - ic * data);
+    let coordinate = [
+        call(),
+        Part::plus(c.stamp, LANE + bit::COORDINATE),
+        Part::of(ic),
+        Part::default(),
+    ];
+    b.leaf_under(data, false, "read_coordinate", space, coordinate);
     for m in 0..PAIRS {
         let input = [
             call(),

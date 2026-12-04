@@ -137,6 +137,7 @@ pub fn input_of(name: &str) -> Vec<u8> {
         .concat(),
         "rx-chain" => rx_chain_input(),
         "rx-ops" => rx_ops_input(),
+        "rx-data" => rx_data_input(RX_DATA_X),
         other => panic!("no input chosen for {other}"),
     }
 }
@@ -193,6 +194,17 @@ pub fn rx_ops_input() -> Vec<u8> {
         0x2222,
         77,
     ];
+    lanes.iter().flat_map(|l| l.to_le_bytes()).collect()
+}
+
+/// `guests/rx-data`'s `x` here: `2^40 + 7`, so `x·x + 5`, a coordinate its
+/// program computes, is a lane far above any constant one.
+pub const RX_DATA_X: u64 = (1 << 40) + 7;
+
+/// `guests/rx-data`'s public input, six lanes below `p`: `α`, the root, the
+/// nonce and `x`, which its program computes its data coordinates from.
+pub fn rx_data_input(x: u64) -> Vec<u8> {
+    let lanes: [u64; 6] = [0xabcd_1234_5678, 2, 0x1111, 0x2222, 77, x];
     lanes.iter().flat_map(|l| l.to_le_bytes()).collect()
 }
 

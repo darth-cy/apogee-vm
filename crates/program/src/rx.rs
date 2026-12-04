@@ -104,7 +104,8 @@ pub struct ChalOp {
     pub kb: u64,
     /// A `PICK`'s sign weight, `2^kb`.
     pub w: u64,
-    /// A `CHECK`'s coordinate.
+    /// A `CHECK`'s coordinate in the constant mode; 0 in the data mode,
+    /// whose coordinate is the lane at its lane slot 2 ([`ChalMask::data`]).
     pub i: u64,
 }
 
@@ -725,7 +726,7 @@ pub enum ChalKind {
 /// positions:
 ///
 /// ```text
-/// mask = table + 2·pick + 4·k128 + 8·k64 + 16·first + 32·fam64 + Σ_{q<7} 2^{6+q}·bin_q
+/// mask = table + 2·pick + 4·k128 + 8·k64 + 16·first + 32·fam64 + Σ_{q<7} 2^{6+q}·bin_q + 2^13·dyn
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ChalMask {
@@ -739,6 +740,9 @@ pub struct ChalMask {
     pub fam64: bool,
     /// `bin_q`: slot `q` is used.
     pub bin: [bool; ck::SLOTS],
+    /// `dyn`: a `CHECK` in the data mode, its coordinate the lane at its
+    /// lane slot 2, port `s + 10`, which an earlier `OUT1` writes.
+    pub data: bool,
 }
 
 impl ChalMask {
@@ -753,7 +757,7 @@ impl ChalMask {
         for (q, &on) in self.bin.iter().enumerate() {
             m |= u64::from(on) << (ck::BIN + q as u32);
         }
-        m
+        m | (u64::from(self.data) << ck::DYN)
     }
 
     /// The bits `mask` packs, or `None` where it has a bit above them.
@@ -774,6 +778,7 @@ impl ChalMask {
             first: on(ck::FIRST),
             fam64: on(ck::FAM64),
             bin,
+            data: on(ck::DYN),
         })
     }
 
@@ -1039,6 +1044,7 @@ pub struct ChalSlot {
 /// | 25–45 `SLOTS` | `c_q sg_q t_q` for `q < 7` ([`ChalSlot`]): a `CHECK`'s `c_0 = 0`, `c_1 = 1`; zeros where a row holds none |
 /// | 46–49 `LANES` | `l0 … l3`, a `CHECK`'s stream lanes 0–3, zeros elsewhere |
 /// | 50 `K` | `k`, a `CHECK`'s quotient `⌊N/|C_0|⌋`, 0 elsewhere |
+/// | 51 `IC` | `ic`, the lane a data `CHECK` reads at its lane slot 2, its coordinate; 0 elsewhere |
 ///
 /// A `PICK`'s `ao`, its binomial pieces, weights and gaps, and a `CHECK`'s
 /// `u`, halfwords, digits and carries are computed.
@@ -1052,6 +1058,8 @@ pub struct ChalCarry {
     pub slots: [ChalSlot; ck::SLOTS],
     pub lanes: [u64; 4],
     pub k: u64,
+    /// A data `CHECK`'s coordinate, the lane its port holds; 0 elsewhere.
+    pub ic: u64,
 }
 
 impl ChalCarry {
@@ -1063,7 +1071,8 @@ impl ChalCarry {
     pub const SLOTS: usize = ChalCarry::READS + 2 * ck::SLOTS;
     pub const LANES: usize = ChalCarry::SLOTS + 3 * ck::SLOTS;
     pub const K: usize = ChalCarry::LANES + 4;
-    pub const LEN: usize = ChalCarry::K + 1;
+    pub const IC: usize = ChalCarry::K + 1;
+    pub const LEN: usize = ChalCarry::IC + 1;
 
     /// The values, in order.
     pub fn to_carry(&self) -> [u64; ChalCarry::LEN] {
@@ -1084,6 +1093,7 @@ impl ChalCarry {
         }
         out[ChalCarry::LANES..ChalCarry::K].copy_from_slice(&self.lanes);
         out[ChalCarry::K] = self.k;
+        out[ChalCarry::IC] = self.ic;
         out
     }
 
@@ -1111,6 +1121,7 @@ impl ChalCarry {
             slots,
             lanes: take(values, ChalCarry::LANES),
             k: values[ChalCarry::K],
+            ic: values[ChalCarry::IC],
         }
     }
 }

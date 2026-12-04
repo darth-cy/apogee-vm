@@ -9,10 +9,14 @@
 //! `CHECK` reads its fold's root and nonce, two `TABLE` entries, and permutes
 //! `[root.c0, root.c1, nonce, i, 0, 2, 0, …]`, the state block 0 of
 //! coordinate `i`'s stream permutes (`docs/spec/pcs.md` §2), whose output's
-//! lanes 0–2 are the index the member is unranked from. The `PICK`s run
+//! lanes 0–2 are the index the member is unranked from. Its coordinate is
+//! `i + ic`: its `i` in the constant mode, and in the data mode (`dyn`, its
+//! `i` 0) the lane `ic` at its lane slot 2, which an `OUT1` wrote before the
+//! challenge's first `PICK`. The `PICK`s run
 //! first, so the first one finds the `CHECK` ending its challenge among the
 //! call's ops, reads that `CHECK`'s root and nonce, which earlier `TABLE` ops
-//! defined, and draws the member, refusing the call where the coordinate
+//! defined, and its coordinate, a data `CHECK`'s lane still pending at its
+//! port, and draws the member, refusing the call where the coordinate
 //! refuses its nonce, as a native verifier refuses the nonce. Each `PICK`
 //! takes its used slots' positions from the member, slot `q` position
 //! `kb + q + 1`, reads `α^c` for every slot from its power block, and passes
@@ -28,7 +32,8 @@
 
 use std::sync::OnceLock;
 
-use constants::delegation::rx::{binomial as bn, chal::SLOTS, K, LANE, OUTPUT, SUMS};
+use constants::delegation::rx::chal::{COORDINATE, SLOTS};
+use constants::delegation::rx::{binomial as bn, K, LANE, OUTPUT, SUMS};
 use field::{Fp, Fp2};
 use pcs_verify::params::{FAMILY_128, FAMILY_64};
 use pcs_verify::sample::{Member, Shell, CHALLENGE_DOMAIN, U192};
@@ -44,6 +49,18 @@ use crate::EmuError;
 /// Why a call is refused whose challenge's coordinate refuses its nonce
 /// (`docs/spec/rx.md` §2.4, §4.1).
 pub(super) const NONCE: &str = "rx_run's challenge coordinate refuses its nonce";
+
+/// Why a call is refused whose data `CHECK`'s port holds no lane when its
+/// challenge's first `PICK` draws: no earlier op wrote it.
+pub(super) const UNWRITTEN: &str =
+    "rx_run's data CHECK's coordinate is not written before its challenge's first PICK";
+
+/// The coordinate a `CHECK` draws at: `i + ic` in `Fp`, its `i` in the
+/// constant mode, `ic` 0, and in the data mode its port's lane `ic`, its `i`
+/// 0 by its form (`docs/spec/rx.md` §5.4).
+fn coordinate(op: &ChalOp, ic: Fp) -> u64 {
+    (Fp::from_u64(op.i) + ic).to_u64()
+}
 
 /// A challenge in progress: drawn at its first `PICK`, dropped at its
 /// `CHECK`.
@@ -250,8 +267,8 @@ impl Call<'_, '_> {
         match kind {
             ChalKind::Table => self.table(i, rpc, op),
             ChalKind::Pick => self.pick(i, rpc, op, mask),
-            ChalKind::Check128 => self.check(i, rpc, op, false),
-            ChalKind::Check64 => self.check(i, rpc, op, true),
+            ChalKind::Check128 => self.check(i, rpc, op, false, mask.data),
+            ChalKind::Check64 => self.check(i, rpc, op, true, mask.data),
         }
     }
 
@@ -299,16 +316,25 @@ impl Call<'_, '_> {
             slots,
             lanes: [0; 4],
             k: 0,
+            ic: 0,
         });
         Ok(())
     }
 
     /// Draw the challenge whose first `PICK` is op `i`, from the root, nonce
-    /// and coordinate of the `CHECK` ending it.
+    /// and coordinate of the `CHECK` ending it: a data `CHECK`'s the lane its
+    /// port holds, pending until the `CHECK` takes it.
     fn start(&mut self, i: u32) -> Result<(), EmuError> {
         let (check, op, fam64) = self.ending(i)?;
         let (root, nonce) = self.fold(check, &op)?;
-        let mut out = seed(root, nonce, op.i);
+        let ic = match ChalMask::unpack(op.mask).is_some_and(|m| m.data) {
+            true => match self.pending.get(&(stamp(check) + LANE + COORDINATE)) {
+                Some(&[lane, y]) if y == Fp::ZERO => lane,
+                _ => return Err(self.refuse(UNWRITTEN)),
+            },
+            false => Fp::ZERO,
+        };
+        let mut out = seed(root, nonce, coordinate(&op, ic));
         transcript::poseidon2_permute(&mut out);
         let (_, member) = self.drawn(fam64, [out[0], out[1], out[2]])?;
         self.current = Some(Challenge {
@@ -352,17 +378,29 @@ impl Call<'_, '_> {
         draw(fam64, lanes).ok_or_else(|| self.refuse(NONCE))
     }
 
-    /// A `CHECK` (`docs/spec/rx.md` §2.4, §5.4): it permutes its stream's
-    /// input through `RX_ROUNDS` under `narrow`, reads lanes 0–3 of the output
-    /// back, draws its member from lanes 0–2, holds its sums in to that
-    /// member's, and sends `c(α)`, its `acc`, to its ports `s + 8` and
-    /// `s + 9`.
-    fn check(&mut self, i: u32, rpc: u64, op: &ChalOp, fam64: bool) -> Result<(), EmuError> {
+    /// A `CHECK` (`docs/spec/rx.md` §2.4, §5.4): in the data mode, `data`,
+    /// it takes its coordinate's lane `ic` from its port `s + 10`; it permutes
+    /// its stream's input at coordinate `i + ic` through `RX_ROUNDS` under
+    /// `narrow`, reads lanes 0–3 of the output back, draws its member from
+    /// lanes 0–2, holds its sums in to that member's, and sends `c(α)`, its
+    /// `acc`, to its ports `s + 8` and `s + 9`.
+    fn check(
+        &mut self,
+        i: u32,
+        rpc: u64,
+        op: &ChalOp,
+        fam64: bool,
+        data: bool,
+    ) -> Result<(), EmuError> {
         let s = stamp(i);
         self.current = None;
         let ai = self.sums_in(i)?;
+        let ic = match data {
+            true => self.port(s + LANE + COORDINATE)?,
+            false => Fp::ZERO,
+        };
         let (root, nonce) = self.fold(i, op)?;
-        self.permute(i, true, seed(root, nonce, op.i))?;
+        self.permute(i, true, seed(root, nonce, coordinate(op, ic)))?;
         let [l0, l1] = self.read(s + OUTPUT)?;
         let [l2, l3] = self.read(s + OUTPUT + 1)?;
         let (k, member) = self.drawn(fam64, [l0, l1, l2])?;
@@ -386,6 +424,7 @@ impl Call<'_, '_> {
             slots,
             lanes: [l0, l1, l2, l3].map(Fp::to_u64),
             k,
+            ic: ic.to_u64(),
         });
         Ok(())
     }

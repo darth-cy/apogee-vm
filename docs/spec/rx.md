@@ -11,20 +11,23 @@ setup, not memory**: a row's op is a row of its family's program table, which th
 (§3), so no circuit checks an op word and derivation checks the program once.
 
 A node program's image declares `RX_RUN` and carries the programs ([recursion.md](recursion.md) §2);
-no app guest is meant to, and nothing here assumes one, but two test guests do. Of this page the numbers and the program are built: `crates/constants` holds the
+no app guest is meant to, and nothing here assumes one, but three test guests do. Of this page the numbers and the program are built: `crates/constants` holds the
 ecall, the family ids 29 to 32, the address spaces 11 and 12, the channels 5 and 6, `delegation::rx`
 (§3.1, §4.1, and the masks' bits of §5) and the four families' rows of `delegation::TYPES`;
 `loader::load_elf` reads the section (§3.1), and `program::rx` builds the program tables and the
 binomial table (§3.2, §4.3) and lays out the masks and the carries (§5, §7). The executor runs a
 call, `Machine::rx_run` (§2, §4.1), drawing each challenge's member as a native verifier does
 (§2.4, §9), and records its entries (§7). All four families have their circuits and fills
-(§5.2–§5.5), `RX_CHAL`'s at `2^16` to `2^20` alone (§4.3); `RX_CHAL`'s data mode (§5.4), a
-`CHECK` whose coordinate a port carries, which the recursion's generic opening draws with
-([recursion.md](recursion.md) §5.1), is not yet built. The guest SDK's `rx` module encodes
+(§5.2–§5.5), `RX_CHAL`'s at `2^16` to `2^20` alone (§4.3), its data mode (§5.4), a `CHECK`
+whose coordinate a port carries, which the recursion's generic opening draws with
+([recursion.md](recursion.md) §5.1), among them: `rx_check` pairs its port, the executor draws
+at it, and `recursion::Builder::chal_eval_at` emits it. The guest SDK's `rx` module encodes
 records at compile time, writes the section (§3.1) and makes the call (§4.1), for the test guests
-`guests/rx-chain`, a hash chain of one `RX_IO` op and one permutation a link (§8), and
+`guests/rx-chain`, a hash chain of one `RX_IO` op and one permutation a link (§8),
 `guests/rx-ops`, every `RX_ARITH` op, a challenge of each family and a duplex, whose blocks prove
-and verify end to end.
+and verify end to end, and `guests/rx-data`, challenges of each family in the data mode at
+coordinates its program computes beside one at a constant coordinate, which `host::check` holds
+to its circuits (its proof is the dev box's).
 
 **Not here.** `SETUP_EVAL`, family 33, serves only the Groth16 wrap and waits for that pathway's
 decision. The sampler `RX_CHAL` proves, the paper's own unranking of a uniform index into the whole

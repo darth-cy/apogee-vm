@@ -3,12 +3,12 @@
 //! lookups, its leaves and their masks, its channels, its constants, and the
 //! heights it is built at, `2^16` to `2^20` alone (§4.3).
 //!
-//! The counts are the page's: 183 committed columns (47 `M`, 126 `W`, 10
-//! `S`), 29 obligations, 7 `RX_VALUE` and 7 `RX_BINOMIAL` lookups, 9 and 15
-//! leaves. The gates, which the page lists and does not count, are its
-//! listing counted by hand, each mask boolean (`docs/spec/memory.md` §8):
-//! 146. A count that disagrees is a difference between the page and the
-//! build, to be reported, not matched.
+//! The counts are the page's: 185 committed columns (49 `M`, 126 `W`, 10
+//! `S`), 29 obligations, 7 `RX_VALUE` and 7 `RX_BINOMIAL` lookups, 10 and 15
+//! leaves, the data mode's read among them. The gates, which the page lists
+//! and does not count, are its listing counted by hand, each mask boolean
+//! (`docs/spec/memory.md` §8): 148. A count that disagrees is a difference
+//! between the page and the build, to be reported, not matched.
 
 use std::collections::BTreeSet;
 
@@ -33,7 +33,7 @@ fn chal_m() -> Vec<String> {
     out.extend(SUMS.iter().map(|n| format!("ao_{n}")));
     out.extend((0..16).map(|k| format!("u_{k}")));
     out.extend(strings(&[
-        "l0", "l1", "l2", "l3", "table", "pick", "check", "rdacc",
+        "l0", "l1", "l2", "l3", "ic", "table", "pick", "check", "rdacc", "dyn",
     ]));
     out
 }
@@ -93,6 +93,7 @@ fn chal_gates() -> BTreeSet<String> {
         "pick_boolean",
         "check_boolean",
         "rdacc_boolean",
+        "dyn_boolean",
         "first_boolean",
         "fam64_boolean",
         "k128_boolean",
@@ -104,6 +105,7 @@ fn chal_gates() -> BTreeSet<String> {
         "dead",
         "seed_c0",
         "seed_c1",
+        "coordinate",
         "below",
         "twos_128",
         "twos_64",
@@ -196,12 +198,13 @@ fn padded(side: &str, masked: &[(String, &str)]) -> Vec<(String, Option<String>)
 }
 
 /// §5.4's reads: the control under `live`, the `TABLE`'s ports under
-/// `table`, the sums in under `rdacc`, the permutation's output under
-/// `check`.
+/// `table`, the sums in under `rdacc`, the data mode's coordinate under
+/// `dyn`, the permutation's output under `check`.
 fn chal_reads() -> Vec<(String, Option<String>)> {
     let mut out = vec![("read_control".to_string(), "live")];
     out.extend((0..2).map(|j| (format!("read_port{j}"), "table")));
     out.extend((0..4).map(|n| (format!("read_sums{n}"), "rdacc")));
+    out.push(("read_coordinate".to_string(), "dyn"));
     out.extend((0..2).map(|m| (format!("read_output{m}"), "check")));
     padded("read", &out)
 }
@@ -216,10 +219,10 @@ fn chal_writes() -> Vec<(String, Option<String>)> {
     padded("write", &out)
 }
 
-/// 47 `M`, 126 `W` and 10 `S` columns where §5.4 puts them; 146 gates; 29
+/// 49 `M`, 126 `W` and 10 `S` columns where §5.4 puts them; 148 gates; 29
 /// `RANGE16` obligations, the `DECODER` lookup and 7 `RX_VALUE` reads under
-/// `live` and 7 `RX_BINOMIAL` lookups each under its slot's `bin_q`; 9 and 15
-/// leaves under their masks, padded to 16 a side; and the four channels.
+/// `live` and 7 `RX_BINOMIAL` lookups each under its slot's `bin_q`; 10 and
+/// 15 leaves under their masks, padded to 16 a side; and the four channels.
 #[test]
 fn rx_chal_is_the_pages_column_for_column() {
     let c = family_circuit(family::RX_CHAL, 16).expect("RX_CHAL at 2^16");
@@ -229,12 +232,12 @@ fn rx_chal_is_the_pages_column_for_column() {
     assert_eq!(a.setup, strings(&CHAL_S));
     assert_eq!(
         (a.memory.len(), a.witness.len(), a.setup.len()),
-        (47, 126, 10)
+        (49, 126, 10)
     );
     assert_eq!(a.virtuals.len(), 1, "range16 alone");
 
     let gates = gate_names(a);
-    assert_eq!(gates.len(), 146);
+    assert_eq!(gates.len(), 148);
     assert_eq!(gates, chal_gates());
 
     let live = PolyAddress::Memory(0);
@@ -271,7 +274,7 @@ fn rx_chal_is_the_pages_column_for_column() {
         .all(|l| l.selector == live));
 
     let (reads, writes) = (chal_reads(), chal_writes());
-    assert_eq!(reads.iter().filter(|(_, m)| m.is_some()).count(), 9);
+    assert_eq!(reads.iter().filter(|(_, m)| m.is_some()).count(), 10);
     assert_eq!(writes.iter().filter(|(_, m)| m.is_some()).count(), 15);
     assert_eq!(leaves(a, "read"), reads);
     assert_eq!(leaves(a, "write"), writes);

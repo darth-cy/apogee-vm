@@ -251,6 +251,19 @@ pub trait Builder {
         powers: &Self::Powers,
         class: Class,
     ) -> Self::V;
+    /// [`Builder::chal_eval`] at a coordinate the program computed, `i`, a
+    /// base value: `RX_CHAL`'s data mode (rx.md §5.4), whose `CHECK` reads
+    /// the coordinate at its port, an `OUT1` of `i` before the challenge's
+    /// first `PICK`. A coordinate that is not a base value fails with
+    /// `class`, as its `OUT1` does.
+    fn chal_eval_at(
+        &mut self,
+        root: Self::V,
+        nonce: Self::V,
+        i: Self::V,
+        powers: &Self::Powers,
+        class: Class,
+    ) -> Self::V;
 
     // -- composed: constants and bounds -------------------------------------
 

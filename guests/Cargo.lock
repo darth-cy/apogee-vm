@@ -136,6 +136,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rx-data"
+version = "0.1.0"
+dependencies = [
+ "guest-sdk",
+]
+
+[[package]]
 name = "rx-ops"
 version = "0.1.0"
 dependencies = [

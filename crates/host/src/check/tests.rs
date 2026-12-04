@@ -83,6 +83,23 @@ fn every_streamed_guest_passes_the_check() {
     );
 }
 
+/// The RX guests pass: `rx-ops`, every op form, and `rx-data`, whose
+/// challenges' `CHECK`s take their coordinates from ports in the data mode
+/// (`docs/spec/rx.md` §5.4): each shard's every row, channel and tuple, and
+/// the journal is the executor's.
+#[test]
+fn the_rx_guests_pass_the_check() {
+    for name in ["rx-ops", "rx-data"] {
+        let setup = setup_of(common::image(name));
+        let io = io_of(name);
+        let executed = emulator::run(&setup.program.image, &io).expect("the guest runs");
+        let report = check(&setup, &io, IN_FLIGHT, u64::MAX)
+            .unwrap_or_else(|e| panic!("{name}: the check refuses: {e}"));
+        assert_eq!(report.cycles, executed.cycle_count, "{name}");
+        assert_eq!(report.journal, executed.io.output, "{name}");
+    }
+}
+
 /// A guest that never exits, `addi a0, a0, 1; j -4`, is stopped by the cap
 /// with the executor's own error, before any column is built; and a guest
 /// that does exit is stopped the same way under a cap below its cycles.

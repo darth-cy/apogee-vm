@@ -569,6 +569,59 @@ fn chal_eval_is_the_samplers_member_at_alpha() {
     }
 }
 
+/// The data mode's `c(α)` is the constant mode's at the same coordinate,
+/// and the sampler's at a coordinate no constant reaches, a lane past
+/// `2^32`; a coordinate that is not a base value is refused.
+#[test]
+fn chal_eval_at_is_chal_eval_at_the_computed_coordinate() {
+    let mut rng = Rng::new(7);
+    for family in [FAMILY_128, FAMILY_64] {
+        let shell = Shell::new(family);
+        let (root, alpha) = (fp2(&mut rng), fp2(&mut rng));
+        let nonce = (rng.next_u64() % 256) as u32;
+        let pows = powers(alpha, family.dim);
+        let far = (1u64 << 40) + 9;
+        let key = [
+            root.c0,
+            root.c1,
+            Fp::from_u64(nonce as u64),
+            Fp::from_u64(far),
+        ];
+        let block = pcs_verify::sample::Stream::block(key, pcs_verify::sample::CHALLENGE_DOMAIN, 0);
+        let want_far = shell
+            .draw([block[0], block[1], block[2]])
+            .expect("a coordinate refuses with probability below 2^-62")
+            .sparse()
+            .eval(&pows);
+        let (constant, data, at_far) = accept(Vec::new(), |n| {
+            let (r, k, a) = (n.constant(root), n.base(nonce as u64), n.constant(alpha));
+            let block = n.chal_powers(family, a);
+            let constant = n.chal_eval(r, k, 3, &block, CLASS);
+            let (one, two) = (n.base(1), n.base(2));
+            let i = n.add(one, two);
+            let data = n.chal_eval_at(r, k, i, &block, CLASS);
+            let i = n.base(far);
+            let at_far = n.chal_eval_at(r, k, i, &block, CLASS);
+            (constant, data, at_far)
+        });
+        assert_eq!(data, constant, "{family:?}: at 3, either mode");
+        assert_eq!(at_far, want_far, "{family:?}: at 2^40 + 9");
+        let fail = refuse(Vec::new(), |n| {
+            let (r, k, a) = (n.constant(root), n.base(nonce as u64), n.constant(alpha));
+            let block = n.chal_powers(family, a);
+            let i = n.constant(Fp2 {
+                c0: Fp::from_u64(3),
+                c1: Fp::ONE,
+            });
+            n.chal_eval_at(r, k, i, &block, CLASS);
+        });
+        assert_eq!(
+            fail.class, CLASS,
+            "{family:?}: a coordinate off the base field"
+        );
+    }
+}
+
 #[test]
 fn every_index_the_shell_vectors_refuse_has_no_value() {
     let alpha = Fp2 {
