@@ -55,9 +55,12 @@ nothing, so holds less.
 
 None of it is estimated at run time. A deployment measures, for each family it supports at its
 standard height ([circuits.md](circuits.md) §1.1), a shard's pass-1 and pass-2 peaks and its held
-part, and for a batch of `K` shards of each family the most its opening holds, the largest with a
-margin, and sizes its servers from those once, at start (§2, "What a block costs";
-[orchestration.md](orchestration.md) §4.4, §7.1).
+part; derives from the format the most an opening holds over every batch it admits, any mix and
+order of at most `K` supported shards; and sizes its servers from those once, at start (§2, "What
+a block costs"; [orchestration.md](orchestration.md) §4.4, §7.1). The prover holds each batch's
+opening allowance, the opening model at the batch's own schedule, to that bound before it opens
+the batch, a limit its hook carries (`Handover::limits`), and refuses one above it as
+`ProverError::Sizing`, a defect of the derivation, never a wait.
 
 ## 2. The two passes
 
@@ -163,16 +166,16 @@ at the VM's largest memory image with one filled shard's rows a supported family
 block's statement, header and boundary states; `W₁` and `W` the largest pass-1 and pass-2 peak of
 one supported shard, `W` its held part included; `H` the largest held part of one supported shard:
 its committed columns, its `M` and `W` openers, and its proof, point, values and digest; and `O_K`
-the most an opening of `K` supported shards holds beside their held parts, its proof included, a
-block proved at `s = max_in_flight` holds at most
+the most an opening of at most `K` supported shards, in any mix and order, holds beside their held
+parts, its proof included, a block proved at `s = max_in_flight` holds at most
 
 ```text
 RAM_slot = E + max(s·W₁, s·W + 2K·H + O_K)
 ```
 
-each term a maximum over the deployment's supported shards, measured as the deployment is frozen
-and never estimated at run time ([orchestration.md](orchestration.md) §4.1, §7.1). Nothing is
-spilled to disk.
+each term a maximum over the deployment's supported shards, `W₁`, `W` and `H` measured and `O_K`
+derived over every legal batch, fixed as the deployment is frozen and never estimated at run time
+([orchestration.md](orchestration.md) §4.1, §7.1). Nothing is spilled to disk.
 
 **The opening holds pass 2's columns to pass 1's.** A batch's opening takes each shard's `M`
 commitment from the statement, pass 1's, and its polynomials from pass 2's columns, so columns that

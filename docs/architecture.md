@@ -191,7 +191,7 @@ in the tree summed ([proof.md](spec/proof.md) §11).
 | code size | `.text` within a decoded table's reach of its load address, 7.94 MiB at `2^22`, and the image within `bytecode_size_words`, 4 MiB by default ([program.md](spec/program.md) §5, §7) |
 | execution length | timestamps are 38 bits: `2^36 − 1` cycles ([execution-trace.md](spec/execution-trace.md) §1); a caller's cap stops a run sooner, `CycleLimit` ([execution-trace.md](spec/execution-trace.md) §10) |
 | statement size | at most `2^32` rows, each shard counted at its family's height: a verifier refuses more and the prover will not prove it, so every accepted statement keeps its memory argument below `2^−89.5` ([proof.md](spec/proof.md) §1.1) |
-| prover memory | a block slot's, `E + max(s·W₁, s·W + 2K·H + O_K)`: the shards in flight, at most two batches of `K` proved shards' held parts, each held until its batch is opened and handed over, and one opening, each term a ceiling the deployment measures ([streaming.md](spec/streaming.md) §2, [orchestration.md](spec/orchestration.md) §4.1, §7.1) |
+| prover memory | a block slot's, `E + max(s·W₁, s·W + 2K·H + O_K)`: the shards in flight, at most two batches of `K` proved shards' held parts, each held until its batch is opened and handed over, and one opening, each term a ceiling the deployment measures, or for the opening derives over every batch it admits ([streaming.md](spec/streaming.md) §2, [orchestration.md](spec/orchestration.md) §4.1, §7.1) |
 
 ## 6. How the code is checked
 

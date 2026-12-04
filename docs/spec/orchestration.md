@@ -5,8 +5,10 @@ How a list of blocks becomes one final proof ([proof.md](proof.md) §10.4): what
 on many (§5), what a schedule changes (§6), and the measurements and the release test that size a
 deployment (§7). A **batch** is a run of at most `K` shards in statement order, which is execution
 order, so a block's first batches close while it still runs ([proof.md](proof.md) §1.2, §5.1).
-Memory is sized once, as a server starts, by counts of slots and shards over measured ceilings: no
-job is estimated, priced or refused for memory while it runs. The node is
+Memory is sized once, as a server starts, by counts of slots and shards over ceilings, a shard's
+measured and a batch's derived over every batch the deployment admits: no job is estimated, priced
+or refused for memory while it runs, and a batch past a derived ceiling is a defect of the
+derivation, which fails its job (§7.1). The node is
 [recursion.md](recursion.md); the block prover, which opens each batch once it is complete, is
 [streaming.md](streaming.md).
 
@@ -19,7 +21,8 @@ A **deployment** fixes what its servers prove:
 - `K`, the most shards in a batch, `1 ≤ K ≤ MAX_BATCH_SHARDS` ([proof.md](proof.md) §5.1):
   **TODO**, no value yet, chosen with the server sizes (§1.2);
 - `F`, the join's fan-in, at least 2 and at most what the join holds (§1.4);
-- its **measured sizes**: per-shard ceilings and per-class sizes (§7.1).
+- its **sizes**: per-shard ceilings measured, a batch's derived over every legal batch, and
+  per-class sizes (§7.1).
 
 With them it fixes its two node **classes**: the **leaf**, which verifies one batch, and the
 **join**, which verifies at most `F` node proofs and closes the blocks they complete. There are no
@@ -157,10 +160,11 @@ are calibration (§7.5).
 
 `tree::Deployment` holds the supported pairs, `K` and `F`; for each class, its table, the program
 its image derives — the class's R-profile at its heights, or the deployment is refused — and its
-identity ([program.md](program.md) §8), one a table; and the measured sizes, `tree::Sizes`, which
-the release test records for the deployment as it is frozen (§7.1). A deployment is refused where
-a family is named twice, a window family is missing, `K` is outside `[1, MAX_BATCH_SHARDS]` or `F`
-is below 2, before any table is made; then where a class's table, image or identity fails (§1.3).
+identity ([program.md](program.md) §8), one a table; and its sizes, `tree::Sizes`, measured and
+derived, which the release test records for the deployment as it is frozen (§7.1). A deployment is
+refused where a family is named twice, a window family is missing, `K` is outside
+`[1, MAX_BATCH_SHARDS]` or `F` is below 2, before any table is made; then where a class's table,
+image or identity fails (§1.3).
 
 The **admitted list** is the two classes' identities, the leaf's then the join's.
 `Deployment::input(layer)` is the `NodeInput` every node of the deployment takes at `layer`
@@ -387,8 +391,9 @@ of a block slot: its block's program setup, the executor at the VM's largest mem
 filled shard's rows a supported family waiting, and the block's statement, header and boundary
 states; `W₁` and `W`, the largest pass-1 and pass-2 peak of one supported shard, `W` its held part
 included; `H`, the largest held part of one supported shard: its committed columns, its `M` and
-`W` openers, and its proof, point, values and digest; and `O_K`, the most an opening of `K`
-supported shards holds beside their held parts, its proof included —
+`W` openers, and its proof, point, values and digest; and `O_K`, the most an opening of at most
+`K` supported shards, in any mix and order, holds beside their held parts, its proof included,
+derived over every such batch (§7.1) —
 
 ```text
 RAM_slot = E + max(s·W₁, s·W + 2K·H + O_K)
@@ -420,7 +425,9 @@ order, then its own in batch order: the lower, the older.
 - **Freed bytes go to the oldest waiting batch first.** When a leaf takes a batch, the waiting
   batches are admitted in age order while each fits; a younger one is never admitted past an older
   one that waits, though it would fit.
-- **`Q` is at least the largest batch**, `P` (§7.1), so a batch always fits an empty queue.
+- **`Q` is at least `P`**, the bound §7.1 derives on every legal batch's bytes, so every batch
+  fits an empty queue. A batch over `P`, which only a defect of the derivation makes, is refused as
+  it is handed over, a sizing-invariant error (§4.6), and never waits for room it cannot have.
 
 **The oldest batch finishes.** However later batches fill the queue, an older batch that waits is
 admitted and proved: once it waits, only older batches enter the queue before it, of which a
@@ -467,7 +474,7 @@ stage 2                 n_J·R_J(s_J) + reserve  ≤  memory
 and `Q ≥ P` and `reserve ≥ D`. `RAM_slot` is §4.1's at the deployment's `K` and the server's `s`;
 `R_L(s_L)` and `R_J(s_J)` are a leaf's and a join's sizes at those shards in flight, each its job
 whole — its inputs, a leaf's block's key among them, its plan and its node prover; `P` is the
-largest batch; and `D` what the server loads once, the two node setups and what program setups
+most any legal batch holds; and `D` what the server loads once, the two node setups and what program setups
 share per family (§4.1, §7.1). `reserve` is what the machine keeps beside the slots and the queue:
 `D`, the caller's inputs, the allocator's share and the system's. `memory` is the machine's, read
 once as the server starts (`prover::machine_memory`: `MemTotal` lowered to the process's cgroup
@@ -508,11 +515,16 @@ opening, a shard or a leaf needs ([streaming.md](streaming.md) §5). No wait clo
    ends; and its hand-over ends, by item 2. The oldest batch not handed over is then `h + 1`, and
    by induction every batch of the block is handed over. Every wait in a slot leads to its oldest
    batch's hand-over, and from there to the queue.
-2. **Between a slot and the queue.** A batch of at most `P ≤ Q` bytes fits an empty queue at once,
-   so a hand-over waits only while the queue is not empty. A queue that is not empty loses its
-   oldest batch whenever a leaf slot frees, and leaf slots free: `n_L ≥ 1`, and a leaf with its
-   batch waits for nothing (§4.2). So the oldest waiting batch is admitted (§4.2, "The oldest batch
-   finishes"), then the next, and every hand-over ends.
+2. **Between a slot and the queue.** Every legal batch holds at most `P` bytes, a bound derived
+   from the format over every mix, order and length the deployment admits, not a measurement of
+   some (§7.1), and `Q ≥ P`: so every batch fits an empty queue at once, and a hand-over waits only
+   while the queue is not empty. A queue that is not empty loses its oldest batch whenever a leaf
+   slot frees, and leaf slots free: `n_L ≥ 1`, and a leaf with its batch waits for nothing (§4.2).
+   So the oldest waiting batch is admitted (§4.2, "The oldest batch finishes"), then the next, and
+   every hand-over ends. A batch over `P`, which only a defect of the derivation makes, waits for
+   nothing: the queue refuses it as it is handed over, `TreeError::Sizing`, and the run stops,
+   ending every wait (§4.6). So no hand-over waits on room it can never have, as one larger than an
+   empty queue would.
 3. **Across stages.** Stage 1 waits for nothing of stage 2: no block, hand-over or leaf reads a
    node proof, and a leaf's proof goes to storage. By items 1 and 2 every block a slot takes ends,
    and a free block slot waits only while a hand-over waits, which ends; with `B ≥ 1` every block
@@ -537,6 +549,11 @@ opening, a shard or a leaf needs ([streaming.md](streaming.md) §5). No wait clo
   prover's ([streaming.md](streaming.md) §1, §2), a node job's its plan's refusal or its prover's
   (§2.1), and `Final`'s, `verify_final`'s refusal of the top, the tree's own error. None depends on
   the machine or the server's parameters: there is no capacity error.
+- **Sizing invariants.** A batch whose `BatchReady::bytes` pass `P`, refused by the queue as it is
+  handed over, or whose opening allowance passes `O_K`, refused by its prover before it opens
+  (`ProverError::Sizing`), is `TreeError::Sizing { block, batch, size, bound }`: a failure as any
+  job's, every wait ending and every waiter woken, named as the derivation's defect (§7.1), never
+  the workload's and never a wait. A deployment whose derivation holds meets none.
 - **Unsupported blocks.** Before any job, each block's config is held to the deployment's supported
   pairs (§1.2), and a block outside them is refused, `tree::TreeError::Unsupported { block, family,
   height }`: the workload is unsupported on every server of the deployment.
@@ -587,29 +604,74 @@ which others. The dev box holds the bytes equal across those parameters and inje
 
 ## 7. Measurements and the release test
 
-The startup check (§4.4) is as true as its sizes. Each is a ceiling, measured for one frozen
-deployment and recorded with it, `tree::Sizes`: none is a model of a run, and none is a sample
-workload's, each being measured on shards and batches built to reach it.
+The startup check (§4.4) is as true as its sizes. Each is a ceiling for one frozen deployment,
+recorded with it, `tree::Sizes`: a shard's measured on shards built to reach it, and a batch's
+derived from the format over every batch the deployment admits, which measurement confirms and
+never sets. None is a sample workload's.
 
-### 7.1 The measured sizes
+### 7.1 The sizes
 
-| size | the most it bounds | measured |
+| size | the most it bounds | how |
 | --- | --- | --- |
-| `W₁` | one supported shard in pass 1: its fill and its `M` commitment | per supported pair, on a full shard and on partly filled ones, by allocated capacity rather than length |
+| `W₁` | one supported shard in pass 1: its fill and its `M` commitment | measured per supported pair, on a full shard and on partly filled ones, by allocated capacity rather than length |
 | `W` | one supported shard in pass 2, its held part included | as `W₁`, through the GKR pass's copy and binding of the shard's base layer |
 | `H` | one supported shard's held part: its committed columns, its `M` and `W` openers and its proof | as `W₁` |
-| `E` | the rest of a block slot: its block's program setup, the executor at the VM's largest memory image with one filled shard's rows a supported family waiting, and the block's statement, closing inputs and boundary states | a setup of every supported family, its parts shared per family left to `D`; the executor at the largest image; the statement at the row cap ([proof.md](proof.md) §1.1), from each supported pair's commitment bytes |
-| `O_K` | an opening of `K` supported shards beside their held parts, its proof included | the largest, over the supported families, of an opening of `K` shards of that family, plus a margin; the release test samples random mixes to confirm it (§7.4) |
-| `P` | a handed-over batch, `BatchReady::bytes` | on `O_K`'s batches, holding both public windows at the largest strings |
-| `R_L(s)` | a leaf job at `s` shards in flight: its batch, its block's key, its plan and its node prover | on `O_K`'s and `P`'s largest batches, at the largest strings, with the key of a config of every supported family, the largest a supported guest has, for each `s` from 1 to the leaf's statement's shards |
-| `R_J(s)` | a join job at `s` shards in flight: its children, its closings' closing inputs and keys, its plan and its node prover | at `F` children of two open segments each and `F` closings at the largest strings, for each `s` as for `R_L` |
-| `D` | what a server loads once: the two node setups and what program setups share per family, each supported family's circuit at its standard height | once: what `Server::start` adds building and loading them |
+| `E` | the rest of a block slot: its block's program setup, the executor at the VM's largest memory image with one filled shard's rows a supported family waiting, and the block's statement, closing inputs and boundary states | measured: a setup of every supported family, its parts shared per family left to `D`; the executor at the largest image; the statement at the row cap ([proof.md](proof.md) §1.1), from each supported pair's commitment bytes |
+| `O_K` | an opening of at most `K` supported shards, in any mix and order, beside their held parts, its proof included | derived (below) |
+| `P` | a handed-over batch, `BatchReady::bytes` | derived (below) |
+| `R_L(s)` | a leaf job at `s` shards in flight: its batch, its block's key, its plan and its node prover | derived (below), its node prover measured once at each `s` from 1 to the leaf's statement's shards |
+| `R_J(s)` | a join job at `s` shards in flight: its children, its closings' closing inputs and keys, its plan and its node prover | measured at `F` children of two open segments each and `F` closings at the largest supported config and strings, for each `s` as for `R_L` |
+| `D` | what a server loads once: the two node setups and what program setups share per family, each supported family's circuit at its standard height | measured once: what `Server::start` adds building and loading them |
 
 `W₁`, `W` and `H` are the largest over the supported pairs, so every shard in flight or held is
 counted at the costliest. Each size is measured with rayon's pool at the most threads the
 deployment's servers run, since a task's buffers are a thread's ([streaming.md](streaming.md) §5),
 under the release build's allocator; `Sizes` records that thread count, and the startup check holds
 a server's pool to it (§4.4).
+
+**A batch's sizes are derived.** What a batch holds depends on the kinds it holds, how many and in
+what order: a root lays each group's response at a multiple of its plane after the group before
+it, so the same shards in another order can end at another length and reach another class
+([recursion.md](recursion.md) §6.4), and no set of measured batches dominates every legal one. So
+`tree::Sizes::derive(deployment)` computes `P`, `O_K` and `R_L`'s batch part from the format, the
+registry's geometry (`root-geometry.txt`) and the planner, as upper bounds over **every legal
+batch**: any mix of the supported pairs, in any order, of any length from 1 to `K`, a block's short
+last batch among them.
+
+- **The layout bound.** Each per-shard part of a root layout at `K` times its largest over the
+  supported kinds; each group's response pushed by a whole plane less one entry and each segment by
+  a whole run less one, the most the parts before them can push them ([pcs.md](pcs.md) §4); and the
+  per-batch parts at `K` shards. Its length bounds every legal batch's `len`, so its class, `c_K`,
+  is at least every class a legal batch reaches, whatever the order.
+- **`P`**: `K` times the largest, over the supported pairs, of a shard's proof, whose lengths its
+  family's circuit fixes ([proof.md](proof.md) §9), its position, its family, window and memory
+  commitment, and its group's part of the opening's root messages; the root's per-batch messages
+  and its opening slices' payloads at the layout bound; the tail and the terminal at the largest
+  any class up to `c_K` plans, the Rice-coded response at its longest code; both strings at
+  `PUBLIC_PAYLOAD_BYTES`; and the fixed fields, the boundary state with the cursor's values and
+  the key's handle among them. A `BatchReady` allocates each buffer at its final length, so its
+  capacity is the length the bound counts.
+- **`O_K`**: `pcs::prove::open_bytes`, the code's model of what an opening holds at each moment
+  that can be its peak, with every input at its largest over the legal batches — the root's at the
+  layout bound, the tail's at each class up to `c_K` — plus what the model leaves out, a few hundred
+  bytes a block and a few kilobytes a group, a slice or a row (`open_moments`), at the layout
+  bound's counts, and the opening's proof at `P`'s.
+- **`R_L(s)`**: `P`, the batch; the largest guest key, a config of every supported family; the
+  plan's payload, at most the leaf class's advice windows, to which the host pads it (§2.1); the
+  plan's native run, one batch's verification, at the layout bound; and the node prover at `s`. A
+  leaf's statement has the same shard counts and heights whatever it verified (§1.1), so its node
+  prover's size, measured once at each `s`, bounds every leaf.
+
+**Measurement confirms, never sets.** The dev box (§7.3) measures each derived size on batches
+built to stress it — the costliest kind repeated, mixes ordered to push the alignment furthest, and
+short batches of every length a block's last batch can have — and the release test on its
+workloads (§7.4); a measured value above its bound is a defect of the derivation, fixed before the
+deployment is frozen. At runtime the bounds are invariants, checked where they are cheap: the
+queue holds each `BatchReady::bytes` to `P` as it is handed over, and the prover holds each batch's
+opening allowance, the model at the batch's own schedule with what it leaves out, to `O_K` before
+it opens the batch, the limit its hook carries (`prover::Handover::limits`; a standalone
+`Collect` carries none). A batch over either is `TreeError::Sizing`, which fails the job and wakes
+every waiter (§4.5, §4.6).
 
 ### 7.2 Light checks
 
@@ -618,6 +680,11 @@ Run locally, without proving at full heights:
 - `capacity.rs`: each class's table with every supported pair, below its heights (§1.3); the
   leaf's bound at `K` and the join's at `F` (§1.4);
 - the startup check against recorded `Sizes` (§4.4);
+- the derivation against the planner: `Sizes::derive` at the deployment, then random and
+  adversarial batches of 1 to `K` supported shards planned natively, without proving — the
+  costliest kind repeated, orders that push each group's response furthest, short batches — each
+  one's class at most `c_K`, its handoff's bytes at most `P` and its opening's model at most
+  `O_K` (§7.1);
 - the pause rule's model, a random simulation of claims, proofs, openings and hand-overs: at most
   two batches' shards held, every wait ends, batches opened and handed over in order;
 - the server under random interleavings and queue bounds from `P` up: every job runs, no slot count
@@ -635,7 +702,7 @@ Run locally, without proving at full heights:
 
 Every run here needs the owner's permission first:
 
-- the measurements of §7.1, at full heights;
+- the measurements of §7.1, at full heights, the derived sizes' confirmations among them;
 - leaves and joins proved at full heights, a leaf of a block's later batch among them proved from
   its handoff alone;
 - the final proof's bytes compared across server parameters and under injected delays (§6);
@@ -644,7 +711,7 @@ Every run here needs the owner's permission first:
 ### 7.4 The release test
 
 The release test freezes one deployment first — its supported pairs, `K`, `F`, its classes and
-their identities, its measured sizes, and the dev box's server parameters, which pass the startup
+their identities, its sizes, and the dev box's server parameters, which pass the startup
 check — and only then chooses the guests and inputs it proves, none of which shaped the
 deployment. Each workload runs through `verify_final` under the frozen admitted list, and its final
 proof through the `verifier` CLI ([tools.md](../tools.md) §6). Its workloads cover:
@@ -657,9 +724,11 @@ proof through the `verifier` CLI ([tools.md](../tools.md) §6). Its workloads co
   joins and close high in the tree, beside blocks of one batch in the same workload.
 
 Throughout, a sampler holds the process's resident memory in each stage to that stage's side of the
-startup check (§4.4). Beside the workloads, it opens batches of `K` shards in random mixes of the
-supported pairs, in random orders, and holds each opening's peak below `O_K`, which was measured on
-batches of one family alone (§7.1).
+startup check (§4.4). Beside the workloads, it opens batches in random mixes of the supported pairs
+and in adversarial ones — the costliest kind repeated, orders that push the alignment furthest, and
+short batches of every length a block's last batch can have — and holds each opening's peak below
+`O_K`, each handoff's bytes below `P` and each leaf's peak below `R_L`, all three derived over every
+legal batch (§7.1): a value above its bound fails the test, and the derivation is fixed.
 
 ### 7.5 Calibration to re-derive
 
@@ -668,7 +737,7 @@ Each is re-derived with the frozen deployment — set from its measurements and 
 
 - `K` (§1.2) and `F` (§1.4);
 - each class's RX heights, frame slots and advice windows (`recursion::class`);
-- the measured sizes (§7.1);
+- the sizes, measured and derived (§7.1);
 - the server parameters for each server size, and the prover's default shards in flight
   (`prover::DEFAULT_MAX_IN_FLIGHT`);
 - `recursion::cost`'s CPU rates and the classes' prices (§1.4);
