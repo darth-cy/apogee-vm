@@ -555,3 +555,22 @@ fn the_data_layout_is_layout_new_at_the_standard_heights() {
         batches.len()
     );
 }
+
+/// `ROOT(μ)` holds the rows' `ρ` within its band: a band wholly below or
+/// wholly above the batch's `ρ` refuses it.
+#[test]
+fn a_band_without_the_batchs_rho_is_refused() {
+    let (seed, shapes, groups, keys) = cases()[1];
+    let b = batch(seed, shapes, keys);
+    let proof = open(&b, Grouping::Shard);
+    let sh = shards(&b);
+    let kinds = kinds_of(&sh, groups);
+    let rho = fixed_of(&kinds, None).band.0;
+    for band in [(1, rho - 1), (rho + 1, rho + 2)] {
+        let fixed = fixed_of(&kinds, Some(band));
+        assert!(
+            generic_run(&kinds, &sh, &proof, 0, fresh(), fixed).is_err(),
+            "ρ {rho} outside the band {band:?} is refused"
+        );
+    }
+}
