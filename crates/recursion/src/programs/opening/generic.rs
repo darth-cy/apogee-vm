@@ -1048,53 +1048,7 @@ impl<V: Copy, Bl> Gen<V, Bl> {
         gamma: V,
         zeta: V,
     ) -> V {
-        let zero = b.zero();
-        let mut rv = r_virt.to_vec();
-        rv.resize(self.r2.len(), zero);
-        let all = eq_eval(b, &rv, &self.r2);
-        let g = b.mul(gamma, all);
-        let low = eq_eval(b, &rv[..CH], &self.r2[..CH]);
-        // A chunk index's bits: enough digits for every chunk below `2^μ_max`.
-        let kd = digits_for(self.r2.len() - CH);
-        let nbits = DIGIT_BITS * kd;
-        let f: Vec<[V; 2]> = (0..nbits)
-            .map(|j| {
-                let x = rv.get(CH + j).copied().unwrap_or(zero);
-                let y = self.r2.get(CH + j).copied().unwrap_or(zero);
-                let (nx, ny) = (one_minus(b, x), one_minus(b, y));
-                [b.mul(nx, ny), b.mul(x, y)]
-            })
-            .collect();
-        let mut free = vec![b.one()];
-        for fj in &f {
-            let last = *free.last().expect("one entry");
-            let s = b.add(fj[0], fj[1]);
-            free.push(b.mul(last, s));
-        }
-        let class = self.class;
-        let below = |b: &mut B, n: V| -> V {
-            let (d, _) = digits(b, n, kd, class);
-            let bits: Vec<V> = d.iter().flat_map(|&x| bits6(b, x, class)).collect();
-            let (mut sum, mut above) = (b.zero(), b.one());
-            for j in (0..nbits).rev() {
-                let t = b.mul(above, f[j][0]);
-                let tf = b.mul(t, free[j]);
-                sum = b.muladd(bits[j], tf, sum);
-                let dlt = b.sub(f[j][1], f[j][0]);
-                let fac = b.muladd(bits[j], dlt, f[j][0]);
-                above = b.mul(above, fac);
-            }
-            sum
-        };
-        let mut bin = b.zero();
-        for &(start, end) in &st.binary {
-            let hi = below(b, end);
-            let lo = below(b, start);
-            let d = b.sub(hi, lo);
-            bin = b.add(bin, d);
-        }
-        let zb = product(b, &[zeta, bin, low]);
-        b.add(g, zb)
+        kappa_at(b, &self.r2, st, r_virt, gamma, zeta, self.class)
     }
 }
 
@@ -1144,4 +1098,646 @@ pub fn shifted_data<B: Builder>(b: &mut B, x: &[B::V], y: &[B::V], obits: &[B::V
         }
     }
     state
+}
+
+// -- the programs ------------------------------------------------------------------
+
+use constants::recursion::seal;
+use constants::transcript_tags as tags;
+use pcs_verify::params::SETUP_VARS;
+use transcript::RATE;
+
+use super::arith::{affine, replay};
+use super::{
+    absorb_rounds, challenges, close, payload, range, Claim, Passed, Plan, Read, Successor,
+    COMMITMENT_TAGS, NONCE, REFUSES, SCAN, SUCCESSOR_AT,
+};
+use crate::builder::{Lane, Saved};
+use crate::programs::frame::{seal_lanes, Cursor, Digest, ORDER};
+
+/// The root between `ROOT(μ)` and `ROOT_END(μ)` (`docs/spec/recursion.md`
+/// §5.1): what `ROOT` drew and read, `r₂` padded to the table's `μ_max` and
+/// `τ₁` to its `ρ_max`; the sums the groups and slices add to; the running
+/// offsets, `ζ`'s running power and the next opening slice; the starts; and
+/// the two payload chains `ROOT_END` holds equal, `OPENINGS`' and the slices'.
+#[derive(Clone, Debug)]
+pub struct GPending<V> {
+    pub alpha: V,
+    pub r2: Vec<V>,
+    pub tau1: Vec<V>,
+    pub zeta: V,
+    pub root: V,
+    pub nonce: V,
+    pub claim: Claim<V>,
+    pub scan: V,
+    pub fused: [V; 2],
+    pub target: V,
+    pub kappa: V,
+    pub value: V,
+    pub sigma: V,
+    pub local: V,
+    pub omega: V,
+    pub successor: Successor<V>,
+    pub running: Running<V>,
+    pub zeta_pow: V,
+    pub slice: V,
+    pub starts: Starts<V>,
+    pub opens: Digest<V>,
+    pub slices: Digest<V>,
+}
+
+/// A payload list's next link, `seal(LIST, χ ++ lanes)`: `OPENINGS` extends
+/// one with each opening payload it absorbs and `OPENSLICE` another with
+/// the payload it reads.
+pub fn list_link<B: Builder>(b: &mut B, chi: &Digest<B::V>, lanes: &[B::V]) -> Digest<B::V> {
+    let mut all: Vec<Lane<B::V>> = chi.iter().map(|&x| Lane::Base(x)).collect();
+    all.extend(lanes.iter().map(|&x| Lane::Base(x)));
+    seal_lanes(b, seal::LIST, &all)
+}
+
+/// `OPENINGS`: `n` opening payloads of `len` lanes at the cursor, each
+/// absorbed into the batch transcript `sp` as `pcs_verify::verify` absorbs
+/// it and linked into `chi`.
+pub fn openings<B: Builder>(
+    b: &mut B,
+    sp: &mut B::Sponge,
+    cur: &mut Cursor,
+    chi: Digest<B::V>,
+    n: usize,
+    len: usize,
+) -> Digest<B::V> {
+    let mut chi = chi;
+    for _ in 0..n {
+        let lanes = payload(b, sp, cur, len);
+        chi = list_link(b, &chi, &lanes);
+    }
+    chi
+}
+
+/// Blocks `first + i`'s challenges, `i < n`, `first` data: `c(α)` and
+/// `c(α^stride)` at coordinates the program computes, `RX_CHAL`'s data mode.
+pub fn block_challenges_at<B: Builder>(
+    b: &mut B,
+    l: &Level,
+    alpha: B::V,
+    root: B::V,
+    nonce: B::V,
+    first: B::V,
+    n: usize,
+) -> Vec<(B::V, B::V)> {
+    let at_alpha = b.chal_powers(l.family, alpha);
+    let x = pow(b, alpha, l.stride() as u64);
+    let ladder = b.chal_powers(l.family, x);
+    (0..n)
+        .map(|i| {
+            let ci = plus(b, first, i);
+            let c = b.chal_eval_at(root, nonce, ci, &at_alpha, REFUSES);
+            let ch = b.chal_eval_at(root, nonce, ci, &ladder, REFUSES);
+            (c, ch)
+        })
+        .collect()
+}
+
+/// `τ₁`'s coordinate `j` drawn under the bit `on`: the sponge drawn from
+/// and the sponge before it, both at the positions a challenge leaves,
+/// kept lane by lane by the bit, and the coordinate times the bit.
+fn draw_if<B: Builder>(b: &mut B, sp: &mut B::Sponge, on: B::V) -> B::V {
+    let held = b.fresh();
+    let before = b.save(core::mem::replace(sp, held));
+    assert_eq!(
+        (before.absorbed, before.squeezed),
+        SUCCESSOR_AT,
+        "a conditional draw follows a challenge"
+    );
+    let mut s = b.restore(&before);
+    let c = b.challenge(&mut s, tags::PCS_CHALLENGE);
+    let after = b.save(s);
+    assert_eq!(
+        (after.absorbed, after.squeezed),
+        SUCCESSOR_AT,
+        "a challenge leaves the sponge where the one before it did"
+    );
+    let lanes = core::array::from_fn(|i| {
+        let d = b.sub(after.lanes[i], before.lanes[i]);
+        b.muladd(on, d, before.lanes[i])
+    });
+    *sp = b.restore(&Saved {
+        lanes,
+        absorbed: SUCCESSOR_AT.0,
+        squeezed: SUCCESSOR_AT.1,
+    });
+    b.mul(on, c)
+}
+
+/// `ROOT(μ)`: the root fold's messages after its opening payloads
+/// (`docs/spec/pcs.md` §4 items 2–7) in the batch transcript `sp`, `plan`
+/// any batch's root at `μ`: `ζ_batch`, the nonce and the root; the starts
+/// from `totals` and `len` held to `μ`; the successor, `α`, `τ₀`, `τ₁` at
+/// the rows' `ρ` within `band` (§5.1 item 2), the range tree, `ζ_bin`, `γ`,
+/// the fused sumcheck to `r₂`, `σ_S` and the scan; and `κ̃(r₂)` at the
+/// binary segments' data bounds.
+#[allow(clippy::too_many_arguments)]
+pub fn root_mu<B: Builder>(
+    b: &mut B,
+    plan: &Plan,
+    sp: &mut B::Sponge,
+    cur: &mut Cursor,
+    totals: &Running<B::V>,
+    band: (usize, usize),
+    mu_max: usize,
+    rho_max: usize,
+) -> GPending<B::V> {
+    let l = plan.level().clone();
+    let mu = plan.mu();
+    assert!(
+        l.s_max.is_none() && l.compress,
+        "a root packs on the ℓ∞ route and compresses"
+    );
+    assert!(
+        band.0 >= 1 && band.0 <= band.1 && band.1 <= rho_max,
+        "a band of ρ"
+    );
+    // 2, 3. `ζ_batch`, the nonce and the root.
+    let zeta = b.challenge(sp, tags::PCS_CHALLENGE);
+    let nonce = b.append_load(sp, tags::PCS_MESSAGE, cur.take(1), 1)[0];
+    b.bound(nonce, pcs_verify::params::NONCES.ilog2(), NONCE);
+    let root = b.challenge(sp, tags::PCS_CHALLENGE);
+    // The starts, and `⌈log₂ len⌉ = μ`.
+    let st = Starts::of(b, totals, &l, OFFSET);
+    let floor = b.base((1u64 << (mu - 1)) + 1);
+    let over = b.sub(st.len, floor);
+    b.bound(over, (mu - 1) as u32, OFFSET);
+    // 4. The successor.
+    let (count, each) = plan.successor();
+    let successor = match plan.terminal_next() {
+        true => {
+            let held = b.fresh();
+            let before = b.save(core::mem::replace(sp, held));
+            assert_eq!((before.absorbed, before.squeezed), SUCCESSOR_AT);
+            let mut s = b.restore(&before);
+            let at = cur.take(count * each);
+            for i in 0..count {
+                b.append_ram(&mut s, tags::PCS_MESSAGE, at.lane(i * each), each);
+            }
+            let after = b.save(s);
+            *sp = b.restore(&after);
+            Successor::States(before.lanes, after.lanes)
+        }
+        false => {
+            let mut lanes = Vec::with_capacity(count * each);
+            for _ in 0..count {
+                lanes.extend(payload(b, sp, cur, each));
+            }
+            Successor::Chain(super::chain(b, &lanes))
+        }
+    };
+    // 5. `α`, `τ₀`, and `τ₁` at `ρ = ⌈log₂ rows⌉`: `rows` in `(2^(lo−1), 2^hi]`.
+    let alpha = b.challenge(sp, tags::PCS_CHALLENGE);
+    let tau0 = challenges(b, sp, mu);
+    let (lo, hi) = band;
+    let above = ge(b, st.rows, (1u64 << (lo - 1)) + 1, 32, OFFSET);
+    let one = b.one();
+    b.assert_eq(above, one, OFFSET);
+    let past = ge(b, st.rows, (1u64 << hi) + 1, 32, OFFSET);
+    b.assert_zero(past, OFFSET);
+    let mut tau1 = challenges(b, sp, lo);
+    for j in lo..hi {
+        let on = ge(b, st.rows, (1u64 << j) + 1, 32, OFFSET);
+        let c = draw_if(b, sp, on);
+        tau1.push(c);
+    }
+    let zero = b.zero();
+    tau1.resize(rho_max, zero);
+    let range = range(b, plan, sp, cur, &tau0);
+    let zeta_bin = b.challenge(sp, tags::PCS_CHALLENGE);
+    let gamma = b.challenge(sp, tags::PCS_CHALLENGE);
+    // 6. The fused sumcheck and `w̃(r₂)`.
+    let (rounds, r2) = absorb_rounds(b, sp, cur, mu, 3);
+    let fused = affine(b, &rounds, &r2);
+    let value = b.append_load_ext(sp, tags::PCS_MESSAGE, cur.take(2), 1)[0];
+    // 7. `σ_S`, the scan, `s`.
+    let sigma = b.append_load_ext(sp, tags::PCS_MESSAGE, cur.take(2), 1)[0];
+    let (rounds, rho) = absorb_rounds(b, sp, cur, SETUP_VARS, 2);
+    let s = b.append_load_ext(sp, tags::PCS_MESSAGE, cur.take(2), 1)[0];
+    let scan = replay(b, &rounds, &rho, sigma);
+    let mut r2p = r2.clone();
+    r2p.resize(mu_max, zero);
+    let kappa = kappa_at(b, &r2p, &st, &range.point, gamma, zeta_bin, OFFSET);
+    let target = b.mul(gamma, range.s);
+    let none = [zero; RATE];
+    GPending {
+        alpha,
+        r2: r2p,
+        tau1,
+        zeta,
+        root,
+        nonce,
+        claim: Claim { rho, s },
+        scan,
+        fused,
+        target,
+        kappa,
+        value,
+        sigma,
+        local: zero,
+        omega: zero,
+        successor,
+        running: Running::zero(b),
+        zeta_pow: one,
+        slice: zero,
+        starts: st,
+        opens: none,
+        slices: none,
+    }
+}
+
+/// `GROUP(κ)`: the next shard's group, of kind `k` (`docs/spec/recursion.md`
+/// §5.1): its point, values and commitments' payloads, digested; its place
+/// from the running offsets; its blocks' challenges at their data
+/// coordinates; its claims under `ζ`'s running power; and its terms, added
+/// to `p`. Returns what the claim chain's link carries.
+pub fn group_kappa<B: Builder>(
+    b: &mut B,
+    k: &KindAt,
+    gen: &mut Gen<B::V, B::Block>,
+    p: &mut GPending<B::V>,
+    profile: &[B::V],
+    cur: &mut Cursor,
+) -> Read<B::V> {
+    let l = k.level.clone();
+    let vars = k.kind.num_vars as usize;
+    let point = b.load_ext(cur.take(2 * vars), vars);
+    let values = b.load_ext(cur.take(2 * k.claims), k.claims);
+    let len = D_F2;
+    let mut digests = Vec::new();
+    let mut slices: Vec<Vec<B::V>> = Vec::new();
+    for (&kind, &blocks) in k.kind.present().iter().zip(&k.commitments) {
+        let count = blocks.div_ceil(l.slice_blocks);
+        let mut sp = b.fresh();
+        let lanes = b.append_load(
+            &mut sp,
+            COMMITMENT_TAGS[kind],
+            cur.take(count * len),
+            count * len,
+        );
+        digests.push((kind, b.digest(sp)));
+        slices.extend(lanes.chunks(len).map(<[B::V]>::to_vec));
+    }
+    let (at, next) = p.running.place(b, k, OFFSET);
+    let chal = block_challenges_at(b, &l, p.alpha, p.root, p.nonce, at.first, k.blocks);
+    // The claims at the point, `ζ^(a + c)` from the running power.
+    let log_stride = log2(l.stride());
+    let lo = log_stride + log2(l.family.dim);
+    let log_m = log2(l.m);
+    let mut w = p.zeta_pow;
+    let mut claims = Vec::with_capacity(values.len());
+    for &v in &values {
+        claims.push((w, v));
+        w = b.mul(w, p.zeta);
+    }
+    let open = Open::Pack {
+        r_pack: point[..log_stride].to_vec(),
+        r_tail: point[log_stride..lo].to_vec(),
+        r_pos: point[lo..lo + log_m].to_vec(),
+        r_blk: point[lo + log_m..].to_vec(),
+        claims,
+    };
+    let inp = GroupIn {
+        chal: &chal,
+        open: &open,
+        slices: &slices,
+        profile,
+    };
+    let (runs, target, uses) = gen.group(b, k, &p.starts, &at, &inp, Tags::default());
+    p.local = runs.iter().fold(p.local, |a, &(_, x)| b.add(a, x));
+    p.target = b.add(p.target, target);
+    p.omega = uses.iter().fold(p.omega, |a, &(_, x)| b.add(a, x));
+    p.running = next;
+    p.zeta_pow = w;
+    Read {
+        point,
+        values,
+        digests,
+    }
+}
+
+/// `OPENSLICE`: the next opening slice: its payload of `len` lanes at the
+/// cursor, linked into the slices' chain, and its terms, added to `p`.
+pub fn open_slice<B: Builder>(
+    b: &mut B,
+    gen: &mut Gen<B::V, B::Block>,
+    p: &mut GPending<B::V>,
+    fd: &[B::V],
+    len: usize,
+    cur: &mut Cursor,
+) {
+    let lanes = b.load(cur.take(len), len);
+    p.slices = list_link(b, &p.slices, &lanes);
+    let (runs, target, uses) =
+        gen.opening_slice(b, &p.starts, p.slice, &lanes, fd, Tags::default());
+    p.local = runs.iter().fold(p.local, |a, &(_, x)| b.add(a, x));
+    p.target = b.add(p.target, target);
+    p.omega = uses.iter().fold(p.omega, |a, &(_, x)| b.add(a, x));
+    p.slice = plus(b, p.slice, 1);
+}
+
+/// `ROOT_END(μ)`: the groups cover the totals, every slice ran and read the
+/// payloads `OPENINGS` absorbed; the fused sumcheck's last check and the
+/// scan's (`pcs_verify::verify`'s order). Passes on `(r₂, w̃(r₂))` at `μ`
+/// and the successor, and returns the root's setup claim.
+pub fn root_end_mu<B: Builder>(
+    b: &mut B,
+    p: &GPending<B::V>,
+    mu: usize,
+) -> (Passed<B::V>, Claim<B::V>) {
+    b.assert_all_eq(&p.running.lanes(), &p.starts.totals.lanes(), ORDER);
+    b.assert_eq(p.slice, p.starts.matrix.slices, ORDER);
+    b.assert_all_eq(&p.opens, &p.slices, super::CARRY);
+    close(b, p.fused, p.target, p.value, p.local, p.sigma, p.kappa);
+    let expect = b.mul(p.claim.s, p.omega);
+    b.assert_eq(p.scan, expect, SCAN);
+    (
+        Passed {
+            point: p.r2[..mu].to_vec(),
+            value: p.value,
+            successor: p.successor.clone(),
+        },
+        p.claim.clone(),
+    )
+}
+
+/// [`Gen::kappa`] over `r₂` padded, without the tables.
+pub fn kappa_at<B: Builder>(
+    b: &mut B,
+    r2: &[B::V],
+    st: &Starts<B::V>,
+    r_virt: &[B::V],
+    gamma: B::V,
+    zeta: B::V,
+    class: Class,
+) -> B::V {
+    let zero = b.zero();
+    let mut rv = r_virt.to_vec();
+    rv.resize(r2.len(), zero);
+    let all = eq_eval(b, &rv, r2);
+    let g = b.mul(gamma, all);
+    let low = eq_eval(b, &rv[..CH], &r2[..CH]);
+    let kd = digits_for(r2.len() - CH);
+    let nbits = DIGIT_BITS * kd;
+    let f: Vec<[B::V; 2]> = (0..nbits)
+        .map(|j| {
+            let x = rv.get(CH + j).copied().unwrap_or(zero);
+            let y = r2.get(CH + j).copied().unwrap_or(zero);
+            let (nx, ny) = (one_minus(b, x), one_minus(b, y));
+            [b.mul(nx, ny), b.mul(x, y)]
+        })
+        .collect();
+    let mut free = vec![b.one()];
+    for fj in &f {
+        let last = *free.last().expect("one entry");
+        let s = b.add(fj[0], fj[1]);
+        free.push(b.mul(last, s));
+    }
+    let below = |b: &mut B, n: B::V| -> B::V {
+        let (d, _) = digits(b, n, kd, class);
+        let bits: Vec<B::V> = d.iter().flat_map(|&x| bits6(b, x, class)).collect();
+        let (mut sum, mut above) = (b.zero(), b.one());
+        for j in (0..nbits).rev() {
+            let t = b.mul(above, f[j][0]);
+            let tf = b.mul(t, free[j]);
+            sum = b.muladd(bits[j], tf, sum);
+            let dlt = b.sub(f[j][1], f[j][0]);
+            let fac = b.muladd(bits[j], dlt, f[j][0]);
+            above = b.mul(above, fac);
+        }
+        sum
+    };
+    let mut bin = b.zero();
+    for &(start, end) in &st.binary {
+        let hi = below(b, end);
+        let lo = below(b, start);
+        let d = b.sub(hi, lo);
+        bin = b.add(bin, d);
+    }
+    let zb = product(b, &[zeta, bin, low]);
+    b.add(g, zb)
+}
+
+// -- the native run ------------------------------------------------------------------
+
+use field::Fp as Lane64;
+use pcs_verify::params::Grouping;
+use pcs_verify::proof::Proof;
+use pcs_verify::Shard;
+use transcript::WIDTH;
+
+use super::run::{call, check, lay_fold, refused, setup_claim, shapes, sponge_lanes, Folded, Lay};
+use super::{claim_link, fold};
+use crate::native::{Native, Tape};
+use crate::programs::open::run::Refusal;
+
+/// What a generic run's tables are fixed at: the table's longest `μ` and
+/// `ρ`, the root's `ρ` band, the longest fold digits and `B` profile.
+#[derive(Clone, Copy, Debug)]
+pub struct Fixed {
+    pub mu_max: usize,
+    pub rho_max: usize,
+    pub band: (usize, usize),
+    pub fold_digits: usize,
+    pub profile: usize,
+}
+
+/// The folds of the opening `proof` of `shards`, of kinds `kinds`, under
+/// `Grouping::Shard`, natively through the generic programs: `SHARD`'s
+/// totals, `OPENINGS`, `ROOT(μ)`, `PROFILE`, a `GROUP(κ)` a shard, an
+/// `OPENSLICE` an opening slice, `ROOT_END(μ)`, then a `FOLD` a later level
+/// as [`super::run::run`] runs them. `first` the first shard's position.
+pub fn run(
+    kinds: &[Kind],
+    shards: &[Shard],
+    proof: &Proof,
+    first: u32,
+    sponge: Saved<Fp2>,
+    fixed: Fixed,
+) -> Result<Folded, Refusal> {
+    let shapes = shapes(shards)?;
+    let ats: Vec<KindAt> = kinds
+        .iter()
+        .map(|k| KindAt::of(k).ok_or(refused("no table plans the batch")))
+        .collect::<Result<_, _>>()?;
+    let schedule = pcs_verify::Schedule::new(&shapes, Grouping::Shard)
+        .ok_or(refused("no table plans the batch"))?;
+    check(
+        proof.folds.len() == schedule.folds(),
+        "the proof has the wrong folds",
+    )?;
+    let plan = Plan::new(schedule.clone(), 0);
+    let mu = plan.mu();
+    let root_level = ats[0].level.clone();
+    let mut native = Native::new(Tape::default());
+    let mut calls = Vec::new();
+
+    // The totals, as the batch's SHARDs advance them.
+    let totals = call(&mut native, "SHARDS".into(), &[], |b, _| {
+        let mut r = Running::zero(b);
+        for k in &ats {
+            r = r.place(b, k, OFFSET).1;
+        }
+        r
+    })?;
+
+    // OPENINGS, in the batch transcript.
+    let f0 = &proof.folds[0];
+    let mut w = Lay(sponge_lanes(&sponge));
+    let mut all = Lay::default();
+    lay_fold(&plan, f0, &mut all)?;
+    let opened: usize = f0.opening.iter().map(Vec::len).sum();
+    w.lanes(&all.0[..opened]);
+    let (pos_a, pos_s) = (sponge.absorbed, sponge.squeezed);
+    let (n, len) = (f0.opening.len(), plan.open_len());
+    let (opens, sponge) = call(&mut native, "OPENINGS".into(), &w.0, |b, cur| {
+        let (mut sp, _) = b.restore_load(cur.take(WIDTH), pos_a, pos_s);
+        let z = b.zero();
+        let chi = openings(b, &mut sp, cur, [z; RATE], n, len);
+        (chi, b.save(sp))
+    })?;
+    calls.push("OPENINGS".to_string());
+
+    // ROOT(μ).
+    let mut w = Lay(sponge_lanes(&sponge));
+    w.lanes(&all.0[opened..]);
+    let (pos_a, pos_s) = (sponge.absorbed, sponge.squeezed);
+    let (mut p, sponge) = call(&mut native, format!("ROOT({mu})"), &w.0, |b, cur| {
+        let (mut sp, _) = b.restore_load(cur.take(WIDTH), pos_a, pos_s);
+        let mut p = root_mu(
+            b,
+            &plan,
+            &mut sp,
+            cur,
+            &totals,
+            fixed.band,
+            fixed.mu_max,
+            fixed.rho_max,
+        );
+        p.opens = opens;
+        (p, b.save(sp))
+    })?;
+    calls.push(format!("ROOT({mu})"));
+
+    // PROFILE: the B profile and the D profile, which the groups and the
+    // slices read.
+    let (prof, fd) = call(&mut native, "PROFILE".into(), &[], |b, _| {
+        let prof = super::terms::profile(b, &plan, &p.claim.rho, &p.r2[..mu], fixed.profile);
+        let mut gen = Gen::new(
+            b,
+            &root_level,
+            fixed.mu_max,
+            fixed.rho_max,
+            fixed.fold_digits,
+            p.alpha,
+            &p.r2,
+            &p.tau1,
+            &p.claim.rho,
+        );
+        (prof, gen.profile_d(b))
+    })?;
+    calls.push("PROFILE".to_string());
+
+    // A GROUP(κ) a shard, each extending the consumer claim chain.
+    let mut chain = [Lane64::ZERO; RATE];
+    for (i, (k, sh)) in ats.iter().zip(shards).enumerate() {
+        let mut w = Lay::default();
+        w.exts(sh.point);
+        w.exts(sh.values);
+        for (c, _) in &sh.commitments {
+            w.lanes(&c.0.concat());
+        }
+        let s = first + u32::try_from(i).expect("a batch's shards are below 2^32");
+        let name = format!("GROUP({:?})", k.kind);
+        let chi: [Fp2; RATE] = chain.map(Fp2::from);
+        let (q, link) = call(&mut native, name.clone(), &w.0, |b, cur| {
+            let mut q = p.clone();
+            let mut gen = Gen::new(
+                b,
+                &root_level,
+                fixed.mu_max,
+                fixed.rho_max,
+                fixed.fold_digits,
+                q.alpha,
+                &q.r2,
+                &q.tau1,
+                &q.claim.rho,
+            );
+            let read = group_kappa(b, k, &mut gen, &mut q, &prof, cur);
+            let sv = b.base(s.into());
+            let next = claim_link(b, &chi, sv, &k.kind, &read);
+            (q, next)
+        })?;
+        p = q;
+        chain = link.map(|x| x.c0);
+        calls.push(name);
+    }
+
+    // An OPENSLICE an opening slice.
+    for o in 0..n {
+        let w = Lay(f0.opening[o].clone());
+        let q = call(&mut native, "OPENSLICE".into(), &w.0, |b, cur| {
+            let mut q = p.clone();
+            let mut gen = Gen::new(
+                b,
+                &root_level,
+                fixed.mu_max,
+                fixed.rho_max,
+                fixed.fold_digits,
+                q.alpha,
+                &q.r2,
+                &q.tau1,
+                &q.claim.rho,
+            );
+            open_slice(b, &mut gen, &mut q, &fd, len, cur);
+            q
+        })?;
+        p = q;
+        calls.push("OPENSLICE".to_string());
+    }
+
+    // ROOT_END(μ).
+    let (mut passed, claim) = call(&mut native, format!("ROOT_END({mu})"), &[], |b, _| {
+        root_end_mu(b, &p, mu)
+    })?;
+    calls.push(format!("ROOT_END({mu})"));
+    let mut claims = vec![setup_claim(&claim)];
+
+    // A FOLD a later level, as the old run takes them.
+    let mut sponge = sponge;
+    let mut vars = mu;
+    for h in 1..schedule.folds() {
+        let plan = Plan::new(schedule.clone(), h);
+        let mut w = Lay(sponge_lanes(&sponge));
+        w.lanes(&crate::programs::frame::native_lanes(&passed.lanes()));
+        for q in &proof.folds[h - 1].successor {
+            w.lanes(q);
+        }
+        lay_fold(&plan, &proof.folds[h], &mut w)?;
+        let (pos_a, pos_s) = (sponge.absorbed, sponge.squeezed);
+        let name = format!("FOLD({h})");
+        let (out, saved) = call(&mut native, name.clone(), &w.0, |b, cur| {
+            let (mut sp, _) = b.restore_load(cur.take(WIDTH), pos_a, pos_s);
+            let prev = Passed::load(b, vars, false, cur);
+            let out = fold(b, &plan, &mut sp, &prev, cur);
+            (out, b.save(sp))
+        })?;
+        passed = out.0;
+        claims.push(setup_claim(&out.1));
+        sponge = saved;
+        vars = plan.mu();
+        calls.push(name);
+    }
+    Ok(Folded {
+        claims,
+        last: passed,
+        sponge,
+        chain,
+        calls,
+    })
 }

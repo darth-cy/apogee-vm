@@ -420,3 +420,104 @@ fn the_data_terms_are_local_contract_and_weights() {
     }
     assert!(checked >= 20, "{checked} batches checked");
 }
+
+// -- the generic programs against the compiled ones on real proofs -------------------
+
+#[path = "../../pcs/tests/common/mod.rs"]
+mod batches;
+
+use batches::{batch, open, shards, FIVE};
+use recursion::programs::opening::generic::{run as generic_run, Fixed};
+use recursion::programs::opening::run::{fresh, kinds_of, run as compiled_run};
+
+const ONE: [(u32, &[usize]); 1] = [(12, &[3, 2])];
+const THREE: [(u32, &[usize]); 3] = [(12, &[150, 100]), (13, &[3, 1, 2]), (13, &[3, 1, 2])];
+const ONE_GROUPS: [&[usize]; 1] = [&[0, 1]];
+const FIVE_GROUPS: [&[usize]; 5] = [&[0, 1, 2], &[0, 2], &[0, 1], &[0, 1, 2], &[0, 2]];
+const THREE_GROUPS: [&[usize]; 3] = [&[0, 1], &[0, 1, 2], &[0, 1, 2]];
+
+type Case = (
+    u64,
+    &'static [(u32, &'static [usize])],
+    &'static [&'static [usize]],
+    &'static [(usize, usize)],
+);
+
+fn cases() -> [Case; 3] {
+    [
+        (7, &ONE, &ONE_GROUPS, &[]),
+        (13, &FIVE, &FIVE_GROUPS, &[(0, 3)]),
+        (41, &THREE, &THREE_GROUPS, &[(1, 2)]),
+    ]
+}
+
+/// The tables a batch's generic run is fixed at, `band` its `ρ` band.
+fn fixed_of(kinds: &[Kind], band: Option<(usize, usize)>) -> Fixed {
+    let s = schedule(kinds).expect("it plans");
+    let plan = Plan::new(s.clone(), 0);
+    let parts = s.parts(0);
+    let lay = Layout::new(&parts);
+    let rho = log2_ceil(lay.rows());
+    Fixed {
+        mu_max: lay.vars() + 4,
+        rho_max: rho + 3,
+        band: band.unwrap_or((rho, rho)),
+        fold_digits: parts.iter().map(|(g, _)| g.fold_digits).max().unwrap_or(0),
+        profile: profile_len(&plan),
+    }
+}
+
+#[test]
+fn the_generic_programs_fold_as_the_compiled_ones() {
+    for (seed, shapes, groups, keys) in cases() {
+        let b = batch(seed, shapes, keys);
+        let proof = open(&b, Grouping::Shard);
+        let sh = shards(&b);
+        let kinds = kinds_of(&sh, groups);
+        let old = compiled_run(&kinds, &sh, Grouping::Shard, &proof, 0, fresh())
+            .unwrap_or_else(|r| panic!("seed {seed}: the compiled programs refuse: {r:?}"));
+        let rho = fixed_of(&kinds, None).band.0;
+        for band in [None, Some((rho.saturating_sub(2).max(1), rho + 2))] {
+            let fixed = fixed_of(&kinds, band);
+            let new = generic_run(&kinds, &sh, &proof, 0, fresh(), fixed).unwrap_or_else(|r| {
+                panic!("seed {seed}, band {band:?}: the generic programs refuse: {r:?}")
+            });
+            assert_eq!(new.claims, old.claims, "seed {seed}: the setup claims");
+            assert_eq!(new.last, old.last, "seed {seed}: the last fold's claim");
+            assert_eq!(new.sponge, old.sponge, "seed {seed}: the batch transcript");
+            assert_eq!(
+                new.chain, old.chain,
+                "seed {seed}: the consumer claim chain"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_generic_programs_refuse_an_altered_proof() {
+    let (seed, shapes, groups, keys) = cases()[1];
+    let b = batch(seed, shapes, keys);
+    let proof = open(&b, Grouping::Shard);
+    let sh = shards(&b);
+    let kinds = kinds_of(&sh, groups);
+    let fixed = fixed_of(&kinds, None);
+    let mut alts: Vec<(&str, pcs_verify::proof::Proof)> = Vec::new();
+    let mut p = proof.clone();
+    p.folds[0].opening[0][0] += Fp::ONE;
+    alts.push(("an opening payload", p));
+    let mut p = proof.clone();
+    p.folds[0].fused[0][0] += Fp2::ONE;
+    alts.push(("a fused round", p));
+    let mut p = proof.clone();
+    p.folds[0].value += Fp2::ONE;
+    alts.push(("w̃(r₂)", p));
+    let mut p = proof.clone();
+    p.folds[0].setup.s += Fp2::ONE;
+    alts.push(("the setup claim", p));
+    for (what, p) in alts {
+        assert!(
+            generic_run(&kinds, &sh, &p, 0, fresh(), fixed).is_err(),
+            "{what} altered is refused"
+        );
+    }
+}
