@@ -351,6 +351,7 @@ pub fn batch_begin<B: Builder>(b: &mut B, ledger: &Ledger) -> Left<B::V> {
         chain: digest(&h_a),
         products: [one, one],
         claims: [z; RATE],
+        totals: [z; crate::programs::opening::generic::RUNNING_LANES],
         strings: [[z; 1 + RATE]; 2],
         pending: [z; RATE],
         sponge,

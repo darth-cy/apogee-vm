@@ -218,6 +218,7 @@ fn ended() -> Batch<Fp2> {
         chain: d2(&s.chain_b),
         products: [s.read, s.write],
         claims: d2(&digest(9)),
+        totals: [Fp2::ZERO; recursion::programs::opening::generic::RUNNING_LANES],
         strings: [[Fp2::ZERO; 1 + RATE]; 2],
         pending: [Fp2::ZERO; RATE],
         sponge: [Fp2::ZERO; 1 + WIDTH],
