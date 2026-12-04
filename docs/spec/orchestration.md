@@ -189,7 +189,7 @@ list (§4.6).
 
 | job | input | output | runs |
 | --- | --- | --- | --- |
-| `Block(b)` | block `b`'s setup and I/O | after pass 1, its closing inputs, key and claim, to storage, the claim at its place in submission order; as each batch is opened, the batch, handed over (§4.2) | the streaming prover at `K` and `s`, at layer 0, in a block slot (§4.1) |
+| `Block(b)` | block `b`'s setup and I/O | its key in storage before its first batch is handed over; as each batch is opened, the batch, handed over (§4.2); as the block ends, its closing inputs and claim, from the prover's summary, to storage, the claim at its place in submission order | the streaming prover at `K` and `s`, at layer 0, in a block slot (§4.1) |
 | `Leaf(β)` | one handed-over batch `β` | a `NodeProof` and its lists, to storage | §2.1, in a leaf slot (§4.2) |
 | `Join(children, closings)` | at most `F` node proofs; for each block it closes, the block's closing inputs and key and the claims chain before it | a `NodeProof` and its lists, to storage | §2.1, in a join slot (§4.3) |
 | `Final` | the top `NodeProof`, and every block's claim from storage, streamed in submission order | the final proof ([proof.md](proof.md) §10.4) | `verify_final` once, then the archive, within one join slot's room |
@@ -197,9 +197,11 @@ list (§4.6).
 A block's **closing inputs** are what its closing reads of its statement: its **header**, all of it
 but its positions — its config and counts, its strings, its exit status and its boundary — and, of
 its positions, one value, `z_n`, its last `ZERO_WINDOWS` window id, 0 where it has none, which the
-final cursor seals beside the counts ([proof.md](proof.md) §10.1, §10.3). Once pass 1 has fixed
-them, the block slot puts them in storage with the block's key, its setup's, and its claim, the
-program's identity and the `io_digest` of its input and journal (§3.1). A join closes the block
+final cursor seals beside the counts ([proof.md](proof.md) §10.1, §10.3). Pass 1 fixes them, and
+the block slot puts them in storage with its claim, the program's identity and the `io_digest` of
+its input and journal (§3.1), when the block ends, from the prover's summary
+(`prover::BlockSummary`): nothing reads either before the barrier. The block's key, its setup's,
+is in storage before its first batch is handed over. A join closes the block
 from them and the key; no leaf reads the closing inputs or the claim, and a leaf reads the key from
 storage by its handle (below). A block is never assembled whole: its slot keeps nothing of a batch
 past the batch's hand-over (§4.1), and no `BlockProof` of it exists.
@@ -261,7 +263,7 @@ child's, at most 255 (§3.1).
 | edge | from | to | when |
 | --- | --- | --- | --- |
 | E1 | `Block(b)` | the `Leaf` of its batch `j` | batch `j` is opened and handed over, and a leaf slot takes it (§4.2) |
-| E2 | `Block(b)` | the `Join` closing `b`, and `b`'s leaves for its key | pass 1 has fixed `b`'s closing inputs and claim: in storage, with its key |
+| E2 | `Block(b)` | the `Join` closing `b`, and `b`'s leaves for its key | its key in storage before its first batch is handed over; its closing inputs and claim in storage once it ends, before the barrier |
 | E3 | every `Leaf` | stage 2 | the barrier: every leaf of the workload has finished (§4.3) |
 | E4 | a `Leaf` or a `Join` | the `Join` taking it | its `NodeProof` is in storage, past the barrier |
 | E5 | the top | `Final` | one proof covers every leaf |
@@ -269,7 +271,7 @@ child's, at most 255 (§3.1).
 A batch's leaf waits for no other batch, of its block or of another: its inputs are its own
 shards' proofs and opening, handed over as one; pass 1's boundary state at its start, the cursor's
 values among it, which pass 1 fixed before pass 2 claimed any shard ([proof.md](proof.md) §10.2);
-and its block's key, in storage since pass 1 ended, before any of its batches was handed over
+and its block's key, in storage before any of its batches was handed over
 (E2). A leaf closes no block, so it reads no closing input and no claim, and stage 1 has no
 dependency across blocks. A batch whose
 shards the execution fills is handed over while the block still runs; the last batches, which hold
@@ -314,7 +316,7 @@ and `F`:
   blocks, whatever the workload: the bound `F` is held to (§1.4) is the most any join meets.
 - **The claims chain.** The workload's claims form one chain in submission order
   ([proof.md](proof.md) §10.4). Only joins close blocks, and every join runs in stage 2, past the
-  barrier (§4.3), when every block's pass 1 has ended and its claim is in storage (§2). So the
+  barrier (§4.3), when every block has ended and its claim is in storage (§2). So the
   chain's value before every block is known before any join is proved: the server computes them in
   one pass over the claims in submission order as stage 2 begins. A join whose first claim is a
   block it closes starts its chain at that block's value; any other join's chain starts at its
@@ -373,8 +375,8 @@ handle, not the key (§2). What setups share per family, each supported family's
 standard height, the server loads once, in `reserve` (§4.4).
 
 1. **Pass 1** executes the block, commits each shard's `M` columns as it fills, and fixes the
-   statement, its order and its closing inputs, which go to storage with the block's key and claim
-   (§2). Then, in one pass over the statement, it computes the boundary state at each batch's
+   statement, its order and its closing inputs, which go to storage with the block's claim when
+   the block ends (§2). Then, in one pass over the statement, it computes the boundary state at each batch's
    first position, the cursor's values with their seal ([proof.md](proof.md) §10.1, §10.2).
 2. **Pass 2** executes again and claims the shards in statement order, which is the order they
    fill in, at most `s` at a time and under the pause rule (below). A proved shard keeps its
@@ -477,7 +479,7 @@ which is what each stage's side of the startup check assumes (§4.4).
 until its reader starts — the join taking it, or `Final`; a block's closing inputs and key, until
 the join closing the block has started, every leaf of it having loaded the key before the barrier;
 each block's claim, persisted once by its block's job at its place in submission order, the one
-record of the claims, from the block's pass 1 until the final proof is written; and the claims
+record of the claims, from the block's end until the final proof is written; and the claims
 chain's value before each block, from the barrier until the join closing the block has started
 (§3.1). Storage is outside both stages' memory and holds nothing but these.
 
