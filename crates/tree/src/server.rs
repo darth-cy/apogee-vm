@@ -279,7 +279,7 @@ impl Work for Proving<'_> {
             &self.server.nodes.leaf,
             &self.server.nodes.admitted,
             &[recursion::node::run::Item::Batch(batch)],
-            self.server.params.s,
+            self.server.params.s_l,
         )
         .map_err(NodeError::Prove)
     }
@@ -329,7 +329,7 @@ impl Work for Proving<'_> {
             layer: join.layer,
             admitted: nodes.admitted.clone(),
         };
-        recursion::prove_join(&nodes.join, &input, &items, &closes, self.server.params.s)
+        recursion::prove_join(&nodes.join, &input, &items, &closes, self.server.params.s_j)
             .map_err(NodeError::Prove)
     }
 
