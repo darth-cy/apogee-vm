@@ -347,11 +347,11 @@ Step 10b reads only `vk.entry_pc`, the boundary, the challenges and every shard'
 first two outputs of its proof, which that proof's step 7 binds, so a block runs it once; each
 shard enters the product by its own proof's roots, and shard-set exactness makes them exactly the
 statement's shards'. Called alone, on shards in memory, `verify_global_memory` refuses a shard
-without its two root outputs as `Malformed` before it reads any, as B3 does. **`verify_shard_local` alone verifies no memory argument and no opening**:
-without `verify_global_memory` it accepts shards, each valid, whose multiset does not close, and
-without `verify_opening_batch` claims no committed column takes. `verify_shard` likewise answers
-for one shard and its opening, not for its statement's memory argument, which needs every shard's
-proof (`verify_block`, B5).
+without its two root outputs as `Malformed` before it reads any, as B3 does. **`verify_shard_local`
+alone verifies no memory argument and no opening**: without `verify_global_memory` it accepts
+shards, each valid, whose multiset does not close, and without `verify_opening_batch` claims no
+committed column takes. `verify_shard` likewise answers for one shard and its opening, not for its
+statement's memory argument, which needs every shard's proof (`verify_block`, B5).
 
 **`verify_opening_batch` alone accepts no opening.** It shows the batch's claims given its setup
 claim, which it returns unchecked: without step 12 each fold's setup part is the prover's to choose
@@ -809,8 +809,9 @@ and answers with `nblocks`. F5 is the claim every opening below the top merged i
 ([recursion.md](recursion.md) §4.5): without it no proof below is sound ([pcs.md](pcs.md) §7.3). F6
 recomputes the claims chain once, natively, over the final proof's claims in block order, in one
 pass and bounded memory, a claim at a time: no node walks a claim it did not close. A caller that
-acts on the claims takes each as F6 streams it and acts once `verify_final` accepts. What `verify_final` accepts holds under the composition assumption
-of [architecture.md](../architecture.md) §4, except with §11's error summed over the tree below it.
+acts on the claims takes each as F6 streams it and acts once `verify_final` accepts. What
+`verify_final` accepts holds under the composition assumption of
+[architecture.md](../architecture.md) §4, except with §11's error summed over the tree below it.
 
 **The strings.** A claim's `io` is `io_digest(input, output)` (§2), a digest of the two strings'
 digests: no node reads a string past the one that verified its window. A final verifier that acts
@@ -821,8 +822,9 @@ The `verifier` CLI's one form is `verifier final <admitted> <dir> <stem>` ([tool
 §6). `<admitted>` is the admitted list as a file, an identity a line as 128 lowercase hex digits,
 which `proof_archive::write_admitted` writes and `read_admitted` reads. The CLI reads the four files
 through `read_final`, runs `verify_final`, keeping each claim as F6 streams it, and prints the
-claims once it accepts: exit 0 accepted, 1 refused, nothing printed, 2 on a usage error. The `block` form is retired, since a block's proof alone is no final proof;
-`verify_block` stays the library's entry point.
+claims once it accepts: exit 0 accepted, 1 refused, nothing printed, 2 on a usage error. The `block`
+form is retired, since a block's proof alone is no final proof; `verify_block` stays the library's
+entry point.
 
 ### 10.5 Wire forms
 
@@ -840,11 +842,12 @@ NodeLists      segments list<Segment>                                       besi
 
 A journal's `h_start` and `h_end` are the ends of its piece of the claims chain and `nblocks` its
 count (§10.4); `NodeLists` carries the node's open segments, at most two, and no claim: the claims
-under a node travel with no node, and only the final proof lists them (§10.4). `verifier_core::node` decodes them, refusing what §9's decoders refuse, a `count` outside
-`[1, 16]`, a nonzero identity past it, a `layer` outside `[1, 255]`, a journal of more than two
-open segments (§10.3), and a segment's `at_a` or `at_b` above 8. Their order puts every digest's
-lanes on lane boundaries behind a public window's length word, where a node reads and writes them
-as lanes ([recursion.md](recursion.md) §1.1, §1.2).
+under a node travel with no node, and only the final proof lists them (§10.4). `verifier_core::node`
+decodes them, refusing what §9's decoders refuse, a `count` outside `[1, 16]`, a nonzero identity
+past it, a `layer` outside `[1, 255]`, a journal of more than two open segments (§10.3), and a
+segment's `at_a` or `at_b` above 8. Their order puts every digest's lanes on lane boundaries behind
+a public window's length word, where a node reads and writes them as lanes
+([recursion.md](recursion.md) §1.1, §1.2).
 
 ## 11. The soundness error
 
@@ -923,9 +926,10 @@ The sum is the same at every depth up to the format's 255 layers.
 **A workload's totals.** A total is this sum at a workload's counts: its blocks' rows, shards,
 channels and batches, its leaves, and its joins and merges as its tree has them at `F`, counted
 level by level. The totals below, which predate `F` and take `L − 1` joins, the bound, are a
-retired calibration workload's, blocks of 43 shards in one batch at node classes and a fan-in tuned on them, **to
-recompute from the frozen-deployment release test** ([orchestration.md](orchestration.md) §7.4),
-at its blocks, the standard heights ([circuits.md](circuits.md) §1.1), `K` and the join's fan-in:
+retired calibration workload's, blocks of 43 shards in one batch at node classes and a fan-in tuned
+on them, **to recompute from the frozen-deployment release test**
+([orchestration.md](orchestration.md) §7.4), at its blocks, the standard heights
+([circuits.md](circuits.md) §1.1), `K` and the join's fan-in:
 
 | tree, to recompute | proofs | total | memory | `g` | `β` |
 | --- | --- | --- | --- | --- | --- |

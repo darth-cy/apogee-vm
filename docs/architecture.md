@@ -86,10 +86,11 @@ How the core coordinates with the other Apogee components is canonical in apogee
    a join verifies at most `F` node proofs and closes the blocks they complete; and each opening
    merges its setup claim into its node's. The claims chain goes up the tree in block order, each
    journal holding its piece by its two ends and a count; each block's claim is stored once and
-   listed only in the final proof. The top node's proof, every segment closed, is the **final proof**; `verify_final`
-   checks it, the claims chain, and the one setup claim every opening below it merged into
-   (§10.4). Block slots and leaves run first, then, past a barrier, the joins of a tree fixed by
-   the blocks' batch counts and `F` ([orchestration.md](spec/orchestration.md) §3.1, §4).
+   listed only in the final proof. The top node's proof, every segment closed, is the **final
+   proof**; `verify_final` checks it, the claims chain, and the one setup claim every opening below
+   it merged into (§10.4). Block slots and leaves run first, then, past a barrier, the joins of a
+   tree fixed by the blocks' batch counts and `F` ([orchestration.md](spec/orchestration.md) §3.1,
+   §4).
 
 The prover executes the guest twice: once to fix the statement and its challenges, and once to
 prove each shard as it fills, opening each batch as soon as its last shard is proved, its batches

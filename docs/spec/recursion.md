@@ -724,10 +724,10 @@ the list is a value the programs compute and the batch blob carries:
    which each `GROUP` advances by its kind as `SHARD` advanced the totals, `F` among them, and
    `ζ`'s power, claim `a`'s weight `ζ^a`, carried from group to group. A term at a data offset is
    the term at a constant one, its factors read where they lie ([pcs.md](pcs.md) §4.2). A run of
-   `2^j` entries at `A`, a multiple of `2^j`, weighs `eq(r₂, A + w) = eq(r₂_{<j}, w)·eq(r₂_{≥j}, X)`,
-   `X = A/2^j` its index among runs of its length; with `A` data, `X` is too, and its factor is a
-   product of six-bit digits' factors, each `READ` from a 64-entry table of six of `r₂`'s
-   coordinates built once a call. A row's weight `eq(τ₁, row)` at a data row is a digit product the
+   `2^j` entries at `A`, a multiple of `2^j`, weighs
+   `eq(r₂, A + w) = eq(r₂_{<j}, w)·eq(r₂_{≥j}, X)`, `X = A/2^j` its index among runs of its length;
+   with `A` data, `X` is too, and its factor is a product of six-bit digits' factors, each `READ`
+   from a 64-entry table of six of `r₂`'s coordinates built once a call. A row's weight `eq(τ₁, row)` at a data row is a digit product the
    same way. `r₂` and `τ₁`, which `ROOT(c)` draws at `c`'s lengths, are carried padded with zeros to
    the table's longest: `eq` at a point padded with zeros is `eq` at the point for every index the
    point covers, so one `GROUP(κ)` serves every class.
@@ -869,8 +869,9 @@ holds and of the fan-in `F` alone — never of a workload, a profile or a guest'
   supported kinds; `OPENINGS` at its positions and `OPENSLICE`; for every root class `c` of its
   **class set** (below), `ROOT(c, ·)` at its positions and `ROOT_END(c)`, and for every successor
   size `μ` among them one tail (`FOLD`, `TERMINAL`), which every class of that `μ` shares (R10),
-  with the response's walk for each `w` the tails have; `WORDS` for both strings; and the fixed programs, `SHARD_END` at its
-  four positions and `BATCH_END` into `segs` among them. It holds no `OPEN` or `CLOSE`.
+  with the response's walk for each `w` the tails have; `WORDS` for both strings; and the fixed
+  programs, `SHARD_END` at its four positions and `BATCH_END` into `segs` among them. It holds no
+  `OPEN` or `CLOSE`.
 - **The join class's** verifies up to `F` node proofs and closes the base blocks they complete:
   the `NODE` path for both classes' statements — their `(f, h)` pairs' `SHARD`, `STATEMENT` and
   `GROUP`, their batches' root classes and tails, `OPEN(0, NODE)`'s header for the two node
@@ -1052,14 +1053,15 @@ planner on random and adversarial batches as the derived sizes are
 each, hold 4,050 root blocks in all (`root-geometry.txt`), from 2, `PUBLIC_OUTPUT`'s at `2^12`, to
 356. Their `GROUP`s are exactly `Σ(258 + 12·n(κ)) = 54,534` `RX_CHAL` ops and about 0.26 million
 `RX_ARITH`, at about 36 a block and 5,000 a group, and their `SHARD`s about 0.23 million `RX_ARITH`,
-at about 10,000 each. The root classes are what a hand count got wrong. It put them at 15 to 18 for
-`K` from 32 to 256; a probe of the native planner (`Schedule::plan` under shard grouping at the
-registry's geometry, without proving), over single-family batches of every length from 1 to `K`
-alone, the singleton window families once, found at least 8, 12, 15, 18, 21 and 24 at `K` = 1, 2,
-4, 8, 16 and 32, and mixed orders may add more. Classes of one `μ` share a tail and still need their
-own `ROOT` and `ROOT_END`: two `JUMP_BRANCH_SLT` shards, three `ADD_SUB_LUI_AUIPC` shards and eight
-`FALCON_DECODE` shards share successor exponent 27 at row exponents 7, 8 and 9. Over the table,
-`P` the supported pairs and `C_K` the class set:
+at about 10,000 each. The root classes are what an earlier hand count undercounted, and it is
+withdrawn: a probe of the native planner (`Schedule::plan` under shard grouping at the registry's
+geometry, without proving), over single-family batches of every length from 1 to `K` alone, the
+singleton window families once, found at least 8, 12, 15, 18, 21 and 24 classes at `K` = 1, 2, 4,
+8, 16 and 32, more at 32 than that count gave any `K` up to 256, and mixed orders may add more.
+Classes of one `μ` share a tail and still need their own `ROOT` and `ROOT_END`: two
+`JUMP_BRANCH_SLT` shards, three `ADD_SUB_LUI_AUIPC` shards and eight `FALCON_DECODE` shards share
+successor exponent 27 at row exponents 7, 8 and 9. Over the table, `P` the supported pairs and `C_K`
+the class set:
 
 ```text
 RX_ARITH  ≈  36·Σ_P n(f, h_f) + 15,000·|P| + Σ_{c ∈ C_K} (ROOT, ROOT_END) + Σ_{μ of C_K} (its tail) + 0.3M

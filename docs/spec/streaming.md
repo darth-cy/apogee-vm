@@ -172,11 +172,12 @@ whatever order the shards finish in.
 **What a block costs.** With `E` the rest of a block slot: its block's program setup, the executor
 at the VM's largest memory image with one filled shard's rows a supported family waiting, which
 incremental emission holds whatever one call emits (§4), and the block's statement at the row cap,
-which pass 1 holds as it runs (above), its closing inputs and boundary states; `W₁` and `W` the largest pass-1 and pass-2 peak of
-one supported shard, `W` its held part included; `H` the largest held part of one supported shard:
-its committed columns, its `M` and `W` openers, and its proof, point, values and digest; and `O_K`
-the most an opening of at most `K` supported shards, in any mix and order, holds beside their held
-parts, its proof included, a block proved at `s = max_in_flight` holds at most
+which pass 1 holds as it runs (above), its closing inputs and boundary states; `W₁` and `W` the
+largest pass-1 and pass-2 peak of one supported shard, `W` its held part included; `H` the largest
+held part of one supported shard: its committed columns, its `M` and `W` openers, and its proof,
+point, values and digest; and `O_K` the most an opening of at most `K` supported shards, in any mix
+and order, holds beside their held parts, its proof included, a block proved at `s = max_in_flight`
+holds at most
 
 ```text
 RAM_slot = E + max(s·W₁, s·W + 2K·H + O_K)

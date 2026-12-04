@@ -153,7 +153,8 @@ light check (§7.2):
 - **The leaf holds every batch.** No batch of at most `K` supported shards, at the largest
   strings, passes the leaf's capacity: `capacity.rs` holds a bound none passes, each limit at `K`
   times the most one supported shard takes of it, beside the most a batch's opening takes at `K`
-  shards. This is the leaf's side of `K`'s choice (§1.2).
+  shards under any class of its class set ([recursion.md](recursion.md) §6.4). This is the leaf's
+  side of `K`'s choice (§1.2).
 - **The join holds `F`.** A join takes at most `F` children, each with at most two open segments
   and one link of claims, and closes at most `F` blocks, at most one ending in each child (§3.1).
   `recursion::cost::fan_in(table)` is the most children a join of the class holds at that, a
@@ -304,8 +305,9 @@ and `F`:
   unjoined may hold.
 - **Bounded outputs.** A node passes up at most two open segments: a leaf its batch's one; a join
   one for each block that crosses an end of its run, each merged from that block's segments within
-  it. Only a join carries block claims, as its piece of the claims chain, the chain's values at its
-  two ends, and a count ([proof.md](proof.md) §10.4); a leaf's chain is empty. A join takes each
+  it. Only a join's journal holds block claims, by its piece of the claims chain, the chain's values
+  at its two ends, and a count, never by a list ([proof.md](proof.md) §10.4); a leaf's chain is
+  empty. A join takes each
   child's claims as one link and puts the claim of each block it closes in its place in block order
   among them, so the chain keeps submission order ([recursion.md](recursion.md) §4.4). So every
   join takes at most `F` children of at most two segments and one link each, and closes at most `F`
@@ -406,8 +408,8 @@ filled shard's rows a supported family waiting, however many one call fills, sin
 incremental ([streaming.md](streaming.md) §4), and the block's statement, closing inputs and
 boundary states; `W₁` and `W`, the largest pass-1 and pass-2 peak of one supported shard, `W` its
 held part included; `H`, the largest held part of one supported shard: its committed columns, its
-`M` and `W` openers, and its proof, point, values and digest; and `O_K`, the most an opening of at most
-`K` supported shards, in any mix and order, holds beside their held parts, its proof included,
+`M` and `W` openers, and its proof, point, values and digest; and `O_K`, the most an opening of at
+most `K` supported shards, in any mix and order, holds beside their held parts, its proof included,
 derived over every such batch (§7.1) —
 
 ```text
@@ -493,14 +495,13 @@ stage 2                 n_J·R_J(s_J) + reserve  ≤  memory
 and `Q ≥ P` and `reserve ≥ D`. `RAM_slot` is §4.1's at the deployment's `K` and the server's `s`;
 `R_L(s_L)` and `R_J(s_J)` are a leaf's and a join's sizes at those shards in flight, each its job
 whole — its inputs, a leaf's block's key among them, its plan and its node prover; `P` is the
-most any legal batch holds; and `D` what the server loads once, the two node setups and what program setups
-share per family (§4.1, §7.1). `reserve` is what the machine keeps beside the slots and the queue:
-`D`, the caller's inputs, the allocator's share and the system's. `memory` is the machine's, read
-once as the server starts (`prover::machine_memory`: `MemTotal` lowered to the process's cgroup
-`memory.max` on Linux, `hw.memsize` on macOS); a machine whose memory does not read does not
-start. Nor does a server whose deployment has no measured size where its parameters read one —
-`R_L` at `s_L`, `R_J` at `s_J` — or whose sizes were measured with fewer threads than its pool has
-(§7.1).
+most any legal batch holds; and `D` what the server loads once, the two node setups and what program
+setups share per family (§4.1, §7.1). `reserve` is what the machine keeps beside the slots and the
+queue: `D`, the caller's inputs, the allocator's share and the system's. `memory` is the machine's,
+read once as the server starts (`prover::machine_memory`: `MemTotal` lowered to the process's cgroup
+`memory.max` on Linux, `hw.memsize` on macOS); a machine whose memory does not read does not start.
+Nor does a server whose deployment has no measured size where its parameters read one — `R_L` at
+`s_L`, `R_J` at `s_J` — or whose sizes were measured with fewer threads than its pool has (§7.1).
 
 **What is resident.** Beside `D`, a guest's allocations are held by one owner each, inside that
 owner's size: a block slot's program setup, its key and openers with it, in `E` (§4.1), freed with
