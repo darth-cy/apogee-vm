@@ -91,7 +91,7 @@ from bytes or in memory alike, never read past its end.
 `BlockProof::reconciliation` is the cross-shard record set, a `BlockReconciliation` of one
 `ShardRecord { family, shard_index, ts_window, roots }` per statement shard, assembled from the
 shard's proof alone: its window and its two root outputs (§4), a proof without them refused as
-`Malformed { position }`.
+`Malformed`.
 
 ## 2. The global transcript
 
