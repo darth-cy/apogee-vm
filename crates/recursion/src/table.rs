@@ -187,26 +187,6 @@ pub mod names {
         format!("WORDS({string}, {n}, {last})")
     }
 
-    /// `ROOT(𝔰)`, `𝔰` the menu's shape `s`, the batch sponge at `at`.
-    pub fn root(s: usize, at: u8) -> String {
-        format!("ROOT(s{s}, {at})")
-    }
-
-    /// `PROFILE(𝔰)`.
-    pub fn profile(s: usize) -> String {
-        format!("PROFILE(s{s})")
-    }
-
-    /// `GROUP(𝔰, g)`.
-    pub fn group(s: usize, g: usize) -> String {
-        format!("GROUP(s{s}, {g})")
-    }
-
-    /// `ROOT_END(𝔰)`.
-    pub fn root_end(s: usize) -> String {
-        format!("ROOT_END(s{s})")
-    }
-
     /// `OPENINGS(at, n)`, the first from the shards' end where `first`.
     pub fn openings(at: u8, n: usize, first: bool) -> String {
         format!("OPENINGS({at}, {n}, {first})")

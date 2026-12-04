@@ -72,7 +72,6 @@ fn probe_costs() {
     use recursion::emit::{self, Spec};
     use recursion::node::batch;
     use recursion::node::specs;
-    use recursion::programs::opening::Root;
     use recursion::programs::response::pieces;
     use recursion::programs::terminal::Term;
 
@@ -139,25 +138,4 @@ fn probe_costs() {
         w = w.plus(r);
     }
     println!("walks, each once: {w:?}");
-    // A compiled root and root end of a class's representative, small ones
-    // first.
-    let mut shown = 0;
-    for (c, batch) in &s.classes {
-        if batch.len() > 24 || shown >= 12 {
-            continue;
-        }
-        shown += 1;
-        let ks: Vec<_> = batch.iter().map(|&i| kinds[i]).collect();
-        let root = Root::new(&ks, GROUPING).expect("it plans");
-        let r = rows("root", &|b| {
-            batch::root(b, &ledger, &root, 4);
-        });
-        let e = rows("root_end", &|b| {
-            batch::root_end(b, &ledger, &root);
-        });
-        println!(
-            "class {c:?} ({} shards): ROOT {r:?} ROOT_END {e:?}",
-            batch.len()
-        );
-    }
 }
