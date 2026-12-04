@@ -651,11 +651,13 @@ claim merged into the node's ([recursion.md](recursion.md) §4.3, §4.5). `(g_b,
 the state and the cursor after position `b − 1`, and `read` and `write` the products of the roots
 the shards' proofs output.
 
-`verifier_core::segment_of_batch(vk, global, public, shards, claims, batch)` is its native form, for
-a caller that holds the statement and has run `verify_shard_local` on the batch's shards: step 11
-over the batch, as `verify_opening_batch`, then the segment of `[a, b)`: its `identity` the key's,
-its `kt` `key_root(vk)`, its `glob` `global`, its states and cursors the statement's at `a` and `b`,
-its products over the batch's proofs' roots and its digests the statement's strings'. It answers
+`verifier_core::segment_of_batch(vk, global, public, shards, claims, batch, start)` is its native
+form, for a caller that holds the statement and has run `verify_shard_local` on the batch's shards:
+step 11 over the batch, as `verify_opening_batch`, then the segment of `[a, b)`: its `identity` the
+key's, its `kt` `key_root(vk)`, its `glob` `global`, its state and cursor at `a` those of `start`,
+the boundary state handed over with the batch (§10.2), and at `b` that state walked over the
+batch's positions, a segment of no positions refused as `Statement`; its products over the batch's
+proofs' roots and its digests the statement's strings'. It answers
 with the segment and the batch's setup claim, unchecked, which its caller merges or checks
 (step 12).
 
@@ -717,9 +719,10 @@ its work is a function of the config. What each check stands for:
 
 A block is closed in one join, the lowest whose run covers its leaves, with these checks over its
 batches' segments merged there ([recursion.md](recursion.md) §4.4).
-`verifier_core::close_segments(admitted, vk, public, segments)` is their native form: it merges
-`segments` in order, refusing as `merge_segments` does, and closes the merge, reading of `public`
-its header, its strings' `io_digest` and its last zero-window id; it answers with the block claim
+`verifier_core::close_segments(admitted, vk, inputs, segments)` is their native form: it merges
+`segments` in order, refusing as `merge_segments` does, and closes the merge, reading of `inputs`,
+the block's closing inputs (its header and `z_n`, §10.3), its header, its strings' `io_digest` and
+its last zero-window id, so that it needs no position of the statement; it answers with the block claim
 and the record's digest (below), or with the first check's refusal, and needs `admitted` for C1,
 which a node reads from its public input. A child node's block is closed the same way in the node
 that verifies it, at the child's layer and with its identity admitted
@@ -803,7 +806,7 @@ claims in block order, a slice's or `read_final`'s reader, refuses in order:
 | F3 | as `verify_block` | `verify_block(vk, block, public, layer)`, `layer` the journal's: B7 checks the top proof's own setup claims |
 | F4 | `Statement` | `nsegs = 0`: no open segment |
 | F5 | `Opening` | `check_setup_claim(vk, journal.setup)`: `S̃(ρ) = s` over the key's prefix |
-| F6 | `Statement` | the journal's `h_start` is 0; the chain from it over `claims`, in order, one claim at a time, ends at its `h_end`; and the claims, a claim that does not decode refused there, number its `nblocks` |
+| F6 | `Statement` | the journal's `nblocks` is not 0 and its `h_start` is 0; the chain from it over `claims`, in order, one claim at a time, ends at its `h_end`; and the claims, a claim that does not decode refused there, number its `nblocks` |
 
 and answers with `nblocks`. F5 is the claim every opening below the top merged into
 ([recursion.md](recursion.md) §4.5): without it no proof below is sound ([pcs.md](pcs.md) §7.3). F6
