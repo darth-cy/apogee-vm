@@ -351,9 +351,9 @@ fixed, because what is chosen after them can be solved for:
 - every shard's `M` commitment, fixing every column a leaf may read but `S` and `V` (§8);
 - program identity, fixing `entry_pc` and every setup column, the image column (§6.2) and the
   generic table's among them;
-- the shard counts and `MEMORY_WINDOWS`, the zero-window ids, fixing every window shard's
-  addresses through `WC`: a list chosen afterwards is a union over up to `2^(N − 1)` lists,
-  `2^127` at `h = 2^22` and no bound at all at `2^20`;
+- the shard counts (G3) and the zero-window ids, each with its position's family in G6a's
+  `SHARD_POSITION`, fixing every window shard's addresses through `WC`: a list chosen afterwards
+  is a union over up to `2^(N − 1)` lists, `2^127` at `h = 2^22` and no bound at all at `2^20`;
 - `io_digest`, fixing the public windows' contents ([public-values.md](public-values.md) §5);
 - last, the 95 boundary scalars: a final value chosen afterwards reconciles any trace,
   `v_r = (target − γ_M − REG − α_addr·r − α_ts·t_r − α_hi·u_r)/α_val`.
@@ -414,8 +414,8 @@ identity (§6.1).
 Both sides of §4.2 are products of linear forms in `(γ_M, α_addr, α_ts, α_val, α_hi)`, one per distinct
 tuple, every tuple fixed before those are drawn (§6.1, §8). By Schwartz–Zippel they agree on
 unequal multisets with probability at most `N/|Fp2| = N/p^2`: below `2^−89.5` at §4.2's
-`N ≤ 85·2^32 + 66`, the statement cap's, and `2^−98.0` for the reference block's 12.7 million rows
-([proof.md](proof.md) §11.1). On equal ones §4.2's paths give:
+`N ≤ 85·2^32 + 66`, the statement cap's ([proof.md](proof.md) §11.1). On equal ones §4.2's paths
+give:
 
 - **One init per address** of `REG`, `PC` and `RAM`: the 33 boundary inits once per statement,
   and §3.5's windows, disjoint and of one height. A second init would let a stale read balance.

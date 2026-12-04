@@ -21,11 +21,13 @@ the literature fixes (GKR, LogUp, RISC-V) are not listed.
 | canonical form | an element as its value below the modulus: an `Fp` in 8 bytes little-endian, an `Fp2` as its two coordinates' | [primitives.md §1](spec/primitives.md) |
 | challenge slot | a gate coefficient's challenge: drawn, or derived by the verifier | [gkr.md §3, §5](spec/gkr.md) |
 | channel | one LogUp identity over a shard's lookups into one table | [lookup.md §1](spec/lookup.md) |
-| closing | holding a block's segments to its statement, C1–C5: every shard once and in order, the strings, the memory reconciliation; it yields the block's claim | [proof.md §10.3](spec/proof.md) |
+| claims chain | a workload's block claims hashed one after another in block order; a node's journal holds its piece of it, `h_start` to `h_end`, and the final verifier recomputes it over the final proof's claims | [proof.md §10.4](spec/proof.md) |
+| closing | holding a block's merged segment to its statement's header, C1–C5: the statement walk anchored at both ends, the key, the strings' digests, the memory reconciliation; it yields the block's claim | [proof.md §10.3](spec/proof.md) |
 | column claims | every committed column's base claim at one point, which the shard's opening batch opens | [proof.md §5](spec/proof.md) |
 | commitment, opening | Akita's commitment to one group of columns — `M`, `W` or `S` — and the one proof of every claim on the groups of an opening batch's shards | [pcs.md](spec/pcs.md), [proof.md §3, §5](spec/proof.md) |
 | composition assumption | that each proof stays an argument of knowledge when its Fiat–Shamir hash, Poseidon2, runs inside the node that verifies it; a final proof's claims rest on it | [architecture.md §4](architecture.md) |
 | copower | `x < p` as `x·2^32/p < 2^32`, void without a direct bound | [lookup.md §11](spec/lookup.md) |
+| cursor, key root | the statement walk's per-family counts and last zero-window id at a position, sealed; a Merkle root over the key's `(family, height, M lanes, setup digest)` entries, `kt` | [proof.md §10.1](spec/proof.md) |
 | cycle-owning | the execution families 0–6, whose time windows are ordered | [proof.md §8](spec/proof.md) |
 | decoded table | an instruction family's setup columns: row `i` is pc `2i` | [program.md §5](spec/program.md) |
 | discharge | the rule that each lookup is one leaf of its tree | [lookup.md §11](spec/lookup.md) |
@@ -48,7 +50,7 @@ the literature fixes (GKR, LogUp, RISC-V) are not listed.
 | live row, padding row | `m_pc = 1`, or a zero row; in a decoded table, an instruction, or −1 throughout | [memory.md §2](spec/memory.md), [program.md §5](spec/program.md) |
 | `M`, `W`, `S`, `V` | memory, witness and setup columns; virtual tables | [gkr.md §2](spec/gkr.md) |
 | multiplicity | a channel's `W` column counting each table row's lookups | [lookup.md §7](spec/lookup.md) |
-| node, leaf, join | a guest whose execution verifies blocks, their batches and lower nodes' proofs, at a layer above theirs; a leaf verifies blocks or batches, a join nodes | [recursion.md](spec/recursion.md), [orchestration.md §3.1](spec/orchestration.md) |
+| node, leaf, join | a guest whose execution verifies batches of blocks and lower nodes' proofs, at a layer above theirs; a leaf verifies one batch of at most `K` shards, closing its block when the batch is the whole block, and a join at most `F` node proofs, closing the blocks they complete | [recursion.md](spec/recursion.md), [orchestration.md §3.1](spec/orchestration.md) |
 | op program, park | the ops `MPT_ROOT` evaluates a pruned trie by, LOAD, SIB and JOIN; a park, the value an op leaves for a later JOIN | [precompiles.md §6.3](spec/precompiles.md) |
 | opening batch, batch transcript | a range `[a, b)` of at most 256 statement shards whose claims one Akita proof opens, a block's batches partitioning its shards; O1–O3, the fresh sponge it is opened in | [proof.md §5.1, §5.2](spec/proof.md) |
 | padding contract | `padding.row` makes row-local relations vanish and tree inputs 1 | [gkr.md §4](spec/gkr.md) |
@@ -59,12 +61,13 @@ the literature fixes (GKR, LogUp, RISC-V) are not listed.
 | reconciliation | `∏ read roots · R_b = ∏ write roots · W_b`, once a statement | [memory.md §4](spec/memory.md) |
 | registry | `family_circuit`: each family's one circuit | [circuits.md §1](spec/circuits.md) |
 | scratch | `scratch[i]`, a flat relation's intermediate, one per inner column | [gkr.md §2](spec/gkr.md) |
-| segment | what verifying one opening batch of a block not held whole establishes: its range, its records' chain, its roots' products and the challenges it ran under | [proof.md §10.2](spec/proof.md) |
+| segment | what verifying one opening batch establishes, merged with its neighbours until its block closes: its range, the global sponge and the cursor at both ends, the key root, its roots' products, the strings' digests it took and the challenges it ran under | [proof.md §10.2](spec/proof.md) |
 | shard | `h` rows of one family, or one window, proved alone but for the memory argument and its opening batch | [streaming.md §4](spec/streaming.md) |
 | shard digest | S5: `digest()` of the shard transcript after its GKR pass, binding its claims; its opening batch absorbs it at O2 | [proof.md §4, §5](spec/proof.md) |
 | slot | `Δ` in a cycle's timestamps `4c + Δ`; a `ProgramImage` halfword; a frame position | [execution-trace.md §1](spec/execution-trace.md), [program.md §2](spec/program.md), [memory.md §2](spec/memory.md) |
 | snapshot | a guest database's digest: its tables' roots folded by `poseidon2_compress` in the schema's order | [guest-program-manual.md §3.3](guest-program-manual.md) |
-| soundness error, term | a bad set's density for one draw; a proof's error is its draws' terms summed, a tree's its proofs'. The memory argument's term leads, LogUp's `g` next: about `2^−97.5` a reference block, `2^−90` over 64 | [proof.md §11](spec/proof.md) |
+| soundness error, term | a bad set's density for one draw; a proof's error is its draws' terms summed, a tree's its proofs'. The memory argument's term leads, below `2^−89.5` a statement at its row cap, LogUp's `g` next; a workload's totals are recomputed from the frozen-deployment release test | [proof.md §11](spec/proof.md) |
+| standard height, supported pair | the one height a deployment verifies a family at, the same for every guest (proposed); a supported family at it | [circuits.md §1.1](spec/circuits.md), [orchestration.md §1.2](spec/orchestration.md) |
 | statement | `PublicInputs`: input, journal, exit status and the execution's record; at most `2^32` rows, each shard at its family's height | [proof.md §1](spec/proof.md) |
 | statement shard, shard-set exactness | a `(family, index)` below its count; a block proves each once, in order | [proof.md §1](spec/proof.md) |
 | tamper twin | a forgery proved as an honest prover would, refused in its class | [circuits.md §3](spec/circuits.md) |

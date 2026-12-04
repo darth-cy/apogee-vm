@@ -112,7 +112,7 @@ every guest, with the reason:
 | 10 | `PUBLIC_OUTPUT` | `2^12` | `2^12` | |
 | 11 | `ADVICE_WINDOWS` | `2^22` | `2^18` | the window height (family 7) |
 | 12–14, 21–28 | the delegation families | `2^16` | `2^16` | |
-| 29–32 | `RX_IO`, `RX_ARITH`, `RX_CHAL`, `RX_ROUNDS` | `2^16` | none | no app guest is meant to declare `RX_RUN` ([rx.md](rx.md) §1); a node's heights are its circuit's ([orchestration.md](orchestration.md)) |
+| 29–32 | `RX_IO`, `RX_ARITH`, `RX_CHAL`, `RX_ROUNDS` | `2^16` | none | no app guest is meant to declare `RX_RUN` ([rx.md](rx.md) §1); a node's heights are its class's ([orchestration.md](orchestration.md) §1) |
 
 **What the execution heights trade.** At `2^20` a family run `c` times in a block is `⌈c/2^20⌉`
 shards, its padding below `2^20` rows; at `2^22` a quarter as many shards, its padding below `2^22`.

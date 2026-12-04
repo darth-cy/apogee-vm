@@ -357,15 +357,14 @@ batch (§7.2); `Schedule::new` is the same without the reason. No schedule the t
 found past either: their limits bound a root successor's class, and with it a batch's blocks,
 claims and folds — at most seven, `Tree` at most `2^2307.1`, and `ε_int` at most `2^−107.96`, 512
 shards of 1,536 columns at `2^12`, over every batch probed. The margins
-(`crates/verifier-core/tests/budget.rs`; a node's own batch by its class's shape,
+(`crates/verifier-core/tests/budget.rs`; a node's own batch, its class's whole statement,
 [orchestration.md](orchestration.md) §1.1):
 
 | schedules | folds | `ε_int` at most | (219) margin | (172) margin |
 | --- | --- | --- | --- | --- |
-| the reference block's batch, 43 shards | 5 | `2^−114.31` | 10.31 bits | 2,576 bits |
-| a node's own batch: `N20`; `N22` | 5 | `2^−114.93`; `2^−114.87` | 10.93; 10.87 | 2,483; 2,562 |
-| every menu shape alone | 1–5 | `2^−115.03`, `POSEIDON2` at `2^22` | 11.03 | 2,045 |
-| 256 shards of a menu shape | 5–6 | `2^−110.42`, `POSEIDON2` at `2^22` | 6.42 | 2,136 |
+| a node's own batch, at each class of the frozen deployment: to re-derive (the retired `N20` and `N22` classes' gave `2^−114.93` and `2^−114.87`) | 5 | to re-derive | | |
+| every registered family at each height of the menu, alone | 1–5 | `2^−115.03`, `POSEIDON2` at `2^22` | 11.03 | 2,045 |
+| 256 shards of one family at one height | 5–6 | `2^−110.42`, `POSEIDON2` at `2^22` | 6.42 | 2,136 |
 | the format's worst: 256 kinds of 372 columns, `2^12` to `2^22` | 6–7 | `2^−110.03`, at `2^22` | 6.03 | 2,311 |
 | past the format: 512 shards of 1,536 columns at `2^12` | 7 | `2^−107.96` | 3.96 | 2,315 |
 

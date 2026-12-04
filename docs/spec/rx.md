@@ -796,8 +796,11 @@ pays seven slots and a `CHECK`'s 192-bit division on every row, its 29 obligatio
 leaves, in six rows a challenge where the recursion design had eight of four positions, and its
 10 and 15 tuples padded to 16 a side, the data mode's read among them. A data-mode challenge adds
 the `RX_ARITH` ops that compute its coordinate and its `OUT1`. At the recursion
-design's estimates for a reference leaf (about 33,400 permutations, 360,000 arithmetic rows and
-6,000 challenges) these move the leaf by about 27 million cells, `+8%` of its 0.35 billion. The check of the stage that builds RX is a
+design's estimates for the retired reference leaf, one batch of the old calibration workload's
+block (about 33,400 permutations, 360,000 arithmetic rows and 6,000 challenges), these moved that
+leaf by about 27 million cells, `+8%` of its 0.35 billion; a leaf of `K` supported shards is
+measured with its frozen deployment instead ([orchestration.md](orchestration.md) §7.1,
+[recursion.md](recursion.md) §6.4). The check of the stage that builds RX is a
 hash-chain guest, one `RX_IO` op and one permutation a link: about 3,570 cells against 3,000.
 
 ## 9. Dependencies

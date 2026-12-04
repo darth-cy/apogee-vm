@@ -36,11 +36,11 @@ advice, and nothing is hidden: no proof is blinded.
 
 Blocks reach a verifier compressed by **recursion** into one **final proof**
 ([proof.md](spec/proof.md) §10.4): the top proof of a tree of node programs that verified them,
-whose journal lists their **block claims**. Each claim is an identity and the digest of a public
-input and a journal, stating that program exited 0 on those bytes. Its verifier holds the **admitted
-list** in place of one identity: the identities of the node programs it trusts, from its own channel
-([recursion.md](spec/recursion.md) §1.4). The `verifier` CLI accepts a final proof and nothing else
-([tools.md](tools.md) §6).
+whose journal holds the chain of their **block claims**, the claims themselves beside it. Each
+claim is an identity and the digest of a public input and a journal, stating that program exited 0
+on those bytes. Its verifier holds the **admitted list** in place of one identity: the identities
+of the node programs it trusts, from its own channel ([recursion.md](spec/recursion.md) §1.4). The
+`verifier` CLI accepts a final proof and nothing else ([tools.md](tools.md) §6).
 
 How the core coordinates with the other Apogee components is canonical in apogee-coordination
 (`../apogee-coordination/README.md` in the workspace, `github.com/darth-cy/apogee-coordination`).
@@ -73,25 +73,30 @@ How the core coordinates with the other Apogee components is canonical in apogee
    reconciliation over every shard's roots once, then batch by batch each shard's checks and the
    batch's opening, and last each batch's setup claim against the key's setup
    ([proof.md](spec/proof.md) §6).
-6. **Recursion.** A **node** is a guest whose execution verifies proofs: whole blocks, a block's
-   opening batches and lower nodes' proofs, each at a layer below its own. Its code only calls
-   `RX_RUN`, and the verification is RX programs that a verifier compiler writes from one
-   description of the verifier ([recursion.md](spec/recursion.md)). A node that verifies one batch
-   of a block it does not hold whole lists a **segment**: the batch's range, the chain of its
-   shards' records, the products of their roots and the challenges it ran under
-   ([proof.md](spec/proof.md) §10.2). A **closing** holds a block's segments to its statement —
-   every shard once and in order, the strings, the memory reconciliation — and makes them the
-   block's claim (§10.3). Leaves verify blocks and batches, joins verify nodes and close blocks,
-   and each opening merges its setup claim into its node's. The top node's proof, every segment
-   closed, is the **final proof**; `verify_final` checks it and the one setup claim every opening
-   below it merged into (§10.4). The scheduler forms the tree as its inputs become ready
-   ([orchestration.md](spec/orchestration.md)).
+6. **Recursion.** A **node** is a guest whose execution verifies proofs: a block's opening
+   batches and lower nodes' proofs, each at a layer below its own. Its code only calls `RX_RUN`,
+   and the verification is RX programs that a verifier compiler writes from one description of the
+   verifier ([recursion.md](spec/recursion.md)). A node that verifies one batch lists a
+   **segment**: the batch's range, the statement's global sponge and the cursor of per-family
+   counts at its two ends, the key root, the products of its shards' roots, the strings' digests it
+   took and the challenges it ran under ([proof.md](spec/proof.md) §10.2). A **closing** holds a
+   block's merged segments to its statement's header — both ends of the statement walk, the key,
+   the strings' digests, the memory reconciliation — and makes them the block's claim (§10.3). A
+   leaf verifies one batch of at most `K` shards and closes its block when the batch is the whole
+   block; a join verifies at most `F` node proofs and closes the blocks they complete; and each
+   opening merges its setup claim into its node's. The claims go up the tree as one chain in block
+   order. The top node's proof, every segment closed, is the **final proof**; `verify_final`
+   checks it, the claims chain, and the one setup claim every opening below it merged into
+   (§10.4). Block slots and leaves run first, then, past a barrier, the joins of a tree fixed by
+   the blocks' batch counts and `F` ([orchestration.md](spec/orchestration.md) §3.1, §4).
 
 The prover executes the guest twice: once to fix the statement and its challenges, and once to
 prove each shard as it fills, opening each batch as soon as its last shard is proved, its batches
-cut to the machine's memory and cores. Its working memory is bounded by the shards in flight, not
-by the execution; beside that, it holds each proved shard's committed columns until its batch is
-opened, and one opening at a time ([streaming.md](spec/streaming.md) §1, §2).
+runs of the deployment's `K` shards in statement order, which is execution order
+([orchestration.md](spec/orchestration.md) §1.2). Its working memory is bounded by the shards in
+flight and `K`, not by the execution; beside that, it holds at most two batches' proved shards'
+committed columns until their batch is opened, and one opening at a time
+([streaming.md](spec/streaming.md) §1, §2).
 
 Before proving, `host::check` runs the same execution under a cycle cap, builds every shard's
 witness through the prover's own fills, and holds it natively to everything the proof would
@@ -132,8 +137,9 @@ in the tree summed ([proof.md](spec/proof.md) §11).
   covers a quantum prover ([transcript.md](spec/transcript.md) §5.3). Module-SIS at 128 bits of
   quantum Core-SVP security for Akita's binding ([pcs.md](spec/pcs.md) §6). The 128 bits are that
   lattice estimate's and the sponge's, not the soundness error, which is the arguments' own, the
-  memory argument's and LogUp's the largest: about `2^−97.5` a reference block and `2^−90` over a
-  tree of 64 of them ([proof.md](spec/proof.md) §11).
+  memory argument's and LogUp's the largest: below `2^−89.5` a statement at its row cap, and a
+  tree's the sum over its proofs, a workload's totals to recompute from the frozen-deployment
+  release test ([proof.md](spec/proof.md) §11).
 - **Recursive composition.** A node's proof shows that its execution ran the verifier and accepted
   its advice. That the blocks below are true needs, at every layer, that whoever made the proof knew
   accepting proofs of its children, and that those are sound although their Fiat–Shamir hash is
@@ -147,8 +153,8 @@ in the tree summed ([proof.md](spec/proof.md) §11).
   it inside the proved execution: for any hash, Fiat–Shamir admits false proofs of a circuit that
   computes its own verifier's challenges, which the layer rule keeps a node from doing
   ([transcript.md](spec/transcript.md) §5.3). Extraction recurses from the top, its cost multiplied
-  at each layer, so the argument weakens with depth: `1 + ⌈log_F M⌉` layers for `M` leaves at a
-  fixed shape ([orchestration.md](spec/orchestration.md) §3.1), up to 255 by the format. If it
+  at each layer, so the argument weakens with depth: `1 + ⌈log_F M⌉` layers for `M` leaves at the
+  join's fan-in `F` ([orchestration.md](spec/orchestration.md) §3.1), up to 255 by the format. If it
   fails, a final proof shows only that its top node accepted its advice, and a block claim can be
   false with every check passing; a block checked by `verify_block` does not rest on it.
 - **What a verifier must obtain itself.** The program identity, and for a final proof the admitted
@@ -184,7 +190,7 @@ in the tree summed ([proof.md](spec/proof.md) §11).
 | code size | `.text` within a decoded table's reach of its load address, 7.94 MiB at `2^22`, and the image within `bytecode_size_words`, 4 MiB by default ([program.md](spec/program.md) §5, §7) |
 | execution length | timestamps are 38 bits: `2^36 − 1` cycles ([execution-trace.md](spec/execution-trace.md) §1); a caller's cap stops a run sooner, `CycleLimit` ([execution-trace.md](spec/execution-trace.md) §10) |
 | statement size | at most `2^32` rows, each shard counted at its family's height: a verifier refuses more and the prover will not prove it, so every accepted statement keeps its memory argument below `2^−89.5` ([proof.md](spec/proof.md) §1.1) |
-| prover memory | set by the shards in flight, by each proved shard's committed columns, held until its batch is opened as soon as it closes, and by one opening, its batch cut to fit the machine's memory ([streaming.md](spec/streaming.md) §2, §5) |
+| prover memory | a block slot's, `E + max(s·W₁, s·W + 2K·H + O_K)`: the shards in flight, at most two batches of `K` proved shards' held parts, each held until its batch is opened and handed over, and one opening, each term a ceiling the deployment measures ([streaming.md](spec/streaming.md) §2, [orchestration.md](spec/orchestration.md) §4.1, §7.1) |
 
 ## 6. How the code is checked
 
@@ -210,4 +216,4 @@ The suites that prove real shards need up to 22 GB and run outside CI;
 ## 7. Cost
 
 [circuits.md](spec/circuits.md) §1 gives every circuit's width and proof size, which a shard's cost
-follows, and [streaming.md](spec/streaming.md) §5 what bounds the prover's memory.
+follows, and [streaming.md](spec/streaming.md) §2, §5 what bounds the prover's memory.

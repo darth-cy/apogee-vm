@@ -82,21 +82,24 @@ every 4-aligned address below `2^32` ([memory-ops.md](memory-ops.md) §2).
 
 ## 5. The binding
 
-**`io_digest`** absorbs the statement's two strings in a transcript of its own
-(`transcript::io_digest`):
+**`io_digest`** is a digest of the statement's two strings' digests, each string hashed in a
+transcript of its own (`verifier_core::string_digest`, `verifier_core::io_digest`;
+[proof.md](proof.md) §2):
 
 ```text
-t ← Transcript::new()
-t.append_bytes(PUBLIC_INPUT_STREAM,  input)      tag, byte length, 7-byte limbs
-t.append_bytes(PUBLIC_OUTPUT_STREAM, output)
-io_digest ← t.digest()                           the rate of one more permutation, 8 lanes
+d_in      ← digest of a fresh sponge after append_bytes(PUBLIC_INPUT_STREAM,  input)
+d_out     ← digest of a fresh sponge after append_bytes(PUBLIC_OUTPUT_STREAM, output)
+io_digest ← digest of a fresh sponge after append_scalars(PUBLIC_INPUTS, [d_in, d_out])
+                                      each: tag, length, then the lanes; digest() the rate of one
+                                      more permutation, 8 lanes
 ```
 
-The framing ([transcript.md](transcript.md) §3) parses back to exactly one ordered pair, and the
-sponge ends in `digest()`, as every digest's does. The guest never computes it. G6 absorbs its
-8 lanes before
-the memory challenges (G8) ([proof.md](proof.md) §2), so both strings are fixed before any
-challenge exists.
+The framing ([transcript.md](transcript.md) §3) parses back to exactly one ordered pair of
+digests, each of one string, and each sponge ends in `digest()`, as every digest's does. The guest
+never computes it. G6 absorbs its 8 lanes before the memory challenges (G8)
+([proof.md](proof.md) §2), so both strings are fixed before any challenge exists. A recursion node
+holds a string's digest where it verifies the string's window, and closing holds the two digests,
+never the strings ([proof.md](proof.md) §10.3).
 
 **The multiset.** At a window address the init leaf is the only write at timestamp 0, every access
 consumes a write and produces a strictly later one, and the teardown balances only against the
