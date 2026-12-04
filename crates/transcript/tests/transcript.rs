@@ -4,13 +4,14 @@
 //! binds.
 
 use constants::transcript_tags::{
-    PUBLIC_INPUTS, SUMCHECK_CHALLENGE, SUMCHECK_FINAL_EVALS, SUMCHECK_ROUND,
+    PUBLIC_INPUTS, PUBLIC_INPUT_STREAM, PUBLIC_OUTPUT_STREAM, SUMCHECK_CHALLENGE,
+    SUMCHECK_FINAL_EVALS, SUMCHECK_ROUND,
 };
 use field::{Fp, Fp2, A64_C5};
 use test_support::Rng;
 use transcript::{
-    initial_state, io_digest, poseidon2_permute, Transcript, TranscriptEvent, TranscriptSnapshot,
-    PROTOCOL_ID, RATE, WIDTH,
+    initial_state, io_digest, io_digest_of, poseidon2_permute, string_digest, Transcript,
+    TranscriptEvent, TranscriptSnapshot, PROTOCOL_ID, RATE, WIDTH,
 };
 
 /// Chiesa–Orrù's duplex as spongefish writes it (`DuplexSponge`: slice absorb
@@ -261,6 +262,37 @@ fn io_digest_binds_the_ordered_pair() {
     ];
     let digests: Vec<_> = pairs.iter().map(|(i, o)| io_digest(i, o)).collect();
     all_distinct(&digests);
+}
+
+/// `io_digest` is two levels (`docs/spec/proof.md` §2): each string's
+/// digest in a sponge of its own, then a fresh sponge of one `PUBLIC_INPUTS`
+/// message, `[d_in, d_out]`, 16 lanes — never one sponge over both strings.
+#[test]
+fn io_digest_is_a_digest_of_the_strings_digests() {
+    let (input, output) = (b"the input".to_vec(), vec![9u8; 40]);
+    let d_in = {
+        let mut t = Transcript::new();
+        t.append_bytes(PUBLIC_INPUT_STREAM, &input);
+        t.digest()
+    };
+    let d_out = {
+        let mut t = Transcript::new();
+        t.append_bytes(PUBLIC_OUTPUT_STREAM, &output);
+        t.digest()
+    };
+    assert_eq!(string_digest(PUBLIC_INPUT_STREAM, &input), d_in);
+    assert_eq!(string_digest(PUBLIC_OUTPUT_STREAM, &output), d_out);
+    let mut t = Transcript::new();
+    t.append_scalars(PUBLIC_INPUTS, &[d_in, d_out].concat());
+    let want = t.digest();
+    assert_eq!(io_digest(&input, &output), want);
+    assert_eq!(io_digest_of(&d_in, &d_out), want);
+    // The one-sponge form of the fixed statement order's format is another
+    // digest.
+    let mut one = Transcript::new();
+    one.append_bytes(PUBLIC_INPUT_STREAM, &input);
+    one.append_bytes(PUBLIC_OUTPUT_STREAM, &output);
+    assert_ne!(one.digest(), want);
 }
 
 #[test]

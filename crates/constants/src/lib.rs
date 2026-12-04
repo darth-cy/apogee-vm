@@ -106,10 +106,12 @@ pub mod transcript_tags {
     /// two child claims, drawn after both are absorbed.
     pub const GKR_CHILD: u64 = 16;
 
-    /// Scalars. The statement's RAM window list `[w_1 … w_k]`, the
-    /// `ZERO_WINDOWS` family's shard windows ascending, absorbed immediately
-    /// after [`SHARD_COUNTS`] and before program identity.
-    /// `docs/spec/memory.md` §6.1.
+    /// **Retired** with G4 (`docs/spec/transcript.md` §4): the statement's
+    /// window ids are G6a's [`SHARD_POSITION`] messages, each at its shard's
+    /// position, and no message of the native format carries 17. The number
+    /// stays named only for the recursion programs of the fixed statement
+    /// order, which still absorb it and which the K-shard stages 3–4 replace;
+    /// it is never reassigned.
     pub const MEMORY_WINDOWS: u64 = 17;
 
     /// Scalars. The 64 register and pc boundary scalars
@@ -212,9 +214,12 @@ pub mod transcript_tags {
     /// `docs/spec/recursion.md` §1.1.
     pub const ADMITTED: u64 = 36;
 
-    /// Scalars. A shard record's link, `[h_i, record_i]`, 33 lanes: the one
-    /// message of each sponge of a statement's record chain
-    /// (`verifier_core::record_link`). `docs/spec/proof.md` §10.1.
+    /// **Retired** with the shard records' chain (`docs/spec/transcript.md`
+    /// §4): no message of the format carries 37. The number stays named only
+    /// for the old segments and closing (`verifier_core::record_link`) and the
+    /// recursion programs that still walk the record chain, which the K-shard
+    /// stage 4 replaces with the cursor and the key root; it is never
+    /// reassigned.
     pub const SHARD_RECORD: u64 = 37;
 
     /// Scalars. A node journal's claims chain, `[b_j, identity, io]`, 24
@@ -239,12 +244,20 @@ pub mod transcript_tags {
     /// [`PCS_CHALLENGE`] and [`PCS_MESSAGE`]. `docs/spec/recursion.md` §4.5.
     pub const CLAIM_MERGE: u64 = 41;
 
-    /// Scalars. O2a, a batch opened under a batch shape, after its shards'
-    /// digests and before its opening: `[G, the mask's ⌈G/32⌉ lanes, each
-    /// position's kind [v, |M|, |W|, |S|]]`, mask lane `j` holding positions
-    /// `32j` to `32j + 31` low bit first (`verifier_core::BatchShape::lanes`).
-    /// A batch under no shape absorbs none. `docs/spec/proof.md` §5.2, §5.3.
+    /// **Retired** with the batch shapes (`docs/spec/transcript.md` §4): a
+    /// batch is opened as its shards stand, and no message carries 42. The
+    /// number stays named only for the recursion programs that still open
+    /// under a shape, which the K-shard stage 3 replaces; it is never
+    /// reassigned.
     pub const BATCH_SHAPE: u64 = 42;
+
+    /// Scalars. G6a, per statement position `p` in order, before the
+    /// position's [`MEMORY_COMMITMENT`]: `[order[p], w_p]`, its family and its
+    /// window, `verifier_core::shard_window`'s for a window family and 0 for
+    /// every other (`docs/spec/proof.md` §2). So the order and the window ids
+    /// are absorbed entry by entry, each with its position's commitment,
+    /// before the memory challenges.
+    pub const SHARD_POSITION: u64 = 43;
 
     /// Every tag's name, indexed by `tag - 1`. **Documentation, never
     /// semantics**, as `challenge_slot::NAMES` is: the number is the tag, and
@@ -253,9 +266,9 @@ pub mod transcript_tags {
     /// diffable against the order `docs/spec/proof.md` §2 specifies.
     ///
     /// One entry per number from 1 to the last tag: the tag's name, or
-    /// `"RETIRED"` at the retired 13 and 30. The lookup itself lives in
-    /// `checker::tape`.
-    pub const NAMES: [&str; 42] = [
+    /// `"RETIRED"` at the retired 13, 17, 30, 37 and 42. The lookup itself
+    /// lives in `checker::tape`.
+    pub const NAMES: [&str; 43] = [
         "PROTOCOL_SUITE",
         "PUBLIC_INPUTS",
         "SUMCHECK_ROUND",
@@ -272,7 +285,7 @@ pub mod transcript_tags {
         "GKR_BATCH",
         "GKR_LAYER_CLAIMS",
         "GKR_CHILD",
-        "MEMORY_WINDOWS",
+        "RETIRED",
         "MEMORY_BOUNDARY",
         "PROGRAM_ENTRY",
         "LOOKUP_CHALLENGE",
@@ -292,12 +305,13 @@ pub mod transcript_tags {
         "SHARD_DIGEST",
         "CIRCUIT_DIGEST",
         "ADMITTED",
-        "SHARD_RECORD",
+        "RETIRED",
         "BLOCK_CLAIM",
         "SEGMENT",
         "NODE_SEAL",
         "CLAIM_MERGE",
-        "BATCH_SHAPE",
+        "RETIRED",
+        "SHARD_POSITION",
     ];
 }
 
@@ -783,7 +797,12 @@ pub mod family {
     /// the family's height is this one (`docs/spec/program.md` §5).
     pub const ADD_SUB_COMPACT_HEIGHT: u32 = 1 << 16;
 
-    /// The default trace height of every family, indexed by `FamilyId`.
+    /// The default trace height of every family, indexed by `FamilyId`: the
+    /// **standard heights** (`docs/spec/circuits.md` §1.1), one a family for
+    /// every guest, so that `ProgramParams::defaults()` builds a guest a
+    /// deployment's recursion verifies whatever its mix of families. The
+    /// native prover and verifier take any height of the menu; a deployment's
+    /// leaves hold one verifier a family, at its height here.
     ///
     /// **No execution family defaults below `2^20`.** A circuit carrying a
     /// timestamp gap obligation needs `lookup_channel::BITS[TIMESTAMP] = 19`
@@ -791,20 +810,30 @@ pub mod family {
     /// of [`HEIGHT_MENU`] that has them, so it is the floor for every family
     /// that runs cycles, but for `ADD_SUB_LUI_AUIPC`'s compact form at
     /// [`ADD_SUB_COMPACT_HEIGHT`], which has no timestamp obligation and is
-    /// chosen, never defaulted.
+    /// chosen, never defaulted. And none defaults above it: a block pays a
+    /// whole shard of each family it runs, and its costliest supported shard
+    /// sizes every block slot.
+    ///
+    /// **The window height is `2^18`**, one for `INIT_TEARDOWN`,
+    /// `ZERO_WINDOWS` and `ADVICE_WINDOWS`: window 0 is then the first MiB,
+    /// which holds an image's file bytes from `RAM_ORIGIN` up to 960 KiB.
+    ///
+    /// The `RX` families have no standard height: no app guest is meant to
+    /// declare `RX_RUN`, and a node's heights are its class's. Theirs here
+    /// are their channels' floors.
     pub const DEFAULT_HEIGHTS: [u32; COUNT as usize] = [
-        1 << 22, // ADD_SUB_LUI_AUIPC
-        1 << 22, // JUMP_BRANCH_SLT
-        1 << 22, // BITWISE
+        1 << 20, // ADD_SUB_LUI_AUIPC
+        1 << 20, // JUMP_BRANCH_SLT
+        1 << 20, // BITWISE
         1 << 20, // MUL_DIV
-        1 << 22, // MEM_WORD
-        1 << 22, // MEM_SUBWORD
+        1 << 20, // MEM_WORD
+        1 << 20, // MEM_SUBWORD
         1 << 20, // ATOMICS
-        1 << 22, // INIT_TEARDOWN
-        1 << 22, // ZERO_WINDOWS
+        1 << 18, // INIT_TEARDOWN, the window height
+        1 << 18, // ZERO_WINDOWS, at the window height
         1 << 12, // PUBLIC_INPUT, and it is the only admissible one
         1 << 12, // PUBLIC_OUTPUT, likewise
-        1 << 22, // ADVICE_WINDOWS, at the window height
+        1 << 18, // ADVICE_WINDOWS, at the window height
         1 << 16, // POSEIDON2, the floor of its RANGE16 channel
         1 << 16, // POSEIDON2_ROUNDS
         1 << 16, // MUL_DIV_U256, likewise
@@ -1816,11 +1845,15 @@ pub mod recursion {
         pub const KEY: u64 = 7;
         /// A link of a list walk's chain (§3.5).
         pub const LIST: u64 = 8;
+        /// The cursor (§4.1, `docs/spec/proof.md` §10.1): its seal `w_p`,
+        /// one count a family id and the last `ZERO_WINDOWS` id taken, 34
+        /// lanes.
+        pub const CURSOR: u64 = 9;
 
         /// Every kind's name, indexed by `kind - 1`. Documentation, never
         /// semantics, as `transcript_tags::NAMES` is.
-        pub const NAMES: [&str; 8] = [
-            "LEDGER", "NODE", "CONTEXT", "BATCH", "CLAIM", "LINK", "KEY", "LIST",
+        pub const NAMES: [&str; 9] = [
+            "LEDGER", "NODE", "CONTEXT", "BATCH", "CLAIM", "LINK", "KEY", "LIST", "CURSOR",
         ];
     }
 

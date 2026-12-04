@@ -184,16 +184,15 @@ fn every_table_is_exactly_its_config_height() {
                 assert_eq!(len, *height as usize);
             }
         }
-        // The widest execution table, at 2^22.
+        // An execution table at its standard height, 2^20.
         let alu = tables.family(family::ADD_SUB_LUI_AUIPC).unwrap();
-        assert_eq!(alu.height, 1 << 22, "{name}");
+        assert_eq!(alu.height, 1 << 20, "{name}");
         if name == "fib" {
             // One export at the full default height, to see the length and
-            // the variable count directly. 2^22 rows of Fp is 128 MiB, so it
-            // is done once and not per guest.
+            // the variable count directly, done once and not per guest.
             let exported = alu.column_poly(0);
-            assert_eq!(exported.len(), 1 << 22);
-            assert_eq!(exported.num_vars(), 22);
+            assert_eq!(exported.len(), 1 << 20);
+            assert_eq!(exported.num_vars(), 20);
         }
     }
 }
@@ -235,22 +234,23 @@ fn a_table_that_cannot_hold_its_program_fails_loudly() {
 
 /// A family's table bounds only that family's instructions: code above a
 /// shorter table's height is padding there, not an error and not a panic.
-/// With the two init families at 2^20 rows, and atomics held to 2^16, every row
-/// above a table's height reads as not live. Atomics is given that height
-/// explicitly, its default being `2^20`, the timestamp channel's floor: the
-/// mechanism is the height's, not the default's.
+/// With the two init families at 2^18 rows, and atomics held to 2^16, every row
+/// above a table's height reads as not live. Both heights are given
+/// explicitly, atomics' default being `2^20`, the timestamp channel's floor:
+/// the mechanism is the height's, not the default's.
 #[test]
 fn code_above_a_shorter_familys_table_is_padding_there() {
     let addi = 0x0000_0013;
-    // pc 0x200000 is row 2^20: above both init families' whole tables.
+    // pc 0x80000 is row 2^18: above both init families' whole tables, inside
+    // the add/sub table's 2^20.
     let mut params = ProgramParams::defaults();
-    params.heights[family::INIT_TEARDOWN as usize] = 1 << 20;
-    params.heights[family::ZERO_WINDOWS as usize] = 1 << 20;
-    params.heights[family::ADVICE_WINDOWS as usize] = 1 << 20;
-    let high = common::image_of(0x20_0000, &[addi]);
+    params.heights[family::INIT_TEARDOWN as usize] = 1 << 18;
+    params.heights[family::ZERO_WINDOWS as usize] = 1 << 18;
+    params.heights[family::ADVICE_WINDOWS as usize] = 1 << 18;
+    let high = common::image_of(0x8_0000, &[addi]);
     let (tables, _) = decode_program(&high, &params).unwrap();
     for init in [family::INIT_TEARDOWN, family::ZERO_WINDOWS] {
-        assert!(!tables.family(init).unwrap().is_live(1 << 20));
+        assert!(!tables.family(init).unwrap().is_live(1 << 18));
     }
 
     // An atomic low in memory and ordinary code above the atomics table.

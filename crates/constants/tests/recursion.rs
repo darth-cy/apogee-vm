@@ -5,10 +5,10 @@
 use constants::guest_memory::PUBLIC_PAYLOAD_BYTES;
 use constants::recursion::{phase, seal, FAM_MAX, NODE_INPUT_BYTES, NODE_JOURNAL_BYTES};
 
-/// §3.4: the eight seal kinds are 1 to 8 in the page's order, each named at
+/// §3.4: the nine seal kinds are 1 to 9 in the page's order, each named at
 /// `kind − 1`, and none is 0.
 #[test]
-fn the_seal_kinds_are_1_to_8_in_order() {
+fn the_seal_kinds_are_1_to_9_in_order() {
     let kinds = [
         (seal::LEDGER, "LEDGER"),
         (seal::NODE, "NODE"),
@@ -18,6 +18,7 @@ fn the_seal_kinds_are_1_to_8_in_order() {
         (seal::LINK, "LINK"),
         (seal::KEY, "KEY"),
         (seal::LIST, "LIST"),
+        (seal::CURSOR, "CURSOR"),
     ];
     for (i, (kind, name)) in kinds.iter().enumerate() {
         assert_eq!(*kind, i as u64 + 1, "{name}");

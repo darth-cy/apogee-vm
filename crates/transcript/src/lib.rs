@@ -173,6 +173,25 @@ pub struct TranscriptSnapshot {
     squeezed: u8,
 }
 
+impl TranscriptSnapshot {
+    /// The sponge's 16 lanes, the rate's 8 first.
+    pub fn lanes(&self) -> [Fp; WIDTH] {
+        self.state
+    }
+
+    /// Its absorb position: the rate lanes written since the last permutation
+    /// or squeeze, 0 to [`RATE`].
+    pub fn absorbed(&self) -> usize {
+        self.absorbed as usize
+    }
+
+    /// Its squeeze position: the rate lanes read since the last permutation,
+    /// [`RATE`] when none is left, as after any absorb.
+    pub fn squeezed(&self) -> usize {
+        self.squeezed as usize
+    }
+}
+
 /// The Poseidon2-A64-C5 duplex transcript.
 pub struct Transcript {
     state: [Fp; WIDTH],
@@ -347,18 +366,43 @@ impl<'de> serde::Deserialize<'de> for TranscriptSnapshot {
 // The public I/O digest.
 // ---------------------------------------------------------------------------
 
-/// The digest that binds a statement's public input and public output,
-/// `docs/spec/public-values.md` §5: two typed byte messages in a sponge of
-/// their own, then [`Transcript::digest`].
-pub fn io_digest(public_input: &[u8], public_output: &[u8]) -> Digest {
+/// A public string's digest, `docs/spec/proof.md` §2: [`Transcript::digest`]
+/// of a fresh sponge after one message, `append_bytes(tag, bytes)`,
+/// `PUBLIC_INPUT_STREAM` and the input for `d_in` or `PUBLIC_OUTPUT_STREAM`
+/// and the output for `d_out`.
+pub fn string_digest(tag: Tag, bytes: &[u8]) -> Digest {
     let mut t = Transcript::new();
-    t.append_bytes(
-        constants::transcript_tags::PUBLIC_INPUT_STREAM,
-        public_input,
-    );
-    t.append_bytes(
-        constants::transcript_tags::PUBLIC_OUTPUT_STREAM,
-        public_output,
-    );
+    t.append_bytes(tag, bytes);
+    t.digest()
+}
+
+/// The digest that binds a statement's public input and public output,
+/// `docs/spec/public-values.md` §5 and `docs/spec/proof.md` §2: a digest of
+/// the two strings' digests, [`Transcript::digest`] of a fresh sponge after
+/// one message, `append_scalars(PUBLIC_INPUTS, [d_in, d_out])`, each a
+/// [`string_digest`]. So a recursion node closing a block holds two digests
+/// and never a string, and a block's claim is the same 8 lanes whatever the
+/// strings' lengths.
+pub fn io_digest(public_input: &[u8], public_output: &[u8]) -> Digest {
+    io_digest_of(
+        &string_digest(
+            constants::transcript_tags::PUBLIC_INPUT_STREAM,
+            public_input,
+        ),
+        &string_digest(
+            constants::transcript_tags::PUBLIC_OUTPUT_STREAM,
+            public_output,
+        ),
+    )
+}
+
+/// [`io_digest`] from the two strings' digests, `d_in` and `d_out`: what a
+/// node holding them, and no string, computes.
+pub fn io_digest_of(d_in: &Digest, d_out: &Digest) -> Digest {
+    let mut t = Transcript::new();
+    let mut message = [Fp::ZERO; 16];
+    message[..8].copy_from_slice(d_in);
+    message[8..].copy_from_slice(d_out);
+    t.append_scalars(constants::transcript_tags::PUBLIC_INPUTS, &message);
     t.digest()
 }

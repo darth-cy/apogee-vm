@@ -4,7 +4,7 @@
 use constants::transcript_tags as tags;
 
 /// Every tag by its constant, with its name, in number order.
-const TAGS: [(u64, &str); 40] = [
+const TAGS: [(u64, &str); 38] = [
     (tags::PROTOCOL_SUITE, "PROTOCOL_SUITE"),
     (tags::PUBLIC_INPUTS, "PUBLIC_INPUTS"),
     (tags::SUMCHECK_ROUND, "SUMCHECK_ROUND"),
@@ -20,7 +20,6 @@ const TAGS: [(u64, &str); 40] = [
     (tags::GKR_BATCH, "GKR_BATCH"),
     (tags::GKR_LAYER_CLAIMS, "GKR_LAYER_CLAIMS"),
     (tags::GKR_CHILD, "GKR_CHILD"),
-    (tags::MEMORY_WINDOWS, "MEMORY_WINDOWS"),
     (tags::MEMORY_BOUNDARY, "MEMORY_BOUNDARY"),
     (tags::PROGRAM_ENTRY, "PROGRAM_ENTRY"),
     (tags::LOOKUP_CHALLENGE, "LOOKUP_CHALLENGE"),
@@ -39,28 +38,35 @@ const TAGS: [(u64, &str); 40] = [
     (tags::SHARD_DIGEST, "SHARD_DIGEST"),
     (tags::CIRCUIT_DIGEST, "CIRCUIT_DIGEST"),
     (tags::ADMITTED, "ADMITTED"),
-    (tags::SHARD_RECORD, "SHARD_RECORD"),
     (tags::BLOCK_CLAIM, "BLOCK_CLAIM"),
     (tags::SEGMENT, "SEGMENT"),
     (tags::NODE_SEAL, "NODE_SEAL"),
     (tags::CLAIM_MERGE, "CLAIM_MERGE"),
-    (tags::BATCH_SHAPE, "BATCH_SHAPE"),
+    (tags::SHARD_POSITION, "SHARD_POSITION"),
 ];
 
-/// The retired numbers: no message carries them, and none is reassigned.
-const RETIRED: [u64; 2] = [13, 30];
+/// The retired numbers: no message of the format carries them, and none is
+/// reassigned. 17, 37 and 42 are the fixed statement order's window list, the
+/// shard records' chain and the batch shapes (`docs/spec/transcript.md` §4).
+const RETIRED: [u64; 5] = [13, 17, 30, 37, 42];
 
-/// `NAMES` has one entry per number from 1 to 42, the batch shape's
-/// `BATCH_SHAPE` the last: each tag's own name at `tag − 1`, and `"RETIRED"`
-/// at the retired numbers alone. Every number is a tag or retired, once.
+/// `NAMES` has one entry per number from 1 to 43, G6a's `SHARD_POSITION` the
+/// last: each tag's own name at `tag − 1`, and `"RETIRED"` at the retired
+/// numbers alone. Every number is a tag or retired, once.
 #[test]
 fn every_number_is_a_named_tag_or_retired() {
     assert_eq!(tags::CIRCUIT_DIGEST, 35);
     assert_eq!(tags::CLAIM_MERGE, 41);
-    assert_eq!(tags::BATCH_SHAPE, 42);
-    assert_eq!(tags::NAMES.len(), 42);
-    assert_eq!(tags::NAMES[41], "BATCH_SHAPE");
+    assert_eq!(tags::SHARD_POSITION, 43);
+    assert_eq!(tags::NAMES.len(), 43);
+    assert_eq!(tags::NAMES[42], "SHARD_POSITION");
     assert_eq!(tags::NAMES[34], "CIRCUIT_DIGEST");
+    // The retired numbers still named for the programs K-shard stages 3–4
+    // replace are the numbers the format retired.
+    assert_eq!(
+        [tags::MEMORY_WINDOWS, tags::SHARD_RECORD, tags::BATCH_SHAPE],
+        [17, 37, 42]
+    );
     for (tag, name) in TAGS {
         assert_eq!(tags::NAMES[tag as usize - 1], name, "tag {tag}");
     }
@@ -71,29 +77,29 @@ fn every_number_is_a_named_tag_or_retired() {
 
     let mut numbers: Vec<u64> = TAGS.iter().map(|(t, _)| *t).chain(RETIRED).collect();
     numbers.sort_unstable();
-    assert_eq!(numbers, (1..=42).collect::<Vec<u64>>());
+    assert_eq!(numbers, (1..=43).collect::<Vec<u64>>());
 }
 
-/// The node's six tags, `docs/spec/transcript.md` §4: 36 to 41, after stage
-/// B's `CIRCUIT_DIGEST`, in the order the page lists them.
+/// The node's tags, `docs/spec/transcript.md` §4: 36 to 41, after stage B's
+/// `CIRCUIT_DIGEST`, in the order the page lists them, 37 retired with the
+/// shard records' chain.
 #[test]
 fn the_node_tags_are_36_to_41() {
     assert_eq!(
         [
             tags::ADMITTED,
-            tags::SHARD_RECORD,
             tags::BLOCK_CLAIM,
             tags::SEGMENT,
             tags::NODE_SEAL,
             tags::CLAIM_MERGE,
         ],
-        [36, 37, 38, 39, 40, 41]
+        [36, 38, 39, 40, 41]
     );
     assert_eq!(
         tags::NAMES[35..41],
         [
             "ADMITTED",
-            "SHARD_RECORD",
+            "RETIRED",
             "BLOCK_CLAIM",
             "SEGMENT",
             "NODE_SEAL",
