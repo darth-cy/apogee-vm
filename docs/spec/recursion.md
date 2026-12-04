@@ -1183,10 +1183,12 @@ computes RX's own hints (`INV`, `SPLIT`, positions) itself ([rx.md](rx.md) §4.1
 2. **Differential, RX.** Each program's RX form, run by the emulator over the plan's advice,
    against the native back end, value for value: every stored lane and the journal; and refusal
    for refusal: the advice altered at one call, as a prover lying in it would alter it
-   (`recursion::native::run_watched` shows the native run each call's lanes before the call runs
-   them), the RX run refuses at the call the native run refuses at, or both accept with the same
-   values. A node's execution over the plan's advice also passes `host::check`, every shard held
-   to its circuit (`crates/recursion/tests/rx_vs_native.rs`).
+   (`recursion::native::run_watched` and `run_join_watched` show the native run each call's lanes
+   before the call runs them), the RX run refuses at the call the native run refuses at, or both
+   accept with the same values. A node's execution over the plan's advice also passes
+   `host::check`, every shard held to its circuit: a leaf's (`crates/recursion/tests/leaf_rx.rs`)
+   and a join's over proved leaves, closing their block (`join_rx.rs`), over one harness
+   (`tests/rx/mod.rs`).
 3. **GKR against the artifact.** For each `(f, h)`, `SHARD`'s final check of every transition,
    evaluated by the native back end at random values, equals `gkr_verify::summand`.
 4. **Static.** §6.3's refusals, and `program::rx_check` at derivation ([rx.md](rx.md) §3.3).

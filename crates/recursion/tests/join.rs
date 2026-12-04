@@ -369,6 +369,98 @@ fn open_and_close_refuse_with_closing_s_classes() {
     assert!(close(&mut runner, None).is_err(), "no claim yet: first");
 }
 
+/// `OPEN(1, BASE)` then `CLOSE(1, BASE)` of `seg`'s block from `inputs`, as
+/// the node runs them: the refusal's class, whichever refuses — the plan,
+/// which lays the header's walk out, a program of `OPEN`, or `CLOSE` — or
+/// `None` where both accept.
+fn node_refusal(vk: &VerifyingKey, inputs: &ClosingInputs, seg: &Segment) -> Option<VerifyError> {
+    let admitted = admitted();
+    if let Err(e) = plan(vk, inputs, &admitted, BASE, 0) {
+        return Some(e);
+    }
+    match open(vk, inputs, seg, &admitted) {
+        Err(f) => Some(f.class),
+        Ok(mut runner) => close(&mut runner, Some(digest(1))).err().map(|f| f.class),
+    }
+}
+
+/// **A tampered header is refused as `close_segments` refuses it** (the
+/// header's checks, `docs/spec/recursion.md` §4.2 item 1, held to
+/// `docs/spec/proof.md` §10.3): an exit status not 0; a count not the
+/// segment's walk; a window family's count past its one shard; and the
+/// boundary's finals moved —
+/// each refused by the node with the class `close_segments` answers, at the
+/// plan, a program of `OPEN` or `CLOSE`.
+#[test]
+fn a_tampered_header_is_refused_as_close_segments_refuses_it() {
+    let vk = vk();
+    let public = interleaved();
+    let honest = ClosingInputs::of(&public);
+    let seg = merged(&vk, &public, 2);
+    let at = |family: u32| {
+        vk.config
+            .families
+            .iter()
+            .position(|&(f, _)| f == family)
+            .expect("a config family")
+    };
+    let tamper = |edit: &dyn Fn(&mut ClosingInputs)| {
+        let mut c = honest.clone();
+        edit(&mut c);
+        c
+    };
+    let cases: Vec<(&str, ClosingInputs)> = vec![
+        ("an exit status of 1", tamper(&|c| c.exit_status = 1)),
+        (
+            "a count past the walk",
+            tamper(&|c| c.shard_counts[at(ADD)] += 1),
+        ),
+        (
+            "a count short of the walk",
+            tamper(&|c| c.shard_counts[at(ADD)] -= 1),
+        ),
+        (
+            "INIT_TEARDOWN twice",
+            tamper(&|c| c.shard_counts[at(INIT)] += 1),
+        ),
+        (
+            "PUBLIC_OUTPUT twice",
+            tamper(&|c| c.shard_counts[at(POUT)] += 1),
+        ),
+        // No string: the node reads a block's strings only as the digests
+        // its segment carries (C4), never the closing inputs' bytes, which
+        // `close_segments` alone holds to the segments.
+        (
+            "a register's final value",
+            tamper(&|c| c.boundary.reg_values[4] += 1),
+        ),
+        (
+            "the pc's final timestamp",
+            tamper(&|c| c.boundary.pc_ts += 1),
+        ),
+    ];
+    let admitted = admitted();
+    assert_eq!(
+        node_refusal(&vk, &honest, &seg),
+        None,
+        "the honest header opens and closes"
+    );
+    for (what, inputs) in cases {
+        let native = close_segments(&admitted, &vk, &inputs, std::slice::from_ref(&seg))
+            .err()
+            .unwrap_or_else(|| panic!("{what}: close_segments accepts"));
+        let node = node_refusal(&vk, &inputs, &seg).unwrap_or_else(|| {
+            panic!("{what}: the node accepts, close_segments refuses {native:?}")
+        });
+        // A program's class is a constant: an exit status, which no program
+        // can name, is `NonzeroExit` of any status.
+        match (&node, &native) {
+            (VerifyError::NonzeroExit { .. }, VerifyError::NonzeroExit { .. }) => {}
+            _ => assert_eq!(node, native, "{what}"),
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The merge
 // ---------------------------------------------------------------------------

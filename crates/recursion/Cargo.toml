@@ -50,6 +50,6 @@ test-support.workspace = true
 loader.workspace = true
 program.workspace = true
 trace.workspace = true
-# `host::check`, which `tests/rx_vs_native.rs` holds a node's execution to,
+# `host::check`, which `tests/leaf_rx.rs` and `tests/join_rx.rs` hold a node's execution to,
 # every shard against its circuit (check 2 of `docs/spec/recursion.md` §6.6).
 host.workspace = true

@@ -297,6 +297,20 @@ pub fn run_join(
     run_join_in(Layout::native(), input, leaf, children, closings)
 }
 
+/// [`run_join_in`], each call shown to `watch` before it runs, as
+/// [`run_watched`] shows a leaf's: a test's view of a join's calls, which
+/// it lays out again and holds the RX run to.
+pub fn run_join_watched(
+    layout: Layout,
+    input: &NodeInput,
+    leaf: &Leaf,
+    children: &[Item],
+    closings: &[Closing],
+    watch: Watch,
+) -> Result<Run, Refusal> {
+    run_items(layout, input, leaf, children, closings, Some(watch))
+}
+
 /// [`run_join`] in `layout`.
 pub fn run_join_in(
     layout: Layout,

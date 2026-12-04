@@ -1,49 +1,24 @@
-//! The node (`docs/spec/recursion.md` §3, §4): `START`, `FLIP`, `FINISH`,
-//! `CLOSE`, `BATCH_BEGIN`, `BATCH_END` and `MERGE` on synthetic ledgers,
-//! natively, each refusal with its class; every node program emitted under
-//! its spec (§6.3, L2–L5), the shared parts of §6.4 among them — `SHARD`,
-//! `SHARD_END`, `PROFILE`, `GROUP`, `TERMINAL` and the response's walk —
-//! each smaller than the whole program it shares a part of; and the node's
-//! native run held to `verifier::verify_block` on a proved block (check 1
-//! of §6.6), a padded batch among them, with the mask's and the kinds'
-//! refusals (§5.1) and `Refusal::Menu`, `#[ignore]`d with the proving
-//! suites.
-//!
-//! **Compiled out** until stage 4b: a join over its children and closings (K-shard stage 3b).
-#![cfg(any())]
+//! The node's fixed programs and the batch's ends (`docs/spec/recursion.md`
+//! §4.3, §4.5, §4.6): `START`, `FLIP`, `FINISH`, `BATCH_BEGIN(K)` and
+//! `MERGE` on synthetic ledgers, natively, each refusal with its class.
+//! The closing's programs are `tests/join.rs`'s, the leaf's walk and opening
+//! `tests/leaf.rs`'s and `tests/opening.rs`'s, and a node's RX run against
+//! its native one `tests/leaf_rx.rs`'s and `tests/join_rx.rs`'s.
 
-#[path = "../../prover/tests/common/mod.rs"]
-mod common;
-
-use constants::family;
 use constants::guest_memory::{ADVICE_ORIGIN, PUBLIC_INPUT_ORIGIN, PUBLIC_OUTPUT_ORIGIN};
 use constants::recursion::{phase, seal};
-use constants::transcript_tags as tags;
 use field::{Fp, Fp2};
-use pcs_verify::params::Grouping;
 use pcs_verify::SetupClaim;
-use prover::ProverSetup;
-use recursion::builder::{At, Builder, LANE_BYTES};
-use recursion::emit::{self, EmitError, Spec, Stores};
-use recursion::native::{self, Item, Refusal};
+use recursion::builder::LANE_BYTES;
 use recursion::node::batch::{self as steps, stage};
-use recursion::node::{self, specs, Blob, Layout, Node, JOURNAL_LANES};
-use recursion::programs::frame::Cursor;
-use recursion::programs::frame::{self, native_lanes, Context, Record, BASE, NODE};
-use recursion::programs::opening::terms::profile_len;
-use recursion::programs::opening::{self, Kind, Passed, Pending, Root};
-use recursion::programs::response::PIECES;
-use recursion::programs::shard;
-use recursion::programs::shard::Batch;
-use recursion::programs::terminal::{self, Term};
-use recursion::table::names;
+use recursion::node::{self, Layout, Node, JOURNAL_LANES};
+use recursion::programs::frame::{self, native_lanes, Record};
+use recursion::programs::shard::{self, Batch};
 use recursion::{Fail, Native, Tape};
-use transcript::{Digest, RATE, WIDTH};
-use verifier_core::node::legacy::closing;
-use verifier_core::node::legacy::{blocks_chain, blocks_link, NodeJournal};
+use transcript::{Digest, RATE};
 use verifier_core::{
-    commitment_digest, derive_global_phase, public_io_words, seal as seal_of, verify_shard_local,
-    BlockClaim, BlockProof, NodeInput, ProgramIdentity, VerifyError, ZERO_DIGEST,
+    public_io_words, seal as seal_of, BoundaryState, Cursor, GlobalChallenges, GlobalSponge,
+    NodeInput, NodeJournal, ProgramIdentity, VerifyError, ZERO_DIGEST,
 };
 
 fn layout() -> Layout {
@@ -198,17 +173,18 @@ fn claim() -> SetupClaim {
     }
 }
 
-/// A node blob that took one block and holds `claim()`.
+/// A node blob that took one item and holds `claim()`, its claims chain
+/// `h_start = digest(4)` to `h_end = digest(5)` over one block.
 fn node_blob(items: u64, claim: &SetupClaim) -> Vec<Fp> {
     let i = input(3);
-    let mut n = frame::initial_node(i.layer, &i.fam());
+    let n = frame::initial_node(i.layer, &i.fam());
     let mut v = Node::from_lanes(&n);
     v.items = Fp::from_u64(items);
     v.claim = seal_of(seal::CLAIM, &node::claim_lanes(claim));
     v.nblocks = Fp::ONE;
-    v.blocks = digest(5);
-    n = v.lanes();
-    n
+    v.h_start = digest(4);
+    v.h_end = digest(5);
+    v.lanes()
 }
 
 fn finish(r: &Record<Fp>, node_lanes: &[Fp], claim: &[Fp]) -> Result<Native, Fail> {
@@ -222,7 +198,8 @@ fn finish(r: &Record<Fp>, node_lanes: &[Fp], claim: &[Fp]) -> Result<Native, Fai
 }
 
 /// §4.6, §1.2: `FINISH` writes the journal of the node blob and the claim
-/// behind the length word, as `NodeJournal::to_bytes` lays it.
+/// behind the length word, as `NodeJournal::to_bytes` lays it: its 636
+/// bytes, the claims chain's two ends among them.
 #[test]
 fn finish_writes_the_journal() {
     let c = claim();
@@ -234,19 +211,21 @@ fn finish_writes_the_journal() {
         .collect();
     let i = input(3);
     let want = NodeJournal {
-        fam: i.fam(),
         layer: i.layer,
+        fam: i.fam(),
         setup: c,
         nblocks: 1,
-        blocks: digest(5),
         nsegs: 0,
+        h_start: digest(4),
+        h_end: digest(5),
         segs: ZERO_DIGEST,
     };
-    assert_eq!(bytes[..4], 572u32.to_le_bytes());
-    assert_eq!(bytes[4..], want.to_bytes()[..]);
+    let journal = want.to_bytes();
+    assert_eq!(journal.len(), 636);
+    assert_eq!(bytes[..4], (journal.len() as u32).to_le_bytes());
+    assert_eq!(bytes[4..4 + journal.len()], journal[..]);
 }
 
-/// `FINISH` refuses a node that took nothing, a claim not its blob's, an
 /// open batch or context, and another phase.
 #[test]
 fn finish_refuses_what_is_not_a_finished_node() {
@@ -276,231 +255,79 @@ fn finish_refuses_what_is_not_a_finished_node() {
 }
 
 // ---------------------------------------------------------------------------
-// CLOSE
+// BATCH_BEGIN and MERGE
 // ---------------------------------------------------------------------------
 
-/// A `BASE` context every check of `CLOSE` passes: the cursor at `(5,
-/// h_star)`, both strings seen, `R_b·P_read = 3·4 = 2·6 = W_b·P_write`.
-fn closed_context() -> Context<Fp2> {
-    let base = |k: u64| Fp2::from(Fp::from_u64(k));
-    Context {
-        kind: base(BASE),
-        layer: base(0),
-        identity: d2(&digest(1)),
-        io: d2(&digest(2)),
-        glob: core::array::from_fn(|j| x(j as u64)),
-        n: base(5),
-        h_star: d2(&digest(3)),
-        next: base(5),
-        chain: d2(&digest(3)),
-        products: [base(4), base(6)],
-        factors: [base(2), base(3)],
-        d_in: d2(&digest(6)),
-        d_out: d2(&digest(7)),
-        seen: [base(1), base(1)],
-        child: [base(0); RATE],
-    }
-}
-
-fn close(ctx: &Context<Fp2>) -> Result<recursion::node::Left<Fp2>, Fail> {
-    let c = claim();
-    let n = node_blob(1, &c);
-    let ctx = native_lanes(&ctx.lanes());
-    let r = record(phase::IDLE, &n, [&ctx, &[]], &[]);
-    let mut m = ledger_at(&r);
-    let mut data = r.lanes();
-    data.extend_from_slice(&ctx);
-    data.extend_from_slice(&n);
-    call(&mut m, &data, |b| node::close(b, &layout().ledger, 0))
-}
-
-/// §4.4: `CLOSE(0)` of a context every closing check passes appends its
-/// `(identity, io)` to `blocks`, counts it, and closes the context.
-#[test]
-fn close_appends_the_block_claim() {
-    let left = close(&closed_context()).expect("CLOSE");
-    let (_, lanes) = left
-        .blobs
-        .iter()
-        .find(|(b, _)| *b == Blob::Node)
-        .expect("CLOSE rewrites the node blob");
-    let n = Node::from_lanes(&native_lanes(lanes));
-    let claim = BlockClaim {
-        identity: ProgramIdentity(digest(1)),
-        io: digest(2),
-    };
-    assert_eq!(n.blocks, blocks_link(&digest(5), &claim));
-    assert_eq!((n.nblocks, n.items), (Fp::from_u64(2), Fp::from_u64(2)));
-    assert_eq!(left.record.ctx[0], [Fp2::ZERO; RATE]);
-}
-
-/// `CLOSE` refuses with closing's classes (`docs/spec/proof.md` §10.3).
-#[test]
-fn close_refuses_with_closings_classes() {
-    type Edit = fn(&mut Context<Fp2>);
-    let cases: [(Edit, VerifyError); 7] = [
-        (|c| c.next = Fp2::from(Fp::from_u64(4)), closing::RANGE),
-        (|c| c.chain[0] += Fp2::ONE, closing::CHAIN),
-        (|c| c.seen[0] = Fp2::ZERO, closing::INPUT_ONCE),
-        (
-            |c| c.seen[1] = Fp2::from(Fp::from_u64(2)),
-            closing::OUTPUT_ONCE,
-        ),
-        (|c| c.products[0] += Fp2::ONE, closing::UNRECONCILED),
-        (
-            |c| {
-                c.products = [Fp2::ZERO; 2];
-            },
-            closing::UNRECONCILED,
-        ),
-        (|c| c.kind = Fp2::from(Fp::from_u64(NODE)), frame::ORDER),
-    ];
-    for (edit, want) in cases {
-        let mut c = closed_context();
-        edit(&mut c);
-        assert_eq!(class(close(&c)), want);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// BATCH_BEGIN, BATCH_END, MERGE
-// ---------------------------------------------------------------------------
-
-/// A batch at its end whose segment `closed_context()`, its cursor moved
-/// back to `a = 2`, takes: the input carried, the output not.
-fn ended(ctx: &Context<Fp2>) -> Batch<Fp2> {
-    let base = |k: u64| Fp2::from(Fp::from_u64(k));
-    let mut input = [Fp2::ZERO; 1 + RATE];
-    input[0] = Fp2::ONE;
-    input[1..].copy_from_slice(&ctx.d_in);
-    Batch {
-        stage: base(stage::END),
-        a: base(2),
-        b: base(5),
-        s: base(5),
-        identity: ctx.identity,
-        glob: ctx.glob,
-        chain_a: d2(&digest(8)),
-        chain: d2(&digest(3)),
-        products: [base(2), base(3)],
-        claims: d2(&digest(9)),
-        totals: [Fp2::ZERO; recursion::programs::opening::generic::RUNNING_LANES],
-        strings: [input, [Fp2::ZERO; 1 + RATE]],
-        pending: [Fp2::ZERO; RATE],
-        sponge: [Fp2::ZERO; 1 + WIDTH],
-    }
-}
-
-fn open_context() -> Context<Fp2> {
-    let base = |k: u64| Fp2::from(Fp::from_u64(k));
-    Context {
-        next: base(2),
-        chain: d2(&digest(8)),
-        products: [base(2), base(2)],
-        seen: [base(0), base(1)],
-        ..closed_context()
-    }
-}
-
-fn batch_end(batch: &Batch<Fp2>, ctx: &Context<Fp2>) -> Result<recursion::node::Left<Fp2>, Fail> {
-    let b = native_lanes(&batch.lanes());
-    let c = native_lanes(&ctx.lanes());
-    let r = record(phase::BATCH, &node_blob(1, &claim()), [&c, &[]], &b);
-    let mut m = ledger_at(&r);
-    let mut data = r.lanes();
-    data.extend_from_slice(&b);
-    data.extend_from_slice(&c);
-    call(&mut m, &data, |bd| {
-        steps::batch_end(bd, &layout().ledger, 0)
-    })
-}
-
-/// §4.3 item 4: `BATCH_END(0)` takes the segment into `ctx0` — the cursor
-/// moved to `(b, h_b)`, the input seen, the products multiplied in — and
-/// the context then closes (`closed_context`).
-#[test]
-fn batch_end_takes_the_segment_into_its_context() {
-    let left = batch_end(&ended(&open_context()), &open_context()).expect("BATCH_END");
-    let (_, lanes) = left
-        .blobs
-        .iter()
-        .find(|(b, _)| *b == Blob::Ctx(0))
-        .expect("the context");
-    assert_eq!(Context::from_lanes(&native_lanes(lanes)), closed_context());
-    assert_eq!(left.record.batch, [Fp2::ZERO; RATE]);
-    assert_eq!(left.record.phase, Fp2::from(Fp::from_u64(phase::IDLE)));
-}
-
-/// `BATCH_END` refuses a segment its context does not take, with closing's
-/// per-segment classes, and a batch not at its end.
-#[test]
-fn batch_end_refuses_with_the_per_segment_classes() {
-    type Edit = fn(&mut Batch<Fp2>);
-    let cases: [(Edit, VerifyError); 7] = [
-        (|b| b.identity[2] += Fp2::ONE, closing::IDENTITY),
-        (|b| b.glob[5] += Fp2::ONE, closing::GLOB),
-        (|b| b.a = Fp2::from(Fp::from_u64(3)), closing::RANGE),
-        (|b| b.chain_a[7] += Fp2::ONE, closing::CHAIN),
-        (|b| b.strings[0][4] += Fp2::ONE, closing::INPUT),
-        (
-            |b| {
-                b.strings[1][0] = Fp2::ONE;
-                b.strings[1][1..].copy_from_slice(&d2(&digest(7)));
-            },
-            closing::OUTPUT_ONCE,
-        ),
-        (
-            |b| b.stage = Fp2::from(Fp::from_u64(stage::MERGE)),
-            frame::ORDER,
-        ),
-    ];
-    for (edit, want) in cases {
-        let mut b = ended(&open_context());
-        edit(&mut b);
-        assert_eq!(class(batch_end(&b, &open_context())), want);
-    }
-    // A string seen before is not carried again.
-    let mut seen = open_context();
-    seen.seen[0] = Fp2::ONE;
-    assert_eq!(
-        class(batch_end(&ended(&open_context()), &seen)),
-        closing::INPUT_ONCE
-    );
-}
-
-/// `BATCH_BEGIN` opens a batch whose blob is `shard::run::begin`'s, and
-/// refuses a batch open, another phase, and a range of 0 or 257 shards.
-#[test]
-fn batch_begin_opens_the_shards_stage() {
-    let glob = verifier_core::GlobalChallenges {
+fn glob() -> GlobalChallenges {
+    GlobalChallenges {
         memory: core::array::from_fn(|j| x(j as u64)),
         digest: x(9),
-    };
+    }
+}
+
+/// The boundary state at position `a`: a global sponge mid-absorb and a
+/// cursor past two shards, its seal its own.
+fn start_at(a: u32) -> BoundaryState {
+    let mut cursor = Cursor::ZERO;
+    cursor.counts[0] = 1;
+    cursor.counts[3] = 1;
+    let seal = cursor.seal();
+    BoundaryState {
+        position: a,
+        global: GlobalSponge {
+            lanes: core::array::from_fn(|j| Fp::from_u64(70 + j as u64)),
+            at: 3,
+        },
+        cursor,
+        seal,
+    }
+}
+
+/// `BATCH_BEGIN(K)`'s data for `[a, end)` of the block `(identity, kt)`
+/// from `start`, as the leaf's run lays it (`node::run`).
+fn begin_data(r: &Record<Fp>, a: u32, end: u32, start: &BoundaryState) -> Vec<Fp> {
+    let mut data = r.lanes();
+    data.extend_from_slice(&digest(1));
+    data.extend_from_slice(&digest(2));
+    let g = glob();
+    for v in g.memory.iter().chain([&g.digest]) {
+        data.extend([v.c0, v.c1]);
+    }
+    data.extend([Fp::from_u64(a.into()), Fp::from_u64(end.into())]);
+    data.extend(shard::run::sponge_lanes(&start.global));
+    data.extend(start.cursor.lanes());
+    data
+}
+
+/// §4.3: `BATCH_BEGIN(K)` opens the shards' stage at `s = a` from the
+/// boundary state, as `shard::run::begin` lays the batch blob, and refuses a
+/// batch of no shard or of more than `K`, a batch still open, and another
+/// phase.
+#[test]
+fn batch_begin_opens_the_shards_stage() {
+    const K: usize = 4;
     let begin = |r: &Record<Fp>, a: u32, end: u32| {
         let mut m = ledger_at(r);
-        let mut data = r.lanes();
-        data.extend_from_slice(&digest(1));
-        for v in glob.memory.iter().chain([&glob.digest]) {
-            data.extend([v.c0, v.c1]);
-        }
-        data.extend([Fp::from_u64(a.into()), Fp::from_u64(end.into())]);
-        data.extend_from_slice(&digest(8));
-        call(&mut m, &data, |b| steps::batch_begin(b, &layout().ledger))
+        let data = begin_data(r, a, end, &start_at(a));
+        call(&mut m, &data, |b| {
+            steps::batch_begin(b, &layout().ledger, K)
+        })
     };
     let n = node_blob(1, &claim());
-    let idle = record(phase::IDLE, &n, [&[Fp::ONE], &[]], &[]);
+    let idle = record(phase::IDLE, &n, [&[], &[]], &[]);
     let left = begin(&idle, 2, 5).expect("BATCH_BEGIN");
     let (_, lanes) = left
         .blobs
         .iter()
-        .find(|(b, _)| *b == Blob::Batch)
+        .find(|(b, _)| *b == node::Blob::Batch)
         .expect("the batch blob");
-    let want = recursion::programs::shard::run::begin(&digest(1), &glob, [2, 5], &digest(8));
+    let want = shard::run::begin(&digest(1), &digest(2), &glob(), [2, 5], &start_at(2));
     assert_eq!(native_lanes(lanes), want);
+    assert!(begin(&idle, 2, 2 + K as u32).is_ok(), "K shards");
     assert_eq!(class(begin(&idle, 5, 5)), steps::BATCH_LEN);
-    assert_eq!(class(begin(&idle, 2, 259)), steps::BATCH_LEN);
-    let open = record(phase::IDLE, &n, [&[], &[]], &[Fp::ONE]);
-    assert_eq!(class(begin(&open, 2, 5)), frame::ORDER);
+    assert_eq!(class(begin(&idle, 2, 3 + K as u32)), steps::BATCH_LEN);
+    let batch = record(phase::IDLE, &n, [&[], &[]], &[Fp::ONE]);
+    assert_eq!(class(begin(&batch, 2, 5)), frame::ORDER);
     let other = record(phase::OPEN_0, &n, [&[], &[]], &[]);
     assert_eq!(class(begin(&other, 2, 5)), frame::ORDER);
 }
@@ -511,7 +338,13 @@ fn batch_begin_opens_the_shards_stage() {
 fn merge_refuses_a_first_claim_twice_and_a_running_claim_not_the_nodes() {
     let c = claim();
     let n = node_blob(1, &c);
-    let mut batch = ended(&open_context());
+    let mut batch = Batch::from_lanes(&shard::run::begin(
+        &digest(1),
+        &digest(2),
+        &glob(),
+        [2, 5],
+        &start_at(2),
+    ));
     batch.stage = Fp2::from(Fp::from_u64(stage::MERGE));
     let p = node::claim_lanes(&c);
     batch.pending = d2(&seal_of(seal::BATCH, &p));
@@ -533,459 +366,4 @@ fn merge_refuses_a_first_claim_twice_and_a_running_claim_not_the_nodes() {
         steps::merge(bd, &layout().ledger, false)
     });
     assert_eq!(class(running), frame::BLOB);
-}
-
-// ---------------------------------------------------------------------------
-// The RX back end: each program under its spec
-// ---------------------------------------------------------------------------
-
-/// §6.3, L2–L5: every node program of a fixed shape is admitted under its
-/// spec — `START`'s frames exempt, every other store anchored, op 0 the
-/// load L2 names.
-#[test]
-fn the_node_programs_are_admitted_under_their_specs() {
-    let l = layout();
-    let ledger = l.ledger;
-    let phase = specs::phase(&ledger);
-    emit::program("START", &specs::start(&l), |b| node::start(b, &l)).expect("START");
-    emit::program("FLIP", &specs::flip(&ledger), |b| node::flip(b, &ledger)).expect("FLIP");
-    emit::program("FINISH", &specs::finish(&ledger), |b| {
-        node::finish(b, &ledger)
-    })
-    .expect("FINISH");
-    emit::program("CLOSE", &phase, |b| {
-        node::close(b, &ledger, 0);
-    })
-    .expect("CLOSE");
-    emit::program("BATCH_BEGIN", &phase, |b| {
-        steps::batch_begin(b, &ledger);
-    })
-    .expect("BATCH_BEGIN");
-    emit::program("BATCH_END", &phase, |b| {
-        steps::batch_end(b, &ledger, 0);
-    })
-    .expect("BATCH_END");
-    for first in [true, false] {
-        emit::program("MERGE", &phase, |b| {
-            steps::merge(b, &ledger, first);
-        })
-        .expect("MERGE");
-    }
-}
-
-/// The batch shape the shared parts are emitted for: a shard of `M` and `S`,
-/// then one of all three groups; its root, under `Grouping::Shard`.
-fn shape() -> Root {
-    let kinds = [
-        Kind {
-            num_vars: 12,
-            columns: [3, 0, 2],
-        },
-        Kind {
-            num_vars: 13,
-            columns: [3, 1, 2],
-        },
-    ];
-    Root::new(&kinds, Grouping::Shard).expect("a table plans it")
-}
-
-/// §6.3, L2–L5, for the shared parts of §6.4: `SHARD(f, h)` of a window
-/// family and of a public window, `SHARD_END` at its four positions,
-/// `ROOT` at its four, `PROFILE`, every `GROUP` and `ROOT_END` of a shape,
-/// its tail's `FOLD`s and `TERMINAL`, and the response's walk, `RESPONSE`
-/// at each piece and `RESPONSE_END` at each remainder: each admitted under
-/// the phase spec, op 0 the ledger load, its one store last and anchored.
-#[test]
-fn the_shared_parts_are_admitted_under_their_specs() {
-    let ledger = layout().ledger;
-    let phase = specs::phase(&ledger);
-    for (f, h) in [(family::INIT_TEARDOWN, 16), (family::PUBLIC_INPUT, 12)] {
-        let c = constraints::family_circuit(f, h).expect("a registered circuit");
-        emit::program("SHARD", &phase, |b| {
-            shard::shard(b, &ledger, &c);
-        })
-        .unwrap_or_else(|e| panic!("SHARD({f}, 2^{h}): {e}"));
-    }
-    for at in [2, 4, 6, 8] {
-        emit::program("SHARD_END", &phase, |b| {
-            shard::shard_end(b, &ledger, at);
-        })
-        .unwrap_or_else(|e| panic!("SHARD_END({at}): {e}"));
-    }
-    let root = shape();
-    for at in [2, 4, 6, 8] {
-        emit::program("ROOT", &phase, |b| {
-            steps::root(b, &ledger, &root, at);
-        })
-        .unwrap_or_else(|e| panic!("ROOT({at}): {e}"));
-    }
-    emit::program("PROFILE", &phase, |b| {
-        steps::profile(b, &ledger, &root);
-    })
-    .expect("PROFILE");
-    for g in 0..root.groups() {
-        emit::program("GROUP", &phase, |b| {
-            steps::group(b, &ledger, &root, g);
-        })
-        .unwrap_or_else(|e| panic!("GROUP({g}): {e}"));
-    }
-    emit::program("ROOT_END", &phase, |b| {
-        steps::root_end(b, &ledger, &root);
-    })
-    .expect("ROOT_END");
-    let schedule = root.plan.schedule.clone();
-    for h in 1..schedule.folds() {
-        emit::program("FOLD", &phase, |b| {
-            steps::fold(b, &ledger, &schedule, h, 4);
-        })
-        .unwrap_or_else(|e| panic!("FOLD({h}): {e}"));
-    }
-    emit::program("TERMINAL", &phase, |b| {
-        steps::terminal(b, &ledger, &schedule, 4);
-    })
-    .expect("TERMINAL");
-    let (bits, k, _) = Term::new(&schedule).lanes();
-    for n in PIECES {
-        emit::program("RESPONSE", &phase, |b| {
-            steps::response(b, &ledger, bits, n);
-        })
-        .unwrap_or_else(|e| panic!("RESPONSE({bits}, {n}): {e}"));
-    }
-    for r in 0..k {
-        emit::program("RESPONSE_END", &phase, |b| {
-            steps::response_end(b, &ledger, bits, r);
-        })
-        .unwrap_or_else(|e| panic!("RESPONSE_END({bits}, {r}): {e}"));
-    }
-}
-
-/// `RX_ARITH` ops of a body emitted with no store.
-fn arith(name: &str, body: impl FnOnce(&mut emit::Emit)) -> u64 {
-    emit::program(name, &Spec::new(Stores::None), body)
-        .unwrap_or_else(|e| panic!("{name}: {e}"))
-        .counts
-        .arith
-}
-
-/// **What sharing saves** (§6.4): every `GROUP` of a shape reading
-/// `PROFILE`'s profile holds fewer `RX_ARITH` ops than computing its own,
-/// and `TERMINAL` with its response left to the walk fewer than the whole
-/// terminal. The table holds the shared part once a root, a class and `k`.
-#[test]
-fn a_shared_part_takes_its_ops_out_of_the_programs_that_share_it() {
-    let root = shape();
-    let n = profile_len(&root.plan);
-    for g in 0..root.groups() {
-        let own = arith("GROUP, its own profile", |b| {
-            let mut cur = Cursor(0);
-            let mut p = Pending::load(b, &root.plan, &mut cur);
-            opening::group(b, &root, g, &mut p, &mut cur);
-        });
-        let shared = arith("GROUP, the root's profile", |b| {
-            let mut cur = Cursor(0);
-            let mut p = Pending::load(b, &root.plan, &mut cur);
-            let f = b.load_ext(cur.take(2 * n), n);
-            opening::group_with(b, &root, g, &mut p, Some(&f), &mut cur);
-        });
-        assert!(shared < own, "GROUP({g}): {shared} ≥ {own}");
-    }
-    let schedule = root.plan.schedule.clone();
-    let term = Term::new(&schedule);
-    let whole = arith("the whole terminal", |b| {
-        let mut cur = Cursor(0);
-        let (mut sp, _) = b.restore_load(cur.take(16), 4, 8);
-        let last = Passed::load(b, term.vars(), true, &mut cur);
-        terminal::terminal(b, &term, &mut sp, &last, &mut cur);
-    });
-    let split = arith("TERMINAL's terminal", |b| {
-        let mut cur = Cursor(0);
-        let (sp, _) = b.restore_load(cur.take(16), 4, 8);
-        let last = Passed::load(b, term.vars(), true, &mut cur);
-        terminal::split(b, &term, sp, &last, &mut cur);
-    });
-    assert!(split < whole, "TERMINAL: {split} ≥ {whole}");
-}
-
-/// L2: a phase program whose op 0 loads anything but `LEDGER_IN` is
-/// refused, though its one store is last and anchored.
-#[test]
-fn a_phase_program_whose_op_0_is_not_the_ledger_load_is_refused() {
-    let ledger = layout().ledger;
-    let r = emit::program("elsewhere", &specs::phase(&ledger), |b| {
-        let x = b.load(At::Abs(ledger.output + 0x1000), RATE);
-        b.store(ledger.output, &x);
-    });
-    assert_eq!(r.map(|_| ()), Err(EmitError::Op0 { at: ledger.input }));
-}
-
-// ---------------------------------------------------------------------------
-// Check 1: the native run against verify_block, on a proved block
-// ---------------------------------------------------------------------------
-
-/// `guests/public-io`'s advice in its own suite.
-fn advice() -> Vec<u8> {
-    (0..64u8)
-        .map(|i| i.wrapping_mul(37).wrapping_add(11))
-        .collect()
-}
-
-/// The public-io block, proved under a menu of one shape, its statement's
-/// kinds: one batch, every position marked (`docs/spec/recursion.md`
-/// §5.1); and that menu, the node's class's.
-fn public_io() -> (ProverSetup, BlockProof, Vec<Vec<Kind>>) {
-    let setup = common::public_io_setup();
-    let io = common::public_io_io(&advice());
-    let shape = common::statement_kinds(&setup, &io);
-    let block = common::streamed_k(&setup, &io, shape.len() as u32);
-    (setup, block, vec![shape])
-}
-
-/// The class's kind, with a `Constraint`'s layer and a `Lookup`'s channel,
-/// and no `NonzeroExit` status (`docs/spec/recursion.md` §6.6).
-fn kind(e: &VerifyError) -> (u8, u64) {
-    match e {
-        VerifyError::NonzeroExit { .. } => (0, 0),
-        VerifyError::Statement(_) => (1, 0),
-        VerifyError::Malformed(_) => (2, 0),
-        VerifyError::Constraint { layer } => (3, *layer as u64),
-        VerifyError::Lookup { channel } => (4, (*channel).into()),
-        VerifyError::MemoryArgument(_) => (5, 0),
-        VerifyError::Opening(_) => (6, 0),
-    }
-}
-
-/// **Check 1 on an honest block**: the node accepts the block
-/// `verify_block` accepts; its one claim is the block's `(identity, io)`, its
-/// journal that claim's chain, no segment, and a setup claim that holds; its
-/// calls run from `START` to `FINISH`, a `FLIP` after every phase call.
-#[test]
-#[ignore = "K-shard stage 3/4: a 2^20 statement; run with --include-ignored --test-threads=1"]
-fn a_proved_block_runs_as_verify_block() {
-    let (setup, block, menu) = public_io();
-    let (vk, public) = (&setup.vk, block.statement().clone());
-    verifier::verify_block(vk, &block, &public, 0).expect("verify_block accepts it");
-    let i = input(1);
-    let run =
-        native::run(&i, &menu, &[Item::Block { vk, block: &block }]).expect("the node accepts it");
-
-    let claim = BlockClaim {
-        identity: vk.identity,
-        io: transcript::io_digest(&public.input, &public.output),
-    };
-    assert_eq!(run.lists.claims, [claim]);
-    assert!(run.lists.segments.is_empty());
-    let j = &run.journal;
-    assert_eq!((j.fam, j.layer), (i.fam(), i.layer));
-    assert_eq!((j.nblocks, j.blocks), (1, blocks_chain(&[claim])));
-    assert_eq!((j.nsegs, j.segs), (0, ZERO_DIGEST));
-    verifier_core::check_setup_claim(vk, &j.setup).expect("the node's claim holds");
-
-    let names: Vec<&str> = run.calls.iter().map(|c| c.program.as_str()).collect();
-    assert_eq!(names.first(), Some(&"START"));
-    assert_eq!(names.last(), Some(&"FINISH"));
-    for pair in names[1..names.len() - 1].chunks(2) {
-        assert_ne!(pair[0], "FLIP");
-        assert_eq!(pair[1], "FLIP");
-    }
-    let batches = block.openings().len();
-    let count = |p: &str| names.iter().filter(|n| n.starts_with(p)).count();
-    assert_eq!(count("BATCH_BEGIN"), batches);
-    assert_eq!(count("MERGE(first)"), 1);
-    assert_eq!(count("MERGE"), batches);
-    assert_eq!(count("CLOSE(0)"), 1);
-    // The shared parts (§6.4): a SHARD_END a SHARD, a PROFILE and a walk's
-    // end a batch.
-    let shards = block.shards.len();
-    assert_eq!(count("SHARD("), shards);
-    assert_eq!(count("SHARD_END("), shards);
-    assert_eq!(count("PROFILE"), batches);
-    assert_eq!(count("RESPONSE_END("), batches);
-    // A GROUP a position of the batch's shape.
-    assert_eq!(count("GROUP("), menu[0].len());
-}
-
-/// **Check 1 on tampered blocks**: a GKR round, a fold's nonce, the
-/// terminal's merge and a range stage altered, the node refuses with
-/// `verify_block`'s class; a proof's root altered, which `verify_block`
-/// refuses at B5 as `MemoryArgument`, the node refuses at `CLOSE` as
-/// `Statement` (`docs/spec/recursion.md` §7).
-#[test]
-#[ignore = "K-shard stage 3/4: a 2^20 statement; run with --include-ignored --test-threads=1"]
-fn a_tampered_block_is_refused_as_verify_block_refuses_it() {
-    let (setup, honest, menu) = public_io();
-    let vk = &setup.vk;
-    let i = input(1);
-    let both = |block: &verifier_core::BlockProof| {
-        let public = block.statement().clone();
-        let native = verifier::verify_block(vk, block, &public, 0).map(|_| ());
-        let node = native::verdict(&native::run(&i, &menu, &[Item::Block { vk, block }]));
-        (native, node)
-    };
-
-    type Edit = fn(&mut verifier_core::BlockProof);
-    let same: [Edit; 4] = [
-        |b| b.shards[0].gkr.layers[0].rounds[0][0] += Fp2::ONE,
-        |b| b.openings[0].opening.folds[0].nonce ^= 1,
-        |b| b.openings[0].opening.terminal.merge.s += Fp2::ONE,
-        |b| b.openings[0].opening.folds[0].range[0].claims[0] += Fp2::ONE,
-    ];
-    for (k, edit) in same.into_iter().enumerate() {
-        let mut block = honest.clone();
-        edit(&mut block);
-        let (native, node) = both(&block);
-        let (native, node) = (native.expect_err("refused"), node.expect_err("refused"));
-        assert_eq!(
-            kind(&native),
-            kind(&node),
-            "tamper {k}: {native:?} vs {node:?}"
-        );
-    }
-
-    let mut block = honest.clone();
-    block.shards[0].outputs[0] += Fp2::ONE;
-    let (native, node) = both(&block);
-    assert!(matches!(native, Err(VerifyError::MemoryArgument(_))));
-    assert_eq!(node, Err(closing::CHAIN));
-}
-
-/// A refusal of the run's plan names `verify_block`'s class before any call:
-/// a batch past the block's shards.
-#[test]
-#[ignore = "a 2^20 statement; run with --include-ignored --test-threads=1"]
-fn a_batch_past_the_blocks_shards_has_no_advice() {
-    let (setup, mut block, menu) = public_io();
-    let n = block.shards.len() as u32;
-    block.openings.last_mut().expect("a batch").end = n + 1;
-    let r = native::run(
-        &input(1),
-        &menu,
-        &[Item::Block {
-            vk: &setup.vk,
-            block: &block,
-        }],
-    );
-    assert!(matches!(r, Err(Refusal::Plan(VerifyError::Statement(_)))));
-}
-
-// ---------------------------------------------------------------------------
-// Batch shapes (§5.1): the kinds in the links
-// ---------------------------------------------------------------------------
-
-/// The add/sub statement's block in one batch, `K` the length of a shape of
-/// its statement's kinds and a second of its last kind after them, the fixed
-/// order's padded shape; and that shape. Blocks open no padding now: the
-/// K-shard stage 3 replaces these shapes with the generic opening.
-fn padded() -> (ProverSetup, BlockProof, Vec<Kind>) {
-    let setup = common::setup();
-    let mut shape = common::statement_kinds(&setup, &common::empty_io());
-    shape.push(*shape.last().expect("a shard"));
-    let block = common::streamed_k(&setup, &common::empty_io(), shape.len() as u32);
-    (setup, block, shape)
-}
-
-/// A recorded call's program re-run on `data`, its ledger at the `R` the
-/// data begins with.
-fn rerun<T>(data: &[Fp], body: impl FnOnce(&mut Native) -> T) -> Result<T, Fail> {
-    let r = Record::from_lanes(&data[..Record::<Fp>::LANES]);
-    call(&mut ledger_at(&r), data, body)
-}
-
-/// The data of a recorded call of `program`.
-fn data_of(run: &native::Run, program: &str) -> Vec<Fp> {
-    run.calls
-        .iter()
-        .find(|c| c.program == program)
-        .unwrap_or_else(|| panic!("a call of {program}"))
-        .data
-        .clone()
-}
-
-/// `kind` with two of its groups' counts traded where they differ: alike in
-/// variables and column total, its columns split otherwise between its
-/// commitments; `None` where every group it has is of one count.
-fn traded(kind: Kind) -> Option<Kind> {
-    let present = kind.present();
-    for (x, &p) in present.iter().enumerate() {
-        for &q in &present[x + 1..] {
-            if kind.columns[p] != kind.columns[q] {
-                let mut k = kind;
-                k.columns.swap(p, q);
-                return Some(k);
-            }
-        }
-    }
-    None
-}
-
-/// **A kind swapped in the claim chain is refused** (§5.1 item 4): the
-/// producer chain, rebuilt natively a shard at a time from the block, each
-/// link its shard's kind by its circuit, is the one the run's `SHARD`s left;
-/// rebuilt with one shard's kind traded for one alike in variables and
-/// column total it differs, and `ROOT_END`, re-run with it as `B.claims`,
-/// refuses the consumer chain the `GROUP`s made under the shape's kinds as
-/// `CLAIMS` — every check before that one holding.
-#[test]
-#[ignore = "K-shard stage 3/4: proves the add/sub statement, 3.9 GB"]
-fn a_kind_swapped_in_the_claim_chain_is_refused() {
-    let (setup, block, shape) = padded();
-    let vk = &setup.vk;
-    let public = block.statement();
-    let glob = derive_global_phase(vk, public, 0).expect("the statement");
-    let kinds: Vec<Kind> = block
-        .shards
-        .iter()
-        .map(|p| Kind::of_family(vk, p.family).expect("a config family"))
-        .collect();
-    let chain = |kinds: &[Kind]| {
-        let mut chi = ZERO_DIGEST;
-        for (i, proof) in block.shards.iter().enumerate() {
-            let claims = verify_shard_local(vk, &glob, proof, public).expect("the shard");
-            let j = vk
-                .config
-                .families
-                .iter()
-                .position(|(f, _)| *f == proof.family)
-                .expect("a config family");
-            let d_m = commitment_digest(tags::MEMORY_COMMITMENT, &public.memory_commitments[i]);
-            let d_w = commitment_digest(tags::WITNESS_COMMITMENT, &proof.witness_commitment);
-            let d_s = commitment_digest(tags::SETUP_COMMITMENT, &vk.setup_commitments[j]);
-            chi = shard::run::claim_link(
-                &chi,
-                i as u32,
-                &kinds[i],
-                [&d_m, &d_w, &d_s],
-                &claims.point,
-                &claims.values,
-            );
-        }
-        chi
-    };
-    let (at, swapped) = kinds
-        .iter()
-        .enumerate()
-        .find_map(|(i, k)| traded(*k).map(|t| (i, t)))
-        .expect("a kind of two group counts");
-    let mut other = kinds.clone();
-    other[at] = swapped;
-    assert_ne!(chain(&other), chain(&kinds), "the kind is in the link");
-
-    let menu = std::slice::from_ref(&shape);
-    let run = native::run(&input(1), menu, &[Item::Block { vk, block: &block }]).expect("accepted");
-    let root = Root::new(&shape, Grouping::Shard).expect("a table plans it");
-    let ledger = layout().ledger;
-    let mut d = data_of(&run, &names::root_end(0));
-    let b_at = Record::<Fp>::LANES;
-    let mut batch = Batch::from_lanes(&d[b_at..b_at + Batch::<()>::LANES]);
-    assert_eq!(batch.claims, d2(&chain(&kinds)), "the producer chain");
-    assert!(rerun(&d, |b| steps::root_end(b, &ledger, &root)).is_ok());
-    batch.claims = d2(&chain(&other));
-    let lanes = native_lanes(&batch.lanes());
-    d[b_at..b_at + lanes.len()].copy_from_slice(&lanes);
-    let r = Record {
-        batch: seal_of(seal::BATCH, &lanes),
-        ..Record::from_lanes(&d[..b_at])
-    };
-    d[..b_at].copy_from_slice(&r.lanes());
-    let got = rerun(&d, |b| steps::root_end(b, &ledger, &root));
-    assert_eq!(class(got), steps::CLAIMS);
 }
