@@ -180,7 +180,8 @@ This is the one form. The CLI accepts a **final proof** and nothing else ([proof
 §10.4): the proof of a recursion tree's top node, whose journal lists the claim of every block
 verified below it, every segment closed. It reads the four files
 `verifier::proof_archive::write_final` writes, `<dir>/<stem>.vk`, `.public`, `.block` and `.claims`,
-through `read_final`, and runs `verifier::verify_final`, F1 to F6. A block's proof that no node
+through `read_final`, and runs `verifier::verify_final`, F1 to F6, F6 over `.claims` read one claim
+at a time. A block's proof that no node
 verified is not one: its key's identity is not an admitted one (F1), and its archive
 ([proof.md](spec/proof.md) §9) has no `.claims`. A shard's proof carries no opening, and no form
 takes it. The `block` form is retired; `verify_block` stays the library's entry point.
@@ -195,7 +196,8 @@ line, no space, no carriage return, no other case. `proof_archive::write_admitte
 archive's `.identity` is.
 
 Accepted, the CLI prints the final proof's block claims on stdout in block order, the order the
-top journal's claims chain runs over them, a line each, `<identity> <io>`: each digest's 8 lanes'
+top journal's claims chain runs over them, which it kept as F6 streamed them, a line each,
+`<identity> <io>`: each digest's 8 lanes'
 canonical bytes in order, as an identity's
 `to_bytes` lays them, as 128 lowercase hex digits. A line states that the program of `identity`
 exited 0 on the public input and journal whose `io_digest` is `io` ([proof.md](spec/proof.md)

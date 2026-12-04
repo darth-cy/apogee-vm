@@ -80,12 +80,14 @@ closes (`CLOSE(1, BASE)`, §4.4) and its children's, each child's taken as one *
 claim not linked. The node's first claim sets its `h_start`: a link's, the child's, and a closing's,
 the chain's value before the closed block's claim, from the advice. Its parent's link holds that
 value, and at the top the final verifier does. `segs` is `g_n` of `g_0 = 0`,
-`g_{j+1} = digest(SEGMENT: [g_j, the segment's lanes])`. The claims under the node, in block order,
-and its `nsegs` segments, in order, travel beside the proof, never in it ([proof.md](proof.md)
-§10.5). A reader holds the claims to `nblocks` and to the chain from `h_start` to `h_end`, and the
-segments to `nsegs` and `segs`; two lists with one chain are a collision of the 512-bit digest. So a
-child's claims are one link however many there are, and the final verifier recomputes the top's
-chain from the final proof's claims alone ([proof.md](proof.md) §10.4).
+`g_{j+1} = digest(SEGMENT: [g_j, the segment's lanes])`. Its `nsegs` segments, in order, travel
+beside the proof, never in it, and a reader holds them to `nsegs` and `segs`
+([proof.md](proof.md) §10.5). The claims under it travel with no node: a parent links a child by
+its journal's `h_start`, `h_end` and `nblocks` alone, so a child's claims are one link however many
+there are; each block's claim is persisted once, in submission order, by its block's job, and only
+the final proof lists them, over which the final verifier recomputes the top's chain once,
+streaming ([proof.md](proof.md) §10.4). Two lists with one chain are a collision of the 512-bit
+digest.
 
 ### 1.3 What the journal claims
 
@@ -610,8 +612,10 @@ claim, from the `BATCH` of its block, is merged there.
   `dp` into slots 1 to `T − 2`; stores `Σ_0 = seal(LEDGER, R_0)`, `R_0` the `IDLE` phase, the node
   blob `(layer, fam, 0, 0, 0, 0, 0, 0, 0)` and no context or batch.
 - `FINISH`, slot `T − 1`: the ledger check; the phase `IDLE`, no context or batch open; `items`
-  nonzero and `nsegs` at most 2; the running claim from the advice held to `claim`; stores the
-  journal (§1.2) and its length word in the public output window.
+  nonzero and `nsegs` at most 2; `nblocks` below `2^32`, a `RANGE`, before it packs it beside
+  `nsegs` into one lane, the sum of at most `F` children's counts and `F` closings being exact in
+  the field ([proof.md](proof.md) §10.4, "Counts"); the running claim from the advice held to
+  `claim`; stores the journal (§1.2) and its length word in the public output window.
 - `FLIP`: loads `LEDGER_OUT`, stores it at `LEDGER_IN`. The plan runs one after every phase call.
 
 ### 4.7 Phases

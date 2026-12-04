@@ -84,8 +84,9 @@ How the core coordinates with the other Apogee components is canonical in apogee
    the strings' digests, the memory reconciliation — and makes them the block's claim (§10.3). A
    leaf verifies one batch of at most `K` shards and passes its segment up open, closing no block;
    a join verifies at most `F` node proofs and closes the blocks they complete; and each opening
-   merges its setup claim into its node's. The claims go up the tree as one chain in block
-   order. The top node's proof, every segment closed, is the **final proof**; `verify_final`
+   merges its setup claim into its node's. The claims chain goes up the tree in block order, each
+   journal holding its piece by its two ends and a count; each block's claim is stored once and
+   listed only in the final proof. The top node's proof, every segment closed, is the **final proof**; `verify_final`
    checks it, the claims chain, and the one setup claim every opening below it merged into
    (§10.4). Block slots and leaves run first, then, past a barrier, the joins of a tree fixed by
    the blocks' batch counts and `F` ([orchestration.md](spec/orchestration.md) §3.1, §4).

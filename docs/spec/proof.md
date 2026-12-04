@@ -745,9 +745,27 @@ order, ends at its `h_end`, and a join takes each child's claims as one link, wh
 its work is bounded by its fan-in. Two lists of claims that take one value of the chain to one value
 are a collision of the 512-bit digest (§11.1). No description of the tree travels with the claims.
 
+**Counts.** A workload holds 1 to `MAX_WORKLOAD_BLOCKS = 2^32 − 1` blocks
+([orchestration.md](orchestration.md) §4.6), so every `nblocks`, a count of distinct blocks of it,
+fits the journal's `u32`. A join's count is its children's and its closings', at most `F` counts
+below `2^32` and `F` more, far below `p`, so the sum is exact in the field, and `FINISH` holds it
+below `2^32` before it packs it beside `nsegs` into one lane ([recursion.md](recursion.md) §4.6);
+the host adds counts with checked `u32` addition, which a workload within the bound never
+overflows. An empty workload has no leaf, no tree and no final proof: it is refused before any job
+starts.
+
+**The claims travel once.** No node carries the claims under it: a parent links a child by its
+journal's `h_start`, `h_end` and `nblocks` alone (§10.5, [recursion.md](recursion.md) §1.2). Each
+block's claim is persisted once, by its block's job, at its place in submission order
+([orchestration.md](orchestration.md) §4.3), and only the final proof lists the claims, every one
+in block order, streamed: the prover writes them and the final verifier reads them one at a time,
+neither holding the list whole.
+
 A **final proof** is a top node's block and the claims under it, written by
-`verifier::proof_archive::write_final(dir, stem, vk, block, claims)` and read back by
-`read_final(dir, stem)`, each file its form's bytes (§9, §10.5):
+`verifier::proof_archive::write_final(dir, stem, vk, block, claims)`, `claims` a stream of the
+claims in block order whose count is the journal's `nblocks`, and read back by
+`read_final(dir, stem)`, whose claims are a reader of `<stem>.claims` that decodes one claim at a
+time, each file its form's bytes (§9, §10.5):
 
 ```text
 <stem>.vk        the top node's VerifyingKey
@@ -757,7 +775,8 @@ A **final proof** is a top node's block and the claims under it, written by
 ```
 
 `verifier::verify_final(admitted, vk, block, public, claims)`, `admitted` the verifier's list
-of admitted identities from a channel the prover does not control, refuses in order:
+of admitted identities from a channel the prover does not control and `claims` a stream of the
+claims in block order, a slice's or `read_final`'s reader, refuses in order:
 
 | | class | check |
 | --- | --- | --- |
@@ -766,12 +785,13 @@ of admitted identities from a channel the prover does not control, refuses in or
 | F3 | as `verify_block` | `verify_block(vk, block, public, layer)`, `layer` the journal's: B7 checks the top proof's own setup claims |
 | F4 | `Statement` | `nsegs = 0`: no open segment |
 | F5 | `Opening` | `check_setup_claim(vk, journal.setup)`: `S̃(ρ) = s` over the key's prefix |
-| F6 | `Statement` | the journal's `nblocks` is the number of `claims`, its `h_start` is 0, and the chain from it over `claims`, in order, ends at its `h_end` |
+| F6 | `Statement` | the journal's `h_start` is 0; the chain from it over `claims`, in order, one claim at a time, ends at its `h_end`; and the claims, a claim that does not decode refused there, number its `nblocks` |
 
-and returns `claims`. F5 is the claim every opening below the top merged into
+and answers with `nblocks`. F5 is the claim every opening below the top merged into
 ([recursion.md](recursion.md) §4.5): without it no proof below is sound ([pcs.md](pcs.md) §7.3). F6
-recomputes the claims chain once, natively, over the final proof's claims in block order: no node
-walks a claim it did not close. What `verify_final` accepts holds under the composition assumption
+recomputes the claims chain once, natively, over the final proof's claims in block order, in one
+pass and bounded memory, a claim at a time: no node walks a claim it did not close. A caller that
+acts on the claims takes each as F6 streams it and acts once `verify_final` accepts. What `verify_final` accepts holds under the composition assumption
 of [architecture.md](../architecture.md) §4, except with §11's error summed over the tree below it.
 
 **The strings.** A claim's `io` is `io_digest(input, output)` (§2), a digest of the two strings'
@@ -782,8 +802,8 @@ compare with the claim's `io`.
 The `verifier` CLI's one form is `verifier final <admitted> <dir> <stem>` ([tools.md](../tools.md)
 §6). `<admitted>` is the admitted list as a file, an identity a line as 128 lowercase hex digits,
 which `proof_archive::write_admitted` writes and `read_admitted` reads. The CLI reads the four files
-through `read_final`, runs `verify_final` and prints each claim: exit 0 accepted, 1 refused, 2 on
-a usage error. The `block` form is retired, since a block's proof alone is no final proof;
+through `read_final`, runs `verify_final`, keeping each claim as F6 streams it, and prints the
+claims once it accepts: exit 0 accepted, 1 refused, nothing printed, 2 on a usage error. The `block` form is retired, since a block's proof alone is no final proof;
 `verify_block` stays the library's entry point.
 
 ### 10.5 Wire forms
@@ -797,12 +817,12 @@ NodeJournal    layer u32, fam Fp[8], rho Fp2[22], s Fp2, nblocks u32, nsegs u32,
 Segment        identity Fp[8], kt Fp[8], glob Fp2[6], a u32, b u32,
                g_a Fp[16], at_a u32, g_b Fp[16], at_b u32, w_a Fp[8], w_b Fp[8],
                read Fp2, write Fp2, input opt<Fp[8]>, output opt<Fp[8]>     658 to 786 bytes
-NodeLists      claims list<(Fp[8], Fp[8])>, segments list<Segment>          beside a node proof
+NodeLists      segments list<Segment>                                       beside a node proof
 ```
 
 A journal's `h_start` and `h_end` are the ends of its piece of the claims chain and `nblocks` its
-count (§10.4); `NodeLists` carries the claims under the node, in block order, and its open
-segments. `verifier_core::node` decodes them, refusing what §9's decoders refuse, a `count` outside
+count (§10.4); `NodeLists` carries the node's open segments, at most two, and no claim: the claims
+under a node travel with no node, and only the final proof lists them (§10.4). `verifier_core::node` decodes them, refusing what §9's decoders refuse, a `count` outside
 `[1, 16]`, a nonzero identity past it, a `layer` outside `[1, 255]`, a journal of more than two
 open segments (§10.3), and a segment's `at_a` or `at_b` above 8. Their order puts every digest's
 lanes on lane boundaries behind a public window's length word, where a node reads and writes them

@@ -179,10 +179,10 @@ list (§4.6).
 
 | job | input | output | runs |
 | --- | --- | --- | --- |
-| `Block(b)` | block `b`'s setup and I/O | after pass 1, its closing inputs, key and claim, to storage; as each batch is opened, the batch, handed over (§4.2) | the streaming prover at `K` and `s`, at layer 0, in a block slot (§4.1) |
+| `Block(b)` | block `b`'s setup and I/O | after pass 1, its closing inputs, key and claim, to storage, the claim at its place in submission order; as each batch is opened, the batch, handed over (§4.2) | the streaming prover at `K` and `s`, at layer 0, in a block slot (§4.1) |
 | `Leaf(β)` | one handed-over batch `β` | a `NodeProof` and its lists, to storage | §2.1, in a leaf slot (§4.2) |
 | `Join(children, closings)` | at most `F` node proofs; for each block it closes, the block's closing inputs and key and the claims chain before it | a `NodeProof` and its lists, to storage | §2.1, in a join slot (§4.3) |
-| `Final` | the top `NodeProof` | the final proof ([proof.md](proof.md) §10.4) | `verify_final` once, then the archive |
+| `Final` | the top `NodeProof`, and every block's claim from storage, streamed in submission order | the final proof ([proof.md](proof.md) §10.4) | `verify_final` once, then the archive, within one join slot's room |
 
 A block's **closing inputs** are what its closing reads of its statement: its **header**, all of it
 but its positions — its config and counts, its strings, its exit status and its boundary — and, of
@@ -309,10 +309,13 @@ and `F`:
 - **The top** covers every leaf, so every block is closed at or below it and it passes up no
   segment. `Final` assembles the final proof: the top's block and public input and every block's
   claim in submission order, over which `verify_final` recomputes the top's chain
-  ([proof.md](proof.md) §10.4, F6). It runs `verify_final` under the deployment's
-  admitted list, the prover's check of its own tree, and its answer is the final proof, which
-  whoever accepts it verifies under its own list (§4.6). A workload of one block of one batch is
-  one leaf, its top a join of that leaf alone.
+  ([proof.md](proof.md) §10.4, F6). No node proof carries a claim: each block's job persists its
+  claim once, at its place in submission order (§4.3), and `Final` streams them from storage,
+  through F6's one pass and into the final proof's `.claims`, one claim at a time, so its memory is
+  the top's proof and a claim, within a join slot's room whatever the workload's length. It runs
+  `verify_final` under the deployment's admitted list, the prover's check of its own tree, and its
+  answer is the final proof, which whoever accepts it verifies under its own list (§4.6). A workload
+  of one block of one batch is one leaf, its top a join of that leaf alone.
 
 So the tree — each join, its children in order, its closings and its layer — is a function of the
 blocks' batch counts and `F`: no timing, slot count or server reaches it (§6).
@@ -447,8 +450,8 @@ one pass in submission order (§3.1). Stage 2 proves the fixed tree's joins (§3
 slots, each at `s_J` shards in flight: a join is ready once all its children exist, and ready joins
 start by level, then in order, as join slots free. A join reads its children, its closings' closing
 inputs and keys and the claims chain before each block it closes from storage, and its proof goes
-to storage until the join taking it starts. When the top exists, `Final` runs alone, within a join slot's room
-(§3.1).
+to storage until the join taking it starts. When the top exists, `Final` runs alone, within a join
+slot's room, streaming the claims (§3.1).
 
 **One stage at a time.** A server runs one stage at a time, across workloads as within one. A
 workload's stage 2 starts only once its stage 1 has ended, at the barrier, and the next workload's
@@ -457,11 +460,13 @@ while a stage 2 runs, nor a stage 2 while a stage 1 runs. A workload submitted m
 holding nothing. So at any moment the machine holds one stage's slots and nothing of the other,
 which is what each stage's side of the startup check assumes (§4.4).
 
-**What storage keeps.** A node proof and its lists, from its job's end until its reader starts —
-the join taking it, or `Final`; a block's closing inputs and key, until the join closing the block
-has started, every leaf of it having loaded the key before the barrier; and each block's claim and
-the claims chain before it, from the block's pass 1 and from the barrier until the final proof is
-assembled (§3.1). Storage is outside both stages' memory and holds nothing but these.
+**What storage keeps.** A node proof and its lists, its open segments alone, from its job's end
+until its reader starts — the join taking it, or `Final`; a block's closing inputs and key, until
+the join closing the block has started, every leaf of it having loaded the key before the barrier;
+each block's claim, persisted once by its block's job at its place in submission order, the one
+record of the claims, from the block's pass 1 until the final proof is written; and the claims
+chain's value before each block, from the barrier until the join closing the block has started
+(§3.1). Storage is outside both stages' memory and holds nothing but these.
 
 ### 4.4 The startup check
 
@@ -569,6 +574,12 @@ opening, a shard or a leaf needs ([streaming.md](streaming.md) §5). No wait clo
   `Admitted`, `Batch` or `FanIn`, a list, a `K` or an `F` not the deployment's — the job began in
   another deployment, and is retried only in the one it began in. No proof is carried from one run
   to the next: a retry proves every job again.
+- **The workload's length.** A workload holds 1 to `tree::MAX_WORKLOAD_BLOCKS = 2^32 − 1` blocks,
+  so each node's `nblocks` fits the journal's `u32` ([proof.md](proof.md) §10.4, "Counts"). Before
+  any job, an empty workload is refused, `TreeError::Empty`, as is a longer one,
+  `TreeError::Workload { blocks }`: no job starts, and no final proof is made of no block. Every
+  count the server adds over the tree is a checked `u32` addition, which a workload within the
+  bound never overflows.
 - **Entry points.** `host::prove_final(server, setups, ios) -> Result<FinalProof,
   host::FinalError>` is a new job's, block `i` being `ios[i]` under the program setup `setups[i]`,
   which the block slot that takes the block loads (§4.1): it proves every
@@ -577,12 +588,15 @@ opening, a shard or a leaf needs ([streaming.md](streaming.md) §5). No wait clo
   waiting to hand over. It is `Server::prove(blocks, record)` under the deployment's record.
   `host::prove_final_as(server, setups, ios, record)` is a retry's, under the record it is given.
   `host::FinalError` is `Lengths { setups, ios }`, not one setup an input, or `Tree`, the tree's
-  error (`tree::TreeError`), a record's and an unsupported block's among them.
-- **Verifying.** `FinalProof::verify(admitted)` is `verify_final` under `admitted`, the caller's
-  trusted identities from a channel the prover does not control, as the `verifier` CLI's
-  `<admitted>` is ([proof.md](proof.md) §10.4, [tools.md](../tools.md) §6). A final proof carries
-  no list to be verified under: its top's public input records the prover's list, and F2 holds
-  that record to the caller's.
+  error (`tree::TreeError`), a record's, an unsupported block's and a workload's length among them.
+  A `FinalProof` holds the top's key, block and public input, and the claims by their record in
+  storage, read in order and never held whole; `FinalProof::write(dir, stem)` streams them into
+  `write_final`'s four files ([proof.md](proof.md) §10.4).
+- **Verifying.** `FinalProof::verify(admitted)` is `verify_final` under `admitted`, over the claims
+  streamed from their record, the caller's trusted identities from a channel the prover does not
+  control, as the `verifier` CLI's `<admitted>` is ([proof.md](proof.md) §10.4,
+  [tools.md](../tools.md) §6). A final proof carries no list to be verified under: its top's public
+  input records the prover's list, and F2 holds that record to the caller's.
 
 ## 5. Many machines
 
