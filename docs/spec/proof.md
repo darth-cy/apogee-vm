@@ -221,13 +221,13 @@ decode and at B3, any `openings` but
 so no batch is empty, none skips or repeats a position, and a block of no shard has none. Every
 such partition is valid; the prover cuts **runs of `K`**, batch `j` the positions
 `[jK, min((j + 1)K, n))`, `K` from 1 to 256 its caller's: a deployment's batch size, which its
-leaves verify ([streaming.md](streaming.md) §2, [orchestration.md](orchestration.md)). Statement
-order being execution order (§1.2), a run is `K` shards the execution filled one after another, so
-it closes as soon as they are filled, mid-run, but for a run holding a shard that exists only at
-exit. 256 shards are 256 groups at one group a shard ([pcs.md](pcs.md) §7). No shard proof
-depends on the partition: a shard's transcript ends at S5, before any batch is formed. A shard
-verified alone, by `verify_shard`, comes with the opening of the batch `[p, p + 1)`, `p` its
-position.
+leaves verify ([streaming.md](streaming.md) §2, [orchestration.md](orchestration.md) §1.2).
+Statement order being execution order (§1.2), a run is `K` shards the execution filled one after
+another, so it closes as soon as they are filled, mid-run, but for a run holding a shard that
+exists only at exit. 256 shards are 256 groups at one group a shard ([pcs.md](pcs.md) §7). No
+shard proof depends on the partition: a shard's transcript ends at S5, before any batch is formed.
+A shard verified alone, by `verify_shard`, comes with the opening of the batch `[p, p + 1)`, `p`
+its position.
 
 A shard's **kind** is `κ = (v, |M|, |W|, |S|)`, `verifier_core::Kind`: its trace variables and its
 circuit's `M`, `W` and `S` column counts, 0 for a group it has not. A family at a height has one,
@@ -258,8 +258,8 @@ Three things bound it:
   §4.3), any sequence of the deployment's supported kinds, each a family's at its standard height
   ([circuits.md](circuits.md) §1.1). `K`, a deployment parameter still to be chosen with the
   servers' sizes, is at most what the leaf's circuit holds of the costliest supported kinds and
-  what a block slot holds, two batches of them and one opening ([orchestration.md](orchestration.md));
-  256 is its ceiling.
+  what a block slot holds, two batches of them and one opening ([orchestration.md](orchestration.md)
+  §1.2, §4.1); 256 is its ceiling.
 
 ### 5.2 The batch transcript
 
@@ -559,11 +559,11 @@ final proof alone (§10.4, [tools.md](../tools.md) §6).
 
 A block may be verified in parts, one opening batch at a time and in different recursion nodes
 ([recursion.md](recursion.md)). A **segment** is what verifying one batch establishes, and what
-merging adjacent ones keeps; a **closing** holds a block's merged segment to its statement's
-header; and a tree of nodes ends in one **final proof**. Together they check what `verify_block`
-checks but B4 and the statement's copy of the roots (§10.3). The statement walk is split with
-them: each batch's node walks its own positions, so a closing's work is a function of the block's
-config alone, never of its shard count or its strings' lengths.
+merging adjacent ones keeps; a **closing** holds a block's merged segment to its statement's header;
+and a tree of nodes ends in one **final proof**. Together they check what `verify_block` checks but
+B4 and 10a: the recursive path never reads the statement's listed roots (§10.3). The statement walk
+is split with them: each batch's node walks its own positions, so a closing's work is a function of
+the block's config alone, never of its shard count or its strings' lengths.
 
 ### 10.1 Digests, the key root and the cursor
 
@@ -692,9 +692,10 @@ function of the config. What each check stands for:
   window, to the digest it carries (§10.2), and the merges took each once; G6 absorbed their
   `io_digest` before any challenge. No node reads a string past that digest.
 - **C5** is step 10b, the products of products being the products of every shard's roots.
-- **Step 10a has no counterpart.** The products are of the roots the shards' proofs output, and
-  nothing reads the statement's `memory_roots`, which 10a alone compares with them: the prover
-  writes the proofs' roots there ([streaming.md](streaming.md) §2), and no claim names them.
+- **Step 10a has no counterpart.** The recursive path never reads the statement's listed roots,
+  `memory_roots`: the products are of the roots the shards' proofs output, which 10a alone compares
+  with the list. The prover writes the proofs' roots there ([streaming.md](streaming.md) §2), and
+  no claim names them.
 - **B6 and B7** are the segments' own (§10.2): each batch's shards and opening passed in a node, its
   setup claim merged up the tree and checked once by the final verifier (§10.4). **B4** binds
   nothing (§8) and is not held ([recursion.md](recursion.md) §7).
@@ -705,42 +706,46 @@ is their native form: it merges `segments` in order, refusing as `merge_segments
 the merge, reading of `public` its header and its strings' `io_digest`; it answers with the block
 claim or the first check's refusal, and needs `admitted` for C1, which a node reads from its public
 input. A block cut into batches, each batch's segment made, the segments closed and every batch's
-setup claim held, is accepted exactly when `verify_block` accepts it with its statement's roots
-its proofs', but at B4. A child node's block is closed the same way in the node that verifies it,
-at the child's layer and with its identity admitted ([recursion.md](recursion.md) §4.4).
+setup claim held, is accepted exactly when `verify_block` accepts it except at B4 and 10a, B5 taken
+over the roots its proofs output, as C5 takes it: a closed block is one `verify_block` accepts with
+its proofs' roots listed, but at B4. A child node's block is closed the same way in the node that
+verifies it, at the child's layer and with its identity admitted ([recursion.md](recursion.md)
+§4.4).
 
 ### 10.4 Claims and the final proof
 
-**The claims digest.** A node passes the block claims under it up as one digest and a count, its
-journal's `blocks` and `nblocks` ([recursion.md](recursion.md) §1.2). Its **items** are, in block
-order, the claim `(identity, io)` of each base block it closes and, for each child with a claim,
-the child's `(blocks, nblocks)`, taken over with the child's journal ([recursion.md](recursion.md)
-§4.4). A join's own claims stand among its children's links where their blocks fall: a block across
-children `i` to `j`, after child `i`'s link and before child `j`'s, the children between holding
-none. `blocks` is the chain `c_0 = 0`, `c_{j+1} = digest()` of a fresh sponge after
-`append_scalars(BLOCK_CLAIM, [c_j] ++ item_j)`, a claim's 16 lanes or a child's 9, which the
-framing's lengths tell apart; `nblocks` counts the claims under the node, its own and its
-children's. So a join takes each child's claims as one link, whatever their number, and its work
-is bounded by its fan-in.
+**The claims chain.** A workload's block claims, in block order, its blocks' submission order
+([orchestration.md](orchestration.md) §3.1), form one chain, as a statement's positions form one
+walk: `h_0 = 0`, and `h_{j+1}` is `digest()` of a fresh sponge after
+`append_scalars(BLOCK_CLAIM, [h_j] ++ identity_j ++ io_j)`, 24 lanes. A node carries the piece of
+it under it as a segment carries a piece of the walk (§10.2): its journal's `h_start` and `h_end`,
+the chain's values before and after the claims under it, in block order, and `nblocks`, their count
+([recursion.md](recursion.md) §1.2). A leaf's claim is its block's, where its batch is the whole
+block. A join **links** its children's chains in order, each child's `h_start` held to the chain's
+value after the claims before it and its `h_end` the value the chain goes on from, and extends the
+chain by the claim of each block it closes where the block falls: a block across children `i` to
+`j` after child `i`'s chain and before child `j`'s, the children between holding no claim
+([recursion.md](recursion.md) §4.4). A child of no claim adds nothing and is not linked, and a node
+of none has `h_start = h_end = 0`. A node's first claim fixes its `h_start`: a link's, its child's,
+and a closing's, the chain's value before the closed block's claim, which the node takes from the
+advice; its parent's link holds it, and at the top F6 does. So the chain from a node's `h_start`
+over the claims under it, in block order, ends at its `h_end`, and a join takes each child's claims
+as one link, whatever their number: its work is bounded by its fan-in. Two lists of claims that
+take one value of the chain to one value are a collision of the 512-bit digest (§11.1). No
+description of the tree travels with the claims.
 
-**The claims tree** records how the items nest, in pre-order: a node is its item count, then each
-item, `0` for a claim it closed or `1` followed by the child's node. It travels with the node's
-claims in block order beside each node proof (§10.5), and a final proof carries the top's. Read
-together they give back every node's `blocks` and `nblocks`, so two trees, or two lists of claims,
-under one top digest are a collision.
-
-A **final proof** is a top node's block and its claims, written by
-`verifier::proof_archive::write_final(dir, stem, vk, block, claims, tree)` and read back by
+A **final proof** is a top node's block and the claims under it, written by
+`verifier::proof_archive::write_final(dir, stem, vk, block, claims)` and read back by
 `read_final(dir, stem)`, each file its form's bytes (§9, §10.5):
 
 ```text
 <stem>.vk        the top node's VerifyingKey
 <stem>.public    its PublicInputs, the block's own: input a NodeInput, output a NodeJournal (recursion.md §1)
 <stem>.block     its BlockProof
-<stem>.claims    claims list<(identity Fp[8], io Fp[8])>, tree list<u32>: the claims in block order, and the claims tree
+<stem>.claims    claims list<(identity Fp[8], io Fp[8])>: the claims, in block order
 ```
 
-`verifier::verify_final(admitted, vk, block, public, claims, tree)`, `admitted` the verifier's list
+`verifier::verify_final(admitted, vk, block, public, claims)`, `admitted` the verifier's list
 of admitted identities from a channel the prover does not control, refuses in order:
 
 | | class | check |
@@ -750,13 +755,13 @@ of admitted identities from a channel the prover does not control, refuses in or
 | F3 | as `verify_block` | `verify_block(vk, block, public, layer)`, `layer` the journal's: B7 checks the top proof's own setup claims |
 | F4 | `Statement` | `nsegs = 0`: no open segment |
 | F5 | `Opening` | `check_setup_claim(vk, journal.setup)`: `S̃(ρ) = s` over the key's prefix |
-| F6 | `Statement` | `tree` takes exactly `claims`, in order, and gives the journal's `blocks` and `nblocks` |
+| F6 | `Statement` | the journal's `nblocks` is the number of `claims`, its `h_start` is 0, and the chain from it over `claims`, in order, ends at its `h_end` |
 
-and returns `claims`. F5 is the claim every opening below the top merged into ([recursion.md](recursion.md)
-§4.5): without it no proof below is sound ([pcs.md](pcs.md) §7.3). F6 recomputes the claims
-digest once, natively, over the whole tree: no node walks a claim it did not close. What
-`verify_final` accepts holds under the composition assumption of
-[architecture.md](../architecture.md) §4, except with §11's error summed over the tree below it.
+and returns `claims`. F5 is the claim every opening below the top merged into
+([recursion.md](recursion.md) §4.5): without it no proof below is sound ([pcs.md](pcs.md) §7.3). F6
+recomputes the claims chain once, natively, over the final proof's claims in block order: no node
+walks a claim it did not close. What `verify_final` accepts holds under the composition assumption
+of [architecture.md](../architecture.md) §4, except with §11's error summed over the tree below it.
 
 **The strings.** A claim's `io` is `io_digest(input, output)` (§2), a digest of the two strings'
 digests: no node reads a string past the one that verified its window. A final verifier that acts
@@ -777,22 +782,20 @@ In §9's encoding:
 ```text
 NodeInput      layer u32, admitted Fp[8][16], count u32                    1,032 bytes
 NodeJournal    layer u32, fam Fp[8], rho Fp2[22], s Fp2, nblocks u32, nsegs u32,
-               blocks Fp[8], segs Fp[8]                                    572 bytes
+               h_start Fp[8], h_end Fp[8], segs Fp[8]                      636 bytes
 Segment        identity Fp[8], kt Fp[8], glob Fp2[6], a u32, b u32,
                g_a Fp[16], at_a u32, g_b Fp[16], at_b u32, w_a Fp[8], w_b Fp[8],
                read Fp2, write Fp2, input opt<Fp[8]>, output opt<Fp[8]>     658 to 786 bytes
-NodeLists      claims list<(Fp[8], Fp[8])>, tree list<u32>, segments list<Segment>
-                                                                           beside a node proof
+NodeLists      claims list<(Fp[8], Fp[8])>, segments list<Segment>          beside a node proof
 ```
 
-A journal's `blocks` is its claims digest and `nblocks` its count (§10.4); `NodeLists` carries the
-claims under the node in block order, its claims tree, and its open segments. `verifier_core::node`
-decodes them, refusing what §9's decoders refuse, a `count` outside `[1, 16]`, a nonzero identity
-past it, a `layer` outside `[1, 255]`, a journal of more than two open segments (§10.3), a
-segment's `at_a` or `at_b` above 8, and a claims tree nested past 255 levels, which no tree of
-layers at most 255 reaches. Their order puts every digest's lanes on lane boundaries behind a
-public window's length word, where a node reads and writes them as lanes
-([recursion.md](recursion.md) §1.1, §1.2).
+A journal's `h_start` and `h_end` are the ends of its piece of the claims chain and `nblocks` its
+count (§10.4); `NodeLists` carries the claims under the node, in block order, and its open
+segments. `verifier_core::node` decodes them, refusing what §9's decoders refuse, a `count` outside
+`[1, 16]`, a nonzero identity past it, a `layer` outside `[1, 255]`, a journal of more than two
+open segments (§10.3), and a segment's `at_a` or `at_b` above 8. Their order puts every digest's
+lanes on lane boundaries behind a public window's length word, where a node reads and writes them
+as lanes ([recursion.md](recursion.md) §1.1, §1.2).
 
 ## 11. The soundness error
 
@@ -862,8 +865,8 @@ the join's fan-in `F`. The sum is the same at every depth up to the format's 255
 **A workload's totals.** A total is this sum at a workload's counts: its blocks' rows, shards,
 channels and batches, its leaves, joins and merges. The totals below are a retired calibration
 workload's, blocks of 43 shards in one batch at node classes and a fan-in tuned on them, **to
-recompute from the frozen-deployment release test** ([orchestration.md](orchestration.md)), at its
-blocks, the standard heights ([circuits.md](circuits.md) §1.1), `K` and the join's fan-in:
+recompute from the frozen-deployment release test** ([orchestration.md](orchestration.md) §7.4),
+at its blocks, the standard heights ([circuits.md](circuits.md) §1.1), `K` and the join's fan-in:
 
 | tree, to recompute | proofs | total | memory | `g` | `β` |
 | --- | --- | --- | --- | --- | --- |
@@ -922,17 +925,18 @@ challenges differ.
 **Kinds.** Natively nothing holds a batch to a list of kinds but O2: each digest binds its shard's
 family, whose circuit in the key fixes its kind, and the schedule is the kinds' (§5.2). A node
 holds each group it opens to its shard's kind by its claim chains ([recursion.md](recursion.md)
-§5), whatever program the prover runs for it.
+§5.1, item 5), whatever program the prover runs for it.
 
 **The split closing.** Two different lists of G6a messages that take one global state to one state
 collide in the sponge's 512-bit capacity, the argument §11.1's last row and
 [recursion.md](recursion.md) §6.4 item 6 rest on; the key root, the cursor's seals and the claims
-digest are seals and Merkle roots over 512-bit digests, collision-resistant alike. The nodes of a
-block's batches hold every per-position rule the native verifier holds, but 10a's copy of the roots
-(§10.2); the merges link them; and the closing anchors both ends of the chain and draws `glob` from
-its last state (§10.3). So a closed block is one `verify_block` accepts with its statement's roots
-its proofs', but at B4. These arguments, the occurrence rule's and the cursor's, await a second
-reader's check.
+chain are seals, a Merkle root and a chain over 512-bit digests, collision-resistant alike. The
+nodes of a block's batches hold every per-position rule the native verifier holds; the merges link
+them; and the closing anchors both ends of the walk and draws `glob` from its last state (§10.3).
+The recursive path never reads the statement's listed roots, which 10a alone compares with the
+proofs' (§10.3). So a closed block is one `verify_block` accepts except at B4 and 10a, B5 taken
+over the roots its proofs output. These arguments, the occurrence rule's and the cursor's, await a
+second reader's check.
 
 **Error.** The order and the split closing add no challenge, so §11.1's terms stand. A batch is
 its own shards' groups and no other's, so its honest nonce fails with probability at most

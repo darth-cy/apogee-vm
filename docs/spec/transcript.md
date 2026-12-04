@@ -146,7 +146,7 @@ challenge. Where: G1–G9, the shard transcript and the batch transcript are
 [proof.md](proof.md) §2, §4, §5.2; identity [program.md](program.md) §8; GKR [gkr.md](gkr.md) §5;
 the strings' digests and `io_digest` [proof.md](proof.md) §2; the opening [pcs.md](pcs.md) §7; the
 circuit check [streaming.md](streaming.md) §7; a recursion node's lists, seals and merges
-[recursion.md](recursion.md) §1, §3, §4.5; the key root, the cursor and the claims digest
+[recursion.md](recursion.md) §1, §3, §4.5; the key root, the cursor and the claims chain
 [proof.md](proof.md) §10.1, §10.4. † marks a tag on no proof path.
 
 | tag | | | where |
@@ -188,9 +188,9 @@ circuit check [streaming.md](streaming.md) §7; a recursion node's lists, seals 
 | 35 | `CIRCUIT_DIGEST` | S | identity: one family's circuit digest, 8 lanes |
 | 36 | `ADMITTED` | S | a node's admitted digest: `[count, the admitted identities' 128 lanes]` |
 | 37 | — | | retired with the shard records' chain: no message carries it |
-| 38 | `BLOCK_CLAIM` | S | a node's claims digest: `[c_j, identity, io]` for a claim, `[c_j, blocks, nblocks]` for a child ([proof.md](proof.md) §10.4) |
+| 38 | `BLOCK_CLAIM` | S | the claims chain: `[h_j, identity, io]`, one a block claim ([proof.md](proof.md) §10.4) |
 | 39 | `SEGMENT` | S | a node journal's segments chain: `[g_j, the segment]` |
-| 40 | `NODE_SEAL` | S | a node's seals and chains: `[kind, lanes]` ([recursion.md](recursion.md) §3.2); the key root's nodes and the cursor's seal ([proof.md](proof.md) §10.1) |
+| 40 | `NODE_SEAL` | S | a node's seals and chains: `[kind, lanes]` ([recursion.md](recursion.md) §3.2, its kinds §3.4); the key root's leaves and nodes, kind 7 `KEY`, and the cursor's seal, kind 9 `CURSOR` ([proof.md](proof.md) §10.1) |
 | 41 | `CLAIM_MERGE` | S | a node's merge sponge: `[ρ_a, s_a, ρ_b, s_b]` ([recursion.md](recursion.md) §4.5) |
 | 42 | — | | retired with the batch shapes: no message carries it |
 | 43 | `SHARD_POSITION` | S | G6a: a statement position's `[family, window]`, before its memory commitment ([proof.md](proof.md) §2) |
