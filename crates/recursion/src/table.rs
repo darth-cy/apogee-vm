@@ -658,6 +658,34 @@ pub fn table(leaf: &Leaf) -> Result<Table, TableError> {
     })
 }
 
+/// A join's table (`docs/spec/recursion.md` §6.4): the batch programs of
+/// `leaf`, over its children's statements, then the join's closing
+/// programs ([`closing_programs`]) over the app `pairs` and `configs` it
+/// closes and opens.
+pub fn join_table(
+    leaf: &Leaf,
+    pairs: &[(u32, u32)],
+    configs: &[(u64, usize)],
+) -> Result<Table, TableError> {
+    let mut table = table(leaf)?;
+    let rpc = table
+        .entries
+        .last()
+        .map_or(0, |e| e.rpc + e.program.records.len() as u64);
+    let mut t = Emitted {
+        class: table.class,
+        entries: std::mem::take(&mut table.entries),
+        index: std::mem::take(&mut table.index),
+        circuits: std::mem::take(&mut table.circuits),
+        rpc,
+    };
+    closing_into(&mut t, pairs, configs)?;
+    table.entries = t.entries;
+    table.index = t.index;
+    table.circuits = t.circuits;
+    Ok(table)
+}
+
 /// The join's closing programs (`docs/spec/recursion.md` §4.2, §4.4) at
 /// `class`'s layout: `OPEN` of each `(kind, m)` in `configs` — a base
 /// block's into `ctx1`, a child's into `ctx0` — with `IDENTITY` for each
@@ -671,11 +699,6 @@ pub fn closing_programs(
     pairs: &[(u32, u32)],
     configs: &[(u64, usize)],
 ) -> Result<Vec<(String, u32)>, TableError> {
-    use crate::programs::frame::BASE;
-    use crate::programs::open::{self, Frame};
-    let layout = class.layout();
-    let ledger = layout.ledger;
-    let phase = specs::phase(&ledger);
     let mut t = Emitted {
         class,
         entries: Vec::new(),
@@ -683,6 +706,26 @@ pub fn closing_programs(
         circuits: BTreeMap::new(),
         rpc: 0,
     };
+    closing_into(&mut t, pairs, configs)?;
+    let mut named: Vec<(usize, String)> = t.index.into_iter().map(|(n, i)| (i, n)).collect();
+    named.sort();
+    Ok(named
+        .into_iter()
+        .map(|(i, name)| (name, t.entries[i].ops()))
+        .collect())
+}
+
+/// [`closing_programs`] into `t`, each pair's circuit recorded among `t`'s.
+fn closing_into(
+    t: &mut Emitted,
+    pairs: &[(u32, u32)],
+    configs: &[(u64, usize)],
+) -> Result<(), TableError> {
+    use crate::programs::frame::BASE;
+    use crate::programs::open::{self, Frame};
+    let layout = t.class.layout();
+    let ledger = layout.ledger;
+    let phase = specs::phase(&ledger);
     for &(kind, m) in configs {
         let fr = Frame {
             ledger,
@@ -699,6 +742,7 @@ pub fn closing_programs(
     }
     for &(f, h) in pairs {
         let c = Circuit::of(&registered(f, h)?);
+        t.circuits.insert((f, h), c.clone());
         for a in POSITIONS {
             t.add(names::identity(f, h, a), &phase, |b| {
                 open::identity(b, &ledger, &c, a);
@@ -755,12 +799,7 @@ pub fn closing_programs(
     t.add(names::batch_end(Sink::Ctx(0)), &phase, |b| {
         batch::batch_end_to(b, &ledger, Sink::Ctx(0));
     })?;
-    let mut named: Vec<(usize, String)> = t.index.into_iter().map(|(n, i)| (i, n)).collect();
-    named.sort();
-    Ok(named
-        .into_iter()
-        .map(|(i, name)| (name, t.entries[i].ops()))
-        .collect())
+    Ok(())
 }
 
 /// Every piece of a string: each bulk size, then each last size.
