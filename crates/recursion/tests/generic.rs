@@ -685,3 +685,73 @@ fn the_generic_phase_programs_emit() {
         });
     }
 }
+
+/// `table::generic_leaf` at the supported pairs and `K = 8`: a root for each
+/// successor size the sampled classes reach, every program named once, and
+/// the opening's programs below `N22`'s `RX_ARITH` height together.
+#[test]
+fn the_generic_leaf_table_builds() {
+    use recursion::class::Class;
+    use recursion::classes::{kind_of, sampled, standard_pairs, Bounds};
+    use recursion::node::batch::Generic;
+    use recursion::programs::opening::data::rank_steps;
+    use recursion::programs::opening::Root;
+    use recursion::table::generic_leaf;
+
+    let kinds: Vec<Kind> = standard_pairs()
+        .iter()
+        .filter_map(|&(f, h)| kind_of(f, h))
+        .collect();
+    let ats: Vec<KindAt> = kinds.iter().map(|k| KindAt::of(k).unwrap()).collect();
+    let root = ats[0].level.clone();
+    let (first, steps) = rank_steps(&root);
+    let longest = kinds
+        .iter()
+        .max_by_key(|k| {
+            profile_len(
+                &Root::new(std::slice::from_ref(*k), Grouping::Shard)
+                    .unwrap()
+                    .plan,
+            )
+        })
+        .unwrap();
+    let plan_longest = Root::new(std::slice::from_ref(longest), Grouping::Shard)
+        .unwrap()
+        .plan;
+    let g = Generic {
+        root,
+        mu_max: 36,
+        rho_max: 24,
+        fold_digits: ats.iter().map(|a| a.level.fold_digits).max().unwrap(),
+        profile: profile_len(&plan_longest),
+        fd: (first + steps.iter().map(|s| s.1).sum::<usize>()) * 256,
+        plan: plan_longest,
+    };
+    let k = 8;
+    let bounds = Bounds::new(&kinds, k);
+    let all = sampled(&kinds, k, 60, 3);
+    let mut roots = std::collections::BTreeMap::new();
+    for (c, batch) in &all.classes {
+        roots.entry(c.0).or_insert_with(|| {
+            let ks: Vec<Kind> = batch.iter().map(|&i| kinds[i]).collect();
+            let plan = Plan::new(schedule(&ks).expect("a sampled batch plans"), 0);
+            (plan, bounds.band(c.0))
+        });
+    }
+    let roots: Vec<_> = roots
+        .into_values()
+        .map(|(p, (lo, hi))| (p, (lo as usize, hi as usize)))
+        .collect();
+    let entries =
+        generic_leaf(Class::N22, &g, &ats, &roots).expect("the generic leaf's programs emit");
+    let names: std::collections::BTreeSet<&str> =
+        entries.iter().map(|e| e.program.name.as_str()).collect();
+    assert_eq!(names.len(), entries.len(), "every program named once");
+    let arith: u64 = entries.iter().map(|e| e.rows().arith).sum();
+    let height = Class::N22.heights().arith;
+    println!(
+        "the generic leaf's opening programs: {} programs, {arith} RX_ARITH of {height}",
+        entries.len()
+    );
+    assert!(arith < height, "the opening's programs fit N22 together");
+}
