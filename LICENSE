@@ -1,0 +1,195 @@
+                           Apogee Source License
+                         Version 1.0, December 2026
+
+Copyright (c) 2026 G WEB3 NETWORKS INC.
+Original repository: https://github.com/darth-cy/apogee-vm
+
+This is a source-available license, not an open source license, and it
+never becomes one. Using, copying, modifying or Sharing the Software
+means you accept this license. Its terms are both conditions of your
+licenses and obligations you owe G WEB3.
+
+TERMS AND CONDITIONS
+
+1. Definitions.
+
+   "G WEB3" means G WEB3 NETWORKS INC.
+
+   "Software" means apogee-vm as G WEB3 makes it available under this
+   license, in source or object form, with its documentation. It does
+   not include third-party material under its own license, which that
+   license governs, or G WEB3's logos and brand artwork, such as the
+   files in .github/assets, which you may keep only in unmodified copies.
+
+   "You" means the individual or entity exercising rights under this
+   license. "Your organization" means you, any organization you act for,
+   every entity that controls, is controlled by or is under common
+   control with either, and contractors while they act for any of them.
+
+   "Modified Version" means any work that changes, translates or adapts
+   the Software or any part of it.
+
+   "Share" means to distribute, publish or otherwise give a copy, in
+   source or object form, to anyone outside your organization. Running
+   software to provide an application or service is not Sharing.
+
+   "Competing Service" means any of the following, whether or not for a
+   fee: (a) proving programs, batches or other computations of
+   applications other than your organization's own, such as through a
+   prover network or proving API; (b) a product or service for building,
+   deploying or running applications other than your organization's own,
+   including a general-purpose blockchain, rollup or other network that
+   hosts third-party applications; and (c) offering a fork, Modified
+   Version or other distribution of the Software to the public or to
+   customers for use as their zkVM, proving system or proving SDK.
+
+   "Canonical Deployment" means an application that G WEB3 lists on a
+   public manifest as deployed through the complete deployment process
+   that G WEB3 specifies for the Apogee Deployment Suite, while it
+   remains so listed.
+
+   "Apogee Marks" means "Apogee", "apogee-vm", "G WEB3", "Prime Fleet",
+   "Made with Apogee", any name that includes them, and G WEB3's logos,
+   badges and brand artwork.
+
+2. License.
+
+   Subject to this license, G WEB3 grants you a worldwide, non-exclusive,
+   royalty-free, non-transferable license to use, copy, modify and Share
+   the Software and Modified Versions for any purpose, commercial or not,
+   except as Section 3 prohibits, and a license for the same purposes
+   under any patent claims G WEB3 can license that are necessarily
+   infringed by the Software as G WEB3 provides it. Your contractors may
+   exercise these licenses for you. They end only as Section 7 provides.
+
+3. No Competing Service.
+
+   You may not use the Software, a Modified Version or any part of either
+   to build, provide or operate a Competing Service, or help anyone else
+   do so, even with credit, unless G WEB3 permits it in a signed writing,
+   such as a paid service license. Building or running one client's own
+   application as that client's contractor is the client's use, not a
+   Competing Service, unless you do it through a reusable product or
+   service that you offer to clients generally. To request permission,
+   email admin@gweb3networks.com with a subject line beginning
+   "LICENSING".
+
+4. Sharing and Credit.
+
+   (a) When you Share the Software or a Modified Version, you must give
+       each recipient a copy of this license and keep every copyright,
+       license and attribution notice in it, including the original
+       repository line above. The Software, including its parts in a
+       Modified Version, stays under this license, and each recipient
+       receives its license to it from G WEB3.
+
+   (b) When you Share a Modified Version, including as a fork, you must
+       also state prominently in its README, or in a NOTICE file that
+       accompanies it, with its own name in place of [Name]:
+
+           [Name] is derived from apogee-vm,
+           https://github.com/darth-cy/apogee-vm. It is not provided,
+           supported or endorsed by G WEB3 NETWORKS INC.
+
+       A Modified Version that you do not Share needs no credit, even if
+       it runs an application or service that others use.
+
+   (c) A guest program built with the Software's guest SDK, including
+       the SDK code compiled into it, is not a Modified Version, and you
+       may use, Share, deploy and publish it without the copy, notices or
+       credit this Section requires. Section 3 still applies to it.
+
+5. Apogee Claims.
+
+   (a) The operator of a Canonical Deployment may, for that deployment,
+       state that it is made with, deployed with, built with or powered
+       by Apogee, and display the "Made with Apogee" designation and
+       badge, in the form, with the link to its manifest, and under the
+       conditions that G WEB3 specifies. The designation means only that
+       the application was deployed through that process. It is not an
+       audit, approval or endorsement.
+
+   (b) Except as (a) permits, and even if you use the Software
+       unmodified, you may not use an Apogee Mark in the name or branding
+       of any application, product, service, network or Modified Version;
+       display the "Made with Apogee" designation or badge; state or
+       suggest that any of them, other than a Canonical Deployment, uses,
+       runs on, or is made or deployed with Apogee or the Software; or
+       state or suggest that G WEB3 endorses, audits or is responsible
+       for any of them, or is involved with one that is not a Canonical
+       Deployment. This does not restrict:
+
+       (i)   the notices and credit that Section 4 requires;
+       (ii)  technical identifiers the code needs, such as package and
+             repository names;
+       (iii) an accurate, factual statement in a paper, article, audit,
+             benchmark, review or other technical write-up, including an
+             application team's own blog post or whitepaper, that names
+             the Software as apogee-vm, such as that an application runs
+             on it, provided it neither uses the "Made with Apogee"
+             designation or similar wording nor suggests that G WEB3 is
+             involved; or
+       (iv)  a statement that law requires.
+
+   (c) You may not use an Apogee Mark to promote a token or other digital
+       asset, or any fundraising. Any other reference to the Software or
+       an Apogee Mark in connection with a token or fundraising must
+       carry, next to it and no less prominently, this disclaimer:
+       "Apogee is infrastructure software. G WEB3 NETWORKS INC does not
+       audit, approve or endorse this project or its tokens and is not
+       responsible for them."
+
+6. Contributions.
+
+   A "Contribution" is anything you submit for inclusion in the Software
+   to G WEB3's official apogee-vm repository, which is the original
+   repository above or any repository G WEB3 designates in its place. By
+   submitting a Contribution, you assign to G WEB3 all right, title and
+   interest in it, including all copyright, and you will sign any
+   document G WEB3 reasonably requests to confirm the assignment. To the
+   extent the assignment is not effective, you grant G WEB3 a perpetual,
+   irrevocable, worldwide, royalty-free, transferable and sublicensable
+   license, under all your rights in the Contribution including patent
+   rights, to use and exploit it in any way and on any terms, exclusive
+   where the law gives that effect and non-exclusive otherwise. To the
+   extent the law allows, you waive, and agree not to assert, any moral
+   rights in it. You confirm that you have the right to submit it on
+   these terms, including any permission your employer must give. G WEB3
+   owes you no payment, credit or duty to use a Contribution.
+
+7. Termination.
+
+   If you breach this license, your licenses under it end automatically,
+   unless it is your first breach, it is only of Section 4 or 5, and you
+   cure it within 30 days after G WEB3 notifies you of it. If you claim
+   in any lawsuit or other proceeding that the Software infringes a
+   patent, your patent license ends. Sections 6, 9 and 10 survive
+   termination.
+
+8. No Conversion.
+
+   This license has no change date. It never converts into an open source
+   license or any other license, after any period of time or upon any
+   event. G WEB3 may offer the Software on other terms, but need not.
+
+9. No Warranty; No Liability.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+   EXPRESS, IMPLIED OR STATUTORY, INCLUDING ANY WARRANTY OF
+   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE,
+   NON-INFRINGEMENT, SECURITY OR SOUNDNESS, OR THAT ANY PROOF MADE OR
+   CHECKED WITH IT IS VALID OR WILL BE ACCEPTED. TO THE FULLEST EXTENT
+   PERMITTED BY LAW, NEITHER G WEB3 NOR ANY CONTRIBUTOR IS LIABLE FOR
+   ANY CLAIM, DAMAGES OR OTHER LIABILITY ARISING FROM OR RELATING TO THE
+   SOFTWARE OR ITS USE, INCLUDING LOSS OF DATA OR DIGITAL ASSETS, UNDER
+   ANY THEORY OF LIABILITY, EVEN IF ADVISED OF ITS POSSIBILITY.
+
+10. General.
+
+   This license grants no right in the Apogee Marks beyond what Section 5
+   permits, and no other right by implication, estoppel or otherwise.
+   Nevada law governs this license, without regard to its
+   conflict-of-laws rules. Any dispute about it may be brought only in
+   the state or federal courts in Clark County, Nevada, unless you and
+   G WEB3 have agreed to resolve it another way, such as under the Apogee
+   Terms of Service.
