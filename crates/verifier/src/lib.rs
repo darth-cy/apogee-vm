@@ -1,7 +1,7 @@
 //! Shard and block verification: `verifier_core`'s checks, each opening
 //! batch's opening and its setup claim among them. `docs/spec/proof.md` §6
 //! specifies it. And the final proof's verification, [`verify_final`]: the
-//! top of a tree of recursion nodes, its claims and its setup claim
+//! top of a tree of recursion nodes, its one block claim and its setup claim
 //! (`docs/spec/proof.md` §10.4).
 //!
 //! This crate is the core's thin `std` wrapper and holds nothing else of the
@@ -153,14 +153,12 @@ pub fn verify_block(
 
 /// Verify a **final proof** (`docs/spec/proof.md` §10.4): the block of the
 /// top node of a recursion tree, `block` under `vk` with statement `public`,
-/// and `claims`, the block claims under it in block order, streamed: a
-/// slice's, `claims.iter().copied().map(Ok)`, or a claims file's reader
-/// (`proof_archive::read_final`), each item a claim or the reason it did not
-/// decode. `admitted` is the
-/// verifier's list of admitted identities, from a channel the prover does not
-/// control, as a block's identity is (`docs/spec/proof.md` §1). The final
-/// verifier accepts the whole final proof or nothing: no part of it, and no
-/// proof below its top, is an answer.
+/// and `claim`, the one block claim under it: a final proof covers one
+/// block. `admitted` is the verifier's list of admitted identities, from a
+/// channel the prover does not control, as a block's identity is
+/// (`docs/spec/proof.md` §1). The final verifier accepts the whole final
+/// proof or nothing: no part of it, and no proof below its top, is an
+/// answer.
 ///
 /// It refuses, in order, with the first that fails:
 ///
@@ -175,28 +173,21 @@ pub fn verify_block(
 ///   below the top merged into (`docs/spec/recursion.md` §4.5), holds over
 ///   the key's setup prefix ([`verifier_core::check_setup_claim`]). Without it
 ///   no proof below the top is sound;
-/// - **F6**, `Statement`: [`verifier_core::check_claims`]: the journal's
-///   `h_start` is 0 and it claims at least one block; the chain from 0 over
-///   `claims`, in order, a claim at a time, ends at its `h_end`; and the
-///   claims, one that does not decode refused there, number its `nblocks`.
+/// - **F6**, `Statement`: [`verifier_core::check_claims`] over `claim`
+///   alone: the journal's `h_start` is 0, it claims exactly one block, and
+///   the chain from 0 over `claim` ends at its `h_end`.
 ///
-/// Accepted, the answer is `nblocks`, the claims' count: each claim
-/// `(identity, io)` the program of `identity` run on the public input and
-/// output whose `io_digest` is `io`, exited 0. F6 reads the claims once, in
-/// one pass and bounded memory, never holding the list: a caller that acts
-/// on them takes each as it streams by and acts once this accepts. `vk` is a
-/// key [`load_verifying_key`] loaded; nothing the other arguments carry
+/// Accepted, `claim` `(identity, io)` holds: the program of `identity` run
+/// on the public input and output whose `io_digest` is `io`, exited 0. `vk`
+/// is a key [`load_verifying_key`] loaded; nothing the other arguments carry
 /// makes this panic.
-pub fn verify_final<I>(
+pub fn verify_final(
     admitted: &[ProgramIdentity],
     vk: &VerifyingKey,
     block: &BlockProof,
     public: &PublicInputs,
-    claims: I,
-) -> Result<u32, VerifyError>
-where
-    I: IntoIterator<Item = Result<BlockClaim, &'static str>>,
-{
+    claim: &BlockClaim,
+) -> Result<(), VerifyError> {
     let statement = VerifyError::Statement;
     // F1. The top proof is of an admitted program.
     if !admitted.contains(&vk.identity) {
@@ -220,16 +211,17 @@ where
     // F3. The top proof, at the layer it names.
     verify_block(vk, block, public, journal.layer)?;
     // F4–F6. What the journal says.
-    final_journal(vk, &journal, claims)
+    final_journal(vk, &journal, claim)
 }
 
 /// [`verify_final`]'s F4 to F6, on a journal F3's block has proved: no open
-/// segment, the setup claim held over the key's setup, and `claims` its
-/// piece of the claims chain, streamed.
-fn final_journal<I>(vk: &VerifyingKey, journal: &NodeJournal, claims: I) -> Result<u32, VerifyError>
-where
-    I: IntoIterator<Item = Result<BlockClaim, &'static str>>,
-{
+/// segment, the setup claim held over the key's setup, and `claim` the
+/// journal's one claim.
+fn final_journal(
+    vk: &VerifyingKey,
+    journal: &NodeJournal,
+    claim: &BlockClaim,
+) -> Result<(), VerifyError> {
     let statement = VerifyError::Statement;
     // F4. Every segment below the top has closed.
     if journal.nsegs != 0 {
@@ -237,8 +229,8 @@ where
     }
     // F5. The merged setup claim, the one check of every opening below.
     check_setup_claim(vk, &journal.setup)?;
-    // F6. The claims are the journal's, in order, streamed.
-    check_claims(journal, claims)
+    // F6. The one claim is the journal's.
+    check_claims(journal, [Ok(*claim)]).map(|_| ())
 }
 
 /// Load a verifying key: `VerifyingKey::from_bytes`, whose load rules are
@@ -661,14 +653,12 @@ mod tests {
         }))
     }
 
-    /// Three block claims, apart.
-    fn claims() -> Vec<BlockClaim> {
-        (1..=3)
-            .map(|i| BlockClaim {
-                identity: identity(10 + i),
-                io: identity(20 + i).0,
-            })
-            .collect()
+    /// A block claim.
+    fn claim() -> BlockClaim {
+        BlockClaim {
+            identity: identity(11),
+            io: identity(21).0,
+        }
     }
 
     /// The cube's vertex at index `i`: variable `j` is bit `j` of `i`.
@@ -683,25 +673,20 @@ mod tests {
     }
 
     /// A top node's journal at layer 2 for `input`: no open segment, the
-    /// [`claims`]' chain from 0 and `setup` as its setup claim.
+    /// [`claim`]'s chain from 0 and `setup` as its setup claim.
     fn journal(input: &NodeInput, setup: SetupClaim) -> NodeJournal {
         NodeJournal {
             fam: input.fam(),
             layer: input.layer,
             setup,
-            nblocks: 3,
+            nblocks: 1,
             nsegs: 0,
             h_start: verifier_core::ZERO_DIGEST,
-            h_end: verifier_core::claims_chain(verifier_core::ZERO_DIGEST, &claims())
+            h_end: verifier_core::claims_chain(verifier_core::ZERO_DIGEST, &[claim()])
                 .unwrap()
                 .end(),
             segs: verifier_core::ZERO_DIGEST,
         }
-    }
-
-    /// `claims` as `verify_final` streams them.
-    fn stream(claims: &[BlockClaim]) -> Vec<Result<BlockClaim, &'static str>> {
-        claims.iter().copied().map(Ok).collect()
     }
 
     /// [`shell_block`] made a top node's: its public input `input`'s bytes
@@ -720,7 +705,7 @@ mod tests {
     }
 
     /// **`verify_final` refuses F1, F2 and F3 in order, before the journal's
-    /// claims are read** (`docs/spec/proof.md` §10.4). A top node's statement
+    /// claim is read** (`docs/spec/proof.md` §10.4). A top node's statement
     /// around a shell block, admitting [`key`]'s identity at layer 2, is
     /// refused at F3 with `verify_block`'s answer at the journal's layer, B5's;
     /// and before it, at F1, by a verifier admitting another program or none,
@@ -747,14 +732,14 @@ mod tests {
         ));
         let admitted = [vk.identity];
         assert_eq!(
-            verify_final(&admitted, &vk, &block, &public, stream(&claims())),
+            verify_final(&admitted, &vk, &block, &public, &claim()),
             at_b5,
             "F3: verify_block's answer"
         );
         let mut elsewhere = block.clone();
         elsewhere.statement.boundary.reg_ts[7] = 0;
         assert_eq!(
-            verify_final(&admitted, &vk, &elsewhere, &public, stream(&claims())),
+            verify_final(&admitted, &vk, &elsewhere, &public, &claim()),
             Err(statement("the block's statement is not the one given")),
             "F3 at B1"
         );
@@ -762,7 +747,7 @@ mod tests {
         let f1 = Err(statement("the key's identity is not an admitted one"));
         for list in [vec![], vec![identity(1)], vec![identity(1), identity(2)]] {
             assert_eq!(
-                verify_final(&list, &vk, &block, &public, stream(&claims())),
+                verify_final(&list, &vk, &block, &public, &claim()),
                 f1,
                 "{} admitted",
                 list.len()
@@ -784,7 +769,7 @@ mod tests {
             (vec![identity(1), vk.identity], &paired, &paired_block),
         ] {
             assert_eq!(
-                verify_final(&list, &vk, b, p, stream(&claims())),
+                verify_final(&list, &vk, b, p, &claim()),
                 f2_list,
                 "{} admitted",
                 list.len()
@@ -796,7 +781,7 @@ mod tests {
                 &vk,
                 &paired_block,
                 &paired,
-                stream(&claims())
+                &claim()
             ),
             at_b5,
             "the node's own list, in its order"
@@ -869,7 +854,7 @@ mod tests {
             let mut b = block.clone();
             b.statement = p.clone();
             assert_eq!(
-                verify_final(&admitted, &vk, &b, &p, stream(&claims())),
+                verify_final(&admitted, &vk, &b, &p, &claim()),
                 Err(want),
                 "{name}"
             );
@@ -878,14 +863,15 @@ mod tests {
 
     /// **F4 to F6 read the journal F3 proved** (`docs/spec/proof.md` §10.4):
     /// over a key whose setup is a short prefix, a journal with no open
-    /// segment, a setup claim true at a vertex of the cube and the three
-    /// claims' count and chain passes them. An open segment is F4's; a false
-    /// setup claim — its `s` moved, a coordinate of `ρ` moved, or under a key
-    /// of another setup or of none — is F5's, as `Opening`, the claim every
-    /// opening below the top merged into; claims one fewer or more, two
-    /// swapped or one changed are F6's. The order is F4, F5, F6.
+    /// segment, a setup claim true at a vertex of the cube and the one
+    /// claim's chain passes them. An open segment is F4's; a false setup
+    /// claim — its `s` moved, a coordinate of `ρ` moved, or under a key of
+    /// another setup or of none — is F5's, as `Opening`, the claim every
+    /// opening below the top merged into; a claim of another `io` or program,
+    /// a journal of two claims or of none, and a chain from anywhere but 0
+    /// are F6's. The order is F4, F5, F6.
     #[test]
-    fn the_journal_s_checks_refuse_an_open_segment_a_false_setup_claim_and_claims_not_its_own() {
+    fn the_journal_s_checks_refuse_an_open_segment_a_false_setup_claim_and_a_claim_not_its_own() {
         let prefix: Vec<field::Fp> = (0..16)
             .map(|i| field::Fp::from_u64(1_000 + 37 * i))
             .collect();
@@ -903,14 +889,14 @@ mod tests {
             s: field::Fp2::from(prefix[5]),
         };
         let honest = journal(&input, setup);
-        assert_eq!(final_journal(&vk, &honest, stream(&claims())), Ok(3));
+        assert_eq!(final_journal(&vk, &honest, &claim()), Ok(()));
 
         let f4 = Err(VerifyError::Statement("the journal lists an open segment"));
         let open = NodeJournal {
             nsegs: 1,
             ..honest.clone()
         };
-        assert_eq!(final_journal(&vk, &open, stream(&claims())), f4);
+        assert_eq!(final_journal(&vk, &open, &claim()), f4);
 
         let f5 = Err(VerifyError::Opening("the setup claim does not hold"));
         let mut moved_s = honest.clone();
@@ -918,64 +904,42 @@ mod tests {
         let mut moved_rho = honest.clone();
         moved_rho.setup.rho[3] += field::Fp2::ONE;
         for (name, j) in [("s moved", &moved_s), ("ρ moved", &moved_rho)] {
-            assert_eq!(final_journal(&vk, j, stream(&claims())), f5, "{name}");
+            assert_eq!(final_journal(&vk, j, &claim()), f5, "{name}");
         }
         let mut other = prefix.clone();
         other[5] += field::Fp::ONE;
         assert_eq!(
-            final_journal(&keyed(&other), &honest, stream(&claims())),
+            final_journal(&keyed(&other), &honest, &claim()),
             f5,
             "another setup"
         );
-        assert_eq!(
-            final_journal(&key(), &honest, stream(&claims())),
-            f5,
-            "no setup"
-        );
+        assert_eq!(final_journal(&key(), &honest, &claim()), f5, "no setup");
 
         let f6_count = Err(verifier_core::node::claims::COUNT);
         let f6_chain = Err(verifier_core::node::claims::CHAIN);
-        let mut fewer = claims();
-        fewer.pop();
-        let mut more = claims();
-        more.push(claims()[0]);
-        let mut swapped = claims();
-        swapped.swap(0, 2);
-        let mut changed = claims();
-        changed[1].io[0] += field::Fp::ONE;
-        // One fewer ends the chain elsewhere, read before the count; one
-        // more is refused as it arrives.
-        for (name, list, want) in [
-            ("one fewer", fewer.clone(), f6_chain),
-            ("one more", more, f6_count),
-            ("two swapped", swapped, f6_chain),
-            ("one changed", changed, f6_chain),
-        ] {
-            assert_eq!(final_journal(&vk, &honest, stream(&list)), want, "{name}");
+        let mut changed = claim();
+        changed.io[0] += field::Fp::ONE;
+        let another = BlockClaim {
+            identity: identity(12),
+            ..claim()
+        };
+        for (name, c) in [("io changed", changed), ("another program", another)] {
+            assert_eq!(final_journal(&vk, &honest, &c), f6_chain, "{name}");
         }
-        // One fewer with the count to match: the chain is the journal's
-        // three, not these two.
-        let recounted = NodeJournal {
+        // A journal of two claims, its chain the one claim's: a final proof
+        // covers one block.
+        let two = NodeJournal {
             nblocks: 2,
             ..honest.clone()
         };
-        assert_eq!(final_journal(&vk, &recounted, stream(&fewer)), f6_chain);
-        // A claim that does not decode is refused where it arrives, as its
-        // reader names it.
-        let mut broken = stream(&claims());
-        broken[1] = Err("a field element is not canonical");
-        assert_eq!(
-            final_journal(&vk, &honest, broken),
-            Err(VerifyError::Statement("a field element is not canonical"))
-        );
-        // A chain from anywhere but 0, and a journal of no claim: an empty
-        // workload has no final proof.
+        assert_eq!(final_journal(&vk, &two, &claim()), f6_count);
+        // A chain from anywhere but 0, and a journal of no claim.
         let elsewhere = NodeJournal {
-            h_start: claims()[0].io,
+            h_start: claim().io,
             ..honest.clone()
         };
         assert_eq!(
-            final_journal(&vk, &elsewhere, stream(&claims())),
+            final_journal(&vk, &elsewhere, &claim()),
             Err(verifier_core::node::claims::START)
         );
         let none = NodeJournal {
@@ -984,17 +948,17 @@ mod tests {
             ..honest.clone()
         };
         assert_eq!(
-            final_journal(&vk, &none, stream(&[])),
+            final_journal(&vk, &none, &claim()),
             Err(verifier_core::node::claims::EMPTY)
         );
-        assert_eq!(final_journal(&vk, &honest, stream(&claims())), Ok(3));
+        assert_eq!(final_journal(&vk, &honest, &claim()), Ok(()));
 
         // F4, then F5, then F6.
         let mut all = open.clone();
         all.setup.s += field::Fp2::ONE;
-        assert_eq!(final_journal(&vk, &all, stream(&[])), f4);
+        assert_eq!(final_journal(&vk, &all, &changed), f4);
         let mut late = honest.clone();
         late.setup.s += field::Fp2::ONE;
-        assert_eq!(final_journal(&vk, &late, stream(&[])), f5);
+        assert_eq!(final_journal(&vk, &late, &changed), f5);
     }
 }

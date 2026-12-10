@@ -10,6 +10,10 @@
 //! A node proof is what its parent takes over (`docs/spec/proof.md` §10.5):
 //! its block, whose statement's input is the node's `NodeInput` and whose
 //! output is its `NodeJournal`, and the lists beside it ([`NodeProof`]).
+//!
+//! [`prove_final`] is one block's final proof (`docs/spec/proof.md` §10.4),
+//! proved step by step: the block, a leaf a batch, the joins of the fixed
+//! tree ([`crate::fixed`]) level by level, then the final check.
 
 use std::fmt;
 
@@ -18,15 +22,18 @@ use loader::LoaderError;
 use program::ProgramError;
 use prover::{Program, ProverError, ProverSetup, StreamingReport};
 use verifier_core::{
-    BlockProof, Kind, NodeInput, ProgramIdentity, PublicInputs, SetupClaim, VerifyError,
-    VerifyingKey,
+    BlockClaim, BlockProof, ClosingInputs, Kind, NodeInput, ProgramIdentity, PublicInputs,
+    SetupClaim, VerifyError, VerifyingKey, ZERO_DIGEST,
 };
 use verifier_core::{NodeJournal, NodeLists};
 
 use crate::class::{Class, Rows};
-use crate::node::run::Item;
+use crate::classes::standard_pairs;
+use crate::fixed::{FixedTree, Proof};
+use crate::node::run::{Child, Closing, Item, LeafBatch};
 use crate::plan::{plan, Plan, PlanError};
-use crate::table::Table;
+use crate::programs::frame::{BASE, NODE};
+use crate::table::{join_table, Leaf, Table};
 
 /// A class's node as it is proved (`docs/spec/orchestration.md` §2.1 step
 /// 2), built once a class: its table at its menu, where the plan finds each
@@ -121,7 +128,7 @@ impl NodeProof {
     }
 }
 
-/// Why a node was not proved.
+/// Why a node was not proved, or a final proof ([`prove_final`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProveError {
     /// The class's image does not load.
@@ -137,13 +144,15 @@ pub enum ProveError {
     /// beyond the class's capacity, or a call's program is not in its table.
     /// No VM ran.
     Plan(PlanError),
-    /// The prover refused: the image's registration, or the node's block.
+    /// The prover refused: the image's registration, or the node's block, or
+    /// a final proof's block.
     Prover(ProverError),
     /// The proved statement's output is not the native run's journal: the
     /// node's RX programs and the native back end disagree
     /// (`docs/spec/recursion.md` §6.6 item 2).
     Journal,
-    /// The node's block is refused at its layer.
+    /// The node's block is refused at its layer, or a child's as its join
+    /// reads it, or a final proof by `verifier::verify_final`.
     Verify(VerifyError),
 }
 
@@ -157,9 +166,9 @@ impl fmt::Display for ProveError {
                 "the node's image derives another config than its R-profile"
             ),
             ProveError::Plan(e) => write!(f, "no plan of the node's items: {e:?}"),
-            ProveError::Prover(e) => write!(f, "the node does not prove: {e:?}"),
+            ProveError::Prover(e) => write!(f, "the block does not prove: {e:?}"),
             ProveError::Journal => write!(f, "the node's proved journal is not its native run's"),
-            ProveError::Verify(e) => write!(f, "the node's proof is refused: {e}"),
+            ProveError::Verify(e) => write!(f, "the proof is refused: {e}"),
         }
     }
 }
@@ -288,4 +297,144 @@ pub fn prove_leaf(
     let proof = prove_node(node, &input, items, max_in_flight)?;
     proof.verify(node.vk()).map_err(ProveError::Verify)?;
     Ok(proof)
+}
+
+/// `K`, the most shards a batch holds; stage 4 replaces it with the core's constant.
+const K: u32 = 32;
+
+/// `F`, a join's fan-in; stage 3b replaces it with the core's constant.
+const F: u32 = 3;
+
+/// A final proof (`docs/spec/proof.md` §10.4): the top node's key and block,
+/// and the one block claim it covers. It carries no admitted list: whoever
+/// accepts it verifies it under its own (`verifier::verify_final`).
+#[derive(Clone, Debug)]
+pub struct FinalProof {
+    pub vk: VerifyingKey,
+    pub block: BlockProof,
+    pub claim: BlockClaim,
+}
+
+/// One block's **final proof** (`docs/spec/proof.md` §10.4), proved step by
+/// step: the leaf's and the join's setups built, heavy; `setup`'s guest run
+/// over `io` and its block proved at layer 0 in batches of `K` shards; a
+/// leaf over each batch ([`prove_leaf`]); the joins of the fixed tree over
+/// the leaves at fan-in `F` ([`FixedTree`]), level by level, the block
+/// closed in the lowest join covering its leaves ([`prove_join`]); and the
+/// top held to `verifier::verify_final` under the two setups' identities,
+/// the leaf's then the join's.
+///
+/// Refused, [`ProveError`]: a node setup's refusal, the block's prover's
+/// ([`ProveError::Prover`]), a leaf's or a join's, or the final check's
+/// ([`ProveError::Verify`]).
+pub fn prove_final(setup: &ProverSetup, io: &GuestIo) -> Result<FinalProof, ProveError> {
+    let (leaf, join) = node_setups()?;
+    let admitted = [leaf.identity(), join.identity()];
+    let in_flight = prover::DEFAULT_MAX_IN_FLIGHT;
+    let mut batches = prover::Collect::default();
+    let summary = prover::prove_block_streaming(setup, io, K, in_flight, &mut batches, 0)
+        .map_err(ProveError::Prover)?;
+    let mut leaves = Vec::with_capacity(batches.batches().len());
+    for batch in batches.batches() {
+        let item = Item::Batch(LeafBatch::of_handoff(&setup.vk, batch));
+        leaves.push(Some(prove_leaf(&leaf, &admitted, &[item], in_flight)?));
+    }
+    drop(batches);
+
+    let tree = FixedTree::new(&[leaves.len() as u64], F)
+        .expect("a block of at least one batch forms a tree at F = 3");
+    let mut joins: Vec<Option<NodeProof>> = Vec::with_capacity(tree.joins().len());
+    for node in tree.joins() {
+        let children: Vec<NodeProof> = node
+            .children
+            .iter()
+            .map(|c| {
+                match *c {
+                    Proof::Leaf(l) => leaves[l as usize].take(),
+                    Proof::Join(j) => joins[j].take(),
+                }
+                .expect("each proof is one join's child")
+            })
+            .collect();
+        let items = children
+            .iter()
+            .map(|c| child(c, &leaf, &join))
+            .collect::<Result<Vec<_>, _>>()?;
+        // The one block, closed in the lowest join covering its leaves.
+        let closings: Vec<Closing> = node
+            .closes
+            .iter()
+            .map(|_| Closing {
+                vk: &setup.vk,
+                inputs: summary.closing.clone(),
+                h_before: ZERO_DIGEST,
+            })
+            .collect();
+        let input = NodeInput {
+            layer: node.layer,
+            admitted: admitted.to_vec(),
+        };
+        let proof = prove_join(&join, &input, &items, &closings, in_flight)?;
+        joins.push(Some(proof));
+    }
+    let top = joins
+        .pop()
+        .flatten()
+        .expect("a tree's top is its last join");
+    let claim = BlockClaim {
+        identity: summary.claim.0,
+        io: summary.claim.1,
+    };
+    verifier::verify_final(&admitted, join.vk(), &top.block, top.public(), &claim)
+        .map_err(ProveError::Verify)?;
+    Ok(FinalProof {
+        vk: join.vk().clone(),
+        block: top.block,
+        claim,
+    })
+}
+
+/// The leaf's and the join's setups, both of class `N22`
+/// (`docs/spec/recursion.md` §6.4): the leaf's table over the standard pairs
+/// at `K`; the join's, the batch programs over the node statement's pairs at
+/// its shard count, then the closing programs over the standard pairs with
+/// the headers they open, a base block's at every family count from the five
+/// window families to every pair, and the node config's. Heavy: each setup
+/// commits its image's setup columns.
+fn node_setups() -> Result<(NodeSetup, NodeSetup), ProveError> {
+    let class = Class::N22;
+    let pairs = standard_pairs();
+    let leaf = Leaf::new(class, &pairs, K as usize)
+        .and_then(|leaf| crate::table::table(&leaf))
+        .expect("the standard pairs' leaf table at K");
+    let shape = class.shape().expect("N22's node shape");
+    let nodes = Leaf::new(class, &class.config(), shape.len()).expect("the node statement's leaf");
+    let mut configs: Vec<(u64, usize)> = (5..=pairs.len()).map(|m| (BASE, m)).collect();
+    configs.push((NODE, class.config().len()));
+    let join = join_table(&nodes, &pairs, &configs).expect("the standard pairs' join table");
+    Ok((NodeSetup::new(leaf)?, NodeSetup::new(join)?))
+}
+
+/// A join's child (`docs/spec/orchestration.md` §2.1): its node proof as one
+/// batch under its class's key at its layer, a leaf's at 1 and a join's
+/// above, with its closing inputs, its input, its journal and its open
+/// segments.
+fn child<'a>(
+    proof: &'a NodeProof,
+    leaf: &'a NodeSetup,
+    join: &'a NodeSetup,
+) -> Result<Item<'a>, ProveError> {
+    let layer = proof.journal.layer;
+    let vk = if layer == 1 { leaf.vk() } else { join.vk() };
+    let batch = LeafBatch::of_node(vk, &proof.block, layer).map_err(ProveError::Verify)?;
+    let public = proof.public();
+    let input = NodeInput::from_bytes(&public.input)
+        .map_err(|why| ProveError::Verify(VerifyError::Statement(why)))?;
+    Ok(Item::Child(Child {
+        batch,
+        closing: ClosingInputs::of(public),
+        input,
+        journal: proof.journal.clone(),
+        segments: proof.lists.segments.clone(),
+    }))
 }

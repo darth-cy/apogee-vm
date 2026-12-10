@@ -52,7 +52,8 @@
 //!   <stem>.public     its block's own statement, PublicInputs::to_bytes: input a
 //!                     NodeInput, output a NodeJournal
 //!   <stem>.block      its BlockProof::to_bytes
-//!   <stem>.claims     the journal's block claims, a list of (identity, io)
+//!   <stem>.claims     the journal's one block claim, BlockClaim::to_bytes:
+//!                     (identity, io)
 //! ```
 //!
 //! `verifier final <admitted> <dir> <stem>` reads the four through
@@ -73,14 +74,11 @@
 //!   verifier final <the deployment's admitted list, from your own channel> <dir> <stem>
 //! ```
 
-use std::fs::{self, File};
-use std::io::{BufReader, BufWriter, Read as _, Write as _};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use constants::recursion::FAM_MAX;
-use verifier_core::{
-    BlockClaim, BlockProof, NodeJournal, ProgramIdentity, PublicInputs, VerifyingKey, CLAIM_BYTES,
-};
+use verifier_core::{BlockClaim, BlockProof, ProgramIdentity, PublicInputs, VerifyingKey};
 
 /// Where a proved block's four files landed.
 ///
@@ -200,28 +198,16 @@ impl FinalPaths {
 
 /// Write a final proof's four files under `dir`, creating it if it is not
 /// there: the top node's key, its block's own statement — never a second
-/// copy, as in [`write_proof`] — its block, and `claims`, the block claims
-/// under it in block order, streamed to `<stem>.claims` a claim at a time
-/// behind their count (`docs/spec/proof.md` §10.4), never held whole. Their
-/// count is the top journal's `nblocks`, written first: a statement whose
-/// output is no journal, a journal of no claim — an empty workload has no
-/// final proof — and claims more or fewer than its count are refused, the
-/// claims file then left incomplete.
-pub fn write_final<I>(
+/// copy, as in [`write_proof`] — its block, and `claim`, the one block claim
+/// under it (`docs/spec/proof.md` §10.4). Nothing is checked here: that is
+/// [`crate::verify_final`]'s.
+pub fn write_final(
     dir: &Path,
     stem: &str,
     vk: &VerifyingKey,
     block: &BlockProof,
-    claims: I,
-) -> Result<FinalPaths, String>
-where
-    I: IntoIterator<Item = BlockClaim>,
-{
-    let journal = NodeJournal::from_bytes(&block.statement().output)
-        .map_err(|e| format!("the top statement's output is no journal: {e}"))?;
-    if journal.nblocks == 0 {
-        return Err("the journal claims no block, and a final proof claims at least one".into());
-    }
+    claim: &BlockClaim,
+) -> Result<FinalPaths, String> {
     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let paths = FinalPaths::new(dir, stem);
     let write = |path: &Path, bytes: &[u8]| -> Result<(), String> {
@@ -230,43 +216,19 @@ where
     write(&paths.vk, &vk.to_bytes())?;
     write(&paths.public, &block.statement().to_bytes())?;
     write(&paths.block, &block.to_bytes())?;
-
-    let named = |e: &dyn std::fmt::Display| format!("{}: {e}", paths.claims.display());
-    let mut out = BufWriter::new(File::create(&paths.claims).map_err(|e| named(&e))?);
-    out.write_all(&journal.nblocks.to_le_bytes())
-        .map_err(|e| named(&e))?;
-    let mut written = 0u32;
-    for claim in claims {
-        if written == journal.nblocks {
-            return Err(named(&format_args!(
-                "more claims than the journal's {}",
-                journal.nblocks
-            )));
-        }
-        out.write_all(&claim.to_bytes()).map_err(|e| named(&e))?;
-        written += 1;
-    }
-    if written != journal.nblocks {
-        return Err(named(&format_args!(
-            "{written} claims, not the journal's {}",
-            journal.nblocks
-        )));
-    }
-    out.flush().map_err(|e| named(&e))?;
+    write(&paths.claims, &claim.to_bytes())?;
     Ok(paths)
 }
 
 /// Read a final proof's four files back: the inverse of [`write_final`].
-/// The key, the statement and the block each go through their own decoder,
-/// the key through its load, so a truncated or corrupted file is named rather
-/// than half-decoded; the claims are a [`ClaimsReader`] over `<stem>.claims`,
-/// its length held to its count before any claim is read. Nothing is checked
-/// against anything else here: that is [`crate::verify_final`]'s, which reads
-/// the claims a claim at a time.
+/// Each goes through its own decoder, the key through its load, so a
+/// truncated or corrupted file — the claim's a byte short or long among them
+/// — is named rather than half-decoded. Nothing is checked against anything
+/// else here: that is [`crate::verify_final`]'s.
 pub fn read_final(
     dir: &Path,
     stem: &str,
-) -> Result<(VerifyingKey, PublicInputs, BlockProof, ClaimsReader), String> {
+) -> Result<(VerifyingKey, PublicInputs, BlockProof, BlockClaim), String> {
     let paths = FinalPaths::new(dir, stem);
     let read = |path: &Path| -> Result<Vec<u8>, String> {
         fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
@@ -277,70 +239,9 @@ pub fn read_final(
         .map_err(|e| format!("{}: {e}", paths.public.display()))?;
     let block = BlockProof::from_bytes(&read(&paths.block)?)
         .map_err(|e| format!("{}: {e}", paths.block.display()))?;
-    let claims = ClaimsReader::open(&paths.claims)?;
-    Ok((vk, public, block, claims))
-}
-
-/// A final proof's claims file, `list<(identity Fp[8], io Fp[8])>`
-/// (`docs/spec/proof.md` §10.4), read a claim at a time: an iterator of
-/// [`CLAIM_BYTES`] decoded at each step, each item a claim or the reason it
-/// did not decode, which [`crate::verify_final`] streams through F6 in
-/// bounded memory, whatever the count.
-#[derive(Debug)]
-pub struct ClaimsReader {
-    file: BufReader<File>,
-    count: u32,
-    left: u32,
-}
-
-impl ClaimsReader {
-    /// Open `path`: its `u32` count, and its length held to it — 4 bytes and
-    /// [`CLAIM_BYTES`] a claim, nothing after — so that a file a byte short or
-    /// long is refused by name before any claim is read.
-    pub fn open(path: &Path) -> Result<ClaimsReader, String> {
-        let named = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
-        let file = File::open(path).map_err(|e| named(&e))?;
-        let len = file.metadata().map_err(|e| named(&e))?.len();
-        let mut file = BufReader::new(file);
-        let mut count = [0u8; 4];
-        file.read_exact(&mut count)
-            .map_err(|_| named(&"the claims file is shorter than its count"))?;
-        let count = u32::from_le_bytes(count);
-        if len != 4 + CLAIM_BYTES as u64 * u64::from(count) {
-            return Err(named(&format_args!(
-                "{len} bytes, not the {count} claims' its count gives"
-            )));
-        }
-        Ok(ClaimsReader {
-            file,
-            count,
-            left: count,
-        })
-    }
-
-    /// The claims the file holds, its count.
-    pub fn total(&self) -> u32 {
-        self.count
-    }
-}
-
-impl Iterator for ClaimsReader {
-    type Item = Result<BlockClaim, &'static str>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.left == 0 {
-            return None;
-        }
-        self.left -= 1;
-        let mut bytes = [0u8; CLAIM_BYTES];
-        Some(match self.file.read_exact(&mut bytes) {
-            Ok(()) => BlockClaim::from_bytes(&bytes),
-            Err(_) => {
-                self.left = 0;
-                Err("the claims file could not be read")
-            }
-        })
-    }
+    let claim = BlockClaim::from_bytes(&read(&paths.claims)?)
+        .map_err(|e| format!("{}: {e}", paths.claims.display()))?;
+    Ok((vk, public, block, claim))
 }
 
 /// Write `admitted` to `path` as the CLI's `<admitted>` (`docs/tools.md` §6):
@@ -577,12 +478,12 @@ mod tests {
 
     /// **A written final proof reads back as itself** (`docs/spec/proof.md`
     /// §10.4): a synthetic key, a block of shells whose statement is a top
-    /// node's — its input a `NodeInput`, its output a `NodeJournal` listing two
-    /// claims — and those claims. The statement file is the block's own, the
-    /// claims file one list of 260 bytes, and there is no identity file. It
+    /// node's — its input a `NodeInput`, its output a `NodeJournal` of one
+    /// claim — and that claim. The statement file is the block's own, the
+    /// claims file the claim's 128 bytes, and there is no identity file. It
     /// verifies nothing: `verify_final` on a proved one is
-    /// `tests/final_proof.rs`. A claims file with a byte after its list, or a
-    /// byte short, is refused by name.
+    /// `tests/final_proof.rs`. A claims file with a byte after its claim, or
+    /// a byte short, is refused by name.
     #[test]
     fn a_written_final_proof_reads_back_as_itself() {
         use verifier_core::{
@@ -594,12 +495,10 @@ mod tests {
             layer: 4,
             admitted: vec![vk.identity],
         };
-        let claims: Vec<BlockClaim> = (1..=2u64)
-            .map(|i| BlockClaim {
-                identity: verifier_core::ProgramIdentity([field::Fp::from_u64(i); 8]),
-                io: [field::Fp::from_u64(10 + i); 8],
-            })
-            .collect();
+        let claim = BlockClaim {
+            identity: verifier_core::ProgramIdentity([field::Fp::from_u64(1); 8]),
+            io: [field::Fp::from_u64(11); 8],
+        };
         let journal = NodeJournal {
             fam: input.fam(),
             layer: 4,
@@ -607,10 +506,10 @@ mod tests {
                 rho: [field::Fp2::ONE; SETUP_VARS],
                 s: field::Fp2::ONE,
             },
-            nblocks: 2,
+            nblocks: 1,
             nsegs: 0,
             h_start: ZERO_DIGEST,
-            h_end: claims_chain(ZERO_DIGEST, &claims).unwrap().end(),
+            h_end: claims_chain(ZERO_DIGEST, &[claim]).unwrap().end(),
             segs: ZERO_DIGEST,
         };
         let statement = PublicInputs {
@@ -653,28 +552,26 @@ mod tests {
         };
 
         let dir = std::env::temp_dir().join(format!("apogee-final-archive-{}", std::process::id()));
-        let paths = write_final(&dir, "top", &vk, &block, claims.iter().copied())
-            .expect("the final proof writes");
+        let paths = write_final(&dir, "top", &vk, &block, &claim).expect("the final proof writes");
         assert_eq!(paths, FinalPaths::new(&dir, "top"));
         assert!(!dir.join("top.identity").exists(), "no identity file");
 
-        let (vk2, public2, block2, claims2) = read_final(&dir, "top").expect("it reads back");
+        let (vk2, public2, block2, claim2) = read_final(&dir, "top").expect("it reads back");
         assert_eq!(vk2.to_bytes(), vk.to_bytes());
         assert_eq!(public2, statement);
         assert_eq!(&public2, block2.statement());
         assert_eq!(block2.to_bytes(), block.to_bytes());
-        assert_eq!(claims2.total(), 2);
-        assert_eq!(claims2.collect::<Result<Vec<_>, _>>(), Ok(claims.clone()));
+        assert_eq!(claim2, claim);
         assert_eq!(NodeJournal::from_bytes(&public2.output), Ok(journal));
         assert_eq!(NodeInput::from_bytes(&public2.input), Ok(input));
 
         let bytes = std::fs::read(&paths.claims).expect("the claims file");
-        assert_eq!(bytes.len(), 4 + 2 * 128);
+        assert_eq!(bytes.len(), 128);
         std::fs::write(&paths.claims, [&bytes[..], &[0u8][..]].concat()).unwrap();
-        let e = read_final(&dir, "top").expect_err("a byte after the claims");
+        let e = read_final(&dir, "top").expect_err("a byte after the claim");
         assert!(e.contains("top.claims"), "{e}");
         std::fs::write(&paths.claims, &bytes[..bytes.len() - 1]).unwrap();
-        let e = read_final(&dir, "top").expect_err("the claims a byte short");
+        let e = read_final(&dir, "top").expect_err("the claim a byte short");
         assert!(e.contains("top.claims"), "{e}");
 
         std::fs::remove_dir_all(&dir).ok();

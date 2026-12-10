@@ -16,7 +16,7 @@
 pub mod claims;
 pub mod deployment;
 pub mod derive;
-pub mod fixed;
+pub use recursion::fixed;
 pub mod queue;
 pub mod run;
 pub mod server;

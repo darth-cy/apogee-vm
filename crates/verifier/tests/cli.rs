@@ -1,8 +1,8 @@
 //! The `verifier` CLI's one form, `verifier final <admitted> <dir> <stem>`
 //! (`docs/tools.md` §6): a final proof's four files, which
 //! `verifier::proof_archive::write_final` writes, and the verifier's admitted
-//! list, which `write_admitted` writes. Accepted, exit 0 and the claims on
-//! stdout, a line each; refused, exit 1 and nothing on stdout, the file or
+//! list, which `write_admitted` writes. Accepted, exit 0 and the claim on
+//! stdout, one line; refused, exit 1 and nothing on stdout, the file or
 //! the check named; a usage error, exit 2 and the usage line naming `final`,
 //! before any file of the proof is read.
 //!
@@ -24,8 +24,8 @@
 //!   leaf of `N22` a batch and the join closing them, the top of a tree of
 //!   one join: accepted
 //!   from its files with its one claim on stdout; refused altered at F1, F2,
-//!   F3 and F6; and the block's own files refused as no final proof, its
-//!   key's identity admitted or not;
+//!   F3 and F6, and with a claims file not of one claim; and the block's own
+//!   files refused as no final proof, its key's identity admitted or not;
 //! - `guests/echo` standing in for a top node, as `tests/final_proof.rs` uses
 //!   it, proved over a journal listing an open segment, F4, and over one whose
 //!   setup claim is false, F5: what no honest node proves.
@@ -45,10 +45,9 @@ use verifier::{
     BlockClaim, BlockProof, NodeInput, NodeJournal, ProgramIdentity, PublicInputs, SetupClaim,
     VerifyingKey,
 };
-use verifier_core::wire::Writer;
 use verifier_core::{
-    claims_chain, write_claims, BoundaryFinals, Commitment, GkrProof, Opening, OpeningBatch,
-    ShardProof, SETUP_VARS, ZERO_DIGEST,
+    claims_chain, BoundaryFinals, Commitment, GkrProof, Opening, OpeningBatch, ShardProof,
+    SETUP_VARS, ZERO_DIGEST,
 };
 
 /// The usage line, which names the one form.
@@ -60,7 +59,6 @@ const F1: &str = "statement: the key's identity is not an admitted one";
 const F2: &str = "statement: the node's admitted identities are not the verifier's";
 const F4: &str = "statement: the journal lists an open segment";
 const F5: &str = "opening: the setup claim does not hold";
-const F6_COUNT: &str = "statement: the claims are not as many as the journal's";
 const F6_CHAIN: &str = "statement: the claims are not the journal's chain";
 
 // ---------------------------------------------------------------------------
@@ -381,13 +379,13 @@ fn shell_block(vk: &VerifyingKey, input: Vec<u8>, output: Vec<u8>) -> BlockProof
 }
 
 /// A synthetic final proof: [`key`], a top node's input at layer 2 admitting
-/// its identity, that input's journal listing two claims and no open
-/// segment, and a block of shells whose statement is theirs.
+/// its identity, that input's journal listing one claim and no open segment,
+/// and a block of shells whose statement is theirs.
 struct Synthetic {
     vk: VerifyingKey,
     input: NodeInput,
     journal: NodeJournal,
-    claims: Vec<BlockClaim>,
+    claim: BlockClaim,
     block: BlockProof,
 }
 
@@ -397,12 +395,10 @@ fn synthetic() -> Synthetic {
         layer: 2,
         admitted: vec![vk.identity],
     };
-    let claims: Vec<BlockClaim> = (1..=2)
-        .map(|i| BlockClaim {
-            identity: identity(10 + i),
-            io: identity(20 + i).0,
-        })
-        .collect();
+    let claim = BlockClaim {
+        identity: identity(11),
+        io: identity(21).0,
+    };
     let journal = NodeJournal {
         fam: input.fam(),
         layer: 2,
@@ -410,10 +406,10 @@ fn synthetic() -> Synthetic {
             rho: [Fp2::ZERO; SETUP_VARS],
             s: Fp2::ZERO,
         },
-        nblocks: 2,
+        nblocks: 1,
         nsegs: 0,
         h_start: ZERO_DIGEST,
-        h_end: claims_chain(ZERO_DIGEST, &claims).unwrap().end(),
+        h_end: claims_chain(ZERO_DIGEST, &[claim]).unwrap().end(),
         segs: ZERO_DIGEST,
     };
     let block = shell_block(&vk, input.to_bytes(), journal.to_bytes());
@@ -421,7 +417,7 @@ fn synthetic() -> Synthetic {
         vk,
         input,
         journal,
-        claims,
+        claim,
         block,
     }
 }
@@ -436,8 +432,7 @@ fn a_final_proof_with_a_file_missing_or_cut_short_is_refused_by_name() {
     let s = synthetic();
     let dir = scratch("files");
     let admitted = admitted_file(&dir, "own", &[s.vk.identity]);
-    let paths = write_final(&dir, "top", &s.vk, &s.block, s.claims.iter().copied())
-        .expect("the proof writes");
+    let paths = write_final(&dir, "top", &s.vk, &s.block, &s.claim).expect("the proof writes");
     assert_eq!(paths, FinalPaths::new(&dir, "top"));
     for (name, path) in [
         ("top.vk", &paths.vk),
@@ -470,7 +465,7 @@ fn a_final_proof_with_a_file_missing_or_cut_short_is_refused_by_name() {
 fn a_synthetic_final_proof_is_refused_at_f1_f2_and_f3() {
     let s = synthetic();
     let dir = scratch("synthetic");
-    write_final(&dir, "top", &s.vk, &s.block, s.claims.iter().copied()).expect("the proof writes");
+    write_final(&dir, "top", &s.vk, &s.block, &s.claim).expect("the proof writes");
     let own = admitted_file(&dir, "own", &[s.vk.identity]);
 
     for (name, ids) in [
@@ -514,14 +509,13 @@ fn a_synthetic_final_proof_is_refused_at_f1_f2_and_f3() {
         ),
     ] {
         let block = shell_block(&s.vk, input, output);
-        write_final(&dir, stem, &s.vk, &block, s.claims.iter().copied()).expect("the proof writes");
+        write_final(&dir, stem, &s.vk, &block, &s.claim).expect("the proof writes");
         final_form(&own, &dir, stem).refused(why);
     }
 
     let mut exited = s.block.clone();
     exited.statement.exit_status = 7;
-    write_final(&dir, "exited", &s.vk, &exited, s.claims.iter().copied())
-        .expect("the proof writes");
+    write_final(&dir, "exited", &s.vk, &exited, &s.claim).expect("the proof writes");
     final_form(&own, &dir, "exited").refused("exit status: the guest exited 7");
 
     let shells = final_form(&own, &dir, "top");
@@ -581,8 +575,9 @@ fn join_table_of(pairs: &[(u32, u32)]) -> recursion::Table {
 /// deployment's list, the leaf's identity then the join's: exit 0, the claim
 /// alone on stdout. Then refused, exit 1: F1 and F2 by verifiers admitting
 /// another program or a longer list; F3 with a shard of the top block
-/// tampered; F6 with claims not the journal's — none, the claim twice, its
-/// `io` changed. And the block's own files, as a final proof's four, are no
+/// tampered; F6 with a claim not the journal's, its `io` changed; and a
+/// claims file of no claim or of the claim twice, refused as it is read. And
+/// the block's own files, as a final proof's four, are no
 /// final proof: its key's identity is not admitted (F1), and to a verifier
 /// admitting the app, its statement is not a node's (F2).
 #[test]
@@ -660,7 +655,7 @@ fn a_final_proof_is_accepted_from_its_files_and_refused_altered() {
 
     let dir = scratch("final");
     let deployment = admitted_file(&dir, "deployment", &admitted);
-    write_final(&dir, "top", join_node.vk(), &top.block, [claim]).expect("the final proof writes");
+    write_final(&dir, "top", join_node.vk(), &top.block, &claim).expect("the final proof writes");
 
     let accepted = final_form(&deployment, &dir, "top");
     assert_eq!(accepted.code, 0, "{}", accepted.stderr);
@@ -696,30 +691,29 @@ fn a_final_proof_is_accepted_from_its_files_and_refused_altered() {
         })
         .expect("a shard with a final evaluation");
     tampered.shards[i].gkr.layers[k].final_evals[0] += Fp2::ONE;
-    write_final(&dir, "tampered", join_node.vk(), &tampered, [claim])
+    write_final(&dir, "tampered", join_node.vk(), &tampered, &claim)
         .expect("the tampered proof writes");
     final_form(&deployment, &dir, "tampered")
         .refused(&format!("{}: ", dir.join("tampered").display()));
 
     let mut changed = claim;
     changed.io[0] += Fp::ONE;
-    // Claims not the journal's, which `write_final` refuses to write: the
-    // honest files with the claims file written over by hand. None ends the
-    // chain elsewhere; a second claim is one past the count.
-    for (stem, claims, why) in [
-        ("none", vec![], F6_CHAIN),
-        ("twice", vec![claim, claim], F6_COUNT),
-        ("changed", vec![changed], F6_CHAIN),
+    // The honest files with the claims file written over by hand: no claim
+    // and the claim twice are no claims file's form, refused as it is read;
+    // a claim not the journal's ends the chain elsewhere.
+    let twice = [claim.to_bytes(), claim.to_bytes()].concat();
+    for (stem, bytes, why) in [
+        ("none", Vec::new(), "none.claims"),
+        ("twice", twice, "twice.claims"),
+        ("changed", changed.to_bytes(), F6_CHAIN),
     ] {
         let paths =
-            write_final(&dir, stem, join_node.vk(), &top.block, [claim]).expect("the proof writes");
-        let mut w = Writer::new();
-        write_claims(&mut w, &claims);
-        std::fs::write(&paths.claims, w.bytes).expect("the claims written over");
+            write_final(&dir, stem, join_node.vk(), &top.block, &claim).expect("the proof writes");
+        std::fs::write(&paths.claims, bytes).expect("the claims file written over");
         final_form(&deployment, &dir, stem).refused(why);
     }
 
-    write_final(&dir, "base", vk, &block, [claim]).expect("the block's files write");
+    write_final(&dir, "base", vk, &block, &claim).expect("the block's files write");
     final_form(&deployment, &dir, "base").refused(F1);
     final_form(&admitted_file(&dir, "app", &[vk.identity]), &dir, "base")
         .refused("statement: truncated");
@@ -812,20 +806,18 @@ fn an_open_segment_and_a_false_setup_claim_are_refused() {
         layer: LAYER,
         admitted: vec![vk.identity],
     };
-    let claims: Vec<BlockClaim> = (1..=2)
-        .map(|i| BlockClaim {
-            identity: identity(10 + i),
-            io: identity(20 + i).0,
-        })
-        .collect();
-    let journal = |claim: SetupClaim, segments: &[Segment]| NodeJournal {
+    let claim = BlockClaim {
+        identity: identity(11),
+        io: identity(21).0,
+    };
+    let journal = |setup: SetupClaim, segments: &[Segment]| NodeJournal {
         fam: input.fam(),
         layer: LAYER,
-        setup: claim,
-        nblocks: 2,
+        setup,
+        nblocks: 1,
         nsegs: segments.len() as u32,
         h_start: ZERO_DIGEST,
-        h_end: claims_chain(ZERO_DIGEST, &claims).unwrap().end(),
+        h_end: claims_chain(ZERO_DIGEST, &[claim]).unwrap().end(),
         segs: segments_chain(segments),
     };
     let true_claim = SetupClaim {
@@ -861,7 +853,7 @@ fn an_open_segment_and_a_false_setup_claim_are_refused() {
     };
     let open = echo_top(&setup, &input, &journal(true_claim, &[segment]));
     assert!(verifier::verify_block(vk, &open, open.statement(), LAYER).is_ok());
-    write_final(&dir, "open", vk, &open, claims.iter().copied()).expect("the proof writes");
+    write_final(&dir, "open", vk, &open, &claim).expect("the proof writes");
     final_form(&admitted, &dir, "open").refused(F4);
 
     let false_claim = SetupClaim {
@@ -870,7 +862,7 @@ fn an_open_segment_and_a_false_setup_claim_are_refused() {
     };
     let falsely = echo_top(&setup, &input, &journal(false_claim, &[]));
     assert!(verifier::verify_block(vk, &falsely, falsely.statement(), LAYER).is_ok());
-    write_final(&dir, "false", vk, &falsely, claims.iter().copied()).expect("the proof writes");
+    write_final(&dir, "false", vk, &falsely, &claim).expect("the proof writes");
     final_form(&admitted, &dir, "false").refused(F5);
     std::fs::remove_dir_all(&dir).ok();
 }

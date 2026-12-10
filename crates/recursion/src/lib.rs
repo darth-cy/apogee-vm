@@ -20,13 +20,16 @@
 //! ([`class`]), a class's table of programs ([`table`], §6.4), its
 //! image ([`image`], §2), the plan of a run ([`plan`], §6.5), what a node
 //! costs ([`cost`], `docs/spec/orchestration.md` §1.4) and a node proved
-//! over its plan ([`prove`], `docs/spec/orchestration.md` §2.1).
+//! over its plan ([`prove`], `docs/spec/orchestration.md` §2.1). And one
+//! block's final proof, [`prove_final`]: its leaves, then the joins of the
+//! fixed tree over them ([`fixed`], `docs/spec/orchestration.md` §3.1).
 
 pub mod builder;
 pub mod class;
 pub mod classes;
 pub mod cost;
 pub mod emit;
+pub mod fixed;
 pub mod image;
 pub mod native;
 pub mod node;
@@ -41,5 +44,7 @@ pub use emit::{Emit, EmitError, Limits, Program, Spec, Stores, Target};
 pub use image::image;
 pub use native::{Duplex, Fail, Native, Powers, Tape};
 pub use plan::{lay, plan, Plan, PlanError};
-pub use prove::{prove_join, prove_leaf, prove_node, NodeProof, NodeSetup, ProveError};
+pub use prove::{
+    prove_final, prove_join, prove_leaf, prove_node, FinalProof, NodeProof, NodeSetup, ProveError,
+};
 pub use table::{table, Table, TableError};

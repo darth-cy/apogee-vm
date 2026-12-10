@@ -2,7 +2,7 @@
 //! counts level by level, its layers and its closings, over hand-made and
 //! random workloads.
 
-use tree::{join_count, level_counts, FixedError, FixedTree, Proof};
+use recursion::fixed::{join_count, level_counts, FixedError, FixedTree, Proof};
 
 /// A tiny deterministic generator: the tests' randomness, seeded.
 struct Rng(u64);

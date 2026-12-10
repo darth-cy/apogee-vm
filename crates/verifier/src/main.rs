@@ -4,7 +4,7 @@
 //!
 //! The one form (`docs/tools.md` §6). `<dir>/<stem>` names the four files
 //! `verifier::proof_archive::write_final` writes — the top node's key, its
-//! statement, its block and its claims — and `<admitted>` the verifier's
+//! statement, its block and its claim — and `<admitted>` the verifier's
 //! admitted list, the identities of its deployment's node classes, which it
 //! takes from a channel the prover does not control, never from the proof
 //! (`docs/spec/proof.md` §10.4). The list is read first, then the four files
@@ -12,7 +12,7 @@
 //! key's identity is admitted, its statement is a node's admitting exactly
 //! that list, its block verifies at the journal's layer, no segment is left
 //! open, the one setup claim every opening below merged into holds, and the
-//! claims are the journal's. Accepted, the claims go to stdout, a line each,
+//! claim is the journal's one. Accepted, the claim goes to stdout, one line,
 //! `<identity> <io>` in 128 lowercase hex digits apiece, and nothing else
 //! does.
 //!
@@ -60,28 +60,15 @@ fn verify(admitted: &Path, dir: &Path, stem: &str) {
     // The list is the verifier's own: one not of its form is a usage error,
     // reported before any file of the proof is read.
     let admitted = read_admitted(admitted).unwrap_or_else(|e| usage(&e));
-    let (vk, public, block, claims) = read_final(dir, stem).unwrap_or_else(|e| fail(&e));
+    let (vk, public, block, claim) = read_final(dir, stem).unwrap_or_else(|e| fail(&e));
     let name = dir.join(stem);
-    // Each claim kept as F6 streams it, printed only once the whole final
-    // proof is accepted.
-    let mut kept = Vec::new();
-    let streamed = claims.inspect(|claim| {
-        if let Ok(claim) = claim {
-            kept.push(*claim);
-        }
-    });
-    let n = verify_final(&admitted, &vk, &block, &public, streamed)
+    verify_final(&admitted, &vk, &block, &public, &claim)
         .unwrap_or_else(|e| fail(&format!("{}: {e}", name.display())));
-    let claims = kept;
     eprintln!(
-        "verifier: {}: the final proof verifies: {} block claim{}",
-        name.display(),
-        n,
-        if n == 1 { "" } else { "s" }
+        "verifier: {}: the final proof verifies: 1 block claim",
+        name.display()
     );
-    for claim in &claims {
-        println!("{}", claim_line(claim));
-    }
+    println!("{}", claim_line(&claim));
 }
 
 /// A claim as stdout carries it: `<identity> <io>`, each digest's 8 lanes'

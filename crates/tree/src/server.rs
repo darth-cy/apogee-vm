@@ -340,7 +340,7 @@ impl Work for Proving<'_> {
             &vk,
             &top.block,
             top.public(),
-            claims.stream()?,
+            &first(claims)?,
         )
         .map_err(TreeError::Final)?;
         Ok(FinalProof {
@@ -351,6 +351,16 @@ impl Work for Proving<'_> {
             report: Vec::new(),
             begun: Instant::now(),
         })
+    }
+}
+
+/// The claims' first, from their record: a final proof's one claim.
+fn first(claims: &Claims) -> Result<BlockClaim, TreeError> {
+    match claims.stream()?.next() {
+        Some(Ok(claim)) => Ok(claim),
+        _ => Err(TreeError::Storage(
+            "the claims' record holds no claim".into(),
+        )),
     }
 }
 
@@ -429,26 +439,18 @@ impl FinalProof {
     }
 
     /// `verify_final` under `admitted`, the caller's trusted identities from a
-    /// channel the prover does not control, over the claims streamed from
-    /// their record: `nblocks` where it accepts.
+    /// channel the prover does not control, over the first claim of their
+    /// record, a final proof's one: 1 where it accepts.
     pub fn verify(&self, admitted: &[ProgramIdentity]) -> Result<u32, VerifyError> {
-        let claims = self
-            .claims
-            .stream()
+        let claim = first(&self.claims)
             .map_err(|_| VerifyError::Statement("the claims' record does not read"))?;
-        verifier::verify_final(admitted, &self.vk, &self.block, self.public(), claims)
+        verifier::verify_final(admitted, &self.vk, &self.block, self.public(), &claim).map(|()| 1)
     }
 
     /// Its four files under `dir` (`verifier::proof_archive::write_final`),
-    /// the claims streamed into its `.claims`.
+    /// the first claim of their record its `.claims`.
     pub fn write(&self, dir: &Path, stem: &str) -> Result<FinalPaths, String> {
-        let claims = self.claims.stream().map_err(|e| e.to_string())?;
-        write_final(
-            dir,
-            stem,
-            &self.vk,
-            &self.block,
-            claims.map_while(Result::ok),
-        )
+        let claim = first(&self.claims).map_err(|e| e.to_string())?;
+        write_final(dir, stem, &self.vk, &self.block, &claim)
     }
 }
