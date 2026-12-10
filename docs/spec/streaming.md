@@ -341,64 +341,11 @@ and read twice. Streaming has no such seam: pass 2 rebuilds, by re-executing, th
 read, so a cell changed in either pass would contradict the other. A changed `M` column is
 recommitted in that fresh global phase, which moves every challenge.
 
-`prover::prove_block(setup, archive, plan, k, resume, layer)`, `advance(setup, archive, until, k,
-resume, layer)` and `finish(archive)` prove a block from an archive at `layer`, in batches of
-`K = k` (§2): under the same `K` and layer, the streaming path's block over the same execution,
-byte for byte, `statement_inputs` writing the statement in the order the streaming run hands its
-shards over, which the archive's execution fixes (§4). `crates/prover/tests/block.rs` holds the
-two equal, and nothing else calls them. `prove_block` refuses a plan that is not `plan_shards` of
-the archive's profile. `advance` fills the archive's four later phase sections in order, timing
-each, and decodes any it already holds, so an imported archive resumes, only at the layer and
-under the key it was begun with, and its openings as `resume` says. The global transcript reads two
-things its statement does not carry, G1's layer and G5's identity, which binds G2's config and the
-rest of the key ([proof.md](proof.md) §2, [program.md](program.md) §8): `PostCommit` records both,
-and `advance` refuses, `ProverError::Archive`, one begun at another layer or under another key, or
-whose statement breaks the occurrence rule under the key's config ([proof.md](proof.md) §1.2),
-before it reads the sections after it.
-
-**A retry's openings.** The batch transcripts read the batches' ranges (§2,
-[proof.md](proof.md) §5.2), which `PostOpening` holds with the `K` that cut them. Nothing before
-them reads `K`: the global transcript absorbs the statement, the layer and the key, and a shard's
-transcript forks from the digest and ends at S5 over its own columns, so its GKR pass, `PostGkr`'s
-entry, and its proof and digest are the same under every `K`. So openings another `K` cut are a
-retry's choice, `prover::Resume`:
-
-- `Refuse`, the default, keeps openings that are `K`'s batches, whatever `K` recorded them, and
-  refuses any other, `ProverError::Archive`, as it does a section that does not decode;
-- `Rebuild` keeps openings that decode and are `K`'s batches, and empties any other section, one
-  that does not decode among them, with `Final` (`TraceArchive::truncate`, the filled phases staying
-  a prefix), then opens every batch again under `K` from `PostGkr`, one at a time in batch order,
-  as a resumed archive does. It never needs `PostOpening` to decode.
-
-An archive holding no openings opens under `K` whatever `resume` says.
-
-**One layout.** `PostOpening` begins with the marker `u32::MAX` and its layout's version, 2, and a
-section of another version, or without the marker, does not decode. An archive of an earlier layout
-is refused at `PostCommit`, before any section after it is read: its statement has no `order`, and
-read as one its window list stands where `order` does, `count(ZERO_WINDOWS)` entries where the
-counts sum to at least three more, `INIT_TEARDOWN`'s and the public pair's
-([memory.md](memory.md) §3.5), so the occurrence rule refuses it wherever its bytes decode at all,
-`ProverError::Archive` either way. Truncated to its execution, it is proved again.
-
-`Final` is written from `PostOpening`'s batches, and `prove_block` refuses, as
-`ProverError::Archive` and not by a panic, a final block `BlockProof::shape` refuses. The setup
-prefix (`pcs::shared_setup`) and `PROTOCOL_VERSION` are the build's. A stopped streaming run starts
-again. No column is stored: a phase rebuilds them from the archive. Its batches open as §2's do but
-for the pause rule, the archive being held whole: where `advance` makes both the GKR passes and the
-openings, a batch is opened as soon as its shards' GKR passes are done, beside the later shards',
-by the rayon task whose shard completed it, one opening at a time, its shards' groups recommitted
-from columns rebuilt from the archive. `PostGkr` is filled when the last GKR pass is done and
-`PostOpening` when the last opening is, each timed over its own span of that region. An archive
-resumed after `PostGkr` has every batch complete, and opens them one at a time in batch order: the
-openings at the end, which `tests/block.rs` holds to the eager ones byte for byte. The sections, in
-[proof.md](proof.md) §9's encodings, each refusing a byte too many or too few:
-
-| section | content |
-| --- | --- |
-| `PostCommit` | the layer `u32` and the key's identity `Fp[8]` it was begun under, G1's and G5's; the statement's `PublicInputs` bytes, its order and memory commitments in; the global transcript after G9 as its `postcard` snapshot ([transcript.md](transcript.md) §3); the five memory challenges; the digest |
-| `PostGkr` | per shard, in statement order: family `u32`, index `u32`, the witness commitment, the outputs, the GKR proof, the base claims' point, the shard transcript's snapshot after the GKR proof |
-| `PostOpening` | the marker `u32::MAX` and the layout's version `u32`, 2; `K` `u32`, 1 to `MAX_BATCH_SHARDS`; each shard's `ShardProof` bytes, then the batches as `BlockProof` encodes its `openings` |
-| `Final` | the `PublicInputs` bytes, then the proofs, then the batches |
+`statement_inputs` writes the statement in the order the streaming run hands its shards over, which
+the archive's execution fixes (§4), so the block the component makes at a layer, every shard proved
+and then the runs of `K` opened in batch order, is the streaming path's over the same execution at
+that layer, byte for byte: `crates/prover/tests/block.rs` holds the two equal. The prover has no
+entry point that proves a block from an archive.
 
 ## 7. The circuit check
 

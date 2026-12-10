@@ -38,7 +38,7 @@ use field::{Fp, Fp2};
 use gkr::{eval_gate, gate_values, insert_lookup_challenges, virtual_at_row, ExternalChallenges};
 use poly::MultilinearPoly;
 use prover::Program;
-use trace::{IoStreams, PhaseTiming, TraceArchive};
+use trace::{IoStreams, TraceArchive};
 
 /// The height every execution family is filled at.
 const VARS: u32 = 20;
@@ -88,14 +88,7 @@ fn traced(name: &str) -> (Program, TraceArchive) {
         input: execution.io.input,
         output: execution.io.output,
     };
-    let archive = TraceArchive::from_execution(
-        traces,
-        log,
-        profile,
-        streams,
-        Vec::new(),
-        PhaseTiming { wall_nanos: 0 },
-    );
+    let archive = TraceArchive::from_execution(traces, log, profile, streams, Vec::new());
     (
         Program {
             image,

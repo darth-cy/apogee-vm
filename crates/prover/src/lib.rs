@@ -10,7 +10,6 @@
 //! global_commit_phase     run the global transcript over the statement, at a layer
 //! prove_shard             one shard: lookup challenges, GKR, the shard digest
 //! open_batch              one opening batch: every claim of its shards, as they stand, in one proof
-//! advance                 all of it over an archive, filling its phase sections, resumable as its caller chooses
 //! ```
 //!
 //! Every committed column is committed by Akita (`crates/pcs`): the setup
@@ -83,7 +82,6 @@ macro_rules! debug_only {
 pub mod debug;
 mod eager;
 mod fill;
-mod phases;
 mod streaming;
 
 use constants::family;
@@ -109,7 +107,6 @@ use verifier_core::{
 };
 
 pub use fill::{family_fill, Fill, ShardRows, ShardSource};
-pub use phases::{advance, finish, prove_block, Resume};
 pub use streaming::{
     prove_block_streaming, witness_block_streaming, BatchReady, BlockSummary, ClosingInputs,
     Collect, Handover, Position, ShardWitness, StreamingReport, Strings, WitnessError,
@@ -130,10 +127,6 @@ pub enum ProverError {
     Key(String),
     /// A trace this prover cannot prove, or a column it cannot build.
     Trace(String),
-    /// A trace archive whose phases do not decode, or that `advance` would
-    /// resume at another layer, under another key or with openings not the
-    /// runs of `K` where `resume` keeps them (`docs/spec/streaming.md` §6).
-    Archive(String),
     /// A `max_in_flight` of 0: refused before any work
     /// (`docs/spec/streaming.md` §1).
     Batch(String),
@@ -172,7 +165,6 @@ impl std::fmt::Display for ProverError {
             ),
             ProverError::Key(e) => write!(f, "the verifying key: {e}"),
             ProverError::Trace(e) => write!(f, "the trace: {e}"),
-            ProverError::Archive(e) => write!(f, "the trace archive: {e}"),
             ProverError::Batch(e) => write!(f, "the batch size: {e}"),
             ProverError::OpenDelay(e) => write!(f, "the opening delay: {e}"),
             ProverError::Layer { layer } => write!(
@@ -189,8 +181,7 @@ impl std::fmt::Display for ProverError {
 }
 
 /// `layer`, if a proof is made at it: at most `constants::MAX_LAYER`, 256
-/// (`docs/spec/proof.md` §2). Every proving entry point checks it before any
-/// work.
+/// (`docs/spec/proof.md` §2). The streaming prover checks it before any work.
 pub(crate) fn check_layer(layer: u32) -> Result<(), ProverError> {
     if layer > constants::MAX_LAYER {
         return Err(ProverError::Layer { layer });
@@ -771,7 +762,6 @@ pub(crate) fn shard_columns_of(
 
 /// A shard after its GKR proof: what its proof and its opening need but its
 /// columns, and the live shard transcript, whose digest is the shard digest.
-/// `docs/spec/streaming.md` §6's `PostGkr` entry.
 pub(crate) struct ShardGkr {
     pub(crate) family: FamilyId,
     pub(crate) index: u32,

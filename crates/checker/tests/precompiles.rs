@@ -51,7 +51,7 @@ use gkr::{
 };
 use poly::{MultilinearPoly, PolyBacking};
 use prover::{Program, ShardRows, ShardSource};
-use trace::{IoStreams, PhaseTiming, TraceArchive};
+use trace::{IoStreams, TraceArchive};
 
 const DELEGATIONS: [u32; 10] = [
     family::POSEIDON2,
@@ -220,14 +220,7 @@ fn trace() -> (Program, TraceArchive) {
         input: execution.io.input,
         output: execution.io.output,
     };
-    let archive = TraceArchive::from_execution(
-        traces,
-        log,
-        profile,
-        streams,
-        io.advice,
-        PhaseTiming { wall_nanos: 0 },
-    );
+    let archive = TraceArchive::from_execution(traces, log, profile, streams, io.advice);
     (
         Program {
             image,

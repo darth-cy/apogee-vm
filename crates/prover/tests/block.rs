@@ -27,10 +27,10 @@ use constants::family;
 use constants::K;
 use field::{Fp, Fp2};
 use prover::{
-    advance, global_commit_phase, open_batch, prove_block, prove_shard_columns, shard_columns,
-    statement_inputs, BatchReady, ProverSetup, ProvingContext, Resume,
+    global_commit_phase, open_batch, prove_shard_columns, shard_columns, statement_inputs,
+    BatchReady, ProverSetup, ProvingContext,
 };
-use trace::{plan_shards, Phase, TraceArchive};
+use trace::TraceArchive;
 use verifier::verify_block;
 use verifier_core::{
     derive_global_phase, global_commit_bounded, order_shards, runs_of, statement_shards,
@@ -50,8 +50,8 @@ const ZERO: u32 = family::ZERO_WINDOWS;
 /// its cycle profile and build one shard's columns for the tamper twin —
 /// `statement_inputs` and `shard_columns` are the per-shard component
 /// `checker::TamperHarness` is built on, and they are path-neutral — and
-/// prove the block again through the archived path, `prove_block`
-/// (`docs/spec/streaming.md` §6).
+/// assemble the block again from that component (`docs/spec/streaming.md`
+/// §6).
 fn proved() -> (ProverSetup, TraceArchive, BlockProof) {
     let setup = common::shards_setup();
     let archive = common::shards_archive(&setup.program);
@@ -455,19 +455,15 @@ fn a_block_verifies_at_the_layer_it_was_proved_at_and_no_other() {
     );
 }
 
-/// **Every proving entry point refuses a layer above 256, and the streaming
-/// one no shard in flight, before any work** (`docs/spec/proof.md` §2,
-/// `docs/spec/streaming.md` §1): no verifier accepts a proof made at such a
-/// layer, so each answers `ProverError::Layer` or `ProverError::Batch`
-/// before it runs the guest or reads the archive,
-/// which keeps no phase it did not have, and hands no batch over. It proves
-/// nothing, so it is the one test here CI runs, over the tiny guest's key and
-/// archive, `addsub`'s.
+/// **The prover refuses a layer above 256, and no shard in flight, before
+/// any work** (`docs/spec/proof.md` §2, `docs/spec/streaming.md` §1): no
+/// verifier accepts a proof made at such a layer, so it answers
+/// `ProverError::Layer` or `ProverError::Batch` before it runs the guest, and
+/// hands no batch over. It proves nothing, so it is the one test here CI
+/// runs, over the tiny guest's key, `addsub`'s.
 #[test]
 fn a_layer_above_256_or_no_shard_in_flight_is_refused_before_any_work() {
     let setup = common::setup();
-    let mut archive = common::archive(&setup.program);
-    let plan = plan_shards(archive.cycle_profile(), &setup.program.config);
     let io = common::empty_io();
     let mut refusals: Vec<(prover::ProverError, u32, usize)> = Vec::new();
     for layer in [constants::MAX_LAYER + 1, 1 << 20, u32::MAX] {
@@ -491,23 +487,6 @@ fn a_layer_above_256_or_no_shard_in_flight_is_refused_before_any_work() {
         assert!(
             batches.batches().is_empty(),
             "{refused:?}: no batch was handed over"
-        );
-        if in_flight == 0 {
-            continue;
-        }
-        assert_eq!(
-            prove_block(&setup, &mut archive, &plan, Resume::Refuse, layer).unwrap_err(),
-            refused
-        );
-        for until in [Phase::PostCommit, Phase::Final] {
-            assert_eq!(
-                advance(&setup, &mut archive, until, Resume::Refuse, layer),
-                Err(refused.clone())
-            );
-        }
-        assert!(
-            archive.content(Phase::PostCommit).is_none(),
-            "{refused:?}: no global phase was committed"
         );
     }
 }
@@ -641,24 +620,29 @@ fn a7_a_corrupted_cell_in_the_second_shard_refuses_the_block() {
 /// threads of any pool a caller installs — their rayon work runs on the global
 /// pool — so a one-thread `ThreadPool::install` around `prove_block_streaming`
 /// would vary the thread count of the window batches and nothing else, and
-/// still pass. The archived path is rayon's alone: the global commit phase,
-/// every shard's GKR pass and every batch's opening run on the pool a caller
-/// installs. So the block is proved through it inside a one-thread pool, and
-/// must be the streamed block — proved on the global pool, at the same `K` —
-/// byte for byte. `tests/streaming.rs` makes the companion
-/// claim over `max_in_flight`, the other half of the schedule.
+/// still pass. The per-shard component is rayon's alone: the statement's
+/// memory commitments, the global commit phase, every shard's GKR pass and
+/// every batch's opening run on the pool a caller installs. So the block is
+/// assembled from it inside a one-thread pool, and must be the streamed block
+/// — proved on the global pool, at the same `K` — byte for byte.
+/// `tests/streaming.rs` makes the companion claim over `max_in_flight`, the
+/// other half of the schedule.
 #[test]
 #[ignore]
 fn the_block_does_not_depend_on_the_thread_count() {
-    let (setup, mut archive, reference) = proved();
-    let plan = plan_shards(archive.cycle_profile(), &setup.program.config);
+    let (setup, archive, reference) = proved();
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(1)
         .build()
         .expect("a one-thread pool");
-    let serial = pool
-        .install(|| prove_block(&setup, &mut archive, &plan, Resume::Refuse, 0))
-        .expect("the block proves on one thread");
+    let serial = pool.install(|| {
+        let inputs = statement_inputs(&setup, &archive).expect("the statement");
+        let ctx = ProvingContext {
+            setup: &setup,
+            global: global_commit_phase(&setup.vk, &inputs, 0),
+        };
+        opened_at_the_end(&ctx, &archive)
+    });
     assert_eq!(
         serial.shard_proofs()[0].global_digest,
         reference.shard_proofs()[0].global_digest,
@@ -683,47 +667,12 @@ fn the_block_does_not_depend_on_the_thread_count() {
     );
 }
 
-/// **An archive resumed finishes to the streamed block**
-/// (`docs/spec/streaming.md` §6): exported after its post-GKR phase, or
-/// after its post-opening one, and imported, it finishes to the same block,
-/// byte for byte; resumed at another layer it is refused.
-#[test]
-#[ignore]
-fn a_resumed_archive_finishes_to_the_streamed_block() {
-    let (setup, _, block) = proved();
-    let plan = plan_shards(
-        common::shards_archive(&setup.program).cycle_profile(),
-        &setup.program.config,
-    );
-    for until in [Phase::PostGkr, Phase::PostOpening] {
-        let mut first = common::shards_archive(&setup.program);
-        advance(&setup, &mut first, until, Resume::Refuse, 0).expect("the phases prove");
-        let mut bytes = Vec::new();
-        first.export(&mut bytes).expect("exporting into memory");
-        let import = || TraceArchive::import(&bytes[..]).expect("the archive imports");
-        let resumed = prove_block(&setup, &mut import(), &plan, Resume::Refuse, 0)
-            .expect("the block resumes");
-        assert!(
-            resumed.to_bytes() == block.to_bytes(),
-            "resumed after {until:?}, the block is not the streamed one"
-        );
-        assert_eq!(
-            prove_block(&setup, &mut import(), &plan, Resume::Refuse, 1).map(|_| ()),
-            Err(prover::ProverError::Archive(
-                "PostCommit: begun at layer 0, resumed at layer 1".into()
-            )),
-            "resumed after {until:?} at another layer"
-        );
-    }
-}
-
 /// **Eager openings are the openings at the end** (`docs/spec/streaming.md`
 /// §2, §6). The streaming path opens each batch as soon as its last shard is
-/// proved, and the archived path as soon as its shards' GKR passes are done;
-/// the block assembled by hand from the per-shard component — every shard
-/// proved first, in statement order, and every batch opened after, in batch
-/// order — is both of theirs, byte for byte: the six shards one batch, short
-/// of `K` and opened as it stands, unpadded.
+/// proved; the block assembled by hand from the per-shard component — every
+/// shard proved first, in statement order, and every batch opened after, in
+/// batch order — is its, byte for byte: the six shards one batch, short of
+/// `K` and opened as it stands, unpadded.
 #[test]
 #[ignore]
 fn eager_openings_are_the_openings_at_the_end() {
@@ -744,14 +693,6 @@ fn eager_openings_are_the_openings_at_the_end() {
     assert!(
         streamed.to_bytes() == at_the_end.to_bytes(),
         "the streamed block's eager openings are not the openings at the end"
-    );
-    let mut archive = common::shards_archive(&setup.program);
-    let plan = plan_shards(archive.cycle_profile(), &setup.program.config);
-    let archived = prove_block(&setup, &mut archive, &plan, Resume::Refuse, 0)
-        .expect("the archived block proves");
-    assert!(
-        archived.to_bytes() == at_the_end.to_bytes(),
-        "the archived block's eager openings are not the openings at the end"
     );
 }
 

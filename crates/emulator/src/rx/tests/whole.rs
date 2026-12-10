@@ -3,7 +3,7 @@
 //! more is refused under a tracer; a streaming recorder hands its buffer over
 //! short where a call would not fit, the profile keeps the calls and the plan
 //! replays the flushes; and a streamed guest's shards are the plan's and the
-//! archived buffer's cut, the archive keeping the calls across its file.
+//! archived buffer's cut, the archive taking the profile's calls.
 
 use super::*;
 use crate::{Keep, ShardChunk, StreamingRun};
@@ -301,8 +301,7 @@ fn guest(programs: Vec<Vec<RxRecord>>, calls: &[usize]) -> ProgramImage {
 /// two, the first two handed over mid-run at the calls that would not fit.
 /// The chunks are the plan's, family by family, and the archived buffer's
 /// cut, entry for entry, no call in two; the two runs' profiles agree, and
-/// the archive keeps the calls across its file, rebuilding them from the
-/// buffer.
+/// the archive takes the parts, the profile's calls the buffer's.
 #[test]
 fn a_streamed_guests_whole_call_shards_are_the_plans_and_the_archives() {
     let (a, b) = (30_000usize, 10_000usize);
@@ -376,16 +375,5 @@ fn a_streamed_guests_whole_call_shards_are_the_plans_and_the_archives() {
         );
     }
 
-    let archive = TraceArchive::from_execution(
-        traces,
-        log,
-        profile.clone(),
-        execution.io,
-        io.advice.clone(),
-        PhaseTiming { wall_nanos: 0 },
-    );
-    let mut bytes = Vec::new();
-    archive.export(&mut bytes).expect("exporting into memory");
-    let back = TraceArchive::import(&bytes[..]).expect("the archive reads back");
-    assert_eq!(back.cycle_profile(), &profile);
+    TraceArchive::from_execution(traces, log, profile, execution.io, io.advice.clone());
 }

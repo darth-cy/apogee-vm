@@ -15,7 +15,7 @@ use pcs_verify::params::{FAMILY_128, FAMILY_64};
 use pcs_verify::ring::powers;
 use pcs_verify::sample::{binomial, Family, Member, Shell, Stream, CHALLENGE_DOMAIN, U192};
 use program::rx::IoLane;
-use trace::{CycleProfile, FamilyTraces, MemoryEventLog, PhaseTiming, TraceArchive};
+use trace::{CycleProfile, FamilyTraces, MemoryEventLog, TraceArchive};
 use transcript::Transcript;
 
 mod whole;
@@ -1319,14 +1319,7 @@ fn a_traced_call_records_its_entries_and_the_archive_checks_their_words() {
         advice: &io.advice,
     };
     log.self_check(&initial).expect("one memory");
-    TraceArchive::from_execution(
-        traces,
-        log,
-        profile,
-        execution.io,
-        io.advice.clone(),
-        PhaseTiming { wall_nanos: 0 },
-    );
+    TraceArchive::from_execution(traces, log, profile, execution.io, io.advice.clone());
 }
 
 /// An `RX_IO` entry's word moved to another address no longer matches the
@@ -1342,14 +1335,7 @@ fn an_rx_io_word_moved_is_refused_by_the_archive() {
         .expect("RX_IO's buffer");
     // Op 0's first word, entry 1, moved onto its second's address.
     buffer.words[0].addr[1] += 4;
-    TraceArchive::from_execution(
-        traces,
-        log,
-        profile,
-        execution.io,
-        io.advice,
-        PhaseTiming { wall_nanos: 0 },
-    );
+    TraceArchive::from_execution(traces, log, profile, execution.io, io.advice);
 }
 
 // ---------------------------------------------------------------------------
@@ -2051,12 +2037,5 @@ fn a_traced_challenge_records_its_entries() {
         advice: &io.advice,
     };
     log.self_check(&initial).expect("one memory");
-    TraceArchive::from_execution(
-        traces,
-        log,
-        profile,
-        execution.io,
-        io.advice.clone(),
-        PhaseTiming { wall_nanos: 0 },
-    );
+    TraceArchive::from_execution(traces, log, profile, execution.io, io.advice.clone());
 }

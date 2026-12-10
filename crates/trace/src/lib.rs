@@ -14,7 +14,7 @@ mod log;
 mod lookup;
 mod memory;
 
-pub use archive::{IoStreams, Phase, PhaseTiming, TraceArchive, PHASES};
+pub use archive::{IoStreams, TraceArchive};
 pub use family::{
     DelegationTrace, FamilyTrace, FamilyTraces, FrameSlice, Query, QueryColumns, Role, Row,
     RowSlice, WordSlice, ROLES,

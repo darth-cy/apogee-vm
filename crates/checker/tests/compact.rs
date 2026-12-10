@@ -40,7 +40,7 @@ use field::{Fp, Fp2};
 use gkr::{eval_gate, gate_values, insert_lookup_challenges, virtual_at_row, ExternalChallenges};
 use poly::MultilinearPoly;
 use prover::Program;
-use trace::{IoStreams, PhaseTiming, TraceArchive};
+use trace::{IoStreams, TraceArchive};
 
 const FAM: u32 = family::ADD_SUB_LUI_AUIPC;
 /// The compact form's one height.
@@ -182,14 +182,7 @@ fn traced() -> (Program, TraceArchive) {
         input: execution.io.input,
         output: execution.io.output,
     };
-    let archive = TraceArchive::from_execution(
-        traces,
-        log,
-        profile,
-        streams,
-        Vec::new(),
-        PhaseTiming { wall_nanos: 0 },
-    );
+    let archive = TraceArchive::from_execution(traces, log, profile, streams, Vec::new());
     (
         Program {
             image,

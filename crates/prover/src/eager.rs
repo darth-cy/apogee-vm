@@ -1,12 +1,11 @@
 //! **Eager openings**: an opening batch is opened as soon as its own shards
 //! are proved and every batch before it has been opened, beside the shards
 //! still being proved, one opening at a time and in batch order.
-//! `docs/spec/streaming.md` §2, §5, §6.
+//! `docs/spec/streaming.md` §2, §5.
 //!
-//! Both paths prove shards out of statement order — the streaming path in
-//! fill order, the archived one as rayon schedules it — and a batch is a range
-//! of statement order, so a batch is **complete** when the last of its shards
-//! is placed, whichever that is. [`Eager`] counts each batch's shards down.
+//! The streaming prover proves shards out of statement order, in fill order,
+//! and a batch is a range of statement order, so a batch is **complete** when
+//! the last of its shards is placed, whichever that is. [`Eager`] counts each batch's shards down.
 //! The caller that places a batch's last shard opens it once every batch
 //! before it has been opened and handed over; a batch completed meanwhile
 //! waits, and the caller that hands the one before it over opens it next. So
@@ -29,7 +28,6 @@
 //! nothing takes the two the other way, so it cannot deadlock with it
 //! (`docs/spec/streaming.md` §5).
 
-use std::convert::Infallible;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -53,9 +51,8 @@ pub(crate) struct Measured {
 }
 
 /// A statement's opening batches as their shards are proved, each opened as
-/// soon as it is complete and every batch before it opened: the one rule both
-/// paths open by. `T` is a proved shard as its path holds it, `R` an opening
-/// as its path makes it.
+/// soon as it is complete and every batch before it opened. `T` is a proved
+/// shard as the prover holds it, `R` an opening as it makes it.
 pub(crate) struct Eager<T, R> {
     state: Mutex<State<T, R>>,
     /// Signalled when a batch is handed over, or the openings stop: what a
@@ -85,9 +82,9 @@ struct State<T, R> {
     count: usize,
     held: u64,
     held_shards: usize,
-    /// The most shards that may be held at once, where the pause rule bounds
-    /// them: `2K` (`docs/spec/streaming.md` §2).
-    bound: Option<usize>,
+    /// The most shards that may be held at once, which the pause rule makes
+    /// `2K` (`docs/spec/streaming.md` §2).
+    bound: usize,
     /// The last position a claim was held back at, so each claim counts once.
     paused_at: Option<usize>,
     /// A failure or a panic: no opening begins, and every wait ends.
@@ -99,19 +96,10 @@ struct State<T, R> {
 
 impl<T, R> Eager<T, R> {
     /// The batches `batches`, a partition of `shards` statement positions in
-    /// order (`docs/spec/proof.md` §5.1), none complete yet.
-    pub(crate) fn new(batches: Vec<[u32; 2]>, shards: usize) -> Eager<T, R> {
-        Eager::bounded(batches, shards, None)
-    }
-
-    /// [`Eager::new`], the shards held at once asserted to be at most
-    /// `bound`, which the pause rule makes `2K` (`docs/spec/streaming.md`
-    /// §2, §5).
-    pub(crate) fn bounded(
-        batches: Vec<[u32; 2]>,
-        shards: usize,
-        bound: Option<usize>,
-    ) -> Eager<T, R> {
+    /// order (`docs/spec/proof.md` §5.1), none complete yet, the shards held
+    /// at once asserted to be at most `bound`, which the pause rule makes `2K`
+    /// (`docs/spec/streaming.md` §2, §5).
+    pub(crate) fn bounded(batches: Vec<[u32; 2]>, shards: usize, bound: usize) -> Eager<T, R> {
         Eager {
             state: Mutex::new(State::new(batches, shards, bound)),
             handed: Condvar::new(),
@@ -125,18 +113,9 @@ impl<T, R> Eager<T, R> {
     /// its shards in statement order. A batch that completes while another
     /// caller's opening runs, or before an earlier batch completes, is that
     /// caller's or the earlier batch's opener's to open, so this returns
-    /// without waiting for it.
-    pub(crate) fn place(&self, at: usize, shard: T, bytes: u64, open: &impl Fn(u32, Vec<T>) -> R) {
-        let open = |start: u32, shards: Vec<T>| Ok::<R, Infallible>(open(start, shards));
-        match self.place_or(at, shard, bytes, &open) {
-            Ok(()) => {}
-            Err(never) => match never {},
-        }
-    }
-
-    /// [`Eager::place`] with an opening that can fail: its error stops the
-    /// openings, ends every wait and is returned, and no opening begins after
-    /// it (`docs/spec/streaming.md` §2, §5).
+    /// without waiting for it. An opening's error stops the openings, ends
+    /// every wait and is returned, and no opening begins after it
+    /// (`docs/spec/streaming.md` §2, §5).
     pub(crate) fn place_or<E>(
         &self,
         at: usize,
@@ -281,7 +260,7 @@ impl<T, R> Eager<T, R> {
 impl<T, R> State<T, R> {
     /// The batches `batches`, a partition of `shards` statement positions in
     /// order, none complete.
-    fn new(batches: Vec<[u32; 2]>, shards: usize, bound: Option<usize>) -> State<T, R> {
+    fn new(batches: Vec<[u32; 2]>, shards: usize, bound: usize) -> State<T, R> {
         let mut batch_of = vec![0; shards];
         let mut next = 0;
         for (b, &[start, end]) in batches.iter().enumerate() {
@@ -330,14 +309,13 @@ impl<T, R> State<T, R> {
         self.bytes[at] = bytes;
         self.held += bytes;
         self.held_shards += 1;
-        if let Some(bound) = self.bound {
-            assert!(
-                self.held_shards <= bound,
-                "streaming: {} proved shards held, past the pause rule's {bound} \
-                 (docs/spec/streaming.md §2)",
-                self.held_shards
-            );
-        }
+        assert!(
+            self.held_shards <= self.bound,
+            "streaming: {} proved shards held, past the pause rule's {} \
+             (docs/spec/streaming.md §2)",
+            self.held_shards,
+            self.bound
+        );
         self.measured.held_peak = self.measured.held_peak.max(self.held);
         self.measured.held_shards = self.measured.held_shards.max(self.held_shards);
         let b = self.batch_of[at];
@@ -391,6 +369,7 @@ impl<T, R> State<T, R> {
 mod tests {
     //! The rule, over stand-ins for shards and openings: no proof.
 
+    use std::convert::Infallible;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Barrier, Mutex};
     use std::time::Duration;
@@ -413,6 +392,24 @@ mod tests {
             .collect()
     }
 
+    /// The rule alone: every shard may be held at once.
+    fn unbounded(batches: Vec<[u32; 2]>, shards: usize) -> Eager<usize, Opening> {
+        Eager::bounded(batches, shards, shards)
+    }
+
+    /// Place shard `at`, holding `bytes`, with an opening that cannot fail.
+    fn place(
+        eager: &Eager<usize, Opening>,
+        at: usize,
+        bytes: u64,
+        open: &impl Fn(u32, Vec<usize>) -> Opening,
+    ) {
+        let open = |start: u32, shards: Vec<usize>| Ok::<_, Infallible>(open(start, shards));
+        eager
+            .place_or(at, at, bytes, &open)
+            .unwrap_or_else(|never| match never {});
+    }
+
     /// **A batch opens once it is complete and every batch before it is
     /// opened**, and gets its shards in statement order: one thread, so each
     /// opening runs inside the placing that let it, and a batch completed
@@ -420,7 +417,7 @@ mod tests {
     #[test]
     fn a_batch_opens_once_complete_and_after_every_batch_before_it() {
         let batches = vec![[0, 2], [2, 3], [3, 6]];
-        let eager: Eager<usize, Opening> = Eager::new(batches.clone(), 6);
+        let eager = unbounded(batches.clone(), 6);
         let order = Mutex::new(Vec::new());
         let open = |start: u32, shards: Vec<usize>| {
             order.lock().unwrap().push(start);
@@ -428,7 +425,7 @@ mod tests {
         };
         let mut opened_after = Vec::new();
         for at in [2, 5, 0, 3, 4, 1] {
-            eager.place(at, at, at as u64 + 1, &open);
+            place(&eager, at, at as u64 + 1, &open);
             opened_after.push(order.lock().unwrap().len());
         }
         assert_eq!(
@@ -458,7 +455,7 @@ mod tests {
     #[test]
     fn batches_completed_during_an_opening_open_after_it_in_order() {
         let batches = vec![[0, 1], [1, 2], [2, 3]];
-        let eager: Eager<usize, Opening> = Eager::new(batches.clone(), 3);
+        let eager = unbounded(batches.clone(), 3);
         let started = Barrier::new(2);
         let queued = Barrier::new(2);
         let order = Mutex::new(Vec::new());
@@ -471,11 +468,11 @@ mod tests {
             opening(start, shards)
         };
         let nothing_opened_meanwhile = std::thread::scope(|scope| {
-            scope.spawn(|| eager.place(0, 0, 0, &open));
+            scope.spawn(|| place(&eager, 0, 0, &open));
             let b = scope.spawn(|| {
                 started.wait();
-                eager.place(2, 2, 0, &open);
-                eager.place(1, 1, 0, &open);
+                place(&eager, 2, 0, &open);
+                place(&eager, 1, 0, &open);
                 let nothing = order.lock().unwrap().is_empty();
                 queued.wait();
                 nothing
@@ -526,7 +523,7 @@ mod tests {
             for i in (1..shuffled.len()).rev() {
                 shuffled.swap(i, (rng.next() % (i as u64 + 1)) as usize);
             }
-            let eager: Eager<usize, Opening> = Eager::new(batches.clone(), n as usize);
+            let eager = unbounded(batches.clone(), n as usize);
             let running = AtomicBool::new(false);
             let starts = Mutex::new(Vec::new());
             let open = |start: u32, shards: Vec<usize>| {
@@ -544,7 +541,7 @@ mod tests {
                     let (eager, open) = (&eager, &open);
                     scope.spawn(move || {
                         for &at in part {
-                            eager.place(at, at, 1, open);
+                            place(eager, at, 1, open);
                         }
                     });
                 }
@@ -580,7 +577,7 @@ mod tests {
         fail: Option<u32>,
     ) -> (Vec<u32>, Option<u32>, Measured) {
         let batches = verifier_core::runs_of(n as u32, k);
-        let eager: Eager<usize, Opening> = Eager::bounded(batches, n, Some(2 * k as usize));
+        let eager: Eager<usize, Opening> = Eager::bounded(batches, n, 2 * k as usize);
         let claims = Mutex::new((0usize, Rng(seed)));
         let handed = Mutex::new(Vec::new());
         let error = Mutex::new(None);
@@ -690,7 +687,7 @@ mod tests {
     /// leaves a worker waiting, nor lets one claim past the bound.
     #[test]
     fn a_stop_ends_every_wait_and_admits_nothing() {
-        let eager: Eager<usize, Opening> = Eager::new(verifier_core::runs_of(9, 2), 9);
+        let eager = unbounded(verifier_core::runs_of(9, 2), 9);
         assert!(eager.admits(3), "batch 1 needs nothing handed over");
         assert!(!eager.admits(4), "batch 2 waits for batch 0");
         let woken = AtomicUsize::new(0);
@@ -713,10 +710,10 @@ mod tests {
     /// never completed.
     #[test]
     fn a_shard_never_placed_is_named() {
-        let eager: Eager<usize, Opening> = Eager::new(vec![[0, 2], [2, 3]], 3);
+        let eager = unbounded(vec![[0, 2], [2, 3]], 3);
         let open = |start: u32, shards: Vec<usize>| opening(start, shards);
-        eager.place(0, 0, 0, &open);
-        eager.place(2, 2, 0, &open);
+        place(&eager, 0, 0, &open);
+        place(&eager, 2, 0, &open);
         assert_eq!(eager.unplaced(), Some(1));
     }
 
@@ -724,16 +721,16 @@ mod tests {
     #[test]
     #[should_panic(expected = "the shard at statement position 1 was proved twice")]
     fn a_shard_placed_twice_panics() {
-        let eager: Eager<usize, Opening> = Eager::new(vec![[0, 3]], 3);
+        let eager = unbounded(vec![[0, 3]], 3);
         let open = |start: u32, shards: Vec<usize>| opening(start, shards);
-        eager.place(1, 1, 0, &open);
-        eager.place(1, 1, 0, &open);
+        place(&eager, 1, 0, &open);
+        place(&eager, 1, 0, &open);
     }
 
     /// Batches that are not a partition of the shards are refused up front.
     #[test]
     #[should_panic(expected = "do not partition the shards")]
     fn batches_that_do_not_partition_are_refused() {
-        let _: Eager<usize, Opening> = Eager::new(vec![[0, 2], [3, 4]], 4);
+        let _ = unbounded(vec![[0, 2], [3, 4]], 4);
     }
 }

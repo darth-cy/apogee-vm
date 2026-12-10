@@ -4,8 +4,8 @@
 //! recorder: one partial buffer per family instead of the whole execution, and
 //! the last-access tables instead of the event log (`docs/spec/streaming.md`
 //! §3). This file is what says the two are one execution described twice —
-//! which is the whole basis on which a streamed block can be the block
-//! `prove_block` would have made.
+//! which is the whole basis on which a streamed block can be the block the
+//! archived path's per-shard component makes.
 //!
 //! Four claims, over the guests `tests/trace.rs` runs:
 //!

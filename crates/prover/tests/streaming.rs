@@ -16,10 +16,10 @@
 //!
 //! # What holds the streamed block
 //!
-//! A block assembled another way: `crates/prover/tests/block.rs` proves one
-//! execution through the archived path, `prover::prove_block`, which builds
-//! every column from a `TraceArchive` and every shard in rayon's fork-join,
-//! and holds it to the streamed block byte for byte — in
+//! A block assembled another way: `crates/prover/tests/block.rs` assembles
+//! one execution's block from the archived path's per-shard component, every
+//! column built from a `TraceArchive`, every shard proved first and every
+//! batch opened after, and holds it to the streamed block byte for byte — in
 //! `eager_openings_are_the_openings_at_the_end`, and on one thread in
 //! `the_block_does_not_depend_on_the_thread_count`. The two share the
 //! per-shard component and the opening, so a change that moved the prover and

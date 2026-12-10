@@ -3647,13 +3647,6 @@ mod tests {
             advice: &io.advice,
         };
         log.self_check(&initial).expect("one memory");
-        trace::TraceArchive::from_execution(
-            traces,
-            log,
-            profile,
-            execution.io,
-            io.advice.clone(),
-            trace::PhaseTiming { wall_nanos: 0 },
-        );
+        trace::TraceArchive::from_execution(traces, log, profile, execution.io, io.advice.clone());
     }
 }

@@ -32,9 +32,6 @@ loader.workspace = true
 # Akita: the commitments and every shard's opening.
 pcs.workspace = true
 poly.workspace = true
-# The phase snapshots hold the transcript's `TranscriptSnapshot` in its
-# `postcard` form.
-postcard.workspace = true
 program.workspace = true
 rayon.workspace = true
 trace.workspace = true
@@ -42,6 +39,9 @@ transcript.workspace = true
 verifier-core.workspace = true
 
 [dev-dependencies]
+# A streaming test resumes a global sponge from its `TranscriptSnapshot`'s
+# `postcard` form.
+postcard.workspace = true
 test-support.workspace = true
 # The transcript-tape validator over the statement the block was actually
 # proved for. A dev-dependency cycle -- `checker` depends on this crate --

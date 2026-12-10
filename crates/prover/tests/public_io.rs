@@ -204,7 +204,6 @@ fn a5_the_statement_phase_refuses_a_run_that_refuses_its_advice() {
             output: execution.io.output,
         },
         io.advice,
-        trace::PhaseTiming { wall_nanos: 0 },
     );
     assert_eq!(
         prover::statement_inputs(&setup, &archive).unwrap_err(),

@@ -1,5 +1,5 @@
 //! The address spaces: the tags and which addresses each space has — the gate
-//! `record`, `from_events`, `self_check` and the archive reader all pass every
+//! `record`, `from_events`, `self_check` and the archive's check all pass every
 //! event through.
 
 use constants::{address_space, guest_memory};

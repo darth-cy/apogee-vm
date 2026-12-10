@@ -26,8 +26,8 @@
 //!
 //! What differs from the archived path (`docs/spec/streaming.md` §6) is
 //! **when** a column exists. Every absorption, every challenge and every proof
-//! byte is what [`crate::prove_block`] produces over the same execution, by
-//! construction; `crates/prover/tests/block.rs` holds the block it
+//! byte is what its per-shard component produces over the same execution, by
+//! construction; `crates/prover/tests/block.rs` holds the block that component
 //! makes from an archive to the streamed block's bytes.
 //!
 //! What it buys is a working set that does not grow with the shard or cycle
@@ -832,7 +832,7 @@ fn pass2<H: Handover>(
     // handed over — or leaves it to the opener of the batch before it — and
     // hands it over before it returns (`crate::eager`).
     let eager: Eager<(ShardProof, HeldShard), ()> =
-        Eager::bounded(args.batches, order.len(), Some(2 * K as usize));
+        Eager::bounded(args.batches, order.len(), 2 * K as usize);
     let delay = args.delay;
     let open = |start: u32, shards: Vec<(ShardProof, HeldShard)>| -> Result<(), ProverError> {
         // The opening delay, in this opening's turn, so the batches that
@@ -2429,11 +2429,8 @@ mod tests {
             let at = positions(&order);
             let k = 2;
             let run_with = |fail: Option<u32>| {
-                let eager: Eager<usize, ()> = Eager::bounded(
-                    runs_of(order.len() as u32, k),
-                    order.len(),
-                    Some(2 * k as usize),
-                );
+                let eager: Eager<usize, ()> =
+                    Eager::bounded(runs_of(order.len() as u32, k), order.len(), 2 * k as usize);
                 let gate = PauseRule {
                     eager: &eager,
                     at: &at,

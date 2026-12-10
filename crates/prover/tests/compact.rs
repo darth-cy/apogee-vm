@@ -11,8 +11,7 @@
 //! - it registers the compact form, with every family at `2^16` or below;
 //! - its calls chain through RAM, each permuting what the one before it left.
 //!
-//! The fourth proves the block twice, streamed and archived, and is
-//! `#[ignore]`d. Run it with
+//! The fourth proves the block and is `#[ignore]`d. Run it with
 //!
 //! ```text
 //! cargo test --release -p prover --test compact -- --include-ignored
@@ -32,8 +31,6 @@ use constants::{ecall, family, lookup_channel};
 use constraints::add_sub::{compact_artifact, compact_channels, COMPACT_TRACE_VARS};
 use field::Fp;
 use loader::Slot;
-use prover::{prove_block, Resume};
-use trace::plan_shards;
 
 const ADD: u32 = family::ADD_SUB_LUI_AUIPC;
 const K: usize = DRIVER_CALLS as usize;
@@ -197,10 +194,8 @@ fn permuted(words: &[u32]) -> Vec<u32> {
 /// `ADD_SUB_LUI_AUIPC`, `INIT_TEARDOWN`, the public pair and the two
 /// `POSEIDON2` families, and none of `ZERO_WINDOWS` or `ADVICE_WINDOWS`. Each
 /// shard is `2^16` rows or fewer. The run exits 0 with an empty journal.
-/// Under the same cut, the archived path's block is the streamed one byte for
-/// byte (`docs/spec/streaming.md` §6).
 #[test]
-#[ignore = "proves the driver's statement twice: six shards of 2^16 rows or fewer"]
+#[ignore = "proves the driver's statement: six shards of 2^16 rows or fewer"]
 fn the_driver_proves_at_the_compact_height_and_verifies() {
     let setup = common::driver_setup();
     let block = common::streamed(&setup, &common::empty_io());
@@ -228,14 +223,5 @@ fn the_driver_proves_at_the_compact_height_and_verifies() {
             (family::POSEIDON2, 1),
             (family::POSEIDON2_ROUNDS, 1),
         ]
-    );
-
-    let mut archive = common::driver_archive(&setup.program);
-    let plan = plan_shards(archive.cycle_profile(), &setup.program.config);
-    let archived = prove_block(&setup, &mut archive, &plan, Resume::Refuse, 0)
-        .expect("the archived block proves");
-    assert!(
-        archived.to_bytes() == block.to_bytes(),
-        "the archived block is not the streamed one"
     );
 }

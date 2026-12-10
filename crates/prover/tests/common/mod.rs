@@ -41,7 +41,7 @@ use emulator::{trace_run, GuestIo};
 use loader::load_elf;
 use program::{decode_program, ProgramParams};
 use prover::{Program, ProverSetup, StreamingReport};
-use trace::{IoStreams, PhaseTiming, TraceArchive};
+use trace::{IoStreams, TraceArchive};
 use verifier_core::{runs_of, BlockProof, Kind};
 
 /// The execution family's height: `2^20`, the smallest a family carrying a
@@ -263,7 +263,6 @@ pub fn public_io_archive(program: &Program, advice: &[u8]) -> TraceArchive {
             output: execution.io.output,
         },
         io.advice,
-        PhaseTiming { wall_nanos: 0 },
     )
 }
 
@@ -310,7 +309,6 @@ pub fn trace(program: &Program, status: u32) -> TraceArchive {
             output: execution.io.output,
         },
         Vec::new(),
-        PhaseTiming { wall_nanos: 0 },
     )
 }
 
@@ -328,7 +326,6 @@ pub fn archive_of(program: &Program, io: &GuestIo) -> TraceArchive {
             output: execution.io.output,
         },
         io.advice.clone(),
-        PhaseTiming { wall_nanos: 0 },
     )
 }
 
@@ -398,11 +395,10 @@ pub fn public_io_io(advice: &[u8]) -> GuestIo {
 ///
 /// `prover::prove_block_streaming` at [`IN_FLIGHT`], its shards opened in
 /// the runs of `K`, 32, so a small statement is one batch
-/// (`docs/spec/proof.md` §5.1). The archived path, `prover::prove_block`,
-/// serves `checker`'s column-fill suites and `checker::TamperHarness`
-/// through its per-shard component, and `tests/block.rs` alone proves a
-/// whole block through it, to hold the two paths' bytes equal
-/// (`docs/spec/streaming.md` §6).
+/// (`docs/spec/proof.md` §5.1). The archived path's per-shard component
+/// serves `checker`'s column-fill suites and `checker::TamperHarness`, and
+/// `tests/block.rs` alone assembles a whole block from it, to hold the two
+/// paths' bytes equal (`docs/spec/streaming.md` §6).
 pub fn streamed(setup: &ProverSetup, io: &GuestIo) -> BlockProof {
     streamed_at(setup, io, 0)
 }

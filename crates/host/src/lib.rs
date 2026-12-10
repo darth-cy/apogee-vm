@@ -20,23 +20,19 @@
 //!
 //! # **Streaming is the only proving path**
 //!
-//! [`prove`] calls `prover::prove_block_streaming` and nothing else. The
-//! archived path — `prover::prove_block` over a `TraceArchive` — compiles and
-//! is what `checker`'s column-fill suites and the tamper harness build their
-//! columns from, but **nothing proves through it**, here or anywhere, but the
-//! test that holds its block to the streamed one's bytes
-//! (`docs/spec/streaming.md` §6). Two consequences a caller sees:
+//! [`prove`] calls `prover::prove_block_streaming`, the prover's one way to a
+//! block, and nothing else (`docs/spec/streaming.md`). Two consequences a
+//! caller sees:
 //!
 //! - `max_in_flight` is an argument. It is the backpressure that bounds the
 //!   shards being worked — the prover's worker count, each worker holding one
 //!   shard at a time — and the caller is the only one that knows the machine.
 //!   [`DEFAULT_MAX_IN_FLIGHT`], 8, is what every caller here passes.
-//! - **There is no archive to return**, so there are no per-phase section
-//!   clocks either. [`Proven::report`] carries the streaming run's own clocks
-//!   instead: one wall clock per pass, and the executor's time inside each.
-//!   The guest is stepped by whichever worker needs the next shard while the
-//!   others prove theirs, so the executor's time overlaps the rest and is not
-//!   a slice of the wall.
+//! - **There is no trace to return**, only the run's own clocks:
+//!   [`Proven::report`] carries one wall clock per pass, and the executor's
+//!   time inside each. The guest is stepped by whichever worker needs the
+//!   next shard while the others prove theirs, so the executor's time
+//!   overlaps the rest and is not a slice of the wall.
 //!
 //! The guest's execution is not timed separately here. It does not need
 //! to be: `StreamingReport`'s `pass1_execute_ns` and `pass2_execute_ns` are

@@ -47,7 +47,7 @@ use gkr::{
 use loader::{ProgramImage, Segment, Slot};
 use poly::{MultilinearPoly, PolyBacking};
 use prover::{Program, ShardRows, ShardSource};
-use trace::{IoStreams, PhaseTiming, TraceArchive};
+use trace::{IoStreams, TraceArchive};
 
 const FAM: u32 = family::FALCON_DECODE;
 const Q: u64 = 12289;
@@ -166,14 +166,7 @@ fn traced() -> (Program, TraceArchive) {
         input: execution.io.input,
         output: execution.io.output,
     };
-    let archive = TraceArchive::from_execution(
-        traces,
-        log,
-        profile,
-        streams,
-        Vec::new(),
-        PhaseTiming { wall_nanos: 0 },
-    );
+    let archive = TraceArchive::from_execution(traces, log, profile, streams, Vec::new());
     let program = Program {
         image,
         tables,
