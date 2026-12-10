@@ -2,11 +2,15 @@
 //!
 //! # What is here, and what is not
 //!
-//! [`prove`] and [`verify`] are **convenience wrappers and nothing more**.
-//! `prover::prove_block_streaming` and `verifier::verify_block` remain the
-//! protocol entry points and every test calls them; what these two save a
-//! caller is the preamble that every end-to-end path in this repository writes
-//! out by hand. The verifier's `(key, proof, public inputs, layer)` signature
+//! [`prove`] and [`verify`] are **wrappers and nothing more**, over
+//! `prover::prove_block_streaming` and `verifier::verify_block`; what they
+//! save a caller is the preamble that every end-to-end path in this repository
+//! writes out by hand. [`prove`] does not check the block it returns.
+//! [`verify`] is **the Prover Host's internal check** of an app's block, and
+//! no command offers it: the one proof publicly accepted is a final proof
+//! (`verifier::verify_final`).
+//!
+//! The verifier's `(key, proof, public inputs, layer)` signature
 //! holds exactly: [`verify`] takes `(&VerifyingKey, &BlockProof)`, reads the
 //! statement out of the proof, which is what `verifier::verify_block`'s own
 //! callers already do, and verifies at layer 0, an app's block's
@@ -171,9 +175,12 @@ pub fn prove(setup: &ProverSetup, io: &GuestIo, max_in_flight: usize) -> Result<
 /// `verifier::verify_block`, with the statement read out of the proof, at
 /// layer 0: an app's block, which [`prove`] proves.
 ///
-/// The one block verification path: this is a two-line call into
-/// `verifier::verify_block(vk, block, block.statement(), 0)`, which is what
-/// every caller of that function in this repository already writes, its
+/// **The Prover Host's internal check**, and no public acceptance: no command
+/// offers it, and the one proof anyone else accepts is a final proof,
+/// compressed through recursion (`verifier::verify_final`).
+///
+/// It is a two-line call into
+/// `verifier::verify_block(vk, block, block.statement(), 0)`, its
 /// answer on acceptance — the batches' setup claims, each already held to the
 /// key's setup there — dropped: a host acts on the block alone. It exists
 /// so that a host-side caller cannot accidentally pass a statement that is not

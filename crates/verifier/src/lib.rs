@@ -58,6 +58,14 @@ pub fn verify_shard(
 /// the memory argument once over every shard's proof. `docs/spec/proof.md` §6
 /// specifies it.
 ///
+/// **An internal check, not a public acceptance**: a block's proof alone is
+/// accepted by no one. This is the Prover Host's check of an app's block
+/// (`host::verify`, which no command offers), a recursion node's check of its
+/// own proof (`recursion`), and [`verify_final`]'s F3 on the top node's block,
+/// the final proof being the one proof publicly accepted. It is `pub` only
+/// because other crates of this workspace call it — `host`, `recursion` and
+/// `checker`'s tamper harness — and Rust has no workspace-only visibility.
+///
 /// `layer` is the proof's, and the caller's to give: no proof form carries it
 /// (`docs/spec/proof.md` §2). 0 for an app's block; for a recursion node's
 /// proof, the layer its journal names. One above 256 is refused as

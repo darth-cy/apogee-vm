@@ -18,9 +18,10 @@
 //!
 //! **A block's proof alone is not accepted.** The verifier accepts only a
 //! proof compressed through recursion, whose top node verified every block it
-//! claims; a block's or a shard's proof is what a node verifies, and
-//! `verify_block` stays the library's entry point. The `block` form is
-//! retired, and it and every other form are usage errors naming `final`.
+//! claims; a block's or a shard's proof is what a node verifies, and a
+//! block's is what the Prover Host checks internally (`host::verify`). The
+//! `block` form is retired, and it and every other form are usage errors
+//! naming `final`.
 //!
 //! Exit 0 when the final proof verifies; 1 when it is refused, naming the
 //! file that does not decode or the check that fails, its class and reason;
