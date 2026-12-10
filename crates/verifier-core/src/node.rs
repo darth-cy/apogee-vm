@@ -7,8 +7,8 @@
 //! [`NodeLists`], held to the journal's count and chain. The block claims
 //! under it travel with no node: its journal carries its piece of the
 //! workload's **claims chain**, `h_start` to `h_end`, and their count, and
-//! only the final proof lists the claims, each once, streamed
-//! ([`ClaimsChain`], `check_claims`). Their wire forms are §9's encoding
+//! only the final proof carries its block's claim ([`ClaimsChain`],
+//! `check_claim`). Their wire forms are §9's encoding
 //! (`docs/spec/proof.md` §10.5), and every decoder is total, as
 //! [`crate::wire`]'s are.
 //!
@@ -391,20 +391,12 @@ pub fn claims_chain(start: Digest, claims: &[BlockClaim]) -> Result<ClaimsChain,
 /// Internal, not an acceptance: `pub` for `verifier`'s `verify_final`.
 ///
 /// **F6** (`docs/spec/proof.md` §10.4) over a top node's journal and the
-/// final proof's claims, streamed in block order: the journal's `h_start` is
-/// 0; it claims at least one block, an empty workload having no final
-/// proof; each claim decodes, one that does not refused there, and they are
-/// no more than its `nblocks`, refused as soon as one more arrives; the chain
-/// from 0 over them ends at its `h_end`; and they number its `nblocks`.
-/// Every refusal is `Statement`. One pass, a claim at a time, in bounded
-/// memory: a caller that acts on the claims takes each as it streams by,
-/// wrapping `claims`, and acts once the whole final proof is accepted.
-/// Accepted, the answer is the count.
+/// final proof's one claim: the journal's `h_start` is 0; it claims at
+/// least one block, an empty workload having no final proof; the chain
+/// from 0 over `claim` ends at its `h_end`; and it claims that one block.
+/// Every refusal is `Statement`.
 #[doc(hidden)]
-pub fn check_claims<I>(journal: &NodeJournal, claims: I) -> Result<u32, VerifyError>
-where
-    I: IntoIterator<Item = Result<BlockClaim, &'static str>>,
-{
+pub fn check_claim(journal: &NodeJournal, claim: &BlockClaim) -> Result<(), VerifyError> {
     if journal.h_start != ZERO_DIGEST {
         return Err(claims::START);
     }
@@ -412,20 +404,14 @@ where
         return Err(claims::EMPTY);
     }
     let mut chain = ClaimsChain::starting_at(ZERO_DIGEST);
-    for claim in claims {
-        let claim = claim.map_err(VerifyError::Statement)?;
-        if chain.count() >= journal.nblocks {
-            return Err(claims::COUNT);
-        }
-        chain.push(&claim)?;
-    }
+    chain.push(claim)?;
     if chain.end() != journal.h_end {
         return Err(claims::CHAIN);
     }
-    if chain.count() != journal.nblocks {
+    if journal.nblocks != 1 {
         return Err(claims::COUNT);
     }
-    Ok(chain.count())
+    Ok(())
 }
 
 /// The claims chain's and a final proof's claims' refusals

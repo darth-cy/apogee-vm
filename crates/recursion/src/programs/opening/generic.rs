@@ -1608,20 +1608,6 @@ impl<V: Copy> GPending<V> {
     }
 }
 
-/// A carried state's lane count: what each program of the root loads and
-/// its phase wrapper seals.
-pub fn state_lanes(mu_max: usize, rho_max: usize) -> usize {
-    2 * (3 + mu_max + rho_max)
-        + 1
-        + 2 * SETUP_VARS
-        + 2 * 11
-        + 2 * WIDTH
-        + RUNNING_LANES
-        + 1
-        + STARTS_LANES
-        + 2 * RATE
-}
-
 /// The starts' lanes.
 pub const STARTS_LANES: usize = RUNNING_LANES + 5 + 10 + 4 + 1 + 5;
 

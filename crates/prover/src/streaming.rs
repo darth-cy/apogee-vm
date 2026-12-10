@@ -50,12 +50,12 @@
 //! last shard is proved: a batch is a run of `K` positions in statement order,
 //! which is the order the execution fills its shards in
 //! (`docs/spec/streaming.md` §2). The worker that proves it opens the batch
-//! then, one opening at a time ([`crate::eager`]), and under
-//! [`prove_block_streaming_events`] hands it to the caller, a [`BatchReady`],
-//! before the next opening begins. And no worker waits on another: there is no
-//! fork-join round, so no barrier for the slowest shard of one to hold the
-//! rest behind, and a batch closed while another is opened is left to the
-//! worker opening that one.
+//! then, one opening at a time ([`crate::eager`]), and
+//! [`prove_block_streaming`] hands it to the caller's [`Handover`], a
+//! [`BatchReady`], before the next opening begins. And no worker waits on
+//! another: there is no fork-join round, so no barrier for the slowest shard
+//! of one to hold the rest behind, and a batch closed while another is
+//! opened is left to the worker opening that one.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, PoisonError};

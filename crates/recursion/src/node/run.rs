@@ -248,18 +248,6 @@ pub fn run_in(
 /// advice would.
 pub type Watch = Box<dyn FnMut(usize, &str, &mut [Fp])>;
 
-/// The node of `input` over `items`, a join's closing the blocks of
-/// `closings` among its children's segments (`docs/spec/recursion.md`
-/// §4.4), natively, in [`Layout::native`].
-pub fn run_join(
-    input: &NodeInput,
-    leaf: &Leaf,
-    children: &[Item],
-    closings: &[Closing],
-) -> Result<Run, Refusal> {
-    run_join_in(Layout::native(), input, leaf, children, closings)
-}
-
 /// [`run_join_in`], every call but `START` shown to `watch` before it runs
 /// and run on the lanes `watch` leaves (`docs/spec/recursion.md` §6.6 item
 /// 2): a test lays out the advice of a run that refuses from the calls
@@ -277,7 +265,9 @@ pub fn run_join_watched(
     run_items(layout, input, leaf, children, closings, Some(watch))
 }
 
-/// [`run_join`] in `layout`.
+/// The node of `input` over `items`, a join's closing the blocks of
+/// `closings` among its children's segments (`docs/spec/recursion.md`
+/// §4.4), natively, in `layout`.
 pub fn run_join_in(
     layout: Layout,
     input: &NodeInput,
@@ -1062,21 +1052,4 @@ fn public_words(bytes: &[u8]) -> Vec<Fp> {
             u(u32::from_le_bytes(w).into())
         })
         .collect()
-}
-
-/// The class of a run's refusal, or `Ok` for a run that accepted: what check
-/// 1 of `docs/spec/recursion.md` §6.6 compares with `verify_block`'s.
-pub fn verdict(run: &Result<Run, Refusal>) -> Result<(), VerifyError> {
-    match run {
-        Ok(_) => Ok(()),
-        Err(refusal) => Err(*refusal.class()),
-    }
-}
-
-/// The call's failure, for a run a program refused.
-pub fn failure(run: &Result<Run, Refusal>) -> Option<&crate::native::Fail> {
-    match run {
-        Err(Refusal::Call(fail)) => Some(fail),
-        _ => None,
-    }
 }

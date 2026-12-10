@@ -313,15 +313,6 @@ impl Cursor {
     }
 }
 
-/// What a phase program leaves: `R′`, whose seal it stored, and the blob it
-/// rewrote, whose seal `R′` keeps, as lanes. The plan lays both out for the
-/// next call; the native run reads them here.
-#[derive(Clone, Debug)]
-pub struct Out<V> {
-    pub record: Record<V>,
-    pub blob: Vec<Lane<V>>,
-}
-
 /// What [`enter`] returns: `R` and the anchor every stored lane adds (L5).
 pub struct Entered<V> {
     pub record: Record<V>,

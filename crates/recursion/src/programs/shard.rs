@@ -209,23 +209,11 @@ impl<V: Copy> Batch<V> {
         out
     }
 
-    /// The blob whose lanes lie at `dp + at`, each read once. Its seal is
-    /// the caller's to check.
-    pub fn load<B: Builder<V = V>>(b: &mut B, at: u32) -> Batch<V> {
-        let mut cur = Cursor(at);
-        let head = b.load(cur.take(HEAD_LANES), HEAD_LANES);
-        let glob = b.load_ext(cur.take(12), 6);
-        let walk = b.load(cur.take(WALK_LANES), WALK_LANES);
-        let products = b.load_ext(cur.take(4), 2);
-        let tail = b.load(cur.take(TAIL_LANES), TAIL_LANES);
-        Batch::assemble(&head, &glob, &walk, &products, &tail)
-    }
-
-    /// [`Batch::load`], held to `sealed = seal(BATCH, ·)` of its lanes: the
-    /// lanes absorbed into the seal where they lie, as the ledger's record
-    /// is (`docs/spec/recursion.md` §6.4 item 5), each word touched once and
-    /// no op to move a value back to the sponge. A seal not `sealed` is
-    /// refused as `class`.
+    /// The blob whose lanes lie at `dp + at`, held to `sealed = seal(BATCH,
+    /// ·)` of its lanes: the lanes absorbed into the seal where they lie, as
+    /// the ledger's record is (`docs/spec/recursion.md` §6.4 item 5), each
+    /// word touched once and no op to move a value back to the sponge. A
+    /// seal not `sealed` is refused as `class`.
     pub fn load_held<B: Builder<V = V>>(
         b: &mut B,
         at: u32,
@@ -438,18 +426,6 @@ impl Shape {
                 .collect(),
         }
     }
-}
-
-/// Whether `f`'s shards are windows: the five families `shard_window` names.
-pub fn is_window(f: u32) -> bool {
-    matches!(
-        f,
-        family::INIT_TEARDOWN
-            | family::ZERO_WINDOWS
-            | family::PUBLIC_INPUT
-            | family::PUBLIC_OUTPUT
-            | family::ADVICE_WINDOWS
-    )
 }
 
 /// A public window's string, its value column's slot (`M[2] init_value` for

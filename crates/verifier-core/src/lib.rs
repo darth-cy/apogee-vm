@@ -34,7 +34,7 @@ pub use block::{
     ShardRecord,
 };
 pub use node::{
-    check_claims, claim_link, claims_chain, close_segments, commitment_digest, fam_digest,
+    check_claim, claim_link, claims_chain, close_segments, commitment_digest, fam_digest,
     key_entry, key_leaves, key_path, key_root, key_root_of_path, merge_segments, read_segment,
     seal, segment_link, segments_chain, walk_positions, write_segment, BlockClaim, ClaimsChain,
     ClosingInputs, NodeInput, NodeJournal, NodeLists, Segment, CLAIM_BYTES, KEY_DEPTH, KEY_SLOTS,

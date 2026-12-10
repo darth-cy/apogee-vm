@@ -332,11 +332,6 @@ pub trait Builder {
         self.load(at, n)
     }
 
-    /// `n` values of the advice from `2n` lanes, as [`Builder::hint`].
-    fn hint_ext(&mut self, at: At, n: usize) -> Vec<Self::V> {
-        self.load_ext(at, n)
-    }
-
     // -- composed: typed messages (transcript.md §3) ------------------------
 
     /// A message's two framing lanes, its tag and its length: the payload's

@@ -1,7 +1,7 @@
 //! The Fiat–Shamir budget over the format (`docs/spec/pcs.md` §5.1): mixed
 //! batches of the supported families at their standard heights, every menu
 //! shape alone and `K` of it, and the bounded worst batches — `K` kinds of
-//! `MAX_KIND_COLUMNS` columns at every height `Kind::bounded` admits — plan
+//! `MAX_KIND_COLUMNS` columns at every height of the menu — plan
 //! within (219) and (172), each case's margins printed and the least
 //! reported. A schedule past either is refused in `pcs-verify`'s
 //! `tests/budget.rs`.
@@ -137,9 +137,9 @@ fn mixed_standard_batches_and_the_menu_are_within_the_budget() {
 
 /// **The bounded worst batches are within the budget**: `K` positions of a
 /// kind of `MAX_KIND_COLUMNS` columns — in one group, and
-/// three equal ones — at every height from `2^12` to `2^22`, each kind one
-/// `Kind::bounded` admits. The largest, at `2^22`, is the format's worst
-/// `ε_int`.
+/// three equal ones — at every height from `2^12` to `2^22`, each kind
+/// within the format's bounds (`docs/spec/proof.md` §5.3). The largest, at
+/// `2^22`, is the format's worst `ε_int`.
 #[test]
 fn the_bounded_worst_batches_are_within_the_budget() {
     let mut least = Least::new();
@@ -150,7 +150,6 @@ fn the_bounded_worst_batches_are_within_the_budget() {
             [third, third, MAX_KIND_COLUMNS - 2 * third],
         ] {
             let kind = Kind { num_vars, columns };
-            assert_eq!(kind.bounded(), Ok(()), "{kind:?}");
             let batch = vec![kind.shape(); K as usize];
             let name = format!("{K} x 2^{num_vars} by {columns:?}");
             least.plan(&name, &batch, num_vars == 22);

@@ -129,19 +129,6 @@ pub fn pow<B: Builder>(b: &mut B, x: B::V, mut n: u64) -> B::V {
     acc.unwrap_or_else(|| b.one())
 }
 
-/// `1, x, …, x^(n−1)` (`ring::powers`).
-pub fn powers<B: Builder>(b: &mut B, x: B::V, n: usize) -> Vec<B::V> {
-    let mut out = Vec::with_capacity(n);
-    let mut acc = b.one();
-    for k in 0..n {
-        out.push(acc);
-        if k + 1 < n {
-            acc = b.mul(acc, x);
-        }
-    }
-    out
-}
-
 /// The conjugate `x̄ = x^p`, the Frobenius of `Fp2 = Fp[ι]/(ι² − 2)`, which
 /// sends `ι` to `−ι` as `p ≡ 5 (mod 8)` makes 2 a non-residue. What a native
 /// verifier reads as `(x.c0, −x.c1)`; a program has no op that takes a

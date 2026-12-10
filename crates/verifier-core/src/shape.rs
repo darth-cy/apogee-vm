@@ -3,13 +3,10 @@
 //! shapes and root level, and whose sequence fixes a batch's groups and
 //! schedule.
 //!
-//! Every kind is held to its bounds ([`Kind::bounded`]) before anything is
-//! sized from it. And a node class's [`Profile`]: its config's families at
-//! their heights and counts, whose statement order at those counts is the
-//! class's shape.
+//! And a node class's [`Profile`]: its config's families at their heights
+//! and counts, whose statement order at those counts is the class's shape.
 
 use alloc::vec::Vec;
-use core::ops::RangeInclusive;
 
 use constants::family;
 use constraints::CircuitArtifact;
@@ -21,15 +18,8 @@ use crate::types::{committed_groups, VerifyingKey};
 /// The most committed columns a kind has, `|M| + |W| + |S|`
 /// (`docs/spec/proof.md` §5.3): Akita's widest commitment at `2^22` rows,
 /// `constraints::delegation::MAX_COMMITTED`, which every family's circuit
-/// keeps at every height of the menu. [`Kind::bounded`] refuses a wider
-/// kind before anything is sized from it.
+/// keeps at every height of the menu.
 pub const MAX_KIND_COLUMNS: usize = constraints::delegation::MAX_COMMITTED;
-
-/// A kind's trace variables, `v` (`docs/spec/proof.md` §5.3): from the
-/// height menu's least height's to its greatest's, 12 to 22, the menu
-/// ascending. Every config's heights are on the menu.
-const KIND_VARS: RangeInclusive<u32> = family::HEIGHT_MENU[0].trailing_zeros()
-    ..=family::HEIGHT_MENU[family::HEIGHT_MENU.len() - 1].trailing_zeros();
 
 /// A shard's **kind**, `κ = (v, |M|, |W|, |S|)` (`docs/spec/proof.md` §5.3):
 /// its columns' variable count and its circuit's `M`, `W` and `S` column
@@ -74,30 +64,7 @@ impl Kind {
         (0..3).filter(|&k| self.columns[k] > 0).collect()
     }
 
-    /// Its committed columns, every group's.
-    pub fn width(&self) -> usize {
-        self.columns
-            .iter()
-            .fold(0usize, |a, c| a.saturating_add(*c))
-    }
-
-    /// Whether it is **bounded** (`docs/spec/proof.md` §5.3): `v` from 12
-    /// to 22, the height menu's least and greatest heights' variables, and
-    /// at most [`MAX_KIND_COLUMNS`] committed columns. Every family's kind
-    /// at a height of the menu is. A kind is held to it before anything is
-    /// sized from it: the schedule and the root's layout grow with its rows
-    /// and columns.
-    pub fn bounded(&self) -> Result<(), &'static str> {
-        if !KIND_VARS.contains(&self.num_vars) {
-            return Err("a batch shape's kind has fewer rows than 2^12 or more than 2^22");
-        }
-        if self.width() > MAX_KIND_COLUMNS {
-            return Err("a batch shape's kind has more than MAX_KIND_COLUMNS columns");
-        }
-        Ok(())
-    }
-
-    /// Its four lanes in O2a's message, `[v, |M|, |W|, |S|]`.
+    /// Its four lanes, `[v, |M|, |W|, |S|]`: `κ` in a claim chain's link.
     pub fn lanes(&self) -> [Fp; 4] {
         let [m, w, s] = self.columns.map(|c| Fp::from_u64(c as u64));
         [Fp::from_u64(u64::from(self.num_vars)), m, w, s]
@@ -155,59 +122,10 @@ impl Profile {
 mod tests {
     use super::*;
     use alloc::vec;
-    use pcs_verify::Schedule;
-
-    fn kind(v: u32, m: usize, w: usize, s: usize) -> Kind {
-        Kind {
-            num_vars: v,
-            columns: [m, w, s],
-        }
-    }
-
-    /// **A kind is bounded** (`docs/spec/proof.md` §5.3): `v` from 12 to
-    /// 22 and at most `MAX_KIND_COLUMNS` columns, each bound refused by
-    /// name at one past it, at `2^40` rows and at `u32::MAX` and `usize::MAX`
-    /// of either — two of the cases ones the planner would plan.
-    #[test]
-    fn a_kind_out_of_bounds_is_refused_before_anything_is_sized() {
-        let rows = Err("a batch shape's kind has fewer rows than 2^12 or more than 2^22");
-        let columns = Err("a batch shape's kind has more than MAX_KIND_COLUMNS columns");
-        let most = MAX_KIND_COLUMNS;
-        for k in [
-            kind(12, 3, 0, 0),
-            kind(13, 3, 0, 1),
-            kind(22, 1, 0, 0),
-            kind(12, most, 0, 0),
-            kind(22, 124, 124, 124),
-        ] {
-            assert_eq!(k.bounded(), Ok(()), "{k:?}");
-        }
-        for (k, want) in [
-            (kind(0, 1, 0, 0), rows),
-            (kind(11, 3, 0, 0), rows),
-            (kind(23, 3, 0, 0), rows),
-            (kind(40, 1, 0, 0), rows),
-            (kind(u32::MAX, 1, 0, 0), rows),
-            (kind(12, most + 1, 0, 0), columns),
-            (kind(16, 124, 124, 125), columns),
-            (kind(12, 1 << 28, 0, 0), columns),
-            (kind(12, 1 << 40, 0, 0), columns),
-            (kind(22, u32::MAX as usize, 0, 0), columns),
-            (kind(22, usize::MAX, usize::MAX, 0), columns),
-        ] {
-            assert_eq!(k.bounded(), want, "{k:?}");
-        }
-
-        // Two the planner plans, which bounds alone refuse: `2^30` rows of
-        // one column, and 400 columns at `2^12`.
-        for k in [kind(30, 1, 0, 0), kind(12, 400, 0, 0)] {
-            assert!(Schedule::new(&[k.shape()]).is_some(), "{k:?}");
-            assert!(k.bounded().is_err(), "{k:?}");
-        }
-    }
 
     /// Every family's kind at every height of the menu it has a circuit at
-    /// is bounded (`docs/spec/proof.md` §5.3), so B3 refuses no shard's.
+    /// is within the format's bounds (`docs/spec/proof.md` §5.3): `v` from
+    /// 12 to 22 and at most [`MAX_KIND_COLUMNS`] committed columns.
     #[test]
     fn every_family_kind_at_a_menu_height_is_bounded() {
         let mut kinds = 0;
@@ -215,7 +133,11 @@ mod tests {
             for vars in family::HEIGHT_MENU.map(u32::trailing_zeros) {
                 if let Some(c) = constraints::family_circuit(f, vars) {
                     let k = Kind::of(&c.artifact);
-                    assert_eq!(k.bounded(), Ok(()), "family {f} at 2^{vars}: {k:?}");
+                    let columns: usize = k.columns.iter().sum();
+                    assert!(
+                        (12..=22).contains(&k.num_vars) && columns <= MAX_KIND_COLUMNS,
+                        "family {f} at 2^{vars}: {k:?}"
+                    );
                     kinds += 1;
                 }
             }

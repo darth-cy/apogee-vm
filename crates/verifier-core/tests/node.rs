@@ -17,7 +17,7 @@ use field::{Fp, Fp2, A64_C5};
 use transcript::{Digest, Transcript};
 use verifier_core::node::claims;
 use verifier_core::{
-    check_claims, claim_link, claims_chain, commitment_digest, fam_digest, key_entry, key_leaves,
+    check_claim, claim_link, claims_chain, commitment_digest, fam_digest, key_entry, key_leaves,
     key_path, key_root, key_root_of_path, seal, segment_link, segments_chain, string_digest,
     BlockClaim, ClaimsChain, Commitment, GlobalChallenges, GlobalSponge, NodeInput, NodeJournal,
     NodeLists, ProgramIdentity, Segment, SetupClaim, VerifyError, VerifyingKey, CLAIM_BYTES,
@@ -602,91 +602,31 @@ fn top_of(list: &[BlockClaim]) -> NodeJournal {
     }
 }
 
-fn stream(list: &[BlockClaim]) -> Vec<Result<BlockClaim, &'static str>> {
-    list.iter().copied().map(Ok).collect()
-}
-
-/// **F6** (`docs/spec/proof.md` §10.4), in its order: a chain from anywhere
-/// but 0, a journal of no claim, a claim that does not decode, one claim
-/// past the count — refused as it arrives, the rest never read — a chain
-/// ending elsewhere, and a count short with the chain to match.
+/// **F6** (`docs/spec/proof.md` §10.4), in its order, over the final
+/// proof's one claim: a chain from anywhere but 0, a journal of no claim, a
+/// chain ending elsewhere, and a journal of more claims than the one.
 #[test]
-fn f6_refuses_in_its_order_a_claim_at_a_time() {
-    let list = [claim(1), claim(2), claim(3)];
-    let top = top_of(&list);
-    assert_eq!(check_claims(&top, stream(&list)), Ok(3));
+fn f6_refuses_in_its_order() {
+    let one = claim(1);
+    let top = top_of(&[one]);
+    assert_eq!(check_claim(&top, &one), Ok(()));
 
     let elsewhere = NodeJournal {
         h_start: digest(1),
         ..top.clone()
     };
-    assert_eq!(check_claims(&elsewhere, stream(&list)), Err(claims::START));
-    let empty = top_of(&[]);
-    assert_eq!(check_claims(&empty, stream(&[])), Err(claims::EMPTY));
-
-    let mut broken = stream(&list);
-    broken[2] = Err(NOT_CANONICAL);
+    assert_eq!(check_claim(&elsewhere, &one), Err(claims::START));
+    assert_eq!(check_claim(&top_of(&[]), &one), Err(claims::EMPTY));
+    assert_eq!(check_claim(&top, &claim(2)), Err(claims::CHAIN));
     assert_eq!(
-        check_claims(&top, broken),
-        Err(VerifyError::Statement(NOT_CANONICAL))
+        check_claim(&top_of(&[one, claim(2)]), &one),
+        Err(claims::CHAIN)
     );
-
-    // One past the count: the stream is not read past it.
-    let mut read = 0;
-    let endless = std::iter::repeat_with(|| {
-        read += 1;
-        Ok(claim(1))
-    });
-    assert_eq!(check_claims(&top, endless), Err(claims::COUNT));
-    assert_eq!(read, 4);
-
-    assert_eq!(check_claims(&top, stream(&list[..2])), Err(claims::CHAIN));
-    let mut swapped = list;
-    swapped.swap(0, 1);
-    assert_eq!(check_claims(&top, stream(&swapped)), Err(claims::CHAIN));
-    let two = NodeJournal {
+    let more = NodeJournal {
         nblocks: 2,
         ..top.clone()
     };
-    assert_eq!(check_claims(&two, stream(&list[..2])), Err(claims::CHAIN));
-}
-
-/// **The final verifier streams the claims** (`docs/spec/proof.md` §10.4):
-/// a top journal of half a million claims, generated one at a time, is checked
-/// in one pass holding one value and one count — never the list — and the
-/// same stream with one claim changed is refused.
-#[test]
-fn f6_streams_half_a_million_claims_without_the_list() {
-    const N: u32 = 500_000;
-    let claims = |changed: Option<u32>| {
-        (0..N).map(move |i| {
-            let mut c = BlockClaim {
-                identity: ProgramIdentity([Fp::from_u64(u64::from(i)); 8]),
-                io: [Fp::from_u64(u64::from(i) + 7); 8],
-            };
-            if Some(i) == changed {
-                c.io[0] = Fp::from_u64(u64::MAX >> 1);
-            }
-            c
-        })
-    };
-    let mut chain = ClaimsChain::starting_at(ZERO_DIGEST);
-    for c in claims(None) {
-        chain.push(&c).unwrap();
-    }
-    let top = NodeJournal {
-        nblocks: chain.count(),
-        nsegs: 0,
-        h_start: ZERO_DIGEST,
-        h_end: chain.end(),
-        segs: ZERO_DIGEST,
-        ..journal()
-    };
-    assert_eq!(check_claims(&top, claims(None).map(Ok)), Ok(N));
-    assert_eq!(
-        check_claims(&top, claims(Some(N / 2)).map(Ok)),
-        Err(claims::CHAIN)
-    );
+    assert_eq!(check_claim(&more, &one), Err(claims::COUNT));
 }
 
 /// `docs/spec/recursion.md` §1.2: `g_{j+1}` is one `SEGMENT` message

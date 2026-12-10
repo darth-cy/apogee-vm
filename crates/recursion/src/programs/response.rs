@@ -329,13 +329,13 @@ pub fn end<B: Builder>(
 
 /// Each lane taken apart into its `k` fields (`LANE`) and each field held to
 /// `[0, 2Z]` (`FIELD`), the last lane's last `tail` fields to 0 (`TAIL`),
-/// lane by lane, as `unpack_lanes` refuses them; `‖z‖²` summed. Returns the
-/// fields `f = z + Z`, the tail's left out.
+/// lane by lane, so that only a lane `verify::pack_lanes` makes passes;
+/// `‖z‖²` summed. Returns the fields `f = z + Z`, the tail's left out.
 ///
 /// A field of [`SPLIT_BITS`] or more: `k − 1` `SPLIT`s at `w`, each high
 /// part split again and the last, the top field, held below `2^w`, so each
 /// high part is below `2^{63−w}` and is the lane's high part, and the fields
-/// are the lane's bits, as `unpack_lanes` reads them; no hint. A narrower
+/// are the lane's bits, as `verify::pack_lanes` lays them; no hint. A narrower
 /// one: the fields are hints after the lanes, each held below `2^32` and
 /// their recomposition held to the lane. Each field is then below `2^w`, so
 /// `2Z − f < 2^32` holds it at most `2Z`, `2Z < 2^w`, and the recomposition

@@ -19,7 +19,7 @@
 pub mod proof_archive;
 
 use verifier_core::{
-    check_claims, check_setup_claim, derive_global_phase, verify_global_memory,
+    check_claim, check_setup_claim, derive_global_phase, verify_global_memory,
     verify_opening_batch, verify_shard_local,
 };
 
@@ -181,9 +181,9 @@ pub fn verify_block(
 ///   below the top merged into (`docs/spec/recursion.md` §4.5), holds over
 ///   the key's setup prefix ([`verifier_core::check_setup_claim`]). Without it
 ///   no proof below the top is sound;
-/// - **F6**, `Statement`: `verifier_core::check_claims` over `claim`
-///   alone: the journal's `h_start` is 0, it claims exactly one block, and
-///   the chain from 0 over `claim` ends at its `h_end`.
+/// - **F6**, `Statement`: `verifier_core::check_claim` over `claim`: the
+///   journal's `h_start` is 0, it claims exactly one block, and the chain
+///   from 0 over `claim` ends at its `h_end`.
 ///
 /// Accepted, `claim` `(identity, io)` holds: the program of `identity` run
 /// on the public input and output whose `io_digest` is `io`, exited 0. `vk`
@@ -240,7 +240,7 @@ fn final_journal(
     // F5. The merged setup claim, the one check of every opening below.
     check_setup_claim(vk, &journal.setup)?;
     // F6. The one claim is the journal's.
-    check_claims(journal, [Ok(*claim)]).map(|_| ())
+    check_claim(journal, claim)
 }
 
 /// Load a verifying key: `VerifyingKey::from_bytes`, whose load rules are

@@ -6,26 +6,7 @@
 //! Every program is emitted once, under its spec and the class's limits
 //! ([`crate::class::LIMITS`]), and named by its parameters ([`names`]), the
 //! names the native run gives its calls: a plan finds each call's program
-//! here by its name. What a table holds:
-//!
-//! ```text
-//! START, FINISH, FLIP                       the fixed slots and the flip, at the image's layout
-//! OPEN(k, kind)                             for each config the table opens: the node's,
-//!                                           NODE into ctx0; a profile's, BASE into ctx0 and ctx1
-//!   HEADER(k), STATEMENT_END(k)             a context's; the walk between them is both's
-//!   IDENTITY, ADMIT, WINDOW                 at the positions the config fixes
-//!   STRING, GLOBAL, COMMITMENT, BOUNDARY    a base block's at every position its counts and
-//!                                           strings may put them; a node's at its one; the
-//!                                           output's bulk pieces of 64 and 8 lanes alone
-//!   FAMILY, POSITION                        one each for the families the key table holds;
-//!                                           FAMILY(f) of INIT_TEARDOWN and ZERO_WINDOWS, and
-//!                                           POSITION(f, h) a window family's (f, h)
-//! BATCH_BEGIN, SHARD(f, h), SHARD_END(at)   a SHARD a (f, h) of the leaf's pairs; at 2, 4, 6, 8
-//! WORDS(string, n, last)                    both public strings, every piece
-//! ROOT, PROFILE, GROUP, ROOT_END            a shape's (§5.1), ROOT at 2, 4, 6, 8
-//! FOLD, TERMINAL, RESPONSE, RESPONSE_END    one tail a root class, at position 4; its walk
-//! MERGE, BATCH_END, CLOSE, TAKE, …          the fixed programs; TAKE's walks in powers of two
-//! ```
+//! here by its name.
 //!
 //! The circuits' digests `IDENTITY` absorbs are constants of the table,
 //! [`Table::circuits`], `verifier_core::circuit_digest` over the registry at
@@ -70,7 +51,6 @@ pub mod names {
     pub const START: &str = "START";
     pub const FINISH: &str = "FINISH";
     pub const FLIP: &str = "FLIP";
-    pub const BATCH_BEGIN: &str = "BATCH_BEGIN";
 
     /// `BATCH_BEGIN(K)`, `K` the leaf's batch bound.
     pub fn batch_begin(k: usize) -> String {

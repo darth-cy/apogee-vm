@@ -760,13 +760,6 @@ pub fn chain_at<B: Builder>(b: &mut B, at: At, n: usize, load: bool) -> (Vec<B::
     (lanes, b.digest(sp))
 }
 
-/// [`chain`], natively.
-pub fn chain_native(lanes: &[Fp]) -> transcript::Digest {
-    let mut all = vec![Fp::ZERO; RATE];
-    all.extend_from_slice(lanes);
-    verifier_core::seal(seal::LIST, &all)
-}
-
 /// Blocks `[first, first + n)`'s challenges in `family`: `c_λ(α)` and, at
 /// a packing level, `c_λ(α^stride)` (paper (114)); at a trace level — a
 /// later fold's or the terminal's — the one value twice. A coordinate that

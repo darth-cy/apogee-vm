@@ -38,7 +38,7 @@ use constants::memory::HALT_PC;
 use constants::recursion::{phase, seal, FAM_MAX};
 use constants::transcript_tags as tags;
 use constants::{address_space, family, guest_memory, PROTOCOL_VERSION};
-use field::{Fp, Fp2};
+use field::Fp;
 use transcript::{Digest as LaneDigest, RATE, WIDTH};
 use verifier_core::node::closing;
 use verifier_core::{
@@ -953,23 +953,4 @@ pub fn open_end<B: Builder>(b: &mut B, fr: &Frame) -> Left<B::V> {
         hand: None,
         context: Some(lanes),
     }
-}
-
-/// The lanes of `bytes` as `append_bytes` absorbs them
-/// (`docs/spec/transcript.md` §3): 7 bytes a lane, little-endian, the last
-/// zero-padded.
-pub fn byte_lanes(bytes: &[u8]) -> Vec<Fp> {
-    bytes
-        .chunks(7)
-        .map(|chunk| {
-            let mut le = [0u8; 8];
-            le[..chunk.len()].copy_from_slice(chunk);
-            Fp::from_u64(u64::from_le_bytes(le))
-        })
-        .collect()
-}
-
-/// An `Fp2` value's lanes, `c0` then `c1`.
-pub fn ext_lanes(x: Fp2) -> [Fp; 2] {
-    [x.c0, x.c1]
 }

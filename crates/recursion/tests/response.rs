@@ -326,7 +326,7 @@ fn edits(c: &Case) -> Vec<(&'static str, Edit, VerifyError)> {
         ),
         // A hinted field of `p − 1` recomposes to its lane in the field, and
         // is refused as a field; the lane it makes is past its fields, and
-        // `SPLIT` refuses it so, as `unpack_lanes` does.
+        // `SPLIT` refuses it so: `pack_lanes` makes no such lane.
         (
             "a field below 0",
             Box::new(move |c| {
