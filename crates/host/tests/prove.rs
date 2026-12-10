@@ -45,8 +45,7 @@ fn a_small_workload_proves_and_verifies_end_to_end() {
     let server = Server::start(deployment, params).unwrap_or_else(|e| panic!("the server: {e}"));
 
     let elf = test_support::guest_elf("addsub");
-    let setup = host::setup(&elf, &server.deployment().params())
-        .unwrap_or_else(|e| panic!("addsub at the standard heights: {e}"));
+    let setup = host::setup(&elf).unwrap_or_else(|e| panic!("addsub at the standard heights: {e}"));
     let io = GuestIo {
         input: Vec::new(),
         advice: Vec::new(),

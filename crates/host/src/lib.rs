@@ -110,14 +110,16 @@ pub struct Proven {
     pub wall_nanos: u64,
 }
 
-/// A guest ELF and the heights it is preprocessed under, as a `ProverSetup`.
+/// A guest ELF as a `ProverSetup`, at the standard heights,
+/// `constants::family::DEFAULT_HEIGHTS` (`docs/spec/circuits.md` §1.1): the
+/// one table, so a guest has one identity.
 ///
 /// This is steps 1 to 4 of the path `crates/prover`'s module documentation
 /// describes.
-pub fn setup(elf: &[u8], params: &ProgramParams) -> Result<ProverSetup, String> {
+pub fn setup(elf: &[u8]) -> Result<ProverSetup, String> {
     let image = load_elf(elf).map_err(|e| format!("the guest ELF does not load: {e:?}"))?;
-    let (tables, config) =
-        decode_program(&image, params).map_err(|e| format!("the guest does not decode: {e}"))?;
+    let (tables, config) = decode_program(&image, &ProgramParams::defaults())
+        .map_err(|e| format!("the guest does not decode: {e}"))?;
     ProverSetup::new(Program {
         image,
         tables,
@@ -328,5 +330,13 @@ mod tests {
         ] {
             assert_eq!(FinalError::Tree(e.clone()).to_string(), e.to_string());
         }
+    }
+
+    #[test]
+    fn two_setups_of_one_guest_are_one_identity() {
+        let elf = test_support::guest_elf("addsub");
+        let one = setup(&elf).unwrap_or_else(|e| panic!("addsub: {e}"));
+        let two = setup(&elf).unwrap_or_else(|e| panic!("addsub: {e}"));
+        assert_eq!(one.vk.identity, two.vk.identity);
     }
 }

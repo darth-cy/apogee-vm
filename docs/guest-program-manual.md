@@ -430,8 +430,7 @@ doubleword access through an unaligned pointer; `NotAnInstruction`, a jump to a 
 ## 10. Prove it
 
 ```rust
-let params = program::ProgramParams::defaults();
-let setup = host::setup(&elf, &params).expect("registers");
+let setup = host::setup(&elf).expect("registers");
 let proven = host::prove(&setup, &io, host::DEFAULT_MAX_IN_FLIGHT).expect("proves"); // 8 shards in flight
 host::verify(&setup.vk, &proven.block).expect("verifies");
 assert_eq!(setup.vk.identity.to_bytes(), registered); // from your own channel, never the proof

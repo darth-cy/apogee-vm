@@ -418,14 +418,13 @@ impl Handover for Keep {
 fn the_frozen_deployment_proves_what_it_was_not_shaped_by() {
     let frozen = freeze();
     let k = frozen.k as usize;
-    let params = frozen.server.deployment().params();
     let mut setups: BTreeMap<&'static str, Arc<ProverSetup>> = BTreeMap::new();
     let mut block = |guest: &'static str, input: Vec<u8>| -> Block {
         let setup = setups
             .entry(guest)
             .or_insert_with(|| {
                 let elf = test_support::guest_elf(guest);
-                Arc::new(host::setup(&elf, &params).unwrap_or_else(|e| panic!("{guest}: {e}")))
+                Arc::new(host::setup(&elf).unwrap_or_else(|e| panic!("{guest}: {e}")))
             })
             .clone();
         Block {

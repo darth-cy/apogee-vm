@@ -16,7 +16,6 @@ gkr.workspace = true
 # `block`: one block of a guest proved through the host SDK and verified.
 host.workspace = true
 emulator.workspace = true
-program.workspace = true
 verifier-core.workspace = true
 rayon.workspace = true
 

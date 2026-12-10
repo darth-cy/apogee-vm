@@ -19,7 +19,6 @@
 use std::time::Instant;
 
 use emulator::GuestIo;
-use program::ProgramParams;
 use verifier_core::BlockProof;
 
 /// The batch size: an opening batch holds 32 shards.
@@ -46,7 +45,7 @@ pub fn run(args: &[String]) {
         input: read(input),
         advice: read(advice),
     };
-    let setup = host::setup(&elf, &ProgramParams::defaults()).expect("the guest sets up");
+    let setup = host::setup(&elf).expect("the guest sets up");
     let in_flight = rayon::current_num_threads();
 
     let cpu = cpu_seconds();
