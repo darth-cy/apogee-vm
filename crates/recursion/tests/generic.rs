@@ -501,7 +501,7 @@ fn the_generic_programs_refuse_an_altered_proof() {
     }
 }
 
-/// The data layout at the deployment's standard heights: every supported
+/// The data layout at the standard heights: every supported
 /// pair alone and repeated to 32, random mixes up to 32 shards, and each
 /// mix ordered by its responses' planes both ways.
 #[test]

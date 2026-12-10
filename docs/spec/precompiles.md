@@ -6,7 +6,7 @@ Poseidon2-A64-C5 permutation, `mul_div_u256`, a crit-bit trie's root, and Falcon
 check, decoder and sampler. `constants::delegation::TYPES` is the registry; this page is the
 mechanism (§1, §2), the calls' circuits (§3, §4, §6–§9) and the SDK over them (§5; the trie's,
 §6.2–§6.3; Falcon-512's HashToPoint, §7.7). A seventh, `RX_RUN`, the recursion coprocessor, is
-specified in [rx.md](rx.md) on this page's mechanism, its SDK `guest_sdk::rx` (rx.md §3.1, §4.1).
+specified in [rx.md](rx.md) on this page's mechanism, for recursion's node programs alone.
 
 The VM has no Keccak precompile. A bitwise hash is inefficient to prove: in a measured application
 proof of 2026-11, Keccak's three families took 25.8% of shard time against Poseidon2's 5.3%.

@@ -126,8 +126,7 @@ fn the_toys_specs_are_the_same_before_and_after_assembly() {
 
 /// The table channels move nothing that exists: every v2.0.0 delegation
 /// family carries `RANGE16` alone, over `V[range16]` with its multiplicity the
-/// last `W` column, or no channel, and no setup column. The circuit pin
-/// (`verifier-core/tests/circuit_pins.rs`) holds their bytes.
+/// last `W` column, or no channel, and no setup column.
 #[test]
 fn every_v2_delegation_family_keeps_range16_alone() {
     for fam in DELEGATIONS {

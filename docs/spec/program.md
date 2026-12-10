@@ -200,16 +200,15 @@ things constrain it:
 - the window rules (`verifier_core::window_height`, `WindowRule`; [memory.md](memory.md) §3.5),
   and RAM window 0, `[0, 4·h_w)`, holding every file byte of the image (`ImageOutsideWindow`): at
   the standard window height `2^18`, window 0 is the first MiB, so an image's file bytes, linked
-  from `RAM_ORIGIN = 2^16`, span at most 960 KiB, a compatibility limit of every deployment, which
-  its diagnostics name ([orchestration.md](orchestration.md) §1.2);
+  from `RAM_ORIGIN = 2^16`, span at most 960 KiB;
 - the floor of the family's lookup channels, below which the registry has no circuit and no key
   can be built: `2^20` for an instruction family, but `ADD_SUB_LUI_AUIPC`, which also has its
   compact form at `2^16`, without its word forms (§5), and nothing at `2^18`
   ([add-sub.md](add-sub.md) §6); `2^16` for every delegation family but `POSEIDON2_ROUNDS`, which
   reads no lookup ([lookup.md](lookup.md) §3);
-- for a block a deployment's recursion verifies, the family's **standard height**, one a family
-  for every guest ([circuits.md](circuits.md) §1.1): the native prover and verifier take
-  any height the others allow, a deployment's leaves that one alone.
+- for a block recursion verifies, the family's **standard height**, one a family for every guest
+  ([circuits.md](circuits.md) §1.1): the native prover and verifier take any height the others
+  allow, the leaf that one alone.
 
 `bytecode_size_words`, `2^20` (4 MiB) by default, is a declared ceiling on the words from
 `RAM_ORIGIN` to the image's last file byte (`ProgramTooLarge`); no circuit reads it.

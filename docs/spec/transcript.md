@@ -125,11 +125,9 @@ tag of two kinds would make `append_bytes(T, b"")` and `append_scalars(T, [])` t
 `snapshot()` captures the state and both positions, and `Transcript::restore` resumes the same
 stream. Its serde form is `([Fp; 16], a: u8, s: u8)`, each lane in `Fp`'s 8 canonical bytes, so a
 snapshot is a fixed 130 bytes under `postcard`. Decoding refuses a lane at or above `p` and
-the positions the duplex never reaches: `a > 8`, `s` outside `1..=8`, or `a > 0` with `s < 8`. The
-archived path's phase files hold the global transcript, and each shard's after its GKR pass, in this
-form ([streaming.md](streaming.md) §6). A shard transcript, and a batch transcript too, is no
-restored global sponge but a fresh one whose first message carries the global state digest
-([proof.md](proof.md) §4, §5.2).
+the positions the duplex never reaches: `a > 8`, `s` outside `1..=8`, or `a > 0` with `s < 8`. A
+shard transcript, and a batch transcript too, is no restored global sponge but a fresh one whose
+first message carries the global state digest ([proof.md](proof.md) §4, §5.2).
 
 Each typed operation appends `Absorb { tag, n }` (payload lanes: scalars, two per `Fp2` value, or
 chunks) or

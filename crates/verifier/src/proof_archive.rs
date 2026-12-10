@@ -38,7 +38,7 @@
 //! nothing to anyone else:
 //!
 //! ```text
-//!   verifier final <the deployment's admitted list, from your own channel> <dir> <stem>
+//!   verifier final <the admitted list, from your own channel> <dir> <stem>
 //! ```
 
 use std::fs;
@@ -127,9 +127,9 @@ pub fn read_final(
 /// identity or of more than `FAM_MAX`, which no node's public input holds,
 /// is refused and nothing is written.
 ///
-/// The list is the verifier's: the deployment's node classes' identities, in
-/// its order (`docs/spec/orchestration.md` §1.5), from a channel the prover
-/// does not control. A file of it beside a final proof, written by that
+/// The list is the verifier's: the leaf's and the join's identities, in that
+/// order (`docs/spec/orchestration.md` §1.5), from a channel the prover does
+/// not control. A file of it beside a final proof, written by that
 /// proof's prover, is the prover's claim and checks the proof against nothing.
 pub fn write_admitted(path: &Path, admitted: &[ProgramIdentity]) -> Result<(), String> {
     if !(1..=FAM_MAX).contains(&admitted.len()) {

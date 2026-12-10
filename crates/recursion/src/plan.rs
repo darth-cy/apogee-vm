@@ -10,7 +10,7 @@
 //! ```text
 //! advice   ADVICE_ORIGIN                 word 0, the payload's byte length: the executor's
 //! payload  START_DATA = ADVICE_ORIGIN + 4
-//!                                        the frame list: slots 1 … K − 2, PROG COUNT DATA 0;
+//!                                        the frame list: slots 1 … T − 2, PROG COUNT DATA 0;
 //!                                        START's data (slot 0's frame in the image)
 //!          image::FINISH_DATA            FINISH's: R, the node blob, the running claim
 //!          then                          each phase call's data, in call order
@@ -57,7 +57,7 @@ impl Slot {
     }
 }
 
-/// A node's plan: the frames of slots 1 to `K − 2`, the advice they and the
+/// A node's plan: the frames of slots 1 to `T − 2`, the advice they and the
 /// image's two point into, the native run it was laid out from, and the RX
 /// rows its calls take, every slot's frame row among `RX_IO`'s.
 #[derive(Clone, Debug)]

@@ -415,9 +415,9 @@ pub fn absorb_commitment(t: &mut Transcript, tag: Tag, c: &Commitment) {
 /// **The memory argument is why.** Its error is `N/|Fp2|` for `N` tuples, at
 /// most 85 a row and 66 more (`docs/spec/memory.md` §4.2, §9), so the rows
 /// bound it: below `2^−89.5` here, where the format alone, `u32` counts
-/// over 27 families at `2^22`, admitted `2^65` tuples and `2^−63`. The cap
-/// is 4 times a batch of 256 shards at `2^22`. It bounds a statement's summed LogUp `g` terms too, below
-/// `2^−88` (`docs/spec/proof.md` §11.1).
+/// over 27 families at `2^22`, admitted `2^65` tuples and `2^−63`. It bounds
+/// a statement's summed LogUp `g` terms too, below `2^−88`
+/// (`docs/spec/proof.md` §11.1).
 pub const MAX_STATEMENT_ROWS: u64 = 1 << 32;
 
 /// A statement's **rows**, `docs/spec/proof.md` §1.1: `Σ count·h` over

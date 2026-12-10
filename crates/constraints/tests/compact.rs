@@ -497,7 +497,7 @@ fn the_registry_builds_the_compact_form_at_2_16_alone() {
 /// The circuits at `2^20` and `2^22` keep `docs/spec/circuits.md` §1's shape:
 /// 28, 37 and 11 columns, 59 gates, 8/5/1/1, 5 row-wise lists, and 336 and
 /// 356 inner columns, the frame's `TIMESTAMP` chunks first among the `W`
-/// columns. Their bytes are `verifier-core`'s circuit pin's.
+/// columns.
 #[test]
 fn the_circuits_at_2_20_and_2_22_keep_their_shape() {
     for (vars, inner_columns) in [(20, 336), (22, 356)] {

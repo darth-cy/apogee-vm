@@ -85,16 +85,16 @@ families on one builder, `poseidon2::rounds`, keyed for a call or a hash op.
 
 ### 1.1 The standard heights
 
-A deployment's recursion verifies each family at one height, its **standard height**, the same for
-every guest program and never chosen by one: a leaf holds one shard verifier a family, at that
-height ([recursion.md](recursion.md) §6.4), and opens any sequence of such shards
-([proof.md](proof.md) §5.1), so a guest built only from supported families at these heights is
-accepted whatever its mix, and a config with a family at any other height has no verifier in the
-deployment. The native prover and verifier stay generic over the menu ([program.md](program.md)
-§7), and tests use small heights; a deployment's recursion accepts only these. The table below is
-the standard, as the owner approved it (2026-12-03): `constants::family::DEFAULT_HEIGHTS` is this
-table, so `ProgramParams::defaults()` builds a guest the deployment accepts. §1's shapes were
-measured at the earlier defaults and are re-measured at these heights.
+Recursion verifies each family at one height, its **standard height**, the same for every guest
+program and never chosen by one: a leaf holds one shard verifier a family, at that height
+([recursion.md](recursion.md) §6.4), and opens any sequence of such shards ([proof.md](proof.md)
+§5.1), so a guest built only from supported families at these heights is accepted whatever its mix,
+and a config with a family at any other height has no verifier. The native prover and verifier stay
+generic over the menu ([program.md](program.md) §7), and tests use small heights; recursion accepts
+only these. The table below is the standard, as the owner approved it (2026-12-03):
+`constants::family::DEFAULT_HEIGHTS` is this table, so `ProgramParams::defaults()` builds a guest
+recursion accepts, and `host::setup` sets every app program up at it. §1's shapes were measured at
+the earlier defaults and are re-measured at these heights.
 
 The table starts from the earlier `DEFAULT_HEIGHTS` and departs from them only where the earlier
 default does not suit every guest, with the reason:
@@ -106,7 +106,7 @@ default does not suit every guest, with the reason:
 | 2 | `BITWISE` | `2^22` | `2^20` | as family 0 |
 | 3 | `MUL_DIV` | `2^20` | `2^20` | |
 | 4 | `MEM_WORD` | `2^22` | `2^20` | as family 0 |
-| 5 | `MEM_SUBWORD` | `2^22` | `2^20` | as family 0; at `2^22` the costliest shard of the defaults, its GKR layers alone 16.4 GiB ([streaming.md](streaming.md) §1), which would size every block slot |
+| 5 | `MEM_SUBWORD` | `2^22` | `2^20` | as family 0; at `2^22` the costliest shard of the defaults, its GKR layers alone 16.4 GiB ([streaming.md](streaming.md) §1), which would size every prover |
 | 6 | `ATOMICS` | `2^20` | `2^20` | |
 | 7 | `INIT_TEARDOWN` | `2^22` | `2^18` | the window height, one for 7, 8 and 11 ([memory.md](memory.md) §3.5): every block proves window 0 and the stack's, two shards of it however small, and one more per `4h` bytes of heap or advice it touches (§3.2 there); `2^18` still holds 960 KiB of an image's file bytes in window 0, where `2^16` would cap them at 192 KiB |
 | 8 | `ZERO_WINDOWS` | `2^22` | `2^18` | the window height (family 7) |
@@ -114,16 +114,15 @@ default does not suit every guest, with the reason:
 | 10 | `PUBLIC_OUTPUT` | `2^12` | `2^12` | |
 | 11 | `ADVICE_WINDOWS` | `2^22` | `2^18` | the window height (family 7) |
 | 12–14, 21–28 | the delegation families | `2^16` | `2^16` | |
-| 29–32 | `RX_IO`, `RX_ARITH`, `RX_CHAL`, `RX_ROUNDS` | `2^16` | none | no app guest is meant to declare `RX_RUN` ([rx.md](rx.md) §1); a node's heights are its class's ([orchestration.md](orchestration.md) §1) |
+| 29–32 | `RX_IO`, `RX_ARITH`, `RX_CHAL`, `RX_ROUNDS` | `2^16` | none | `host::setup` refuses an app program that declares `RX_RUN` ([rx.md](rx.md)); a node's heights are its class's ([orchestration.md](orchestration.md) §1) |
 
 **What the execution heights trade.** At `2^20` a family run `c` times in a block is `⌈c/2^20⌉`
 shards, its padding below `2^20` rows; at `2^22` a quarter as many shards, its padding below `2^22`.
-A deployment's block slots are sized for its costliest supported shard, its pass-2 peak and its
-held part, and `K` for a batch of the costliest ([streaming.md](streaming.md) §2), so one `2^22`
-execution family sets them at about four times a `2^20` one's, for every guest. Against that, a
-long run's leaves verify four times as many execution shards at `2^20`, a GKR pass each, though no
-more root blocks: the opening's work follows the committed entries, not the shards. The
-frozen-deployment release test measures the trade at the deployment's `K` and the join's fan-in.
+A prover's memory follows its costliest shard, its pass-2 peak and its held part
+([streaming.md](streaming.md) §2), so one `2^22` execution family sets it at about four times a
+`2^20` one's, for every guest. Against that, a long run's leaves verify four times as many
+execution shards at `2^20`, a GKR pass each, though no more root blocks: the opening's work follows
+the committed entries, not the shards.
 
 ## 2. How a family circuit is assembled
 

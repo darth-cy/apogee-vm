@@ -8,15 +8,10 @@ writes from one description of the verifier, run natively or emitted as RX (§6)
 node: what it proves (§1), its image (§2), how its calls keep state (§3) and what they check (§4,
 §5), the generic opening that verifies a batch of any supported shards (§5.1), and the compiler
 (§6). Segments, closing and the claims chain, what nodes pass between them, are [proof.md](proof.md)
-§10; the deployment and its classes, the tree of joins and the two stages that prove it are
-[orchestration.md](orchestration.md) §1, §3 and §4. The node's numbers are `constants::recursion`
-and tags 36 and 38 to 41 ([transcript.md](transcript.md) §4), and its formats and digests
-`verifier_core::node`. Of `crates/recursion` (§6), the builder and its back ends, the ledger (§3),
-`SHARD`'s GKR pass, the tails and the response's walk (§6.4), `MERGE`, the image (§2), the plan
-(§6.5) and a node's proof over it (`recursion::prove`, [orchestration.md](orchestration.md) §2.1)
-are built; the statement walk in the batch (§4.3), the generic opening (§5.1), the closing across
-nodes (§4.2, §4.4) and the tables of a deployment's supported families (§6.4) are not yet, nor is
-`RX_CHAL`'s data mode they draw with ([rx.md](rx.md) §5.4).
+§10; the node's class, the jobs and the tree of joins that prove a block are
+[orchestration.md](orchestration.md) §1–§3. The node's numbers are `constants::recursion` and tags
+36 and 38 to 41 ([transcript.md](transcript.md) §4), and its formats and digests
+`verifier_core::node`.
 
 A node of layer `ℓ` verifies only proofs of lower layers, its own proof is made at `ℓ`
 ([proof.md](proof.md) §2), and the pathway that ends at a top node is post-quantum: its final
@@ -64,8 +59,8 @@ segs       Fp[8]             the open segments' chain
 Behind the length word, `(636, layer)` and `(nblocks, nsegs)` are lanes and every other field's
 lanes lie on lane boundaries, so `FINISH` stores the window's first 80 lanes, each canonical.
 
-The **claims chain** ([proof.md](proof.md) §10.4) runs over a workload's block claims in block
-order, one fresh sponge and one message a claim ([transcript.md](transcript.md) §3):
+The **claims chain** ([proof.md](proof.md) §10.4) runs over block claims in block order, one fresh
+sponge and one message a claim ([transcript.md](transcript.md) §3):
 
 ```text
 h_{j+1} = digest(BLOCK_CLAIM: [h_j, identity, io])        24 lanes;   h_0 = 0
@@ -132,7 +127,7 @@ with every layer it descends.
 ### 2.1 The recursion profile
 
 A node's `VmConfig` ([program.md](program.md) §7) is the **R-profile** at its class's heights,
-which are calibration ([orchestration.md](orchestration.md) §1, §7.5):
+constants of `recursion::class` ([orchestration.md](orchestration.md) §1):
 
 ```text
 ADD_SUB_LUI_AUIPC    2^16, its compact form (add-sub.md)        the driver
@@ -146,10 +141,10 @@ statement a class ([orchestration.md](orchestration.md) §1.1).
 
 ### 2.2 Layout and driver
 
-The image is not compiled from a guest crate: `recursion::image(table)`, of a class's table
-(§6.4), emits the ELF bytes, which `loader::load_elf` reads as any image ([program.md](program.md)
-§1), so the identity is a function of the compiler's output alone. With `T` the class's frame slot
-count:
+The image is not compiled from a guest crate: `recursion::image(table)`, of a table, the leaf's or
+the join's (§6.4), emits the ELF bytes, which `loader::load_elf` reads as any image
+([program.md](program.md) §1), so the identity is a function of the compiler's output alone. With
+`T` the class's frame slot count:
 
 ```text
 .text     at RAM_ORIGIN       the driver, 2T + 5 instructions
@@ -319,9 +314,8 @@ a program that only takes one reads the count nowhere.
 ### 3.6 What it costs
 
 A phase call loads `Σ`, seals `R` twice (33 lanes, about 5 permutations each), reads and re-seals
-the blobs it touches, stores `Σ′` (one op) and is followed by a `FLIP` (a frame row and two ops). At
-the retired `N20` and `N22` classes' calibration, to re-derive ([orchestration.md](orchestration.md)
-§7.5), that was 20 to 40 permutations a call over 100 to 2,000 calls: 5 to 12% of a node's
+the blobs it touches, stores `Σ′` (one op) and is followed by a `FLIP` (a frame row and two ops). As
+once measured, that was 20 to 40 permutations a call over 100 to 2,000 calls: 5 to 12% of a node's
 permutations. It is the price of a frame list nothing rests on; a node whose frames were fixed would
 verify one fixed run.
 
@@ -516,8 +510,8 @@ shard, then `verify_opening_batch` ([proof.md](proof.md) §6, B6) — and makes 
    | 4 `MERGE`, from `RESPONSE_END` | `MERGE` | — | the opening's claim `(ρ*, s*)` |
    | 5 `END`, from `MERGE` | `BATCH_END` | — | none |
 
-   A batch is grouped by shard ([pcs.md](pcs.md) §7.1, `Grouping::Shard`): one group a shard, so
-   `GROUP(κ)` takes the shard at `s`. The **class** `c = (μ, ρ)`, the root's, is no lane of the
+   A batch is grouped by shard ([pcs.md](pcs.md) §7.1): one group a shard, so `GROUP(κ)` takes the
+   shard at `s`. The **class** `c = (μ, ρ)`, the root's, is no lane of the
    advice: `ROOT(μ)` writes it into the state, `ρ` computed from the totals, and `ROOT_END(μ)`
    holds it to its own. The tail and
    the terminal are functions of `μ` alone (R10), so each program from `ROOT_END` on seals the state
@@ -666,8 +660,8 @@ counters, so between `START` and `FINISH` the whole programs run only in the ord
 | `TAKE`, `TAKE_CLAIMS`, `TAKE_SEGMENTS`, `TAKE_END` | —; —; sink; — | 1, 1, 1 a segment, 1 a child | §4.4 |
 | `PASS` | — | 1 a segment passed up | §4.4 |
 
-A parameter `(f, h)` ranges over the deployment's supported families, each at its standard height,
-and the node statements' families at theirs; `κ` over their kinds; and a root's and a tail's `μ`
+A parameter `(f, h)` ranges over the standard pairs ([orchestration.md](orchestration.md) §1.2) and
+the node statement's families at theirs; `κ` over their kinds; and a root's and a tail's `μ`
 over the successor sizes of the class set, the root classes their batches reach or a superset
 (§5.1, §6.4). Of `OPEN`'s programs only `HEADER` and `OPEN_END` take the
 context `k` (§4.2). Every program's ops fit one call: fewer than `2^20`, its `RX_ARITH` and
@@ -757,7 +751,7 @@ the list is a value the programs compute and the batch blob carries:
      `⌊x_i/64⌋`, below `2^42` as `SPLIT` at 16 asks, and each low part `2^10·d_i` lies in
      `[0, 2^16)`. An `x` of `64^k` or more has no digits and the run fails there, so `k` is a
      constant of the program, fixed at emission above every offset a legal batch reaches (its
-     layout bound, [orchestration.md](orchestration.md) §7.1). It costs `3(k − 1)` rows, beside the
+     layout bound, §6.4). It costs `3(k − 1)` rows, beside the
      `k` `READ`s and `k − 1` products its factor takes.
    - **Carries.** The runs a part lays one after another, `X + u` for `u` below `U`, a constant of
      the program (a kind's blocks, say), split `X` once, `X = 64H + a`, `a = d_0` and `H = x_1`. Run
@@ -873,33 +867,29 @@ is used before the block ends, or a lane to absorb lies off the op's base.
 
 ### 6.4 Tables
 
-A class's **table** is the list of programs `recursion::table(class)` emits, in a fixed order,
-concatenated into `.apogee.rx`; a program's `rpc_0` is its offset. A deployment
-([orchestration.md](orchestration.md) §1.2) names its **supported families**, each at its **standard
-height** `h_f` ([circuits.md](circuits.md) §1.1): one height a family, the same for every guest and
-never varied by one. A table is a function of them, of the **batch bound** `K` its `BATCH_BEGIN`
-holds and of the fan-in `F` alone — never of a workload, a profile or a guest's counts:
+A **table** is the list of programs `recursion::table` emits, in a fixed order, concatenated into
+`.apogee.rx`; a program's `rpc_0` is its offset. It is a function of the **supported families**,
+each at its **standard height** `h_f` ([orchestration.md](orchestration.md) §1.2), and of the
+**batch bound** its `BATCH_BEGIN` holds alone — never of a profile or a guest's counts:
 
-- **The leaf class's** verifies one batch of at most `K` base shards, `K` the deployment's, at
-  most `MAX_BATCH_SHARDS` ([proof.md](proof.md) §5.1), and closes no block: for each supported
-  family, `SHARD(f, h_f)`, the `GROUP(κ)` of its kind and the `STATEMENT`s of its memory
-  commitment's length at every position; one `PROFILE`, at the longest `B` view among the
-  supported kinds; `OPENINGS` at its positions and `OPENSLICE`; for every successor size `μ` of
-  its **class set** (below), `ROOT(μ, ·)` at its positions, `ROOT_END(μ)` and one tail (`FOLD`,
-  `TERMINAL`), which every class of that `μ` shares (§5.1 item 2, R10),
-  with the response's walk for each `w` the tails have; `WORDS` for both strings; and the fixed
-  programs, `SHARD_END` at its four positions and `BATCH_END` into `segs` among them. It holds no
-  `OPEN` or `CLOSE`.
-- **The join class's** verifies up to `F` node proofs and closes the base blocks they complete:
-  the `NODE` path for both classes' statements — their `(f, h)` pairs' `SHARD`, `STATEMENT` and
-  `GROUP`, their batches' successor sizes' roots and tails, `OPEN(0, NODE)`'s header for the two node
-  configs, each node family's `IDENTITY(f, h)` at each position, which its walk takes as a base
-  block's takes its own, and `CLOSE(0, NODE)` — the takeover, `TAKE`, `TAKE_CLAIMS`, `TAKE_SEGMENTS` into each
-  sink, `TAKE_END` and `PASS`; the closing of base blocks, for each supported family its
-  `IDENTITY(f, h_f)` at each position its configs give it, `HEADER`, `ADMIT` and `GLOBAL` at each
-  family count its configs have, `KEY`, `BOUNDARY` at each position, `OPEN_END` and
-  `CLOSE(1, BASE)`; and the fixed programs. It holds no base shard's `SHARD` or `GROUP`. Its batch
-  bound is the larger node statement's shard count.
+- **The leaf's** verifies one batch of at most `K` base shards ([proof.md](proof.md) §5.1), and
+  closes no block: for each supported family, `SHARD(f, h_f)`, the `GROUP(κ)` of its kind and the
+  `STATEMENT`s of its memory commitment's length at every position; one `PROFILE`, at the longest
+  `B` view among the supported kinds; `OPENINGS` at its positions and `OPENSLICE`; for every
+  successor size `μ` of its **class set** (below), `ROOT(μ, ·)` at its positions, `ROOT_END(μ)` and
+  one tail (`FOLD`, `TERMINAL`), which every class of that `μ` shares (§5.1 item 2, R10), with the
+  response's walk for each `w` the tails have; `WORDS` for both strings; and the fixed programs,
+  `SHARD_END` at its four positions and `BATCH_END` into `segs` among them. It holds no `OPEN` or
+  `CLOSE`.
+- **The join's** verifies up to `F` node proofs and closes the base blocks they complete: the `NODE`
+  path for the node statement — its `(f, h)` pairs' `SHARD`, `STATEMENT` and `GROUP`, its batch's
+  successor sizes' roots and tails, `OPEN(0, NODE)`'s header for the node config, each node family's
+  `IDENTITY(f, h)` at each position, which its walk takes as a base block's takes its own, and
+  `CLOSE(0, NODE)` — the takeover, `TAKE`, `TAKE_CLAIMS`, `TAKE_SEGMENTS` into each sink, `TAKE_END`
+  and `PASS`; the closing of base blocks, for each supported family its `IDENTITY(f, h_f)` at each
+  position its configs give it, `HEADER`, `ADMIT` and `GLOBAL` at each family count its configs
+  have, `KEY`, `BOUNDARY` at each position, `OPEN_END` and `CLOSE(1, BASE)`; and the fixed programs.
+  It holds no base shard's `SHARD` or `GROUP`. Its batch bound is the node statement's shard count.
 
 A block whose config's families are supported, each at its standard height, has every program its
 leaves and its closing call, whatever its counts: no program is chosen by a block's counts, and no
@@ -930,12 +920,13 @@ reading the ledger's record where it lies:
    them: `k − 1` `SPLIT`s at `w`, each high part split again, the last, the top field, held below
    `2^w` by `RANGE`. Each low part is in `[0, 2^w)`, so every high part is below `2^{(k−1)·w} ≤
    2^{63−w}` and is the lane's high part ([rx.md](rx.md) §2.2): the lane is `Σ_i f_i·2^{w·i}` on
-   the integers, below `2^{k·w} ≤ 2^63`, and the fields are its bits as `unpack_lanes` reads them,
+   the integers, below `2^{k·w} ≤ 2^63`, and the fields are its bits as `pack_lanes` lays them,
    a lane with a bit past them refused as `LANE` at its top field. Below 16 bits, which `SPLIT`
    cannot split at, the fields are hints after the lanes, each held below `2^32` and their
    recomposition held to the lane. Each field is then held to `[0, 2Z]` (`FIELD`), `2Z − f` below
    `2^32` (`2Z < 2^w`, so a field above `2Z` makes it `p − (f − 2Z)`), or to 0 past `N_z`
-   (`TAIL`); lane by lane, as `unpack_lanes` refuses them. A piece sums `‖z‖²`, `z = f − Z`, as
+   (`TAIL`); lane by lane, so that only a lane `pack_lanes` makes passes. A piece sums `‖z‖²`,
+   `z = f − Z`, as
    `live·Z² − Σ f·(2Z − f)`, each `(f − Z)² = Z² − f·(2Z − f)` a product over the value `FIELD`
    bounds; it is below `N_z·Z² < 2^62`, which `TERMINAL`'s emission holds of its terminal, so the
    field sums it exactly. A chunk at a time, the walk adds `f̃_x(α_T) = Σ_j f_{64x+j}·α_T^j`, by Horner, into
@@ -997,9 +988,7 @@ reading the ledger's record where it lies:
    `ROOT` and each fold leave the batch sponge at one position.
 
 What each sharing saves is measured from the programs' records
-(`crates/recursion/tests/capacity.rs`) at a deployment's supported families, `K` and `F`:
-calibration, re-derived from the frozen-deployment release test
-([orchestration.md](orchestration.md) §7.4, §7.5).
+(`crates/recursion/tests/capacity.rs`) at the supported families and `K`.
 
 **As emitted** (`recursion::table`). Each program is emitted once, under its spec and the class's
 limits (§5), so a program beyond them is a compiler error, and named by its parameters
@@ -1018,29 +1007,14 @@ is a multiple of 8 lanes (`open::setup_aligned`), so each `IDENTITY` moves the i
 2: the table holds `ADMIT(kind, m)` there alone, and at all eight positions over a circuit whose
 setup commitment is not. It holds `IDENTITY` and `GLOBAL` at all eight, a superset of the
 positions a walk reaches; a program resumes a sponge only at its own position, so one past them is
-never called. A deployment's base configs close
-from `ctx1` and its node configs from `ctx0`, with one walk (§4.2), each config whole: `HEADER(m)`
+never called. Base configs close from `ctx1` and the node config from `ctx0`, with one walk (§4.2),
+each config whole: `HEADER(m)`
 counts its every family and the walk takes each one's `IDENTITY`, so a config names every family
 it has, one of no shard at count 0. The table's rows against the heights are measured from the
-programs' records (`crates/recursion/tests/capacity.rs`); a table at or above a height is a class
-whose image does not derive (`RxTableTooShort`).
+programs' records (`crates/recursion/tests/capacity.rs`); a table at or above a height is one whose
+image does not derive (`RxTableTooShort`).
 
-**Known levers on the worst run.** Measured on the leaf's table as emitted (`capacity.rs`'s
-`the_k_table`), the static check's worst run (below) grows by about 64,000 `RX_ARITH` rows a shard
-at the standard heights, which holds `K` at 48 at `N22` (the gate's probe, below); three parts of it
-are known to be reducible, none of them done:
-
-- `GROUP(κ)`'s fixed cost a call: each costs 14,000 to 29,000 `RX_ARITH`, about 12,000 of it the
-  same whatever the kind — the state's loads, the `eq` tables of `r₂`'s and `τ₁`'s high parts it
-  builds each call, and its phase wrapper. Up to about 12,000 a shard, less what carrying the
-  tables between calls costs.
-- The `D` profile, `F_D`'s 512 lanes, loaded and held to its seal by every `OPENSLICE` call: about
-  1,000 `RX_ARITH` and 2,000 `RX_ROUNDS` a slice.
-- `OPENSLICE`'s block masks, `[k < blocks]` for its 256 blocks, four rows each: about 1,000 rows a
-  slice, which a thermometer `READ` — one table of 512 entries `[j < 256]`, read at `256 + k −
-  blocks` — halves.
-
-**What a run takes** is the sum of its calls' programs (`recursion::cost`), so a part a batch runs
+**What a run takes** is the sum of its calls' programs, so a part a batch runs
 counts once a batch, in every leaf and every child of a join, where the table counts it once. The
 response's walk is one: a tail of `m = 512` chunks of fields of `w = 19` bits, three a lane, has
 10,923 lanes, which item 2's walk takes apart by `SPLIT`, summing the norm over the value `FIELD`
@@ -1049,22 +1023,18 @@ bounds, 18 `RX_ARITH` ops a lane where hints took 25, in pieces of up to 2,048 l
 2,360, 51,216 in the table; a batch's walk 10 calls and 219,901 ops, where pieces of at most 256
 lanes of hinted fields took 44 calls and 346,313 (`crates/recursion/tests/capacity.rs`).
 
-**The static check.** Building a deployment derives each class's image from its table: a table at
-or above a height does not derive (`RxTableTooShort`, [rx.md](rx.md) §3.2), and the deployment is
-refused. It also holds each class's worst run within the class's capacity — its `T − 2` prover
-slots, its advice windows and one shard of each RX family at its heights
-([orchestration.md](orchestration.md) §1, §1.4) — by `recursion::cost::estimate` over the table
-(§6.5), each resource a sum over a run's calls: the leaf's `K` shards, each of the supported family
-that costs most in that resource, under the successor size of the class set whose root and tail cost most, at its largest `ρ`, at
-the largest strings; the join's `F` children of the costlier node statement, each with its link and
-two segments, and `F` closings of base blocks at the largest supported config, at most one ending
-in each child (§4.4). The root classes are the class set's (below), which covers every order of a
-batch's shards, not one: a root lays each group's response at a multiple of its plane after the
-group before it ([pcs.md](pcs.md) §4), so the same shards in another order may end at another
-length and reach another class. The worst run bounds `K` beside the servers
-([orchestration.md](orchestration.md) §1.2): a leaf's challenges, `258 + 12·n(κ)` `RX_CHAL` rows a
-shard beside the rows `t_c` its successor size's tail draws, fill one shard of at most `2^20`
-([rx.md](rx.md) §4.3), so
+**The static check.** A table at or above a height has no image (`RxTableTooShort`, [rx.md](rx.md)
+§3.2); `prove_final`'s setups derive both. `capacity.rs` holds the leaf's worst run within the
+class's capacity — its `T − 2` prover slots, its advice windows and one shard of each RX family at
+its heights ([orchestration.md](orchestration.md) §1, §1.4) — each resource a sum over a run's
+calls: `K` shards, each of the supported family that costs most in that resource, under the
+successor size of the class set whose root and tail cost most, at its largest `ρ`, at the largest
+strings. The root classes are the class set's (below), which covers every order of a batch's shards,
+not one: a root lays each group's response at a multiple of its plane after the group before it
+([pcs.md](pcs.md) §4), so the same shards in another order may end at another length and reach
+another class. The worst run bounds `K` ([orchestration.md](orchestration.md) §1.2): a leaf's
+challenges, `258 + 12·n(κ)` `RX_CHAL` rows a shard beside the rows `t_c` its successor size's tail
+draws, fill one shard of at most `2^20` ([rx.md](rx.md) §4.3), so
 
 ```text
 K  ≤  ⌊(2^20 − t_c) / (258 + 12·n_max)⌋        n_max = max over the supported pairs of n(f, h_f)
@@ -1074,106 +1044,51 @@ K  ≤  ⌊(2^20 − t_c) / (258 + 12·n_max)⌋        n_max = max over the sup
 `RX_CHAL` rows the tail of any class of the class set draws. At the standard heights
 ([circuits.md](circuits.md) §1.1) `n_max` is 356, `JUMP_BRANCH_SLT`'s at `2^20`: 4,530 rows a
 shard, so `K` is below 232 less the tail's share, where `POSEIDON2` at `2^22`, of 1,176 blocks,
-held it to about 72. Both checks run when the deployment is built and never while it runs: a batch
-of at most `K` supported shards and a join of at most `F` children fit by construction, and nothing
-is priced or refused for its size at runtime.
+held it to about 72. Both checks run without proving, never while a node runs: a batch of at most
+`K` supported shards fits by construction, and nothing is priced or refused for its size at
+runtime.
 
-**The class set.** `recursion::classes(deployment)` is the root classes the leaf's table holds: a
-sound set, every `(μ, ρ)` some legal batch reaches — any mix of the supported pairs, in any order,
-of any length from 1 to `K` — or a conservative superset of it, never fewer. The superset: every
-`μ` from the least a single supported shard reaches to `c_K`'s, the class of the layout bound
-([orchestration.md](orchestration.md) §7.1), and for each every `ρ` from the least one shard's rows
-give to the most `K` shards' can, each group's fold and inner rows, each outer and opening slice's
-rows and each chain's at their largest. The tails are one a `μ`. The layout bound's length is the
-lesser of each segment's most summed and `K` times the most one kind's parts and plane come to, with
-every segment's alignment run and the batch-wide segments: a shard's parts are all its own kind's.
-A `μ`'s programs read the batch's layout from its data and are compiled from `μ` alone — the
-planner lays out all past the root from the successor's class, and every root level shares the
-fields `ROOT` reads — so each is compiled from a **template**, any batch that plans at `μ`, of any
-length: `recursion::classes::templates` repeats each kind, the largest single class first, until its
-class passes the range or meets classes found, a copy moving the class by at most one, and a `μ` of
-the range that a schedule plans with no template refuses the leaf (`TableError::NoTemplate`). No
-template is sampled. No class is chosen by a workload,
-and a batch whose class the set lacked would have no program, so the set is checked against the
-planner on random and adversarial batches as the derived sizes are
-([orchestration.md](orchestration.md) §7.2).
+**The class set**, `recursion::classes`, is the root classes the leaf's table holds: a sound set,
+every `(μ, ρ)` some legal batch reaches — any mix of the supported pairs, in any order, of any
+length from 1 to `K` — or a conservative superset of it, never fewer. The superset: every `μ` from
+the least a single supported shard reaches to `c_K`'s, the class of the layout bound, and for each
+every `ρ` from the least one shard's rows give to the most `K` shards' can, each group's fold and
+inner rows, each outer and opening slice's rows and each chain's at their largest. The tails are one
+a `μ`. The layout bound's length is the lesser of each segment's most summed and `K` times the most
+one kind's parts and plane come to, with every segment's alignment run and the batch-wide segments:
+a shard's parts are all its own kind's. A `μ`'s programs read the batch's layout from its data and
+are compiled from `μ` alone — the planner lays out all past the root from the successor's class, and
+every root level shares the fields `ROOT` reads — so each is compiled from a **template**, any batch
+that plans at `μ`, of any length: `recursion::classes::templates` repeats each kind, the largest
+single class first, until its class passes the range or meets classes found, a copy moving the class
+by at most one, and a `μ` of the range that a schedule plans with no template refuses the leaf
+(`TableError::NoTemplate`). No template is sampled. No class is chosen by a block, and a batch whose
+class the set lacked would have no program, so the set is checked against the planner on sampled
+batches (`crates/recursion/tests/classes.rs`).
 
-**Whether the leaf's table fits is open, and a gate decides it.** At the standard heights
-([circuits.md](circuits.md) §1.1) the registry's 23 application families, 0–14 and 21–28, one kind
-each, hold 4,050 root blocks in all (`root-geometry.txt`), from 2, `PUBLIC_OUTPUT`'s at `2^12`, to
-356. Their `GROUP`s are exactly `Σ(258 + 12·n(κ)) = 54,534` `RX_CHAL` ops and about 0.26 million
-`RX_ARITH`, at about 36 a block and 5,000 a group, and their `SHARD`s about 0.23 million `RX_ARITH`,
-at about 10,000 each. The root classes are what an earlier hand count undercounted, and it is
-withdrawn: a probe of the native planner (`Schedule::plan` under shard grouping at the registry's
-geometry, without proving), over single-family batches of every length from 1 to `K` alone, the
-singleton window families once, found at least 8, 12, 15, 18, 21 and 24 classes at `K` = 1, 2, 4,
-8, 16 and 32, more at 32 than that count gave any `K` up to 256, and mixed orders may add more.
-Classes of one `μ` share a tail and, `ROOT` and `ROOT_END` being generic over `ρ` (§5.1 item 2),
-their root: two `JUMP_BRANCH_SLT` shards, three `ADD_SUB_LUI_AUIPC` shards and eight
-`FALCON_DECODE` shards share successor exponent 27 at row exponents 7, 8 and 9, and one `ROOT(27)`
-and one `ROOT_END(27)`, drawn at a `ρ` of 7, 8 or 9. Over the table, `P` the supported pairs and `C_K`
-the class set:
-
-```text
-RX_ARITH  ≈  36·Σ_P n(f, h_f) + 15,000·|P| + Σ_{μ of C_K} (ROOT(μ), ROOT_END(μ), its tail) + 0.3M
-RX_CHAL   =  Σ_P (258 + 12·n(f, h_f)) + Σ_{μ of C_K} t_μ
-```
-
-No figure stands for `|C_K|` or for the sums: the last hand count of a table ran 64% under its
-measurement, and this one undercounted its classes before any mix. So the fit is a **gate**, passed
-before `K` and `F` are chosen ([orchestration.md](orchestration.md) §1.2, §7): at each candidate,
-`recursion::classes` makes the class set, `recursion::table` emits both classes' tables over it,
-and `capacity.rs` measures, without proving, every RX family's part of each table against its
-height and each class's worst run against its capacity (the static check, above). `K` and `F` are
-chosen among the candidates that pass both.
-
-**The leaf's gate, measured** (`capacity.rs`'s `the_k_table`, 2026-12-03, without proving): the
-leaf's table over the standard pairs at `N22`, its successor sizes from the class set's templates,
-and the static check's worst run, every part at its most, as shares of `N22`'s `2^22` `RX_ARITH`
-rows; every other family's part is smaller at each `K`:
-
-| `K` | successor sizes | programs | table | worst run | fits `N22` |
-| --- | --- | --- | --- | --- | --- |
-| 8 | 11 | 306 | 51.8% | 24.7% | yes |
-| 16 | 12 | 316 | 56.2% | 37.6% | yes |
-| 32 | 13 | 330 | 64.1% | 64.2% | yes |
-| 48 | 13 | 330 | 64.2% | 88.7% | yes |
-| 56 | 14 | 341 | 73.4% | 104.8% | no: the worst run's `RX_ARITH` |
-
-The table stops binding before the worst run does: the largest `K` the leaf holds is 48, the worst
-run the bound. The join's gate waits for its table (stage 4b). Where no candidate passes, the owner
-chooses what gives, in this order:
-
-1. engineering (`ROOT` and `ROOT_END` generic over `ρ`, the first, is the design, §5.1 item 2):
-   the groups' blocks as a walk of block-chunk
-   programs, one a root level, which takes most of the groups' part out of the table at about one
-   executed `RX_CHAL` row and 0.1 permutation a block; `ROOT` split into calls of parts that classes
-   share; and fold programs shared across successor sizes, a size's constants carried as data;
-2. a smaller `K`, which reaches fewer root classes;
-3. fewer supported families;
-4. last, a `2^24` height, not on the height menu, which every node proof would pay.
-
-Rounding a batch's opening up to fewer root classes is not one.
+**The leaf's fit, measured** (`capacity.rs`, without proving): at `K` = 32 the leaf's table over
+the standard pairs has 13 successor sizes and 330 programs, 64.1% of `N22`'s `2^22` `RX_ARITH`
+rows, and the static check's worst run 64.2%; every other family's part is smaller.
 
 ### 6.5 The plan
 
-`recursion::plan(table, node_input, items) -> Plan`, the table a class's (§6.4), runs the native
-back end in the class's layout and lays out what each call reads: the frame list, slot `j` the
-run's `j`-th call after `START` — its program's rpc and op count in the table, found by the name the
-run gave it, and its data pointer — with `COUNT = 0` in every slot past the last call and a `FLIP`
-after every phase call, whose `DATA` is 0, as it reads none; and the advice's payload (§2.4), its
-length word the executor's: the frame list, `FINISH`'s data at the pointer the image fixes, then
+`recursion::plan(table, node_input, items) -> Plan`, the table the leaf's or the join's (§6.4), runs
+the native back end in the class's layout and lays out what each call reads: the frame list, slot
+`j` the run's `j`-th call after `START` — its program's rpc and op count in the table, found by the
+name the run gave it, and its data pointer — with `COUNT = 0` in every slot past the last call and a
+`FLIP` after every phase call, whose `DATA` is 0, as it reads none; and the advice's payload (§2.4),
+its length word the executor's: the frame list, `FINISH`'s data at the pointer the image fixes, then
 each phase call's, in call order: its record and blobs, proof bytes and hints (the merges' rounds,
-the walks' entries, the paths and the cursor). A batch's `GROUP`s are its shards' kinds', in
-order, and its `ROOT` and `ROOT_END` its successor size's, and §6.4's shared parts run as calls of their
+the walks' entries, the paths and the cursor). A batch's `GROUP`s are its shards' kinds', in order,
+and its `ROOT` and `ROOT_END` its successor size's, and §6.4's shared parts run as calls of their
 own. Before any VM runs, it refuses a batch of more than `K` shards or of an unsupported pair,
 `Refusal::Unsupported` (§5.1), and items beyond the class's capacity
 ([orchestration.md](orchestration.md) §1.4), `PlanError::Capacity`: more calls than the `T − 2`
-prover slots, a payload beyond the class's `k` windows, `4(k·h − 1)` bytes, or rows beyond one
-shard of an RX family, every slot's frame row among `RX_IO`'s — a guard that no items within the
-deployment's `K` and `F` meet (§6.4). The host pads that payload to the `k` windows and proves the
-node over it ([orchestration.md](orchestration.md) §2.1, `recursion::prove_node`); the executor
-computes RX's own hints (`INV`, `SPLIT`, positions) itself ([rx.md](rx.md) §4.1).
+prover slots, a payload beyond the class's `k` windows, `4(k·h − 1)` bytes, or rows beyond one shard
+of an RX family, every slot's frame row among `RX_IO`'s — a guard that no batch of at most `K`
+supported shards meets (§6.4). The host pads that payload to the `k` windows and proves the node
+over it ([orchestration.md](orchestration.md) §2.1, `recursion::prove_leaf`, `prove_join`); the
+executor computes RX's own hints (`INV`, `SPLIT`, positions) itself ([rx.md](rx.md) §4.1).
 
 ### 6.6 What holds the programs to `verifier_core`
 
@@ -1189,13 +1104,12 @@ computes RX's own hints (`INV`, `SPLIT`, positions) itself ([rx.md](rx.md) §4.1
    (`u32::MAX`, a class being a program constant).
 2. **Differential, RX.** Each program's RX form, run by the emulator over the plan's advice,
    against the native back end, value for value: every stored lane and the journal; and refusal
-   for refusal: the advice altered at one call, as a prover lying in it would alter it
-   (`recursion::native::run_watched` and `run_join_watched` show the native run each call's lanes
-   before the call runs them), the RX run refuses at the call the native run refuses at, or both
-   accept with the same values. A node's execution over the plan's advice also passes
-   `host::check`, every shard held to its circuit: a leaf's (`crates/recursion/tests/leaf_rx.rs`)
-   and a join's over proved leaves, closing their block (`join_rx.rs`), over one harness
-   (`tests/rx/mod.rs`).
+   for refusal: the advice altered at one call, as a prover lying in it would alter it (a watched
+   native run shows each call's lanes before the call runs them), the RX run refuses at the call
+   the native run refuses at, or both accept with the same values. A node's execution over the
+   plan's advice also passes `host::check`, every shard held to its circuit: a leaf's and a join's
+   over proved leaves, closing their block, over one harness, the crate's own
+   (`crates/recursion/src/node/run/rx`, `#[cfg(test)]`).
 3. **GKR against the artifact.** For each `(f, h)`, `SHARD`'s final check of every transition,
    evaluated by the native back end at random values, equals `gkr_verify::summand`.
 4. **Static.** §6.3's refusals, and `program::rx_check` at derivation ([rx.md](rx.md) §3.3).
@@ -1223,7 +1137,7 @@ computes RX's own hints (`INV`, `SPLIT`, positions) itself ([rx.md](rx.md) §4.1
    family, window or commitment changed, a cursor's values not its seal's. Each input from its
    own record alone: a batch past the first run from its handoff, the cursor's values its only
    record of the batches before it, and the closing from the closing inputs once every position
-   is discarded ([orchestration.md](orchestration.md) §7.2).
+   is discarded.
 
 ## 7. What a node does not check
 
@@ -1235,10 +1149,12 @@ computes RX's own hints (`INV`, `SPLIT`, positions) itself ([rx.md](rx.md) §4.1
   fails, or else at `CLOSE` as `MemoryArgument` (C5). A tamper twin, its statement rebuilt from the
   tampered witness, reaches C5 as `MemoryArgument` unless a shard check refuses it first, where
   `verify_block` names B5.
+- **The cut.** A leaf accepts any batch of 1 to `K` shards, where `verify_block` refuses any cut
+  but the runs of `K` (B3, [proof.md](proof.md) §5.1); both are sound.
 - **A batch of more than `K` shards, or with a shard of an unsupported pair**: no program of the
-  class verifies it, and the plan refuses it as `Refusal::Unsupported` (§5.1) where `verify_block`
-  may accept. It is a refusal of the class, not of the batch, so §6.6's first check runs on
-  supported batches.
+  class verifies it, and the plan refuses it as `Refusal::Unsupported` (§5.1), where `verify_block`
+  refuses the first at B3 and may accept the second. It is a refusal of the class, not of the
+  batch, so §6.6's first check runs on supported batches.
 - **A setup claim.** A node holds no setup prefix; it merges every claim (§4.5), and the final
   verifier checks the last one ([proof.md](proof.md) §10.4).
 - **Its own identity.** Whoever accepts its proof compares it with an admitted one (§1.4).

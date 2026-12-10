@@ -3,7 +3,7 @@
 //! every program of the leaf's table admitted under its spec within the
 //! class's heights, each named once, the fixed programs and one a pair, a
 //! kind and a successor size among them; the image loads and derives the
-//! class's R-profile, slots 0 and `K − 1` holding `START` and `FINISH`; a
+//! class's R-profile, slots 0 and `T − 1` holding `START` and `FINISH`; a
 //! plan's frames flip after every phase call and run nothing past the last,
 //! and a plan refuses what the table and the slots do not hold.
 
@@ -158,7 +158,7 @@ fn the_image_loads_and_derives_the_r_profile() {
     assert_eq!(config.families, class::config());
 }
 
-/// **The driver is two instructions a slot**, and slots 0 and `K − 1` hold
+/// **The driver is two instructions a slot**, and slots 0 and `T − 1` hold
 /// `START` and `FINISH` (`docs/spec/recursion.md` §2.2, §2.3): each its
 /// program's rpc and ops, `START`'s data the frame list, `FINISH`'s right
 /// after it; every other frame word 0; the ledger behind the frames.

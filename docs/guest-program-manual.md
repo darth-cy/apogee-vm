@@ -48,7 +48,7 @@ fn main() {
 and append it to the list in `guests/Cargo.toml`:
 
 ```toml
-members = ["fib", "echo", "rvc-dense", "amm", "orderbook", "atomics", "opcodes", "heap", "addsub", "control", "alu", "mem", "shards", "public-io", "precompiles", "rx-chain", "rx-ops", "rx-data", "hello"]
+members = ["fib", "echo", "rvc-dense", "amm", "orderbook", "atomics", "opcodes", "heap", "addsub", "control", "alu", "mem", "shards", "public-io", "precompiles", "hello"]
 ```
 
 - `#![no_std]`: the target is bare metal. `extern crate alloc;` adds `Vec`, `Box` and `String`
@@ -401,7 +401,7 @@ height and every byte of the code and the image. Derivation refuses, naming the 
 
 ## 9. When it goes wrong
 
-**An exit status the SDK chose** ([ecall-abi.md](spec/ecall-abi.md) §6), which `host::prove` refuses
+**An exit status the SDK chose** ([ecall-abi.md](spec/ecall-abi.md) §6), which the prover refuses
 by name before proving anything: no status but 0 has a proof.
 
 | status | cause, and what to do |
@@ -431,13 +431,15 @@ doubleword access through an unaligned pointer; `NotAnInstruction`, a jump to a 
 
 ```rust
 let setup = host::setup(&elf).expect("registers");
-let proven = host::prove(&setup, &io, host::DEFAULT_MAX_IN_FLIGHT).expect("proves"); // 8 shards in flight
-host::verify(&setup.vk, &proven.block).expect("verifies");
-assert_eq!(setup.vk.identity.to_bytes(), registered); // from your own channel, never the proof
+let fin = recursion::prove_final(&setup, &io).expect("proves"); // a block, its leaves, its joins
+verifier::verify_final(&admitted, &fin.vk, &fin.block, fin.block.statement(), &fin.claim)
+    .expect("verifies"); // `admitted`: the leaf's and the join's identities
+assert_eq!(fin.claim.identity.to_bytes(), registered); // both from your own channel, not the proof
 ```
 
-The block's statement carries the public input, the journal and the exit status, which is 0:
-`host::prove` refuses any other before proving anything, and `host::verify` refuses its statement
-(§9). A family with rows costs at least a whole shard of its height, so a short run wastes less at
-smaller heights: `2^20` is an instruction family's floor ([lookup.md](spec/lookup.md) §3), and each
-choice of heights is its own identity. A shard's cost is [architecture.md](architecture.md) §7.
+The final proof is the one proof accepted ([proof.md](spec/proof.md) §1, §10.4): its claim is your
+program's identity and the digest of its public input and journal, from a run that exited 0, as
+the prover refuses any other before proving anything (§9). `setup` refuses a program that declares
+`RX_RUN`, which is recursion's alone ([rx.md](spec/rx.md)). A family with rows costs at least a
+whole shard of its standard height ([circuits.md](spec/circuits.md) §1.1); a shard's cost is
+[architecture.md](architecture.md) §7.

@@ -89,7 +89,7 @@ or a `SIGINT` loses it.
 | level | adds |
 | --- | --- |
 | `phase` | the identity in full, in `to_bytes` order as the `verifier` CLI takes it; each shard's `take`, and in pass 2 its `proved`; the global digest and memory challenges, on the `apogee commit` line; each shard's `begin h=` … `gkr done`; each opening batch's `apogee open` lines, `[a, b) begin` … `done` |
-| `detail` | each family's circuit inventory; each shard's time window, `g`, `β` and roots; `gkr::self_check` |
+| `detail` | each family's circuit inventory; each shard's `g`, `β` and roots; `gkr::self_check` |
 | `deep` | each GKR layer's shape and bytes; the top layer's all-zero columns |
 
 **Where a run died.** A shard's `begin` without its `done` names the shard that died
@@ -97,25 +97,20 @@ or a `SIGINT` loses it.
 flight; an `apogee open` `[a, b) begin` without its `done`, the batch being opened. `fill#`
 is fill order, which picks the failure returned, and `in_flight=` below the bound mid-pass means
 the workers wait on the executor or, in pass 2, a claim on the pause rule
-([orchestration.md](spec/orchestration.md) §4.1). `fill_ms` is the one-thread fill, `ms` a wall
+([streaming.md](spec/streaming.md) §2). `fill_ms` is the one-thread fill, `ms` a wall
 clock shared with the shards in flight. Every shard forks from the `apogee commit` line's values,
 so two runs that should agree diverge there or inside a shard.
 
 **The openings.** `apogee stream batches`, after pass 1, gives the block's batches
-([streaming.md](spec/streaming.md) §2): `k=`, a batch's most shards, the deployment's `K` under a
-server, `batches=`, and `in_flight=`, the shards pass 2 works at once, a block slot's `s` under a
-server ([orchestration.md](spec/orchestration.md) §4.1). Pass 2 opens each batch once it is
-complete, in batch order and one at a time, between two `apogee open` lines,
-`[a, b) begin shards=` and `[a, b) done bytes= ms=`: `bytes=` is its `Opening`'s encoding, without
-the 12 bytes of range and length the block adds, and `ms=` its wall clock. `pass 2 done` gives
-`batches=`, `held_bytes=`, the most columns and openers held at once, `waits=`, the claims the
-pause rule held back, `open_ms=`, every opening's wall clock summed, and `tail_ms=`, the openings'
-wall clock after the last shard was proved, both parts of its `ms=`; the archived path's
-`apogee block openings done` gives `shards=` and `batches=`, after
-`apogee block openings rebuilt held= planned=` where a retry rebuilds openings that are not its
-`K`'s batches, their batch count, or `undecoded` for a section that does not decode, and `K`'s
-([streaming.md](spec/streaming.md) §6). A shard's `done bytes=` is its proof alone, which carries
-no opening.
+([streaming.md](spec/streaming.md) §2): `k=`, a batch's most shards, `K`, `batches=`, and
+`in_flight=`, the shards pass 2 works at once. Pass 2 opens each batch once it is complete, in batch
+order and one at a time, between two `apogee open` lines, `[a, b) begin shards=` and `[a, b) done
+bytes= ms=`: `bytes=` is its `Opening`'s encoding, without the 12 bytes of range and length the
+block adds, and `ms=` its wall clock. `pass 2 done` gives `batches=`, `held_bytes=`, the most
+columns and openers held at once, `waits=`, the claims the pause rule held back, `open_ms=`, every
+opening's wall clock summed, and `tail_ms=`, the openings' wall clock after the last shard was
+proved, both parts of its `ms=`. A shard's `done bytes=` is its proof alone, which carries no
+opening.
 
 **`self_check`** recomputes every gate on every row before the backward pass, a second forward
 pass ([gkr.md](spec/gkr.md) §5). `gkr::explain_self_check` turns a failure into the row's first
@@ -183,8 +178,7 @@ identity. `<name>` is the ELF's stem; `--out` defaults to the working directory.
 `tables` prints the `VmConfig`, each instruction's pc, `next_pc`, family, mnemonic and decoded
 fields, and the program identity, at `ProgramParams::defaults()` ([program.md](spec/program.md)
 §8), which commits every column it lists, and the image's file-byte span beside window 0's at the
-standard window height, 960 KiB from `RAM_ORIGIN`, the limit a deployment's diagnostics name
-([orchestration.md](spec/orchestration.md) §1.2).
+standard window height, 960 KiB from `RAM_ORIGIN` ([program.md](spec/program.md) §7).
 
 ## 6. The verifier CLI
 
@@ -193,35 +187,30 @@ cargo run --release -p verifier -- final <admitted> <dir> <stem>
 ```
 
 This is the one form. The CLI accepts a **final proof** and nothing else ([proof.md](spec/proof.md)
-§10.4): the proof of a recursion tree's top node, whose journal lists the claim of every block
-verified below it, every segment closed. It reads the four files
-`verifier::proof_archive::write_final` writes, `<dir>/<stem>.vk`, `.public`, `.block` and `.claims`,
-through `read_final`, and runs `verifier::verify_final`, F1 to F6, F6 over `.claims` read one claim
-at a time. A block's proof that no node
-verified is not one: its key's identity is not an admitted one (F1), and its archive
-([proof.md](spec/proof.md) §9) has no `.claims`. A shard's proof carries no opening, and no form
-takes it. The `block` form is retired; `verify_block` stays the library's entry point.
+§10.4): the proof of a recursion tree's top node, whose journal claims the one block verified
+below it, every segment closed. It reads the four files `verifier::proof_archive::write_final`
+writes, `<dir>/<stem>.vk`, `.public`, `.block` and `.claims`, through `read_final`, and runs
+`verifier::verify_final`, F1 to F6. A block's proof that no node verified is not one: its key's
+identity is not an admitted one (F1). A shard's proof carries no opening, and no form takes it. The
+`block` form is retired.
 
 `<admitted>` is the verifier's admitted list, from a channel the prover does not control: the
-identities of the deployment's two node classes, the leaf's then the join's
-([orchestration.md](spec/orchestration.md) §1.5). F1 holds the top key's identity to it and F2 the
-top node's public input. The file is 1 to 16 lines (`FAM_MAX`), each an identity's 64 canonical
-bytes in `to_bytes` order as 128 lowercase hex digits, then a newline, and nothing else: no blank
-line, no space, no carriage return, no other case. `proof_archive::write_admitted` writes it and
-`read_admitted` reads it. Written beside a proof by its prover, it is the prover's claim, as a block
-archive's `.identity` is.
+identities of the leaf and the join, in that order ([orchestration.md](spec/orchestration.md)
+§1.5). F1 holds the top key's identity to it and F2 the top node's public input. The file is 1 to 16
+lines (`FAM_MAX`), each an identity's 64 canonical bytes in `to_bytes` order as 128 lowercase hex
+digits, then a newline, and nothing else: no blank line, no space, no carriage return, no other
+case. `proof_archive::write_admitted` writes it and `read_admitted` reads it. Written beside a proof
+by its prover, it is the prover's claim.
 
-Accepted, the CLI prints the final proof's block claims on stdout in block order, the order the
-top journal's claims chain runs over them, which it kept as F6 streamed them, a line each,
-`<identity> <io>`: each digest's 8 lanes'
-canonical bytes in order, as an identity's
-`to_bytes` lays them, as 128 lowercase hex digits. A line states that the program of `identity`
-exited 0 on the public input and journal whose `io_digest` is `io` ([proof.md](spec/proof.md)
-§10.3). Nothing else goes to stdout; stderr names the proof and how many claims it holds.
+Accepted, the CLI prints the final proof's claim on stdout, one line, `<identity> <io>`: each
+digest's 8 lanes' canonical bytes in order, as an identity's `to_bytes` lays them, as 128 lowercase
+hex digits. The line states that the program of `identity` exited 0 on the public input and journal
+whose `io_digest` is `io` ([proof.md](spec/proof.md) §10.3). Nothing else goes to stdout; stderr
+names the proof.
 
 | exit | when |
 | --- | --- |
-| 0 | the final proof verifies; its claims are on stdout |
+| 0 | the final proof verifies; its claim is on stdout |
 | 1 | it is refused, nothing on stdout: a file of it missing or not its form, named, or F1 to F6, with `verify_final`'s class and reason |
 | 2 | a usage error, before any file of the proof is read: another verb or count of arguments, the retired `block` form among them, answered by the usage line naming `final`; or an `<admitted>` that cannot be read or is not its form |
 
@@ -304,44 +293,24 @@ validation, which batches of sets, inserts and removes then edit to the root aft
 ## 10. The K-shard dev-box gate
 
 Every heavy suite of the K-shard pipeline, `#[ignore]`d in workspace runs, in the order they gate
-it ([orchestration.md](spec/orchestration.md) §7.3). Each needs the owner's permission and runs on
-the dev box, from a clean worktree of the commit under test, in release with one test thread;
-`/usr/bin/time -v` records a run's peak memory beside its wall clock.
+it. Each needs the owner's permission and runs on the dev box, from a clean worktree of the commit
+under test, in release with one test thread; `/usr/bin/time -v` records a run's peak memory beside
+its wall clock.
 
 ```text
-# Stage 1: the statement in execution order, runs of K opened unpadded, at two K and three s
+# The statement in execution order, runs of K opened unpadded
 cargo test --release -p prover --test streaming --test block -- --include-ignored --test-threads=1
 cargo test --release -p verifier --test batches --test closing -- --include-ignored --test-threads=1
-cargo test --release -p checker --test tamper --test rx -- --include-ignored --test-threads=1
+cargo test --release -p checker --test tamper -- --include-ignored --test-threads=1
 
-# Stage 2: RX_CHAL's data mode, rx-data proved beside rx-ops and rx-chain
-cargo test --release -p verifier --test rx -- --include-ignored --test-threads=1
-
-# The leaf: a proved block's batch in RX against native, a leaf proved, its cost
-cargo test --release -p recursion --test leaf_rx --test leaf --test cost --test shard_recorded \
+# The leaf and the join: a proved block's records, a leaf proved, each node's RX run against native
+cargo test --release -p recursion --test leaf --test shard_recorded --test open_recorded \
   -- --include-ignored --test-threads=1
+cargo test --release -p recursion --lib node::run::rx -- --include-ignored --test-threads=1
 
-# The join: over proved leaves, closing their block, in RX against native
-cargo test --release -p recursion --test join_rx --test open_recorded \
-  -- --include-ignored --test-threads=1
-
-# The deployment: both classes' images derived and identities committed, then their setups
-/usr/bin/time -v cargo test --release -p tree --test deployment \
-  -- --include-ignored --test-threads=1 --nocapture
-
-# The final proof: verify_final and the verifier CLI over a join's real final proof
+# The final proof: verify_final and the verifier CLI over a join's real final proof, then one
+# block proved to its final proof
 cargo test --release -p verifier --test final_proof --test cli -- --include-ignored --test-threads=1
-
-# End to end: a deployment, a server, two blocks through both stages, the final proof verified
-/usr/bin/time -v cargo test --release -p host --test prove \
-  -- --include-ignored --test-threads=1 --nocapture
-
-# The release test (orchestration.md §7.4): a deployment frozen from the dev box's measured sizes
-# and server parameters, the file APOGEE_RELEASE names (crates/host/tests/release.rs lists its
-# lines); its openings against O_K and P, then its workloads end to end, the CLI built first
-cargo build --release -p verifier
-APOGEE_RELEASE=<inputs> cargo test --release -p tree --test release \
-  -- --include-ignored --test-threads=1 --nocapture
-APOGEE_RELEASE=<inputs> /usr/bin/time -v cargo test --release -p host --test release \
+/usr/bin/time -v cargo test --release -p recursion --test prove_final \
   -- --include-ignored --test-threads=1 --nocapture
 ```

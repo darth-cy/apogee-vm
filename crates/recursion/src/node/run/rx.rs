@@ -71,12 +71,12 @@ impl Vm {
         }
     }
 
-    /// `K`, the class's slots.
+    /// `T`, the class's slots.
     pub fn slots(&self) -> u32 {
         class::SLOTS
     }
 
-    /// The image, slot `K − 1` running `FINISH` where `finish` holds and
+    /// The image, slot `T − 1` running `FINISH` where `finish` holds and
     /// nothing otherwise: its frame's `COUNT` 0, so that the calls of a run
     /// `FINISH` refuses, or that stops before it, run to the driver's exit.
     pub fn image(&self, finish: bool) -> ProgramImage {

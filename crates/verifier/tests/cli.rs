@@ -19,9 +19,9 @@
 //!   F4 to F6 read a journal that only a verified block proves.
 //!
 //! **Heavy**, `#[ignore]`d for the dev server:
-//! - a real final proof, `guests/public-io`'s block in batches of `K = 4`, a
-//!   leaf of `N22` a batch and the join closing them, the top of a tree of
-//!   one join: accepted
+//! - a real final proof, `guests/public-io`'s block in one batch, a leaf of
+//!   `N22` over it and the join closing it, the top of a tree of one join:
+//!   accepted
 //!   from its files with its one claim on stdout; refused altered at F1, F2,
 //!   F3 and F6, and with a claims file not of one claim; and the block's own
 //!   files refused as no final proof, its key's identity admitted or not;
@@ -529,11 +529,11 @@ fn join_table_of(pairs: &[(u32, u32)]) -> recursion::Table {
 
 /// **A final proof is accepted from its files, and refused altered**
 /// (`docs/tools.md` §6, `docs/spec/proof.md` §10.4). `guests/public-io`'s
-/// block proved at `K = 4`, a leaf of `N22` over each of its batches, and the
-/// join of `N22` over them closing the block (`recursion::prove_join`): the
-/// top of a tree of one join, its journal the block's claim and no open
-/// segment. Written by `write_final` and handed to the CLI with the
-/// deployment's list, the leaf's identity then the join's: exit 0, the claim
+/// block proved, a leaf of `N22` over its one batch, and the join of `N22`
+/// over it closing the block (`recursion::prove_join`): the top of a tree of
+/// one join, its journal the block's claim and no open segment. Written by
+/// `write_final` and handed to the CLI with the admitted list, the leaf's
+/// identity then the join's: exit 0, the claim
 /// alone on stdout. Then refused, exit 1: F1 and F2 by verifiers admitting
 /// another program or a longer list; F3 with a shard of the top block
 /// tampered; F6 with a claim not the journal's, its `io` changed; and a
@@ -559,7 +559,7 @@ fn a_final_proof_is_accepted_from_its_files_and_refused_altered() {
         io: transcript::io_digest(&base.input, &base.output),
     };
 
-    // The leaf's class and the join's, set up; the deployment's list.
+    // The leaf's class and the join's, set up; the admitted list.
     let pairs: Vec<(u32, u32)> = vk.config.families.clone();
     let leaf_table = recursion::table::table(
         &recursion::table::Leaf::new(&pairs, K as usize)

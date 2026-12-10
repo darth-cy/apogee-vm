@@ -365,8 +365,7 @@ fn rx_rounds_is_the_pages_column_for_column() {
 /// The two keys `RX_ROUNDS` shares `poseidon2::rounds` with keep their
 /// columns, gates, obligations and leaves: `MPT_ROUNDS` its `op_c0` after the
 /// kinds, `keep = live − row14` and pairs 0–3 under `live`; `POSEIDON2_ROUNDS`
-/// its stamp rule and every pair under `live`. The circuit pin holds their
-/// bytes once recorded (`verifier-core/tests/circuit_pins.rs`).
+/// its stamp rule and every pair under `live`.
 #[test]
 fn the_other_rounds_keep_their_layout() {
     let a = circuit(family::MPT_ROUNDS, 16);

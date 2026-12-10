@@ -203,10 +203,8 @@ the rest.
 - **`MemoryEventLog`**, the events and a `MemoryState`: `O(cycles)`, kept only by `trace_run`, read
   by §9's check, the `TraceArchive` and `checker::memory_columns_from_log`, the independent reading
   the column builders are held to.
-- **`TraceArchive`**, the post-execution snapshot: buffers, log, profile, public values and advice.
-  Its file is two `postcard` values, five phase sections and then their timings, so the
-  deterministic payload is a byte prefix of it, and only a canonical encoding of self-consistent
-  parts is read back. No proving path reads one; `checker::TamperHarness` and the retained archived
+- **`TraceArchive`**, the post-execution snapshot, in memory: buffers, log, profile, public values
+  and advice. No proving path reads one; `checker::TamperHarness` and the retained archived
   path do ([streaming.md](streaming.md) §6).
 - **`CycleProfile`, `ShardPlan`.** The profile counts rows per family, cycles for a cycle-owning
   family, summing to the cycle count, and 0 for a window family, and keeps each call's entry count

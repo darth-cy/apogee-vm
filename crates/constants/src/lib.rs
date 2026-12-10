@@ -797,10 +797,10 @@ pub mod family {
 
     /// The default trace height of every family, indexed by `FamilyId`: the
     /// **standard heights** (`docs/spec/circuits.md` §1.1), one a family for
-    /// every guest, so that `ProgramParams::defaults()` builds a guest a
-    /// deployment's recursion verifies whatever its mix of families. The
-    /// native prover and verifier take any height of the menu; a deployment's
-    /// leaves hold one verifier a family, at its height here.
+    /// every guest, so that `ProgramParams::defaults()` builds a guest
+    /// recursion verifies whatever its mix of families. The native prover and
+    /// verifier take any height of the menu; the leaf holds one verifier a
+    /// family, at its height here.
     ///
     /// **No execution family defaults below `2^20`.** A circuit carrying a
     /// timestamp gap obligation needs `lookup_channel::BITS[TIMESTAMP] = 19`
@@ -808,16 +808,15 @@ pub mod family {
     /// of [`HEIGHT_MENU`] that has them, so it is the floor for every family
     /// that runs cycles, but for `ADD_SUB_LUI_AUIPC`'s compact form at
     /// [`ADD_SUB_COMPACT_HEIGHT`], which has no timestamp obligation and is
-    /// chosen, never defaulted. And none defaults above it: a block pays a
-    /// whole shard of each family it runs, and its costliest supported shard
-    /// sizes every block slot.
+    /// recursion's alone, never defaulted. And none defaults above it: a block
+    /// pays a whole shard of each family it runs.
     ///
     /// **The window height is `2^18`**, one for `INIT_TEARDOWN`,
     /// `ZERO_WINDOWS` and `ADVICE_WINDOWS`: window 0 is then the first MiB,
     /// which holds an image's file bytes from `RAM_ORIGIN` up to 960 KiB.
     ///
-    /// The `RX` families have no standard height: no app guest is meant to
-    /// declare `RX_RUN`, and a node's heights are its class's. Theirs here
+    /// The `RX` families have no standard height: `host::setup` refuses an app
+    /// program that declares `RX_RUN`, and a node's heights are its class's. Theirs here
     /// are their channels' floors.
     pub const DEFAULT_HEIGHTS: [u32; COUNT as usize] = [
         1 << 20, // ADD_SUB_LUI_AUIPC
@@ -1832,10 +1831,9 @@ pub mod recursion {
     pub const NODE_JOURNAL_BYTES: usize = 636;
 
     /// The most block claims a workload holds, `2^32 − 1`
-    /// (`docs/spec/proof.md` §10.4, "Counts"; `docs/spec/orchestration.md`
-    /// §4.6): so every count of blocks under a node, a journal's `nblocks`
-    /// among them, fits a `u32`, and a sum of a join's at most `F` counts
-    /// and `F` more is exact in the field. A workload holds at least one: an
+    /// (`docs/spec/proof.md` §10.4, "Counts"): so every count of blocks under
+    /// a node, a journal's `nblocks` among them, fits a `u32`, and a sum of a
+    /// join's at most `F` counts and `F` more is exact in the field. A workload holds at least one: an
     /// empty one has no final proof.
     pub const MAX_WORKLOAD_BLOCKS: u32 = u32::MAX;
 

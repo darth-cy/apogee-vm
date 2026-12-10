@@ -2,10 +2,10 @@
 //! `docs/spec/recursion.md` §2.1, §5.1), once named `N22`: its numbers are
 //! constants.
 //!
-//! It fixes a node's R-profile heights ([`HEIGHTS`]), its slot count `K`
+//! It fixes a node's R-profile heights ([`HEIGHTS`]), its slot count `T`
 //! ([`SLOTS`]), its advice windows `k` ([`WINDOWS`]) and its window height,
 //! and so its statement's one shape, `𝔫` ([`shape`]). Its table
-//! ([`crate::table`]) is a function of the deployment's supported pairs and
+//! ([`crate::table`]) is a function of the standard pairs and
 //! `K` (the leaf's) or of the node statement and the pairs (the join's), its
 //! image ([`crate::image`]) of its table.
 
@@ -65,9 +65,9 @@ impl Rows {
 
 /// The heights of `RX_IO`, `RX_ARITH`, `RX_CHAL` and `RX_ROUNDS`, as
 /// measured (`docs/spec/orchestration.md` §1): each on the trace-height
-/// menu (`constants::family::HEIGHT_MENU`), the reference deployment's
-/// tables keep a `−1` row below each, and the reference leaf's run lies
-/// within them (`tests/capacity.rs`). A height off the menu derives no
+/// menu (`constants::family::HEIGHT_MENU`), the leaf's table keeps a `−1`
+/// row below each, and its worst run lies within them
+/// (`tests/capacity.rs`). A height off the menu derives no
 /// image (`HeightNotOnMenu`).
 pub const HEIGHTS: Rows = Rows {
     io: 1 << 20,
@@ -76,7 +76,7 @@ pub const HEIGHTS: Rows = Rows {
     rounds: 1 << 22,
 };
 
-/// `K`, the slots: frames of the driver's calls.
+/// `T`, the slots: frames of the driver's calls.
 pub const SLOTS: u32 = 1 << 12;
 
 /// `k`, the advice windows: the host pads a node's advice to exactly these

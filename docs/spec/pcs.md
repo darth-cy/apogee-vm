@@ -28,7 +28,7 @@ owner):
 | — | a proof's setup claims merged to one, returned unchecked | new | §7.3 | packet C4, §5 |
 | R5 | the evaluated terminal | new | §7.2 | packet C5, §4 |
 | R6 | every terminal image and partial sent, no digest | enc | §7.2 | packet §4d item 7 |
-| R7 | the terminal response in lanes on a node's wire, Rice-coded on a native one | enc | §7.2 | |
+| R7 | the terminal response Rice-coded on the wire | enc | §7.2 | |
 | R8 | a folding challenge the unranking of a uniform index into the whole shell | in | §2 | p. 86, Lemmas 10.1–10.2 |
 | R9 | every public weight evaluated from its factors | in | §4.2 | App. A, B |
 | R10 | the successor's runs aligned at powers of two; the tail planned from its class | in | §4, §5 | App. A, Remark A.5 |
@@ -273,15 +273,15 @@ A shard's **shape** (`params::Shape`) is its columns' variable count, at least 1
 count of each of its nonempty column groups, in layout order. Its **root level** (`Shape::root`) is
 what every commitment of the shard is formed under (§3): packing at `d_A = 2048` with `FAMILY_128`,
 source digits base `2^16`, four a value, `b⋆ = 2^3`, compressed, its block length chosen as below
-against the successor of the shape's own batch, the one shard alone under `Grouping::Shard` (§7) —
+against the successor of the shape's own batch, the one shard alone (§7) —
 the successor as v2.0.0 laid it out: `δ` digits a value, a response's digits innermost, no
 alignment (§4). So R10 moves no root level and no commitment, and every key's setup commitments are
 v2.0.0's (`crates/verifier-core/tests/vectors/root-geometry.txt`). Every root level has the same
 `b⋆`, so one range alphabet certifies every group of a batch, and every root commitment is sized
 for it (§4.6).
 
-A **schedule**, `Schedule::new(shapes, grouping)`, is a deterministic integer-only function of a
-batch's shapes, in order, and its grouping — the canonical `Plan` of the batch's declared shape
+A **schedule**, `Schedule::new(shapes)`, is a deterministic integer-only function of a batch's
+shapes, in order — the canonical `Plan` of the batch's declared shape
 (§10.3, Thm. 10.36 (ii)), which the batch's transcript binds before its first challenge (§7) — so
 the prover and the verifier derive the same one:
 
@@ -362,10 +362,10 @@ shards of 1,536 columns at `2^12`, over every batch probed. The margins
 
 | schedules | folds | `ε_int` at most | (219) margin | (172) margin |
 | --- | --- | --- | --- | --- |
-| a node's own batch, at each class of the frozen deployment: to re-derive (the retired `N20` and `N22` classes' gave `2^−114.93` and `2^−114.87`) | 5 | to re-derive | | |
+| a node's own batch, the one class's statement (once `N22`) | 5 | `2^−114.87` | | |
 | every registered family at each height of the menu, alone | 1–5 | `2^−115.03`, `POSEIDON2` at `2^22` | 11.03 | 2,045 |
-| 256 shards of one family at one height | 5–6 | `2^−110.42`, `POSEIDON2` at `2^22` | 6.42 | 2,136 |
-| the format's worst: 256 kinds of 372 columns, `2^12` to `2^22` | 6–7 | `2^−110.03`, at `2^22` | 6.03 | 2,311 |
+| `K` shards of one family at one height | | `2^−113.05`, `POSEIDON2` at `2^22` | 9.05 | |
+| the format's worst: `K` kinds of 372 columns, `2^12` to `2^22` | 6 at `2^22` | `2^−112.74`, at `2^22` | 8.74 | 2,452 |
 | past the format: 512 shards of 1,536 columns at `2^12` | 7 | `2^−107.96` | 3.96 | 2,315 |
 
 Of these the setup's opening — every scan and the merge (R4, C4) — is `45F + 88` over `|E|` for
@@ -399,35 +399,27 @@ here, everything that fixes the batch: every shard's commitments, point and clai
 shape ([proof.md](proof.md) §5.2). The verifier takes no setup: only a claim's check reads it.
 A **shard** is its nonempty column groups' commitments in layout order, each with its column
 count; its point, whose length is every column's variable count, at least 12; and one value per
-column, group-major. A batch is one or more shards, in order, under `params::GROUPING`;
-`open_grouped` and `verify_grouped` are the same two under a grouping given.
+column, group-major. A batch is one or more shards, in order.
 
 ### 7.1 Groups
 
 An **opening group** is commitments formed under one root level, opened at one point and folded by
-one response ((99)). A grouping, a constant of the batch's shape, says which:
-
-- `Grouping::Shard`, **one group a shard**: its column groups' slice lists in order, one response.
-  It is `GROUPING`, the protocol's, and how v2.0.0 opened a shard (R2, packet C1). The commitments
-  are formed apart — the key's at setup, the statement's as the shard fills, the proof's after it —
-  under one root level, and to the fold they are one commitment: binding of a sliced commitment is
-  per slice (Lemma 4.3), which nothing ties to when a slice was formed, and extraction
-  (Thm. 10.21) forks one block's challenge without asking which commitment holds the block, given
-  every component's payloads before the batch's first challenge and one `A` and one contraction a
-  group. A group reuses its shard's root level exactly — `δ_f` is the level's, never re-derived
-  from the group's blocks — so every component's frozen `n_A` covers the composite response's radius
-  (packet (C1.1)–(C1.4)); binding, and the uniqueness of a commitment in several groups, are per
-  component.
-- `Grouping::Commitment`, **one group a column group**, the paper's wording and C1's fallback,
-  built and under test: a response each, under its shard's root level and so with its shard's digit
-  count, 1.75× a shard's root successor (packet §7e).
+one response ((99)): **one group a shard**, its column groups' slice lists in order, one response,
+as v2.0.0 opened a shard (R2, packet C1). The commitments are formed apart — the key's at setup, the
+statement's as the shard fills, the proof's after it — under one root level, and to the fold they
+are one commitment: binding of a sliced commitment is per slice (Lemma 4.3), which nothing ties to
+when a slice was formed, and extraction (Thm. 10.21) forks one block's challenge without asking
+which commitment holds the block, given every component's payloads before the batch's first
+challenge and one `A` and one contraction a group. A group reuses its shard's root level exactly —
+`δ_f` is the level's, never re-derived from the group's blocks — so every component's frozen `n_A`
+covers the composite response's radius (packet (C1.1)–(C1.4)); binding, and the uniqueness of a
+commitment in several groups, are per component.
 
 A batch's groups follow its shards, a shard's in layout order. Its **blocks** are numbered group by
 group, a group's commitments in order, a commitment's columns in order, a column's blocks in order,
-and its outer slices with them; its **claims** group by group, a group's columns in order, from 0.
-Both numberings are the same under either grouping: the two differ only in the responses and the
-fold and inner rows that read them. A commitment in two shards — a family's `S` — is in two groups,
-at two points, as the paper's §5.1 allows.
+and its outer slices with them; its **claims** group by group, a group's columns in order, from 0. A
+commitment in two shards — a family's `S` — is in two groups, at two points, as the paper's §5.1
+allows.
 
 ### 7.2 The proof
 
@@ -482,10 +474,8 @@ length of `2Z`, each coefficient is the field `z + Z ∈ [0, 2Z]`, a lane holds 
 `Σ_{i<k} f_i·2^{w·i}`, coefficients in order and the last lane's tail zero. The verifier refuses a
 field above `2Z`, a lane with a bit at or above `k·w` and a nonzero field past the last
 coefficient, so every lane is below `2^63 < p` and the absorbed lanes are the one encoding of `z`.
-On the wire the response is the lanes, three coefficients a lane while `w ≤ 21` (the **node
-profile**: a node absorbs what it reads), or v2.0.0's Rice code with parameter `⌊log₂ σ⌋`,
-`σ² = S_max/N_z`, decoded under a unary cap (the **native profile**). The two are one proof in two
-encodings, with one transcript; `Opening`'s wire form names its own ([proof.md](proof.md) §9).
+On the wire the response is v2.0.0's Rice code with parameter `⌊log₂ σ⌋`, `σ² = S_max/N_z`, decoded
+under a unary cap, its one encoding ([proof.md](proof.md) §9).
 
 **Nonces.** A fold's or the terminal's challenges follow a nonce below `NONCES = 256`: the prover
 takes the first at which every coordinate is accepted (§2) and every response meets its bounds —
@@ -546,8 +536,8 @@ paper's (218) with the terminal's term of §7.2 and, over `|E|`, `44` a scan and
 merge (packet (C3.3)): `313/|E| ≈ 2^−119.7` at `n_sc = 6`, below the root fold's ring reduction,
 `4096/|E| = 2^−116`. For `Q ≤ Q_max` the first term is at most `2^−λ_FS`, which every schedule
 meets (§5.1). [proof.md](proof.md) §11 sets the ledger's `ε_int` beside the rest of a proof's
-error: `2^−110.42` for 256 `POSEIDON2` shards at `2^22`, the largest batch a registered family
-makes, and `2^−110.03` for the worst probed (§5.1).
+error: `2^−113.05` for `K` `POSEIDON2` shards at `2^22`, the largest batch a registered family
+makes, and `2^−112.74` for the format's worst (§5.1).
 
 ## 8. The prover's arithmetic
 
@@ -570,4 +560,4 @@ entries with each column's witness weight from `eq(r₂, ·)`'s half tables, and
 `σ_S = Σ_p S[p]·ω(p)`; its setup sumcheck is the ordinary degree-2 prover over two tables of
 `2^22`, and the merge's over `S` and `W̃_ζ`, `J` eq tables summed: about 0.1 s a proof (design
 §4.4). The terminal's quotients are the high halves of exact products, as a fold's are, and its
-response is packed or Rice-coded from one vector of coefficients.
+response is packed and Rice-coded from one vector of coefficients.

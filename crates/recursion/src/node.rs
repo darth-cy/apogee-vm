@@ -19,7 +19,7 @@
 //! TAKE, MERGE        the child's journal, held to its output; its claim     (take)
 //! TAKE_CLAIMS*       the child's claims into blocks                         (take)
 //! TAKE_SEGMENTS*     the child's segments into ctx1 or segs                 (take)
-//! FINISH             slot K − 1: the journal
+//! FINISH             slot T − 1: the journal
 //! ```
 //!
 //! Every phase program enters and leaves the ledger as `programs::frame`
@@ -70,7 +70,7 @@ pub const BLOCKS: Class = VerifyError::Statement("a node's block claims are not 
 // -- where the image puts things ----------------------------------------------
 
 /// Where a node's image puts what its programs address
-/// (`docs/spec/recursion.md` §2.2): `K` frames of 16 bytes from `frames`,
+/// (`docs/spec/recursion.md` §2.2): `T` frames of 16 bytes from `frames`,
 /// and the ledger's two slots. The image (D8) fixes them for a class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Layout {
@@ -92,7 +92,7 @@ impl Layout {
         }
     }
 
-    /// The prover's slots' frames, `1 … K − 2`, as lanes: two a slot.
+    /// The prover's slots' frames, `1 … T − 2`, as lanes: two a slot.
     pub fn prover_lanes(&self) -> usize {
         2 * (self.slots as usize - 2)
     }
@@ -344,7 +344,7 @@ pub fn flip<B: Builder>(b: &mut B, ledger: &Ledger) {
     b.store(ledger.input, &sigma);
 }
 
-/// `FINISH`, slot `K − 1` (`docs/spec/recursion.md` §4.6). Its data: `R`,
+/// `FINISH`, slot `T − 1` (`docs/spec/recursion.md` §4.6). Its data: `R`,
 /// the node blob, the running claim's 46 lanes.
 ///
 /// The ledger check; the phase `IDLE`, no context or batch open; `items`

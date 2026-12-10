@@ -5,7 +5,7 @@
 //! The one form (`docs/tools.md` §6). `<dir>/<stem>` names the four files
 //! `verifier::proof_archive::write_final` writes — the top node's key, its
 //! statement, its block and its claim — and `<admitted>` the verifier's
-//! admitted list, the identities of its deployment's node classes, which it
+//! admitted list, the leaf's and the join's identities, which it
 //! takes from a channel the prover does not control, never from the proof
 //! (`docs/spec/proof.md` §10.4). The list is read first, then the four files
 //! through `read_final`, and `verify_final` checks them, F1 to F6: the top

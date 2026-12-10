@@ -6,13 +6,13 @@ publish.workspace = true
 
 # The host SDK: the path from a guest ELF and its inputs to a `BlockProof`.
 #
-# `host::prove` and `host::verify` are convenience wrappers and nothing more:
-# `prover::prove_block_streaming` and `verifier::verify_block` remain the
-# protocol entry points, and the verifier's `(key, proof, public inputs)`
-# signature holds because the wrapper adds nothing to the verifier's inputs --
-# it reads the statement out of the proof rather than taking a second copy of
-# it. `host::check` holds an execution's witness to its circuits before it is
-# proved, committing nothing (`docs/spec/streaming.md` §7).
+# `host::prove` and `host::verify` are convenience wrappers and nothing more,
+# over `prover::prove_block_streaming` and `verifier::verify_block`, the Prover
+# Host's internal check; only a final proof is publicly accepted. The wrapper
+# adds nothing to the verifier's inputs -- it reads the statement out of the
+# proof rather than taking a second copy of it. `host::check` holds an
+# execution's witness to its circuits before it is proved, committing nothing
+# (`docs/spec/streaming.md` §7).
 [dependencies]
 # `host::check`: the row evaluator, the native channel sums, and the tamper
 # twins' cell writer for its tests.

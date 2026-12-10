@@ -198,8 +198,8 @@ pub struct NodeLists {
 /// positions: its strings, its exit status, its counts, and its boundary,
 /// its config the key's — and of its positions one value, `z_n`, its last
 /// `ZERO_WINDOWS` window id, which the final cursor seals beside the counts
-/// (`docs/spec/proof.md` §10.1, §10.3). What a block's storage keeps once its
-/// positions are gone, and all `close_segments` reads of the statement.
+/// (`docs/spec/proof.md` §10.1, §10.3). What outlives a block's positions,
+/// and all `close_segments` reads of the statement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClosingInputs {
     pub input: Vec<u8>,
@@ -282,7 +282,7 @@ impl BlockClaim {
     }
 
     /// Decode one claim of exactly [`CLAIM_BYTES`], refusing a lane at or
-    /// above `p`: what a claims file's reader decodes a claim at a time.
+    /// above `p`: the one claim a final proof's claims file holds.
     pub fn from_bytes(bytes: &[u8]) -> Result<BlockClaim, &'static str> {
         let mut r = Reader::new(bytes);
         let claim = read_claim(&mut r)?;

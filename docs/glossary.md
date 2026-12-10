@@ -6,7 +6,7 @@ the literature fixes (GKR, LogUp, RISC-V) are not listed.
 | term | meaning | defined in |
 | --- | --- | --- |
 | A64-C5 | the prime `2^64 − 59`; `Fp`, the base field, is the integers modulo it | [primitives.md §1](spec/primitives.md) |
-| admitted list, admitted digest | the identities a node admits, a deployment's node classes', in its public input; `fam`, their digest. The final verifier holds the list from its own channel | [recursion.md §1.1, §1.4](spec/recursion.md) |
+| admitted list, admitted digest | the identities a node admits, the leaf's and the join's, in its public input; `fam`, their digest. The final verifier holds the list from its own channel | [recursion.md §1.1, §1.4](spec/recursion.md) |
 | advice | memory whose initial values the prover chose, bound by nothing | [public-values.md §6](spec/public-values.md) |
 | anchor | the tuple a precompile call's ecall row writes and its frame row reads, pairing the two | [precompiles.md §2](spec/precompiles.md) |
 | archived path | proving from a held `TraceArchive`; only the tamper harness does | [streaming.md §6](spec/streaming.md) |
@@ -21,14 +21,14 @@ the literature fixes (GKR, LogUp, RISC-V) are not listed.
 | canonical form | an element as its value below the modulus: an `Fp` in 8 bytes little-endian, an `Fp2` as its two coordinates' | [primitives.md §1](spec/primitives.md) |
 | challenge slot | a gate coefficient's challenge: drawn, or derived by the verifier | [gkr.md §3, §5](spec/gkr.md) |
 | channel | one LogUp identity over a shard's lookups into one table | [lookup.md §1](spec/lookup.md) |
-| claims chain | a workload's block claims hashed one after another in block order; a join's journal holds its piece of it, `h_start` to `h_end`, a leaf's being empty, and the final verifier recomputes it over the final proof's claims | [proof.md §10.4](spec/proof.md) |
+| claims chain | block claims hashed one after another in block order; a join's journal holds its piece of it, `h_start` to `h_end`, a leaf's being empty, and the final verifier recomputes it over the final proof's claim | [proof.md §10.4](spec/proof.md) |
 | closing | holding a block's merged segment to its statement's header, C1–C5: the statement walk anchored at both ends, the key, the strings' digests, the memory reconciliation; it yields the block's claim | [proof.md §10.3](spec/proof.md) |
 | column claims | every committed column's base claim at one point, which the shard's opening batch opens | [proof.md §5](spec/proof.md) |
 | commitment, opening | Akita's commitment to one group of columns — `M`, `W` or `S` — and the one proof of every claim on the groups of an opening batch's shards | [pcs.md](spec/pcs.md), [proof.md §3, §5](spec/proof.md) |
 | composition assumption | that each proof stays an argument of knowledge when its Fiat–Shamir hash, Poseidon2, runs inside the node that verifies it; a final proof's claims rest on it | [architecture.md §4](architecture.md) |
 | copower | `x < p` as `x·2^32/p < 2^32`, void without a direct bound | [lookup.md §11](spec/lookup.md) |
 | cursor, key root | the statement walk's per-family counts and last zero-window id at a position, sealed; a Merkle root over the key's `(family, height, M lanes, setup digest)` entries, `kt` | [proof.md §10.1](spec/proof.md) |
-| cycle-owning | the execution families 0–6, whose time windows are ordered | [proof.md §8](spec/proof.md) |
+| cycle-owning | the execution families 0–6, whose rows are cycles | [execution-trace.md §11](spec/execution-trace.md) |
 | decoded table | an instruction family's setup columns: row `i` is pc `2i` | [program.md §5](spec/program.md) |
 | discharge | the rule that each lookup is one leaf of its tree | [lookup.md §11](spec/lookup.md) |
 | enforcing, producing | a gate vanishing on every row; one writing the next layer | [gkr.md §1](spec/gkr.md) |
@@ -66,13 +66,12 @@ the literature fixes (GKR, LogUp, RISC-V) are not listed.
 | shard digest | S5: `digest()` of the shard transcript after its GKR pass, binding its claims; its opening batch absorbs it at O2 | [proof.md §4, §5](spec/proof.md) |
 | slot | `Δ` in a cycle's timestamps `4c + Δ`; a `ProgramImage` halfword; a frame position | [execution-trace.md §1](spec/execution-trace.md), [program.md §2](spec/program.md), [memory.md §2](spec/memory.md) |
 | snapshot | a guest database's digest: its tables' roots folded by `poseidon2_compress` in the schema's order | [guest-program-manual.md §3.3](guest-program-manual.md) |
-| soundness error, term | a bad set's density for one draw; a proof's error is its draws' terms summed, a tree's its proofs'. The memory argument's term leads, below `2^−89.5` a statement at its row cap, LogUp's `g` next; a workload's totals are recomputed from the frozen-deployment release test | [proof.md §11](spec/proof.md) |
-| standard height, supported pair | the one height a deployment verifies a family at, the same for every guest; a supported family at it | [circuits.md §1.1](spec/circuits.md), [orchestration.md §1.2](spec/orchestration.md) |
+| soundness error, term | a bad set's density for one draw; a proof's error is its draws' terms summed, a tree's its proofs'. The memory argument's term leads, below `2^−89.5` a statement at its row cap, LogUp's `g` next | [proof.md §11](spec/proof.md) |
+| standard height, supported pair | the one height recursion verifies a family at, the same for every guest; a supported family at it | [circuits.md §1.1](spec/circuits.md), [orchestration.md §1.2](spec/orchestration.md) |
 | statement | `PublicInputs`: input, journal, exit status and the execution's record; at most `2^32` rows, each shard at its family's height | [proof.md §1](spec/proof.md) |
 | statement shard, shard-set exactness | a `(family, index)` below its count; a block proves each once, in order | [proof.md §1](spec/proof.md) |
 | tamper twin | a forgery proved as an honest prover would, refused in its class | [circuits.md §3](spec/circuits.md) |
 | tape | `checker tape`'s listing of the global transcript's messages | [tools.md §4](tools.md) |
-| time window | a shard's claimed `[ts_start, ts_end)`; it binds nothing | [proof.md §8](spec/proof.md) |
 | trie, table, crit bit | a table's keys, one length, and their leaves as its canonical crit-bit trie, each branch at the least bit where its keys differ; the root is the table's digest | [precompiles.md §6.1](spec/precompiles.md) |
 | tuple | `T(AS, ADDR, TS, VAL)`: a memory access as one `Fp2` element | [memory.md §1](spec/memory.md) |
 | `VmConfig` | a program's families, their heights, `bytecode_size_words` | [program.md §7](spec/program.md) |

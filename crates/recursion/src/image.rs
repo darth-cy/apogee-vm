@@ -3,8 +3,8 @@
 //! a function of the compiler's output alone.
 //!
 //! ```text
-//! .text     RAM_ORIGIN          the driver: K calls of RX_RUN, two instructions a slot, then exit 0
-//! .data     FRAMES              K frames of 4 words, the next page; slot 0's START and slot K − 1's
+//! .text     RAM_ORIGIN          the driver: T calls of RX_RUN, two instructions a slot, then exit 0
+//! .data     FRAMES              T frames of 4 words, the next page; slot 0's START and slot T − 1's
 //!                               FINISH set, every other word 0
 //! .bss      LEDGER_IN           8 lanes, then LEDGER_OUT, 8 lanes, right after the frames
 //! .apogee.delegations           RX_RUN's record; not loaded
@@ -35,7 +35,7 @@ pub fn driver_len(slots: u32) -> u32 {
 }
 
 /// Where the image puts things (`docs/spec/recursion.md` §2.2): `FRAMES` on
-/// the page after the driver, `K` frames, then `LEDGER_IN` and `LEDGER_OUT`
+/// the page after the driver, `T` frames, then `LEDGER_IN` and `LEDGER_OUT`
 /// ([`Layout::after`]).
 pub fn layout() -> Layout {
     let text = 4 * driver_len(SLOTS);
@@ -46,11 +46,11 @@ pub fn layout() -> Layout {
 /// second word (`docs/spec/recursion.md` §2.3, §2.4).
 pub const START_DATA: u32 = ADVICE_ORIGIN + 4;
 
-/// Slot `K − 1`'s data pointer, fixed in the image: `FINISH` reads `R`, the
+/// Slot `T − 1`'s data pointer, fixed in the image: `FINISH` reads `R`, the
 /// node blob and the running claim right after the frame list.
 pub const FINISH_DATA: u32 = START_DATA + FRAME_BYTES * (SLOTS - 2);
 
-/// The image's frames, `K` of 4 words: slot 0's `START` and slot `K − 1`'s
+/// The image's frames, `T` of 4 words: slot 0's `START` and slot `T − 1`'s
 /// `FINISH`, each its program's rpc, its ops and its data pointer; every
 /// other word 0, for `START` to write.
 pub fn frames(table: &Table) -> Vec<[u32; 4]> {

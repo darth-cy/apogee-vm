@@ -16,16 +16,17 @@ reconciliation it joins reads every shard's read and write roots, each output by
 proof (§4), which the statement does not list: a statement is verified when its proofs are exactly
 its shards and all pass, never by a subset.
 
-Every entry point is `(&VerifyingKey, proof, &PublicInputs, layer)`: `verifier::verify_block`,
-whose proof is a `BlockProof`, and `verifier::verify_shard` and `verifier_core::reduce_shard`, whose
-proof is a `ShardProof` with an opening of its own, the batch of that shard alone (§5.1); the layer
-is the caller's (§2). A verifier holds one value from a channel the prover does not control, the
-program identity, and compares it with the key's; the key itself may come from anyone (§7).
-`host::verify(vk, block)`, which is `verify_block(vk, block, block.statement(), 0)`, does not
-compare it, and leaves its caller to check the identity and the statement's input and output too.
-A tree of recursion nodes ends in a final proof, whose verifier holds the admitted list in place of
-one identity: `verifier::verify_final` checks it, and it is the only proof the `verifier` CLI reads
-(§10.4, [tools.md](../tools.md) §6).
+**Only a final proof is publicly accepted**: a tree of recursion nodes ends in one, whose verifier
+holds the admitted list in place of one identity; `verifier::verify_final` checks it, and it is the
+only proof the `verifier` CLI reads (§10.4, [tools.md](../tools.md) §6). Every other entry point is
+internal and `(&VerifyingKey, proof, &PublicInputs, layer)`: `verifier::verify_block`, whose proof
+is a `BlockProof`, the Prover Host's check; and `verifier::verify_shard` and
+`verifier_core::reduce_shard`, the tamper harness's, whose proof is a `ShardProof` with an opening
+of its own, the batch of that shard alone (§5.1); the layer is the caller's (§2). A verifier holds
+one value from a channel the prover does not control, the program identity, and compares it with
+the key's; the key itself may come from anyone (§7). `host::verify(vk, block)`, which is
+`verify_block(vk, block, block.statement(), 0)`, does not compare it, and leaves its caller to check
+the identity and the statement's input and output too.
 
 ### 1.1 `PublicInputs`
 
@@ -49,9 +50,9 @@ which every verifier takes from there.
 every shard at its family's height `h_f`, padding rows included: the rows over which
 [memory.md](memory.md) §4.2 counts the memory argument's tuples, at most 85 a row. A statement of
 more than `MAX_STATEMENT_ROWS = 2^32` is refused (§1.3, §6 step 3), so one a verifier accepts has
-its memory term below `2^−89.5` and its LogUp `g` terms below `2^−88` summed (§11.1). The cap is
-4 times a batch of 256 shards at `2^22`. Without it the format would admit nearly `2^59` rows,
-`u32` counts over 27 families at `2^22`, and `2^65` tuples, where the memory term is `2^−63`.
+its memory term below `2^−89.5` and its LogUp `g` terms below `2^−88` summed (§11.1). Without it
+the format would admit nearly `2^59` rows, `u32` counts over 27 families at `2^22`, and `2^65`
+tuples, where the memory term is `2^−63`.
 
 ### 1.2 Statement order
 
@@ -213,22 +214,16 @@ and the values. The claims are opened in the shard's opening batch.
 ### 5.1 Opening batches
 
 An **opening batch** is a range `[a, b)` of statement positions (§1.2) whose claims one Akita proof
-opens. A block's batches partition its positions, in order: `BlockProof::shape` (§1.3) refuses, at
-decode and at B3, any `openings` but
-
-```text
-[a_0, b_0), [a_1, b_1), …      a_0 = 0, a_{i+1} = b_i, the last b the shard count
-0 < b − a ≤ MAX_BATCH_SHARDS   every batch; verifier_core::MAX_BATCH_SHARDS = 256
-```
-
-so no batch is empty, none skips or repeats a position, and a block of no shard has none. Every
-such partition is valid; the prover cuts **runs of `K`**, batch `j` the positions
-`[jK, min((j + 1)K, n))`, `K` from 1 to 256 its caller's: a deployment's batch size, which its
-leaves verify ([streaming.md](streaming.md) §2, [orchestration.md](orchestration.md) §1.2).
+opens. A block's batches are the **runs of `K`**, `K = 32` (`constants::K`): batch `j` the
+positions `[jK, min((j + 1)K, n))`, the last holding the rest. `BlockProof::shape` (§1.3) refuses,
+at decode and at B3, any other `openings`, so no batch is empty, none skips or repeats a position,
+and a block of no shard has none. A final proof's leaf accepts any batch of 1 to `K` shards
+instead, which is sound too: it checks each batch in full, and the closing holds the batches to
+cover every position once, in order ([recursion.md](recursion.md) §4.3, §4.4).
 Statement order being execution order (§1.2), a run is `K` shards the execution filled one after
 another, so it closes as soon as they are filled, mid-run, but for a run holding a shard that
-exists only at exit. 256 shards are 256 groups at one group a shard ([pcs.md](pcs.md) §7). No
-shard proof depends on the partition: a shard's transcript ends at S5, before any batch is formed.
+exists only at exit. No shard proof depends on the cut: a shard's transcript ends at S5, before any
+batch is formed.
 A shard verified alone, by `verify_shard`, comes with the opening of the batch `[p, p + 1)`, `p`
 its position.
 
@@ -239,30 +234,22 @@ level (§3, [pcs.md](pcs.md) §5). A batch's groups and schedule are a function 
 in order ([pcs.md](pcs.md) §5, §7), whatever families it interleaves, so a batch of any sequence of
 kinds is opened, and verified, as it stands.
 
-**The ceiling**, 256, is the protocol's one bound on a batch, and `K`, at most it, a deployment's.
-Three things bound it:
+**`K` is the protocol's one bound on a batch**, within three limits:
 
 - **Every batch within it plans.** A batch's root successor grows with its shards, and the planner
   plans only while the terminal it weighs at the root successor's class has a rank: its Euclidean
   bound `η² = 64·‖c‖₁²·S_max` within the rank table's last row, `⌈log2 η²⌉ = 66`
   ([pcs.md](pcs.md) §6), about `8.9·10^10` entries, so a class of at most `2^36` (R10 plans the
-  tail from the class, [pcs.md](pcs.md) §5). The costliest shard a registered family makes at a
-  height of the menu, `POSEIDON2` at `2^22`, adds `1.29·10^8` under `Grouping::Shard` and
-  `1.71·10^8` under `Grouping::Commitment`: 256 of it are `3.3·10^10` and `4.4·10^10`, of class
-  `2^35` and `2^36`. Twice as many shards of every registered family at every menu height still
-  plan under `Grouping::Shard`; under `Grouping::Commitment` a quarter more do, `RX_IO` at `2^22`
-  the fewest at 322; and four times as many of `POSEIDON2` plan under neither
-  (`crates/verifier-core/tests/plan.rs`). `n_D` is ranked at one opening slice's width and every
-  view lies in `SETUP_LEN` whatever the batch ([pcs.md](pcs.md) §5, §6).
+  tail from the class, [pcs.md](pcs.md) §5). Sixteen times `K` shards of every registered family
+  at every menu height still plan, and thirty-two times `K` of the costliest, `POSEIDON2` at
+  `2^22`, do not (`crates/verifier-core/tests/plan.rs`). `n_D` is ranked at one opening slice's
+  width and every view lies in `SETUP_LEN` whatever the batch ([pcs.md](pcs.md) §5, §6).
 - **The verifier's work for one batch** is its shards' steps 4–9 and 10c and one opening, whose root
-  draws a challenge a block and holds them at once: at most 256 shards of 1,176 root blocks, about
-  `3·10^5` challenges.
+  draws a challenge a block and holds them at once: at most `K` shards of 1,176 root blocks.
 - **A recursion leaf verifies one batch** of at most `K` shards ([recursion.md](recursion.md)
-  §4.3), any sequence of the deployment's supported kinds, each a family's at its standard height
-  ([circuits.md](circuits.md) §1.1). `K`, a deployment parameter still to be chosen with the
-  servers' sizes, is at most what the leaf's circuit holds of the costliest supported kinds and
-  what a block slot holds, two batches of them and one opening ([orchestration.md](orchestration.md)
-  §1.2, §4.1); 256 is its ceiling.
+  §4.3), any sequence of the standard kinds, each a family's at its standard height
+  ([circuits.md](circuits.md) §1.1), and its worst run at `K` fits its class
+  ([orchestration.md](orchestration.md) §1.3).
 
 ### 5.2 The batch transcript
 
@@ -366,14 +353,13 @@ claim and the node proof's own.
 | --- | --- | --- |
 | B1 | `Statement` | `block.config` is `vk.config`, and `block.statement` is `public` |
 | B2 | `NonzeroExit`, `Statement` | `derive_global_phase` at `layer`, once |
-| B3 | `Statement`, `Malformed` | `BlockProof::shape` (§1.3): shard-set exactness under the occurrence rule, the batches' partition (§5.1), and each proof's outputs at its circuit's count, its two roots among them (`Malformed`), before B5 reads them |
+| B3 | `Statement`, `Malformed` | `BlockProof::shape` (§1.3): shard-set exactness under the occurrence rule, the runs of `K` (§5.1), and each proof's outputs at its circuit's count, its two roots among them (`Malformed`), before B5 reads them |
 | B5 | `MemoryArgument` | `verify_global_memory` over every proof's two root outputs, once |
 | B6 | as `verify_shard` | per batch, in order: `verify_shard_local` on each of its shards in statement order, then `verify_opening_batch`, its setup claim kept |
 | B7 | `Opening` | every batch's setup claim, in batch order: `check_setup_claim` |
 
 B6 refuses at the first batch that fails: at one of its shards' steps 4–9 and 10c or, those
-passing, at its opening. A block cut into batches of one shard runs steps 4–9, 10c and 11 shard by
-shard, as `verify_shard` does. B7 runs once every batch has passed B6, each claim at `2^22`
+passing, at its opening. B7 runs once every batch has passed B6, each claim at `2^22`
 multiply-adds: a block whose openings pass and one of whose claims is false is refused there, never
 accepted. An accepted block is answered with its batches' setup claims, in batch order, each one B7
 has held.
@@ -450,7 +436,7 @@ family's setup columns committed (`program::setup_openers`, whose openers it kee
 openings), the identity over those commitments and the circuits, then `check`
 (`ProverError::Key`).
 
-## 9. Wire forms and the proof archive
+## 9. Wire forms
 
 `verifier_core::wire`: integers little-endian; an `Fp` its 8 canonical bytes and an `Fp2` its 16
 ([primitives.md](primitives.md) §1), a lane at or above `p` refused; `bytes` a `u32` length then the
@@ -483,7 +469,7 @@ Tensor         partials Fp2[2], rounds Rounds
 Setup          sigma Fp2, rounds Rounds, s Fp2                       a scan, pcs.md §4.1
 Terminal       tensor Tensor, partials list<list<Fp>>, nonce u32, response Response,
                quotients list<list<Fp>>, setup Setup, merge (rounds Rounds, s Fp2)
-Response       u8 0 then bytes, Rice-coded (native profile); u8 1 then list<Fp>, lanes (node)
+Response       u8 0 then bytes, Rice-coded (pcs.md §7.2); any other u8 refused
 Rounds         list<list<Fp2>>
 
 BlockProof     config bytes                        VmConfig, program.md §7
@@ -518,22 +504,6 @@ bytes and its `Opening`: [pcs.md](pcs.md) §7's messages in transcript order, a 
 payload an opening slice, every length the batch's schedule's but the Rice-coded response's. Every
 kind a batch's schedule is sized from is a registry circuit's, read from the key by the positions'
 families, never from the proof (§5.1).
-
-**The proof archive.** `verifier::proof_archive::write_proof(dir, stem, vk, block)`, re-exported
-as `host::proof_archive`, writes four files, each a bare `to_bytes` with no header of its own:
-
-```text
-<stem>.vk         VerifyingKey
-<stem>.identity   the key's identity: its 64 bytes in order, 128 lowercase hex digits, a newline
-<stem>.public     PublicInputs: the block's own statement
-<stem>.block      BlockProof
-```
-
-`read_proof(dir, stem)` is the inverse, each file through its type's decoder and the key through
-`load_verifying_key`. `.identity` records what the run claimed, and `read_proof` returns it
-unchecked: a verifier's identity comes from its own channel (§1). `.public` repeats the statement
-`.block` carries, as a file of its own. The `verifier` CLI reads no block archive: it accepts a
-final proof alone (§10.4, [tools.md](../tools.md) §6).
 
 ## 10. Segments, closing and the final proof
 
@@ -598,7 +568,7 @@ of roots; and `input` (`output`) is a string's digest, present exactly when the 
 segment is its 102 lanes in this order, an absent digest a 0 then 8 zero lanes and a present one a
 1 then its lanes.
 
-A node lists the segment of a batch `[a, b)` of a block, at most its circuit's `K` positions
+A node lists the segment of a batch `[a, b)` of a block, at most `K` positions
 ([recursion.md](recursion.md) §4.3), when it has verified, against a key of identity `identity`
 and root `kt`, under `glob`, from the global state `(g_a, at_a)` and the cursor `w_a` seals, for
 each position from `a` to `b − 1` in order:
@@ -619,16 +589,6 @@ then the batch's opening, step 11 against commitments of digests `d_M`, `d_W` an
 claim merged into the node's ([recursion.md](recursion.md) §4.3, §4.5). `(g_b, at_b)` and `w_b` are
 the state and the cursor after position `b − 1`, and `read` and `write` the products of the roots
 the shards' proofs output.
-
-`verifier_core::segment_of_batch(vk, global, public, shards, claims, batch, start)` is its native
-form, for a caller that holds the statement and has run `verify_shard_local` on the batch's shards:
-step 11 over the batch, as `verify_opening_batch`, then the segment of `[a, b)`: its `identity` the
-key's, its `kt` `key_root(vk)`, its `glob` `global`, its state and cursor at `a` those of `start`,
-the boundary state handed over with the batch (§10.2), and at `b` that state walked over the
-batch's positions, a segment of no positions refused as `Statement`; its products over the batch's
-proofs' roots and its digests the statement's strings'. It answers
-with the segment and the batch's setup claim, unchecked, which its caller merges or checks
-(step 12).
 
 A segment says nothing of where its `glob`, `(g_a, at_a)` and `w_a` came from: a node takes them
 from the advice. Of another statement, or of none, they close nothing (§10.3).
@@ -703,25 +663,24 @@ list to compare them with, where `verify_block`'s B1 holds its block to the call
 the equivalence is the reconstructed record's: on a block cut into supported batches, each batch's
 segment made, the segments closed and every batch's setup claim held, the closing accepts exactly
 when `verify_block` accepts the block whose statement is that header with the reconstructed
-positions. A
-closing's claim names no record: the claim is the identity and the strings, exit 0, and the record
-is the prover's choice (§1.1). A caller that needs a particular full record — a differential test,
-or any holder of a statement — compares its **digest**: `close_segments` answers, beside the
-claim, the global state digest of `glob`, which binds every position's G6a messages, the header
-and the boundary (§2), and `derive_global_phase` of the caller's statement gives the same digest
-exactly when the two records are one, but for a collision of the digest (§11.1).
+positions, but for the cut, which `verify_block` holds to the runs of `K` and the closing does not
+(§5.1). A closing's claim names no record: the claim is the identity and the strings, exit 0, and
+the record is the prover's choice (§1.1). A caller that needs a particular full record — a
+differential test, or any holder of a statement — compares its **digest**: `close_segments` answers,
+beside the claim, the global state digest of `glob`, which binds every position's G6a messages, the
+header and the boundary (§2), and `derive_global_phase` of the caller's statement gives the same
+digest exactly when the two records are one, but for a collision of the digest (§11.1).
 
 ### 10.4 Claims and the final proof
 
-**The claims chain.** A workload's block claims, in block order, its blocks' submission order
-([orchestration.md](orchestration.md) §3.1), form one chain, as a statement's positions form one
-walk: `h_0 = 0`, and `h_{j+1}` is `digest()` of a fresh sponge after
+**The claims chain.** A tree's block claims, in block order, form one chain, as a statement's
+positions form one walk: `h_0 = 0`, and `h_{j+1}` is `digest()` of a fresh sponge after
 `append_scalars(BLOCK_CLAIM, [h_j] ++ identity_j ++ io_j)`, 24 lanes. A node carries the piece of it
 under it as a segment carries a piece of the walk (§10.2): its journal's `h_start` and `h_end`, the
 chain's values before and after the claims under it, in block order, and `nblocks`, their count
 ([recursion.md](recursion.md) §1.2). A leaf closes no block: it passes its batch's segment up open,
-even where the batch is the whole block, and its chain is empty. Every block is closed by a join, in
-stage 2, once every block's claim is known ([orchestration.md](orchestration.md) §3.1). A join
+even where the batch is the whole block, and its chain is empty. Every block is closed by a join
+([orchestration.md](orchestration.md) §3.1). A join
 **links** its children's chains in order, each child's `h_start` held to the chain's value after the
 claims before it and its `h_end` the value the chain goes on from, and extends the chain by the
 claim of each block it closes in its place in block order among its children's claims, no child's
@@ -734,38 +693,27 @@ order, ends at its `h_end`, and a join takes each child's claims as one link, wh
 its work is bounded by its fan-in. Two lists of claims that take one value of the chain to one value
 are a collision of the 512-bit digest (§11.1). No description of the tree travels with the claims.
 
-**Counts.** A workload holds 1 to `MAX_WORKLOAD_BLOCKS = 2^32 − 1` blocks
-([orchestration.md](orchestration.md) §4.6), so every `nblocks`, a count of distinct blocks of it,
-fits the journal's `u32`. A join's count is its children's and its closings', at most `F` counts
-below `2^32` and `F` more, far below `p`, so the sum is exact in the field, and `FINISH` holds it
-below `2^32` before it packs it beside `nsegs` into one lane ([recursion.md](recursion.md) §4.6);
-the host adds counts with checked `u32` addition, which a workload within the bound never
-overflows. An empty workload has no leaf, no tree and no final proof: it is refused before any job
-starts.
+**Counts.** A join's count is its children's and its closings', at most `F` counts below `2^32` and
+`F` more, far below `p`, so the sum is exact in the field, and `FINISH` holds it below `2^32` before
+it packs it beside `nsegs` into one lane ([recursion.md](recursion.md) §4.6).
 
 **The claims travel once.** No node carries the claims under it: a parent links a child by its
-journal's `h_start`, `h_end` and `nblocks` alone (§10.5, [recursion.md](recursion.md) §1.2). Each
-block's claim is persisted once, by its block's job, at its place in submission order
-([orchestration.md](orchestration.md) §4.3), and only the final proof lists the claims, every one
-in block order, streamed: the prover writes them and the final verifier reads them one at a time,
-neither holding the list whole.
+journal's `h_start`, `h_end` and `nblocks` alone (§10.5, [recursion.md](recursion.md) §1.2), and
+only the final proof carries a claim.
 
-A **final proof** is a top node's block and the claims under it, written by
-`verifier::proof_archive::write_final(dir, stem, vk, block, claims)`, `claims` a stream of the
-claims in block order whose count is the journal's `nblocks`, and read back by
-`read_final(dir, stem)`, whose claims are a reader of `<stem>.claims` that decodes one claim at a
-time, each file its form's bytes (§9, §10.5):
+A **final proof** covers one block: a top node's block and the one claim under it, written by
+`verifier::proof_archive::write_final(dir, stem, vk, block, claim)` and read back by
+`read_final(dir, stem)`, each file its form's bytes (§9, §10.5):
 
 ```text
 <stem>.vk        the top node's VerifyingKey
 <stem>.public    its PublicInputs, the block's own: input a NodeInput, output a NodeJournal (recursion.md §1)
 <stem>.block     its BlockProof
-<stem>.claims    claims list<(identity Fp[8], io Fp[8])>: the claims, in block order
+<stem>.claims    its claim, (identity Fp[8], io Fp[8])
 ```
 
-`verifier::verify_final(admitted, vk, block, public, claims)`, `admitted` the verifier's list
-of admitted identities from a channel the prover does not control and `claims` a stream of the
-claims in block order, a slice's or `read_final`'s reader, refuses in order:
+`verifier::verify_final(admitted, vk, block, public, claim)`, `admitted` the verifier's list of
+admitted identities from a channel the prover does not control, refuses in order:
 
 | | class | check |
 | --- | --- | --- |
@@ -774,13 +722,11 @@ claims in block order, a slice's or `read_final`'s reader, refuses in order:
 | F3 | as `verify_block` | `verify_block(vk, block, public, layer)`, `layer` the journal's: B7 checks the top proof's own setup claims |
 | F4 | `Statement` | `nsegs = 0`: no open segment |
 | F5 | `Opening` | `check_setup_claim(vk, journal.setup)`: `S̃(ρ) = s` over the key's prefix |
-| F6 | `Statement` | the journal's `nblocks` is not 0 and its `h_start` is 0; the chain from it over `claims`, in order, one claim at a time, ends at its `h_end`; and the claims, a claim that does not decode refused there, number its `nblocks` |
+| F6 | `Statement` | `verifier_core::check_claim`: the journal's `h_start` is 0 and its `nblocks` not 0; the chain from 0 over `claim` ends at its `h_end`; and `nblocks` is 1 |
 
-and answers with `nblocks`. F5 is the claim every opening below the top merged into
-([recursion.md](recursion.md) §4.5): without it no proof below is sound ([pcs.md](pcs.md) §7.3). F6
-recomputes the claims chain once, natively, over the final proof's claims in block order, in one
-pass and bounded memory, a claim at a time: no node walks a claim it did not close. A caller that
-acts on the claims takes each as F6 streams it and acts once `verify_final` accepts. What
+F5 is the claim every opening below the top merged into ([recursion.md](recursion.md) §4.5):
+without it no proof below is sound ([pcs.md](pcs.md) §7.3). F6 recomputes the claims chain
+natively, over the final proof's claim: no node walks a claim it did not close. What
 `verify_final` accepts holds under the composition assumption of
 [architecture.md](../architecture.md) §4, except with §11's error summed over the tree below it.
 
@@ -792,10 +738,9 @@ compare with the claim's `io`.
 The `verifier` CLI's one form is `verifier final <admitted> <dir> <stem>` ([tools.md](../tools.md)
 §6). `<admitted>` is the admitted list as a file, an identity a line as 128 lowercase hex digits,
 which `proof_archive::write_admitted` writes and `read_admitted` reads. The CLI reads the four files
-through `read_final`, runs `verify_final`, keeping each claim as F6 streams it, and prints the
-claims once it accepts: exit 0 accepted, 1 refused, nothing printed, 2 on a usage error. The `block`
-form is retired, since a block's proof alone is no final proof; `verify_block` stays the library's
-entry point.
+through `read_final`, runs `verify_final` and prints the claim once it accepts: exit 0 accepted, 1
+refused, nothing printed, 2 on a usage error. The `block` form is retired, since a block's proof
+alone is no final proof (§1).
 
 ### 10.5 Wire forms
 
@@ -812,12 +757,11 @@ NodeLists      segments list<Segment>                                       besi
 ```
 
 A journal's `h_start` and `h_end` are the ends of its piece of the claims chain and `nblocks` its
-count (§10.4); `NodeLists` carries the node's open segments, at most two, and no claim: the claims
-under a node travel with no node, and only the final proof lists them (§10.4). `verifier_core::node`
-decodes them, refusing what §9's decoders refuse, a `count` outside `[1, 16]`, a nonzero identity
-past it, a `layer` outside `[1, 255]`, a journal of more than two open segments (§10.3), and a
-segment's `at_a` or `at_b` above 8. Their order puts every digest's lanes on lane boundaries behind
-a public window's length word, where a node reads and writes them as lanes
+count (§10.4); `NodeLists` carries the node's open segments, at most two, and no claim (§10.4).
+`verifier_core::node` decodes them, refusing what §9's decoders refuse, a `count` outside `[1, 16]`,
+a nonzero identity past it, a `layer` outside `[1, 255]`, a journal of more than two open segments
+(§10.3), and a segment's `at_a` or `at_b` above 8. Their order puts every digest's lanes on lane
+boundaries behind a public window's length word, where a node reads and writes them as lanes
 ([recursion.md](recursion.md) §1.1, §1.2).
 
 ## 11. The soundness error
@@ -856,14 +800,13 @@ calls by `Q + 1` times a proof's sum ([pcs.md](pcs.md) §7.3). Binding is Module
 Counted by pairs, the previous revision's `(6 + 3·GENERIC)·4^n`, `ATOMICS` at `2^22` was
 `2^−78.6` and that `RX_ARITH` `2^−80.1`.
 
-**Akita.** (218) over the schedule's levels, as [pcs.md](pcs.md) §5.1's ledger counts it, has as
-its parts the root's ring reduction, 4,096 over `|E|` (`2^−116`) whatever the batch, its claims'
-batching, `Λ − 1` over `|E|`, and its root blocks over `|C_0| = 2^129.6`, which grow with the
-batch. For 256 `POSEIDON2` shards at `2^22`, the largest batch a registered family makes, it is
-`2^−110.42`, its 301,056 root blocks and 75,264 claims leading at `2^−111.4` and `2^−111.8`; and
-the worst batch probed, 256 shards of 372 committed columns at `2^22`, wider than any registry
-circuit, is `2^−110.03` ([pcs.md](pcs.md) §5.1). Akita-R's own terms, 445 over `|E|` a batch with
-the terminal's, are `2^−119.2`.
+**Akita.** (218) over the schedule's levels, as [pcs.md](pcs.md) §5.1's ledger counts it, has as its
+parts the root's ring reduction, 4,096 over `|E|` (`2^−116`) whatever the batch, its claims'
+batching, `Λ − 1` over `|E|`, and its root blocks over `|C_0| = 2^129.6`, which grow with the batch.
+For `K` `POSEIDON2` shards at `2^22`, the largest batch a registered family makes, it is
+`2^−113.05`; and the format's worst, `K` shards of 372 committed columns at `2^22`, wider than any
+registry circuit, is `2^−112.74` ([pcs.md](pcs.md) §5.1). Akita-R's own terms, 445 over `|E|` a
+batch with the terminal's, are `2^−119.2`.
 
 ### 11.2 A block, a node, a tree
 
@@ -881,7 +824,7 @@ error is the sum over its blocks and its nodes:
 
 each term at most §11.1's: a statement's memory term below `2^−89.5` at the `2^32`-row cap, a
 shard's GKR term below `2^−114`, a channel's `g` term at most `2^−98.1` and its `β` term at most
-`2^−102.8`, and a batch's `ε_int` about `2^−110` at the most.
+`2^−102.8`, and a batch's `ε_int` at most `2^−112.74`.
 
 **Joins, counted level by level**, as [orchestration.md](orchestration.md) §3.1 makes them: a level
 of `n > 1` proofs, `n = qF + r` with `0 ≤ r < F`, makes `q + [r ≥ 2]` joins and passes `q + [r > 0]`
@@ -894,18 +837,8 @@ conservative bound. A quoted error takes the tree's actual counts, its joins lev
 merges, one a claim a node takes but its first (§11.1), never the bound where the counts are known.
 The sum is the same at every depth up to the format's 255 layers.
 
-**A workload's totals.** A total is this sum at a workload's counts: its blocks' rows, shards,
-channels and batches, its leaves, and its joins and merges as its tree has them at `F`, counted
-level by level. The totals below, which predate `F` and take `L − 1` joins, the bound, are a
-retired calibration workload's, blocks of 43 shards in one batch at node classes and a fan-in tuned
-on them, **to recompute from the frozen-deployment release test**
-([orchestration.md](orchestration.md) §7.4), at its blocks, the standard heights
-([circuits.md](circuits.md) §1.1), `K` and the join's fan-in:
-
-| tree, to recompute | proofs | total | memory | `g` | `β` |
-| --- | --- | --- | --- | --- | --- |
-| 64 blocks | 64 blocks, 64 leaves, at most 63 joins | `2^−90.1` | `2^−90.4` | `2^−92.6` | `2^−94.8` |
-| 1,526 leaves | 1,526 blocks, 1,526 leaves, at most 1,525 joins | `2^−85.5` | `2^−85.8` | `2^−88.0` | `2^−90.2` |
+A **total** is this sum at a final proof's counts: its block's rows, shards, channels and batches,
+its leaves, and its joins and merges as its tree has them at `F`, counted level by level.
 
 **What dominates.** In every tree measured so far the memory argument led, then LogUp's `g`, then
 its `β`, about 2 bits apart, and GKR, Akita and the merges each 11 bits or more below a total. A
@@ -927,8 +860,8 @@ soundness error, and neither covers:
   in §11.2;
 - the Fiat–Shamir loss, a prover's calls times a density;
 - a quantum prover: transcript.md §5.1 counts a draw at half its bits, at most 64 for a draw from
-  `E` and 44.8 at the statement cap, the release test's workload's densest to recompute (§11.2); no
-  proof covers one (§5.3 there), and Akita's theorem is in the classical random-oracle model;
+  `E` and 44.8 at the statement cap; no proof covers one (§5.3 there), and Akita's theorem is in
+  the classical random-oracle model;
 - recursive composition, an assumption ([architecture.md](../architecture.md) §4);
 - the paper's Fiat–Shamir budget, which [pcs.md](pcs.md) §5.1 records, a choice for the owner,
   `(λ_FS, Q_max) = (40, 2^64)`, and to which the planner holds every schedule, (219) and the
@@ -938,8 +871,8 @@ soundness error, and neither covers:
 
 **LogUp's `β` term rests on an argument new in this revision** ([lookup.md](lookup.md) §12.1),
 one tuple outside the table followed through both challenges, which awaits a second reader's
-check. Its fallback, the previous revision's count of pairs, makes `β` lead every total, to
-recompute with the rest (§11.2), and the likeliest draw `2^−78.6`, 39.3 quantum bits.
+check. Its fallback, the previous revision's count of pairs, makes `β` lead every total, and
+the likeliest draw `2^−78.6`, 39.3 quantum bits.
 
 ### 11.4 The order and the split closing
 
@@ -950,8 +883,8 @@ each, which §11's Fiat–Shamir count already covers: no draw's density moves. 
 the order. Each shard is checked against its own seed, `(family, index)`, and its circuit; LogUp
 and GKR run per shard; the memory argument is a product over every shard's roots (10b, C5); the
 occurrence rule makes the `(family, index)` pairs exactly the counts' (§1.2); a zero window's id
-is the list's, by index; and which shards share an opening is the prover's
-choice (§5.1), Akita's batched opening being sound for any list its transcript fixes first
+is the list's, by index; and which shards share an opening is, in a leaf, the prover's choice
+(§5.1), Akita's batched opening being sound for any list its transcript fixes first
 ([pcs.md](pcs.md) §7), as O2's digests fix it, each shard's kind with it (§5.2). So a block
 accepted under one interleaving has the same shards, checks and multiset under any other; only its
 challenges differ.

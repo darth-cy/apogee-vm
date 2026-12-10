@@ -140,7 +140,9 @@ and at no other ([circuits.md](circuits.md) §1); §1–§5's circuit, at `2^20`
 move. `TIMESTAMP`'s table needs `2^19` rows and the generic table `2^18` ([lookup.md](lookup.md)
 §3, §9), so the compact form has neither channel: its channels are `RANGE16` and `DECODER`. It
 serves a guest of `lui`, `addi` and `ecall`, a recursion node's driver, in a sixteenth of the rows
-`2^20` takes; its table reaches 64 KiB of code ([program.md](program.md) §5). It is §1–§3's but
+`2^20` takes; its table reaches 64 KiB of code ([program.md](program.md) §5). It is recursion's
+alone: `host::setup` sets an app program up at the standard heights, which a compile-time assertion
+holds off `2^16`. It is §1–§3's but
 for three things:
 
 1. **The gaps.** The frame is the compact frame ([memory.md](memory.md) §2.4): each query's gap is

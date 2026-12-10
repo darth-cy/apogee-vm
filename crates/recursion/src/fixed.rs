@@ -1,7 +1,7 @@
 //! The fixed tree (`docs/spec/orchestration.md` §3.1): a function of the
 //! blocks' batch counts alone, at the join's fan-in [`F`].
 //!
-//! The leaves are the workload's batches in submission order, one leaf a
+//! The leaves are the workload's batches in block order, one leaf a
 //! batch. While a level has more than one proof, the next is made from it
 //! `F` at a time, in order: a group of two or more is one join, a group of
 //! one, only ever a level's last, is passed up unjoined. A workload of one

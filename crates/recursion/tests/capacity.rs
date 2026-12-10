@@ -1,5 +1,5 @@
-//! **The leaf fits its class** (`docs/spec/recursion.md` §6.4's gate,
-//! `docs/spec/orchestration.md` §1.3, §7): at `K`, 32, the leaf's
+//! **The leaf fits its class** (`docs/spec/recursion.md` §6.4,
+//! `docs/spec/orchestration.md` §1.3): at `K`, 32, the leaf's
 //! table over the standard pairs keeps a `−1` row below each of `N22`'s
 //! program-table heights (`docs/spec/rx.md` §3.2), or its image would not
 //! derive; and the worst run a legal batch of `K` shards can make fits
@@ -40,7 +40,7 @@ struct Cost {
     /// program's, `START`'s and `FINISH`'s, and a frame row a slot among
     /// `RX_IO`'s.
     rows: Rows,
-    /// Its calls in the prover slots 1 to `K − 2`: every call but `START`
+    /// Its calls in the prover slots 1 to `T − 2`: every call but `START`
     /// and `FINISH`, the `FLIP` after each phase call among them.
     calls: u64,
     /// Its advice's bytes, as the plan lays it: the payload, word 0, its
@@ -54,7 +54,7 @@ struct Cost {
 impl Cost {
     /// The first of the class's limits the node passes: the
     /// `PlanError::Capacity` `recursion::plan` returns for the same items, in
-    /// its order — the `K − 2` prover slots, the advice's `k` windows, one
+    /// its order — the `T − 2` prover slots, the advice's `k` windows, one
     /// shard of each RX family — then the table's, an RX family's part at or
     /// above its height, which derivation refuses (`RxTableTooShort`); `None`
     /// where the class holds the node.

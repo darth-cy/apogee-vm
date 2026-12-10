@@ -182,17 +182,14 @@ pub struct Strings {
 /// recursion leaf needs of batch `[a, b)`, and nothing else
 /// (`docs/spec/orchestration.md` §2).
 ///
-/// It **owns everything it holds** and shares nothing with its block's slot
-/// or another batch: its proofs and its opening, its part of the statement,
-/// its boundary state with the cursor's values, the strings it holds the
-/// windows of, and its key by handle — the key's identity, under which
-/// storage holds the block's key, which a leaf loads into its own slot. No
-/// closing input or claim rides in it: no leaf reads them.
+/// It **owns everything it holds** and shares nothing with another batch:
+/// its proofs and its opening, its part of the statement, its boundary state
+/// with the cursor's values, the strings it holds the windows of, and its key
+/// by handle, the key's identity. No closing input or claim rides in it: no
+/// leaf reads them.
 #[derive(Clone, Debug)]
 pub struct BatchReady {
-    /// Its block's place in submission order. The prover proves one block
-    /// and knows no other: it hands the batch over at 0, and a server's hook
-    /// stamps the block's place before its queue admits the batch.
+    /// Its block's place, 0: the prover proves one block and knows no other.
     pub block: u64,
     /// The batch's place in batch order.
     pub batch: usize,
@@ -225,9 +222,8 @@ pub struct BatchReady {
 /// call a batch, in batch order, on the thread that opened it, before the
 /// next opening begins.
 pub trait Handover: Send {
-    /// Hand `batch` over, returning once it is admitted: a queue bounded in
-    /// bytes may block until a leaf takes an older batch, and the block's
-    /// next opening waits for it. An error is the block's: the prover stops,
+    /// Hand `batch` over, returning once it is admitted; the block's next
+    /// opening waits for it. An error is the block's: the prover stops,
     /// every wait ending.
     fn handover(&mut self, batch: BatchReady) -> Result<(), ProverError>;
 }
@@ -311,8 +307,7 @@ impl Collect {
 pub use verifier_core::ClosingInputs;
 
 /// What [`prove_block_streaming`] returns of a block whose batches it handed
-/// over (`docs/spec/streaming.md` §1): never the block, which a server never
-/// assembles.
+/// over (`docs/spec/streaming.md` §1), never the block itself.
 #[derive(Clone, Debug)]
 pub struct BlockSummary {
     /// Its config, the key's: what [`Collect::into_block`] puts beside the
@@ -355,9 +350,8 @@ pub(crate) fn check_batch(max_in_flight: usize) -> Result<(), ProverError> {
 /// Prove one execution of `setup`'s program over `io` as a block, streaming,
 /// in batches of [`K`] positions, handing each batch to `handover` once it
 /// is opened (`docs/spec/streaming.md` §1, §2), and return the block's
-/// [`BlockSummary`]: a server's entry point, which never assembles the
-/// block. A standalone caller collects the batches with [`Collect`] and
-/// [`Collect::into_block`].
+/// [`BlockSummary`], never assembling the block. A standalone caller
+/// collects the batches with [`Collect`] and [`Collect::into_block`].
 ///
 /// **The batches are runs of `K`** in statement order: batch `j` the positions
 /// `[jK, min((j + 1)K, n))`, `n` the statement's (`verifier_core::runs_of`). The
@@ -373,10 +367,10 @@ pub(crate) fn check_batch(max_in_flight: usize) -> Result<(), ProverError> {
 /// complete and every batch before it has been opened and handed over; the
 /// thread that opens a batch hands it to `handover`, a [`BatchReady`] that
 /// owns what it holds, and opens the next complete one after it. The hook may
-/// block, as a queue bounded in bytes does, and the next opening waits for
-/// it. **The pause rule** bounds what is held: a claim of a shard in batch `m`
-/// waits until batch `m − 2` has been opened and handed over, so at most `2K`
-/// proved shards' held parts are held at once (`docs/spec/streaming.md` §2).
+/// block, and the next opening waits for it. **The pause rule** bounds what
+/// is held: a claim of a shard in batch `m` waits until batch `m − 2` has
+/// been opened and handed over, so at most `2K` proved shards' held parts are
+/// held at once (`docs/spec/streaming.md` §2).
 ///
 /// `max_in_flight` is the backpressure: the number of workers, each holding at
 /// most one shard at a time; the shards held for the openings, and an
@@ -1122,7 +1116,7 @@ fn prove_filled(
 /// The results in order, or the **first** of them that failed — rayon's
 /// `collect::<Result<_, _>>()` returns an unspecified error when more than one
 /// task fails, and a diagnostic that named a different cycle on a different
-/// machine would be one nobody could reproduce (`crate::phases::first_error`).
+/// machine would be one nobody could reproduce.
 fn first_error<T>(results: Vec<Result<T, ProverError>>) -> Result<Vec<T>, ProverError> {
     results.into_iter().collect()
 }
