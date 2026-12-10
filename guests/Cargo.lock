@@ -11,14 +11,6 @@ name = "alu"
 version = "0.1.0"
 
 [[package]]
-name = "amm"
-version = "0.1.0"
-dependencies = [
- "constants",
- "guest-sdk",
-]
-
-[[package]]
 name = "atomics"
 version = "0.1.0"
 dependencies = [
@@ -78,14 +70,6 @@ version = "0.1.0"
 name = "opcodes"
 version = "0.1.0"
 dependencies = [
- "guest-sdk",
-]
-
-[[package]]
-name = "orderbook"
-version = "0.1.0"
-dependencies = [
- "constants",
  "guest-sdk",
 ]
 
