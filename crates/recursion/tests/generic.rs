@@ -10,7 +10,7 @@
 //!   `setup::weights`' use by use, and `κ̃` is `contract::kappa`.
 
 use field::{Fp, Fp2};
-use pcs_verify::params::{Grouping, Level, D_C, D_F1, D_F2, Q_BITS};
+use pcs_verify::params::{Level, D_C, D_F1, D_F2, Q_BITS};
 use pcs_verify::relation::{Layout, Opening, Public, CHUNK};
 use pcs_verify::sample::fold_challenges;
 use pcs_verify::verify::{log2_ceil, pack_claims};
@@ -140,7 +140,7 @@ fn batches(rng: &mut Rng) -> Vec<Vec<Kind>> {
 
 fn schedule(kinds: &[Kind]) -> Option<Schedule> {
     let shapes: Vec<Shape> = kinds.iter().map(Kind::shape).collect();
-    Schedule::new(&shapes, Grouping::Shard)
+    Schedule::new(&shapes)
 }
 
 /// Every group's kind and place.
@@ -471,10 +471,10 @@ fn fixed_of(kinds: &[Kind], band: Option<(usize, usize)>) -> Fixed {
 fn the_generic_programs_fold_as_the_compiled_ones() {
     for (seed, shapes, groups, keys) in cases() {
         let b = batch(seed, shapes, keys);
-        let proof = open(&b, Grouping::Shard);
+        let proof = open(&b);
         let sh = shards(&b);
         let kinds = kinds_of(&sh, groups);
-        let old = compiled_run(&kinds, &sh, Grouping::Shard, &proof, 0, fresh())
+        let old = compiled_run(&kinds, &sh, &proof, 0, fresh())
             .unwrap_or_else(|r| panic!("seed {seed}: the compiled programs refuse: {r:?}"));
         let rho = fixed_of(&kinds, None).band.0;
         for band in [None, Some((rho.saturating_sub(2).max(1), rho + 2))] {
@@ -497,7 +497,7 @@ fn the_generic_programs_fold_as_the_compiled_ones() {
 fn the_generic_programs_refuse_an_altered_proof() {
     let (seed, shapes, groups, keys) = cases()[1];
     let b = batch(seed, shapes, keys);
-    let proof = open(&b, Grouping::Shard);
+    let proof = open(&b);
     let sh = shards(&b);
     let kinds = kinds_of(&sh, groups);
     let fixed = fixed_of(&kinds, None);
@@ -562,7 +562,7 @@ fn the_data_layout_is_layout_new_at_the_standard_heights() {
 fn a_band_without_the_batchs_rho_is_refused() {
     let (seed, shapes, groups, keys) = cases()[1];
     let b = batch(seed, shapes, keys);
-    let proof = open(&b, Grouping::Shard);
+    let proof = open(&b);
     let sh = shards(&b);
     let kinds = kinds_of(&sh, groups);
     let rho = fixed_of(&kinds, None).band.0;
@@ -603,17 +603,9 @@ fn the_generic_phase_programs_emit() {
     let (first, steps) = rank_steps(&root);
     let longest = kinds
         .iter()
-        .max_by_key(|k| {
-            profile_len(
-                &Root::new(std::slice::from_ref(*k), Grouping::Shard)
-                    .unwrap()
-                    .plan,
-            )
-        })
+        .max_by_key(|k| profile_len(&Root::new(std::slice::from_ref(*k)).unwrap().plan))
         .unwrap();
-    let plan_longest = Root::new(std::slice::from_ref(longest), Grouping::Shard)
-        .unwrap()
-        .plan;
+    let plan_longest = Root::new(std::slice::from_ref(longest)).unwrap().plan;
     let g = Generic {
         root: root.clone(),
         mu_max: 36,
@@ -706,17 +698,9 @@ fn the_generic_leaf_table_builds() {
     let (first, steps) = rank_steps(&root);
     let longest = kinds
         .iter()
-        .max_by_key(|k| {
-            profile_len(
-                &Root::new(std::slice::from_ref(*k), Grouping::Shard)
-                    .unwrap()
-                    .plan,
-            )
-        })
+        .max_by_key(|k| profile_len(&Root::new(std::slice::from_ref(*k)).unwrap().plan))
         .unwrap();
-    let plan_longest = Root::new(std::slice::from_ref(longest), Grouping::Shard)
-        .unwrap()
-        .plan;
+    let plan_longest = Root::new(std::slice::from_ref(longest)).unwrap().plan;
     let g = Generic {
         root,
         mu_max: 36,

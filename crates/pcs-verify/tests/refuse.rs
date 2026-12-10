@@ -5,10 +5,8 @@
 
 use field::{Fp, Fp2};
 use pcs_verify::proof::{Fold, Proof, Scan};
-use pcs_verify::{verify_grouped, Commitment, Grouping, Schedule, Shape, Shard};
+use pcs_verify::{verify, Commitment, Schedule, Shape, Shard};
 use transcript::Transcript;
-
-const GROUPINGS: [Grouping; 2] = [Grouping::Shard, Grouping::Commitment];
 
 fn shape(num_vars: u32, columns: &[usize]) -> Shape {
     Shape {
@@ -76,12 +74,12 @@ fn good(s: &Shape) -> Owned {
     (commitments, point(s.num_vars as usize), values)
 }
 
-/// Run `case` under `grouping` with `proof`, in a transcript that has
-/// absorbed nothing; the refusal, and whether the transcript is untouched.
-/// The verifier takes no setup (`docs/spec/pcs.md` §7).
-fn run(case: &Case, grouping: Grouping, proof: &Proof) -> (Result<(), &'static str>, bool) {
+/// Run `case` with `proof`, in a transcript that has absorbed nothing; the
+/// refusal, and whether the transcript is untouched. The verifier takes no
+/// setup (`docs/spec/pcs.md` §7).
+fn run(case: &Case, proof: &Proof) -> (Result<(), &'static str>, bool) {
     let mut t = Transcript::new();
-    let got = verify_grouped(&mut t, &case.shards(), grouping, proof).map(drop);
+    let got = verify(&mut t, &case.shards(), proof).map(drop);
     let untouched = t.event_log().is_empty() && t.snapshot() == Transcript::new().snapshot();
     (got, untouched)
 }
@@ -169,15 +167,9 @@ fn every_refusal_comes_in_order_before_any_message() {
         },
     ];
     for case in &cases {
-        for g in GROUPINGS {
-            let (got, untouched) = run(case, g, &Proof::default());
-            assert_eq!(got, Err(case.want), "{}, {g:?}", case.name);
-            assert!(
-                untouched,
-                "{}, {g:?}: refused before any message",
-                case.name
-            );
-        }
+        let (got, untouched) = run(case, &Proof::default());
+        assert_eq!(got, Err(case.want), "{}", case.name);
+        assert!(untouched, "{}: refused before any message", case.name);
     }
 }
 
@@ -191,20 +183,16 @@ fn every_refusal_comes_in_order_before_any_message() {
 fn a_batch_no_table_plans_is_refused_after_its_commitments() {
     let big = shape(28, &[128]);
     let one = good(&big);
-    for g in GROUPINGS {
-        assert!(Schedule::new(&vec![big.clone(); 16], g).is_some(), "{g:?}");
-        assert!(Schedule::new(&vec![big.clone(); 32], g).is_none(), "{g:?}");
-    }
+    assert!(Schedule::new(&vec![big.clone(); 16]).is_some());
+    assert!(Schedule::new(&vec![big.clone(); 32]).is_none());
     let case = Case {
         name: "32 shards of 2^28 rows by 128 columns",
         shards: vec![one; 32],
         want: "no table plans the batch",
     };
-    for g in GROUPINGS {
-        let (got, untouched) = run(&case, g, &Proof::default());
-        assert_eq!(got, Err(case.want), "{g:?}");
-        assert!(untouched, "{g:?}");
-    }
+    let (got, untouched) = run(&case, &Proof::default());
+    assert_eq!(got, Err(case.want));
+    assert!(untouched);
 }
 
 /// A planned batch is held to its fold count, and only then reads its first
@@ -218,21 +206,19 @@ fn a_planned_batch_is_held_to_its_folds_before_its_first_fold() {
         shards: shapes.iter().map(good).collect(),
         want,
     };
-    for g in GROUPINGS {
-        let s = Schedule::new(&shapes, g).expect("a table plans it");
-        let folds = |n: usize| Proof {
-            folds: vec![empty(); n],
-            ..Proof::default()
-        };
-        let wrong = case("the proof has the wrong folds");
-        for n in [0, s.folds() - 1, s.folds() + 1] {
-            let (got, untouched) = run(&wrong, g, &folds(n));
-            assert_eq!(got, Err(wrong.want), "{n} folds, {g:?}");
-            assert!(untouched, "{g:?}");
-        }
-        let past = case("the opening has the wrong slices");
-        let (got, untouched) = run(&past, g, &folds(s.folds()));
-        assert_eq!(got, Err(past.want), "{g:?}");
-        assert!(untouched, "{g:?}");
+    let s = Schedule::new(&shapes).expect("a table plans it");
+    let folds = |n: usize| Proof {
+        folds: vec![empty(); n],
+        ..Proof::default()
+    };
+    let wrong = case("the proof has the wrong folds");
+    for n in [0, s.folds() - 1, s.folds() + 1] {
+        let (got, untouched) = run(&wrong, &folds(n));
+        assert_eq!(got, Err(wrong.want), "{n} folds");
+        assert!(untouched);
     }
+    let past = case("the opening has the wrong slices");
+    let (got, untouched) = run(&past, &folds(s.folds()));
+    assert_eq!(got, Err(past.want));
+    assert!(untouched);
 }

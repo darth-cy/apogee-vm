@@ -6,8 +6,7 @@ use core::ops::Range;
 use constants::transcript_tags::{PCS_CHALLENGE, PCS_MESSAGE};
 use field::{Fp, Fp2};
 use pcs_verify::params::{
-    Grouping, Level, Method, Schedule, Shape, Terminal as TerminalParams, D_F1, D_F2, GROUPING,
-    NONCES,
+    Level, Method, Schedule, Shape, Terminal as TerminalParams, D_F1, D_F2, NONCES,
 };
 use pcs_verify::proof::{Fold, Merge, Profile, Proof, Stage, Tensor, Terminal};
 use pcs_verify::relation::{
@@ -59,20 +58,10 @@ impl ShardOpener<'_> {
 }
 
 /// Open an opening batch: prove that every shard of `shards`, in order, takes
-/// its values at its point, under the protocol's grouping, [`GROUPING`], in
-/// the caller's live transcript `t`, which has absorbed everything that fixes
-/// the batch: every shard's commitments, point and claims.
+/// its values at its point, a group a shard (`docs/spec/pcs.md` §7.1), in the
+/// caller's live transcript `t`, which has absorbed everything that fixes the
+/// batch: every shard's commitments, point and claims.
 pub fn open(t: &mut Transcript, setup: &[Fp], shards: &[ShardOpener]) -> Proof {
-    open_grouped(t, setup, shards, GROUPING)
-}
-
-/// [`open`] under `grouping` (`docs/spec/pcs.md` §7.1).
-pub fn open_grouped(
-    t: &mut Transcript,
-    setup: &[Fp],
-    shards: &[ShardOpener],
-    grouping: Grouping,
-) -> Proof {
     assert!(!shards.is_empty(), "an opening batch has a shard");
     let shapes: Vec<Shape> = shards.iter().map(ShardOpener::shape).collect();
     for (sh, shape) in shards.iter().zip(&shapes) {
@@ -82,7 +71,7 @@ pub fn open_grouped(
             "a shard has one value per column"
         );
     }
-    let s = Schedule::plan(&shapes, grouping).unwrap_or_else(|r| panic!("{r}"));
+    let s = Schedule::plan(&shapes).unwrap_or_else(|r| panic!("{r}"));
     // The root's claims, one entry a group: its shard's point, and its column
     // groups' openers, sources and values.
     let root: Vec<Input> = s
@@ -1175,7 +1164,7 @@ fn quotients(
 /// lanes and sent Rice-coded, the native profile, which
 /// `pcs_verify::verify::recode` turns into the node's (R7); the quotients by
 /// exact division and the row weights after `α_T` (R5); and `σ_T` and its
-/// scan. Returns the terminal, its merge empty for [`open_grouped`] to fill,
+/// scan. Returns the terminal, its merge empty for [`open`] to fill,
 /// and the scan's setup claim.
 pub fn terminal(
     t: &mut Transcript,

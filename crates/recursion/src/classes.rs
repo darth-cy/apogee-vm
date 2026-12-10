@@ -4,8 +4,8 @@
 //! reaches — any mix of the supported pairs, in any order, of any length from
 //! 1 to `K` — or a conservative superset of them, never fewer.
 //!
-//! A batch's class is the native planner's (`pcs_verify::Schedule::plan`
-//! under shard grouping, [`class_of`]). Its layout (`pcs_verify::relation::
+//! A batch's class is the native planner's (`pcs_verify::Schedule::plan`,
+//! [`class_of`]). Its layout (`pcs_verify::relation::
 //! Layout`) is a sum of each group's parts but for the response region, where
 //! each group's response sits at a multiple of its own plane after the one
 //! before it: the order moves the alignment, so the same shards in another
@@ -49,7 +49,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use constants::family;
-use pcs_verify::params::{Level, Schedule, Shape, D_C, D_F1, D_F2, GROUPING, Q_BITS};
+use pcs_verify::params::{Level, Schedule, Shape, D_C, D_F1, D_F2, Q_BITS};
 use pcs_verify::relation::CHUNK;
 use pcs_verify::Refusal;
 use verifier_core::Kind;
@@ -93,11 +93,11 @@ pub fn kind_of(f: u32, h: u32) -> Option<Kind> {
 }
 
 /// A batch's root class: `μ`, its successor's `log₂` entries, and `ρ =
-/// ⌈log₂ rows⌉`, as `pcs_verify::Schedule::plan` lays the batch out under
-/// shard grouping; or the planner's refusal.
+/// ⌈log₂ rows⌉`, as `pcs_verify::Schedule::plan` lays the batch out; or the
+/// planner's refusal.
 pub fn class_of(kinds: &[Kind]) -> Result<(u32, u32), Refusal> {
     let shapes: Vec<Shape> = kinds.iter().map(Kind::shape).collect();
-    let schedule = Schedule::plan(&shapes, GROUPING)?;
+    let schedule = Schedule::plan(&shapes)?;
     Ok(class_of_schedule(schedule))
 }
 

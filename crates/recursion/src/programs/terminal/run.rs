@@ -23,7 +23,7 @@
 
 use constants::transcript_tags::CLAIM_MERGE;
 use field::{Fp, Fp2};
-use pcs_verify::params::{Grouping, SETUP_VARS};
+use pcs_verify::params::SETUP_VARS;
 use pcs_verify::proof::{Merge, Profile, Proof, Response, Terminal};
 use pcs_verify::verify::recode;
 use pcs_verify::{Error, Schedule, SetupClaim, Shape, Shard};
@@ -337,21 +337,20 @@ pub fn run_whole(
 }
 
 /// The whole opening `proof` of `shards` natively, the node's
-/// `pcs_verify::verify_grouped`: `opening::run`'s folds, from the batch
-/// transcript `sponge`, then `TERMINAL`. `kinds` and `first` are as
-/// `opening::run` takes them. Returns the folds and what the terminal
-/// leaves, or the first refusal.
+/// `pcs_verify::verify`: `opening::run`'s folds, from the batch transcript
+/// `sponge`, then `TERMINAL`. `kinds` and `first` are as `opening::run` takes
+/// them. Returns the folds and what the terminal leaves, or the first
+/// refusal.
 pub fn opening(
     kinds: &[Kind],
     shards: &[Shard],
-    grouping: Grouping,
     proof: &Proof,
     first: u32,
     sponge: Saved<Fp2>,
 ) -> Result<(Folded, Ended), Refusal> {
-    let folded = folds(kinds, shards, grouping, proof, first, sponge)?;
+    let folded = folds(kinds, shards, proof, first, sponge)?;
     let shapes: Vec<Shape> = kinds.iter().map(Kind::shape).collect();
-    let schedule = Schedule::new(&shapes, grouping).expect("the folds ran on its schedule");
+    let schedule = Schedule::new(&shapes).expect("the folds ran on its schedule");
     let last = proof.folds.last().expect("the folds ran");
     let ended = run(&schedule, &folded, &last.successor, &proof.terminal)?;
     Ok((folded, ended))
@@ -363,14 +362,13 @@ pub fn opening(
 pub fn opening_whole(
     kinds: &[Kind],
     shards: &[Shard],
-    grouping: Grouping,
     proof: &Proof,
     first: u32,
     sponge: Saved<Fp2>,
 ) -> Result<(Folded, Ended), Refusal> {
-    let folded = folds_whole(kinds, shards, grouping, proof, first, sponge)?;
+    let folded = folds_whole(kinds, shards, proof, first, sponge)?;
     let shapes: Vec<Shape> = kinds.iter().map(Kind::shape).collect();
-    let schedule = Schedule::new(&shapes, grouping).expect("the folds ran on its schedule");
+    let schedule = Schedule::new(&shapes).expect("the folds ran on its schedule");
     let last = proof.folds.last().expect("the folds ran");
     let ended = run_whole(&schedule, &folded, &last.successor, &proof.terminal)?;
     Ok((folded, ended))

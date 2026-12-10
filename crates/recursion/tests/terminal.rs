@@ -3,9 +3,9 @@
 //! `pcs_verify::verify`'s terminal and `setup::merge`:
 //!
 //! - after the folds of the pcs tests' synthetic batches — one shard and
-//!   several, under both groupings, and a tail of every fold kind —
-//!   `TERMINAL` returns `verify`'s claim, which holds of the setup, the
-//!   response in the node's lanes or Rice-coded;
+//!   several, and a tail of every fold kind — `TERMINAL` returns `verify`'s
+//!   claim, which holds of the setup, the response in the node's lanes or
+//!   Rice-coded;
 //! - every terminal and merge message altered is refused with `verify`'s
 //!   class and message, a count or a length by the plan; images not the last
 //!   fold's successor are refused as `CARRY`;
@@ -29,10 +29,10 @@ mod batches;
 
 use std::sync::OnceLock;
 
-use batches::{batch, open, shards, Batch, BOTH, FIVE};
+use batches::{batch, open, shards, Batch, FIVE};
 use constants::transcript_tags::{PCS_CHALLENGE, PCS_MESSAGE};
 use field::{Fp, Fp2};
-use pcs_verify::params::{euclid_cap, Grouping, Terminal as Params, FAMILY_64};
+use pcs_verify::params::{euclid_cap, Terminal as Params, FAMILY_64};
 use pcs_verify::proof::{Merge, Profile, Proof, Response, Terminal};
 use pcs_verify::ring::{embed_eval, fp, powers};
 use pcs_verify::setup::{merge_target, merged_weight};
@@ -40,7 +40,7 @@ use pcs_verify::verify::{
     absorb_round, interpolate, isqrt, recode, round_values, terminal_weight_at,
 };
 use pcs_verify::SETUP_VARS;
-use pcs_verify::{check_claim, setup_eval, verify_grouped, Schedule, SetupClaim, Shape, Shard};
+use pcs_verify::{check_claim, setup_eval, verify, Schedule, SetupClaim, Shape, Shard};
 use poly::eq_table;
 use recursion::programs::open::run::Refusal;
 use recursion::programs::opening::run::{fresh, kinds_of, Folded};
@@ -87,13 +87,13 @@ const ONE_GROUPS: [&[usize]; 1] = [&[0, 1]];
 const FIVE_GROUPS: [&[usize]; 5] = [&[0, 1, 2], &[0, 2], &[0, 1], &[0, 1, 2], &[0, 2]];
 const THREE_GROUPS: [&[usize]; 3] = [&[0, 1], &[0, 1, 2], &[0, 1, 2]];
 
-/// A batch and its opening under each grouping of [`BOTH`]: as the prover
-/// sends it, Rice-coded, and in the node profile, its response in lanes.
+/// A batch and its opening: as the prover sends it, Rice-coded, and in the
+/// node profile, its response in lanes.
 struct Opened {
     batch: Batch,
     groups: &'static [&'static [usize]],
-    rice: [Proof; 2],
-    lanes: [Proof; 2],
+    rice: Proof,
+    lanes: Proof,
 }
 
 impl Opened {
@@ -104,14 +104,11 @@ impl Opened {
         keys: &[(usize, usize)],
     ) -> Opened {
         let batch = batch(seed, shapes, keys);
-        let rice = BOTH.map(|g| open(&batch, g));
-        let lanes = core::array::from_fn(|i| {
-            let mut p = rice[i].clone();
-            let tm = schedule(&batch, BOTH[i]).terminal;
-            p.terminal.response =
-                recode(&tm, &p.terminal.response, Profile::Node).expect("an honest response");
-            p
-        });
+        let rice = open(&batch);
+        let mut lanes = rice.clone();
+        let tm = schedule(&batch).terminal;
+        lanes.terminal.response =
+            recode(&tm, &rice.terminal.response, Profile::Node).expect("an honest response");
         Opened {
             batch,
             groups,
@@ -142,22 +139,21 @@ fn three() -> &'static Opened {
     O.get_or_init(|| Opened::new(41, &THREE, &THREE_GROUPS, &[(1, 2)]))
 }
 
-fn schedule(b: &Batch, grouping: Grouping) -> Schedule {
+fn schedule(b: &Batch) -> Schedule {
     let shapes: Vec<Shape> = b.shards.iter().map(|s| s.shape.clone()).collect();
-    Schedule::new(&shapes, grouping).expect("a table plans it")
+    Schedule::new(&shapes).expect("a table plans it")
 }
 
 /// The node's opening of `proof` over `b`'s shards, from a fresh transcript:
 /// the folds, then `TERMINAL`.
-fn node(o: &Opened, grouping: Grouping, proof: &Proof) -> Result<(Folded, Ended), Refusal> {
+fn node(o: &Opened, proof: &Proof) -> Result<(Folded, Ended), Refusal> {
     let sh = shards(&o.batch);
-    opening(&o.kinds(&sh), &sh, grouping, proof, 0, fresh())
+    opening(&o.kinds(&sh), &sh, proof, 0, fresh())
 }
 
-/// `verify_grouped`'s answer, in a fresh transcript.
-fn native(b: &Batch, grouping: Grouping, proof: &Proof) -> Result<SetupClaim, VerifyError> {
-    verify_grouped(&mut Transcript::new(), &shards(b), grouping, proof)
-        .map_err(VerifyError::Opening)
+/// `verify`'s answer, in a fresh transcript.
+fn native(b: &Batch, proof: &Proof) -> Result<SetupClaim, VerifyError> {
+    verify(&mut Transcript::new(), &shards(b), proof).map_err(VerifyError::Opening)
 }
 
 /// The lanes of a node-profile response.
@@ -171,24 +167,21 @@ fn lanes_mut(p: &mut Proof) -> &mut Vec<Fp> {
 #[test]
 fn terminal_returns_verifys_claim_on_every_honest_batch() {
     for o in [one(), five(), three()] {
-        for (i, grouping) in BOTH.iter().enumerate() {
-            for proof in [&o.lanes[i], &o.rice[i]] {
-                let want = native(&o.batch, *grouping, proof).expect("verify accepts it");
-                let (folded, ended) =
-                    node(o, *grouping, proof).unwrap_or_else(|r| panic!("{grouping:?}: {r:?}"));
-                assert_eq!(ended.claim, want, "{grouping:?}: the merge's claim");
-                assert_eq!(check_claim(&o.batch.setup.0, &ended.claim), Ok(()));
-                assert_eq!(
-                    check_claim(&o.batch.setup.0, &ended.terminal),
-                    Ok(()),
-                    "{grouping:?}: the terminal's scan's claim is true"
-                );
-                assert_eq!(
-                    folded.claims.len(),
-                    schedule(&o.batch, *grouping).folds(),
-                    "the merge takes a claim a fold, then the terminal's"
-                );
-            }
+        for proof in [&o.lanes, &o.rice] {
+            let want = native(&o.batch, proof).expect("verify accepts it");
+            let (folded, ended) = node(o, proof).unwrap_or_else(|r| panic!("{r:?}"));
+            assert_eq!(ended.claim, want, "the merge's claim");
+            assert_eq!(check_claim(&o.batch.setup.0, &ended.claim), Ok(()));
+            assert_eq!(
+                check_claim(&o.batch.setup.0, &ended.terminal),
+                Ok(()),
+                "the terminal's scan's claim is true"
+            );
+            assert_eq!(
+                folded.claims.len(),
+                schedule(&o.batch).folds(),
+                "the merge takes a claim a fold, then the terminal's"
+            );
         }
     }
 }
@@ -371,24 +364,18 @@ fn after_folds(s: &Schedule, folded: &Folded, proof: &Proof) -> Result<Ended, Re
 #[test]
 fn every_terminal_message_altered_is_refused_as_natively() {
     for o in [one(), three()] {
-        for (i, grouping) in BOTH.iter().enumerate() {
-            let proof = &o.lanes[i];
-            let s = schedule(&o.batch, *grouping);
-            let term = Term::new(&s);
-            let (folded, _) = node(o, *grouping, proof).expect("accepted");
-            for (name, alter) in alterations(&term, proof) {
-                let mut p = proof.clone();
-                alter(&mut p);
-                let want = native(&o.batch, *grouping, &p)
-                    .err()
-                    .unwrap_or_else(|| panic!("{grouping:?}, {name}: verify accepts it"));
-                let got = after_folds(&s, &folded, &p).err();
-                assert_eq!(
-                    got.as_ref().map(Refusal::class),
-                    Some(&want),
-                    "{grouping:?}, {name}"
-                );
-            }
+        let proof = &o.lanes;
+        let s = schedule(&o.batch);
+        let term = Term::new(&s);
+        let (folded, _) = node(o, proof).expect("accepted");
+        for (name, alter) in alterations(&term, proof) {
+            let mut p = proof.clone();
+            alter(&mut p);
+            let want = native(&o.batch, &p)
+                .err()
+                .unwrap_or_else(|| panic!("{name}: verify accepts it"));
+            let got = after_folds(&s, &folded, &p).err();
+            assert_eq!(got.as_ref().map(Refusal::class), Some(&want), "{name}");
         }
     }
 }
@@ -396,13 +383,13 @@ fn every_terminal_message_altered_is_refused_as_natively() {
 #[test]
 fn a_message_of_the_wrong_count_or_length_is_refused_by_the_plan() {
     let o = three();
-    let proof = &o.lanes[0];
-    let s = schedule(&o.batch, Grouping::Shard);
-    let (folded, _) = node(o, Grouping::Shard, proof).expect("accepted");
+    let proof = &o.lanes;
+    let s = schedule(&o.batch);
+    let (folded, _) = node(o, proof).expect("accepted");
     for (name, alter) in misshapen() {
         let mut p = proof.clone();
         alter(&mut p);
-        let want = native(&o.batch, Grouping::Shard, &p)
+        let want = native(&o.batch, &p)
             .err()
             .unwrap_or_else(|| panic!("{name}: verify accepts it"));
         match after_folds(&s, &folded, &p) {
@@ -417,17 +404,17 @@ fn a_message_of_the_wrong_count_or_length_is_refused_by_the_plan() {
 #[test]
 fn a_rice_code_is_read_as_its_lanes() {
     let o = one();
-    let rice = &o.rice[0];
-    let s = schedule(&o.batch, Grouping::Shard);
-    let (folded, ended) = node(o, Grouping::Shard, rice).expect("accepted");
-    let (_, lanes) = node(o, Grouping::Shard, &o.lanes[0]).expect("accepted");
+    let rice = &o.rice;
+    let s = schedule(&o.batch);
+    let (folded, ended) = node(o, rice).expect("accepted");
+    let (_, lanes) = node(o, &o.lanes).expect("accepted");
     assert_eq!(ended, lanes, "one proof in two encodings");
     let mut p = rice.clone();
     match &mut p.terminal.response {
         Response::Rice(code) => code.push(0),
         Response::Lanes(_) => panic!("the prover's response is Rice-coded"),
     }
-    let want = native(&o.batch, Grouping::Shard, &p).expect_err("refused");
+    let want = native(&o.batch, &p).expect_err("refused");
     assert_eq!(
         want,
         VerifyError::Opening("the response code has trailing bytes")
@@ -445,9 +432,9 @@ fn a_rice_code_is_read_as_its_lanes() {
 #[test]
 fn images_not_the_last_folds_successor_are_refused() {
     let o = three();
-    let proof = &o.lanes[0];
-    let s = schedule(&o.batch, Grouping::Shard);
-    let (folded, _) = node(o, Grouping::Shard, proof).expect("accepted");
+    let proof = &o.lanes;
+    let s = schedule(&o.batch);
+    let (folded, _) = node(o, proof).expect("accepted");
     let honest = &proof.folds.last().expect("a fold").successor;
     assert!(run(&s, &folded, honest, &proof.terminal).is_ok());
     for (i, j) in [(0, 0), (honest.len() - 1, 17)] {
@@ -983,47 +970,39 @@ fn the_terminals_arithmetic_is_pcs_verifys() {
 #[test]
 fn a_batchs_terminal_class_is_its_schedules() {
     for o in [one(), five(), three()] {
-        for (i, grouping) in BOTH.iter().enumerate() {
-            let s = schedule(&o.batch, *grouping);
-            let term = Term::new(&s);
-            assert_eq!(term.tm, s.terminal);
-            assert_eq!(term.folds, s.folds());
-            let images = &o.lanes[i].folds.last().expect("a fold").successor;
-            assert_eq!(images.len(), term.blocks(), "{grouping:?}");
-            assert!(images.iter().all(|x| x.len() == term.tm.n_a * term.tm.d_a));
-            assert_eq!(o.lanes[i].terminal.partials.len(), term.blocks());
-            assert_eq!(o.lanes[i].terminal.tensor.rounds.len() + 1, term.vars());
-        }
+        let s = schedule(&o.batch);
+        let term = Term::new(&s);
+        assert_eq!(term.tm, s.terminal);
+        assert_eq!(term.folds, s.folds());
+        let images = &o.lanes.folds.last().expect("a fold").successor;
+        assert_eq!(images.len(), term.blocks());
+        assert!(images.iter().all(|x| x.len() == term.tm.n_a * term.tm.d_a));
+        assert_eq!(o.lanes.terminal.partials.len(), term.blocks());
+        assert_eq!(o.lanes.terminal.tensor.rounds.len() + 1, term.vars());
     }
 }
 
 // -- the shared walk against the whole terminal ----------------------------------------
 
 /// **The walk gives the whole terminal's values** (`docs/spec/recursion.md`
-/// §6.4 items 2 and 3): on every honest batch, under both groupings, its
-/// response in lanes or Rice-coded, the node's opening — `PROFILE`'s shared
-/// `B` profile and the response's walk — leaves the folds and the claims the
-/// whole programs leave.
+/// §6.4 items 2 and 3): on every honest batch, its response in lanes or
+/// Rice-coded, the node's opening — `PROFILE`'s shared `B` profile and the
+/// response's walk — leaves the folds and the claims the whole programs
+/// leave.
 #[test]
 fn the_shared_parts_give_the_whole_programs_claims_on_every_honest_batch() {
     for o in [one(), five(), three()] {
-        for (i, grouping) in BOTH.iter().enumerate() {
-            for proof in [&o.lanes[i], &o.rice[i]] {
-                let sh = shards(&o.batch);
-                let kinds = o.kinds(&sh);
-                let (wf, we) = opening_whole(&kinds, &sh, *grouping, proof, 0, fresh())
-                    .unwrap_or_else(|r| panic!("{grouping:?}: the whole refuses: {r:?}"));
-                let (sf, se) = node(o, *grouping, proof)
-                    .unwrap_or_else(|r| panic!("{grouping:?}: the shared refuse: {r:?}"));
-                assert_eq!(
-                    se, we,
-                    "{grouping:?}: the terminal's and the merge's claims"
-                );
-                assert_eq!(sf.claims, wf.claims, "{grouping:?}: the folds' claims");
-                assert_eq!(sf.last, wf.last, "{grouping:?}: the last fold's pass");
-                assert_eq!(sf.sponge, wf.sponge, "{grouping:?}: the transcript");
-                assert_eq!(sf.chain, wf.chain, "{grouping:?}: the consumer chain");
-            }
+        for proof in [&o.lanes, &o.rice] {
+            let sh = shards(&o.batch);
+            let kinds = o.kinds(&sh);
+            let (wf, we) = opening_whole(&kinds, &sh, proof, 0, fresh())
+                .unwrap_or_else(|r| panic!("the whole refuses: {r:?}"));
+            let (sf, se) = node(o, proof).unwrap_or_else(|r| panic!("the shared refuse: {r:?}"));
+            assert_eq!(se, we, "the terminal's and the merge's claims");
+            assert_eq!(sf.claims, wf.claims, "the folds' claims");
+            assert_eq!(sf.last, wf.last, "the last fold's pass");
+            assert_eq!(sf.sponge, wf.sponge, "the transcript");
+            assert_eq!(sf.chain, wf.chain, "the consumer chain");
         }
     }
 }
@@ -1033,24 +1012,22 @@ fn the_shared_parts_give_the_whole_programs_claims_on_every_honest_batch() {
 #[test]
 fn every_terminal_message_altered_is_refused_alike_by_the_walk_and_the_whole() {
     for o in [one(), three()] {
-        for (i, grouping) in BOTH.iter().enumerate() {
-            let proof = &o.lanes[i];
-            let s = schedule(&o.batch, *grouping);
-            let term = Term::new(&s);
-            let (folded, _) = node(o, *grouping, proof).expect("accepted");
-            let images = &proof.folds.last().expect("a fold").successor;
-            for (name, alter) in alterations(&term, proof) {
-                let mut p = proof.clone();
-                alter(&mut p);
-                let whole = run_whole(&s, &folded, images, &p.terminal).err();
-                let shared = run(&s, &folded, images, &p.terminal).err();
-                assert!(whole.is_some(), "{grouping:?}, {name}: the whole refuses");
-                assert_eq!(
-                    shared.as_ref().map(Refusal::class),
-                    whole.as_ref().map(Refusal::class),
-                    "{grouping:?}, {name}"
-                );
-            }
+        let proof = &o.lanes;
+        let s = schedule(&o.batch);
+        let term = Term::new(&s);
+        let (folded, _) = node(o, proof).expect("accepted");
+        let images = &proof.folds.last().expect("a fold").successor;
+        for (name, alter) in alterations(&term, proof) {
+            let mut p = proof.clone();
+            alter(&mut p);
+            let whole = run_whole(&s, &folded, images, &p.terminal).err();
+            let shared = run(&s, &folded, images, &p.terminal).err();
+            assert!(whole.is_some(), "{name}: the whole refuses");
+            assert_eq!(
+                shared.as_ref().map(Refusal::class),
+                whole.as_ref().map(Refusal::class),
+                "{name}"
+            );
         }
     }
 }

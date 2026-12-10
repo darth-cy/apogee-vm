@@ -43,8 +43,8 @@ mod table;
 pub mod verify;
 
 pub use budget::{Ledger, Refusal};
-pub use params::{Grouping, Schedule, Shape, GROUPING, SETUP_LEN, SETUP_VARS};
+pub use params::{Schedule, Shape, SETUP_LEN, SETUP_VARS};
 pub use proof::{Commitment, Proof};
 pub use sample::Setup;
 pub use setup::{check_claim, setup_eval, SetupClaim};
-pub use verify::{setup_need, verify, verify_grouped, Error, Shard};
+pub use verify::{setup_need, verify, Error, Shard};

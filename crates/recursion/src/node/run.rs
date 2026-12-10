@@ -35,7 +35,7 @@ use std::sync::Arc;
 
 use constants::guest_memory::{ADVICE_ORIGIN, PUBLIC_INPUT_ORIGIN, PUBLIC_OUTPUT_ORIGIN};
 use field::{Fp, Fp2};
-use pcs_verify::params::{Grouping, SETUP_VARS};
+use pcs_verify::params::SETUP_VARS;
 use pcs_verify::SetupClaim;
 use transcript::Digest;
 use verifier_core::{
@@ -715,7 +715,7 @@ impl Runner {
         let state = [Blob::Batch, Blob::Pending];
         let sided = [Blob::Batch, Blob::Pending, Blob::Side];
         let shapes = shapes(opened)?;
-        let schedule = pcs_verify::Schedule::new(&shapes, Grouping::Shard)
+        let schedule = pcs_verify::Schedule::new(&shapes)
             .ok_or_else(|| refused("no table plans the batch"))?;
         check(
             proof.folds.len() == schedule.folds(),

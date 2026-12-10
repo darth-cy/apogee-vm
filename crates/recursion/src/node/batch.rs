@@ -30,13 +30,12 @@
 //! `RESPONSE` it is `D`, the deferred checks `TERMINAL` computed, which
 //! `RESPONSE_END` makes.
 //!
-//! Every batch is grouped by shard (`Grouping::Shard`): `GROUP(κ)` takes
-//! the shard at `B.s`, of kind `κ`, and `ROOT_END(μ)` holds the chain the
-//! `GROUP`s extended to the one the `SHARD`s did (§3.5), each link carrying
-//! its shard's kind, so the shards `a … b − 1` are the groups, in order,
-//! kind by kind (§5.1). The tail and the terminal are functions of `μ`
-//! alone (R10): each program from `ROOT_END` on seals `P` with `μ`'s class
-//! as a constant.
+//! Every batch is grouped by shard: `GROUP(κ)` takes the shard at `B.s`, of
+//! kind `κ`, and `ROOT_END(μ)` holds the chain the `GROUP`s extended to the
+//! one the `SHARD`s did (§3.5), each link carrying its shard's kind, so the
+//! shards `a … b − 1` are the groups, in order, kind by kind (§5.1). The
+//! tail and the terminal are functions of `μ` alone (R10): each program from
+//! `ROOT_END` on seals `P` with `μ`'s class as a constant.
 
 use constants::recursion::{phase, seal};
 use constants::transcript_tags as tags;

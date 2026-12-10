@@ -17,7 +17,7 @@
 
 use constants::guest_memory::ADVICE_ORIGIN;
 use field::{Fp, Fp2};
-use pcs_verify::params::{Grouping, Method, SETUP_VARS};
+use pcs_verify::params::{Method, SETUP_VARS};
 use pcs_verify::proof::{Fold, Proof, Round};
 use pcs_verify::{SetupClaim, Shape, Shard};
 use transcript::{Digest as LaneDigest, RATE, WIDTH};
@@ -250,8 +250,7 @@ pub struct Folded {
     pub last: Passed<Fp2>,
     /// The batch transcript after the last fold's last message.
     pub sponge: Saved<Fp2>,
-    /// The consumer claim chain under `Grouping::Shard`, a link a shard from
-    /// 0; 0 under another grouping.
+    /// The consumer claim chain, a link a shard from 0.
     pub chain: LaneDigest,
     /// Each call's program, in order.
     pub calls: Vec<String>,
@@ -287,13 +286,13 @@ pub(crate) fn setup_claim(c: &Claim<Fp2>) -> SetupClaim {
     }
 }
 
-/// The folds of the opening `proof` of `shards` under `grouping`, natively
-/// as the node runs them: `ROOT` resumed in the batch transcript `sponge`,
-/// `PROFILE`, a `GROUP` a group, each reading `PROFILE`'s `B` profile,
-/// `ROOT_END`, a `FOLD` a later level. `kinds` are the shards' (their
-/// shapes `shards`'), `first` the first shard's statement position, which
-/// the claim chain's links carry with each shard's kind. Returns what the
-/// terminal and the merge take, or the first refusal, the plan's or a call's.
+/// The folds of the opening `proof` of `shards`, natively as the node runs
+/// them: `ROOT` resumed in the batch transcript `sponge`, `PROFILE`, a
+/// `GROUP` a group, each reading `PROFILE`'s `B` profile, `ROOT_END`, a
+/// `FOLD` a later level. `kinds` are the shards' (their shapes `shards`'),
+/// `first` the first shard's statement position, which the claim chain's
+/// links carry with each shard's kind. Returns what the terminal and the
+/// merge take, or the first refusal, the plan's or a call's.
 ///
 /// The bodies alone, over a batch of no shape as `pcs_verify::verify` takes
 /// one: no O2a and every group a shard. The node's phase programs add O2a
@@ -301,12 +300,11 @@ pub(crate) fn setup_claim(c: &Claim<Fp2>) -> SetupClaim {
 pub fn run(
     kinds: &[Kind],
     shards: &[Shard],
-    grouping: Grouping,
     proof: &Proof,
     first: u32,
     sponge: Saved<Fp2>,
 ) -> Result<Folded, Refusal> {
-    run_with(kinds, shards, grouping, proof, first, sponge, true)
+    run_with(kinds, shards, proof, first, sponge, true)
 }
 
 /// [`run`] with no `PROFILE`, each `GROUP` computing its own `B` profile:
@@ -314,18 +312,16 @@ pub fn run(
 pub fn run_whole(
     kinds: &[Kind],
     shards: &[Shard],
-    grouping: Grouping,
     proof: &Proof,
     first: u32,
     sponge: Saved<Fp2>,
 ) -> Result<Folded, Refusal> {
-    run_with(kinds, shards, grouping, proof, first, sponge, false)
+    run_with(kinds, shards, proof, first, sponge, false)
 }
 
 fn run_with(
     kinds: &[Kind],
     shards: &[Shard],
-    grouping: Grouping,
     proof: &Proof,
     first: u32,
     sponge: Saved<Fp2>,
@@ -337,7 +333,7 @@ fn run_with(
         shapes,
         "the kinds are the shards'"
     );
-    let r = Root::new(kinds, grouping).ok_or(refused("no table plans the batch"))?;
+    let r = Root::new(kinds).ok_or(refused("no table plans the batch"))?;
     let schedule = r.plan.schedule.clone();
     check(
         proof.folds.len() == schedule.folds(),
@@ -372,8 +368,7 @@ fn run_with(
         false => None,
     };
 
-    // A GROUP a group, each extending the consumer claim chain under
-    // `Grouping::Shard`.
+    // A GROUP a group, each extending the consumer claim chain.
     let mut chain = [Fp::ZERO; RATE];
     for g in 0..r.groups() {
         let group_of = &schedule.groups[g];
@@ -403,10 +398,7 @@ fn run_with(
             let chi: [Fp2; RATE] = core::array::from_fn(|j| chi[j]);
             let f = n.map(|n| b.load_ext(cur.take(2 * n), n));
             let read = group_with(b, &r, g, &mut p, f.as_deref(), cur);
-            let next = match grouping {
-                Grouping::Shard => claim_link(b, &chi, s, &r.kinds[group_of.shard], &read),
-                Grouping::Commitment => chi,
-            };
+            let next = claim_link(b, &chi, s, &r.kinds[group_of.shard], &read);
             (p, next)
         })?;
         pending = p;

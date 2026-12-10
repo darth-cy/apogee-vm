@@ -4,10 +4,10 @@
 //! A shard's root level, which each of its commitments is formed under, is a
 //! function of its shape alone ([`Shape::root`]), so a commitment is formed
 //! before the batch that opens it is known. A schedule is a deterministic,
-//! integer-only function of a batch's shapes, in order, and its grouping, so
-//! the prover and the verifier derive the same one; everything after the root
-//! is a function of the root successor's class `2^μ` alone, and a root level
-//! is still chosen on v2.0.0's layout ([`v2_successor_len`]). It stays inside the
+//! integer-only function of a batch's shapes, in order, so the prover and
+//! the verifier derive the same one; everything after the root is a function
+//! of the root successor's class `2^μ` alone, and a root level is still
+//! chosen on v2.0.0's layout ([`v2_successor_len`]). It stays inside the
 //! paper's analyzed family F1–F3 (Def. 9.2): levels 0 and 1 fold by direct
 //! coefficient packing under coefficient-ℓ∞ bounds, every later level and the
 //! terminal by evaluation trace under Euclidean bounds, every ring row is
@@ -206,26 +206,13 @@ pub struct Shape {
     pub columns: Vec<usize>,
 }
 
-/// Which of a batch's commitments one response folds (`docs/spec/pcs.md` §7.1):
-/// a constant of the batch's shape.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Grouping {
-    /// One group a shard: its column groups' slice lists in order.
-    Shard,
-    /// One group a column group, the paper's wording: a response each.
-    Commitment,
-}
-
-/// The protocol's grouping, under which v2.0.0 opened a shard.
-pub const GROUPING: Grouping = Grouping::Shard;
-
-/// One opening group of a batch's root: commitments of one shard, formed under
-/// its root level, opened at its point and folded by one response.
+/// One opening group of a batch's root: every commitment of one shard, formed
+/// under its root level, opened at its point and folded by one response.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Group {
     /// The shard, an index into [`Schedule::shapes`].
     pub shard: usize,
-    /// Its column groups, indices into the shard's `columns`.
+    /// Its column groups, indices into the shard's `columns`: all of them.
     pub commitments: Range<usize>,
     /// The shard's root level with the group's own `input_len` and `blocks`
     /// and the batch's `open_blocks` and `n_d`. Every other field is the
@@ -242,9 +229,7 @@ pub struct Group {
 pub struct Schedule {
     /// The batch's shards' shapes, in order.
     pub shapes: Vec<Shape>,
-    pub grouping: Grouping,
-    /// The root, level 0: every group of the batch, shard by shard, a shard's
-    /// in layout order.
+    /// The root, level 0: a group a shard, in the batch's order.
     pub groups: Vec<Group>,
     /// Every fold after the root: `levels[0]` is level 1.
     pub levels: Vec<Level>,
@@ -310,8 +295,8 @@ impl Shape {
     /// (`docs/spec/pcs.md` §3, §5): packing at `d_A = 2048` over full-field
     /// sources, blocks within a column, each column group sliced on its own,
     /// its block length the admitted one with the shortest successor of the
-    /// shard opened alone (`Grouping::Shard`) as v2.0.0 laid it out
-    /// ([`v2_successor_len`]): R10 moves no root level and no commitment.
+    /// shard opened alone as v2.0.0 laid it out ([`v2_successor_len`]): R10
+    /// moves no root level and no commitment.
     /// `None` for a shape out of range, or one no table row covers, which no
     /// registered shape is.
     pub fn root(&self) -> Option<Level> {
@@ -418,29 +403,28 @@ pub fn v2_successor_len(l: &Level, commitments: &[usize]) -> usize {
 }
 
 impl Schedule {
-    /// The schedule of a batch of shards of `shapes`, in order, under
-    /// `grouping` (`docs/spec/pcs.md` §5): [`Schedule::plan`]'s, `None` where
-    /// it refuses.
-    pub fn new(shapes: &[Shape], grouping: Grouping) -> Option<Schedule> {
-        Schedule::plan(shapes, grouping).ok()
+    /// The schedule of a batch of shards of `shapes`, in order
+    /// (`docs/spec/pcs.md` §5): [`Schedule::plan`]'s, `None` where it refuses.
+    pub fn new(shapes: &[Shape]) -> Option<Schedule> {
+        Schedule::plan(shapes).ok()
     }
 
-    /// The schedule of a batch of shards of `shapes`, in order, under
-    /// `grouping` (`docs/spec/pcs.md` §5): each group under its shard's root
-    /// level, one opening matrix over the batch's blocks, then the rule after
-    /// the root from the root's successor length; returned only within the
+    /// The schedule of a batch of shards of `shapes`, in order
+    /// (`docs/spec/pcs.md` §5): a group a shard, under its root level, one
+    /// opening matrix over the batch's blocks, then the rule after the root
+    /// from the root's successor length; returned only within the
     /// Fiat–Shamir budget, (219) and (172) (§5.1). Refused as unplanned for
     /// no shard, a shape out of range, or a batch no table plans — a rank the
     /// plan needs that no row covers — and with its ledger for a schedule
     /// past either bound.
-    pub fn plan(shapes: &[Shape], grouping: Grouping) -> Result<Schedule, Refusal> {
-        let s = Schedule::tabled(shapes, grouping).ok_or(Refusal::Unplanned)?;
+    pub fn plan(shapes: &[Shape]) -> Result<Schedule, Refusal> {
+        let s = Schedule::tabled(shapes).ok_or(Refusal::Unplanned)?;
         Ledger::of(&s).check()?;
         Ok(s)
     }
 
     /// The schedule the tables plan, before the budget is held to it.
-    fn tabled(shapes: &[Shape], grouping: Grouping) -> Option<Schedule> {
+    fn tabled(shapes: &[Shape]) -> Option<Schedule> {
         // A root level is its shape's alone: found once a distinct shape.
         let mut roots: Vec<(&Shape, Level)> = Vec::new();
         let mut groups = Vec::new();
@@ -454,22 +438,15 @@ impl Schedule {
                 }
             };
             let per_column = (1usize << shape.num_vars) / root.block_len();
-            let k = shape.columns.len();
-            let ranges: Vec<Range<usize>> = match grouping {
-                Grouping::Shard => core::iter::once(0..k).collect(),
-                Grouping::Commitment => (0..k).map(|i| i..i + 1).collect(),
-            };
-            for commitments in ranges {
-                let columns: usize = shape.columns[commitments.clone()].iter().sum();
-                let mut level = root.clone();
-                level.input_len = columns << shape.num_vars;
-                level.blocks = columns * per_column;
-                groups.push(Group {
-                    shard,
-                    commitments,
-                    level,
-                });
-            }
+            let columns: usize = shape.columns.iter().sum();
+            let mut level = root;
+            level.input_len = columns << shape.num_vars;
+            level.blocks = columns * per_column;
+            groups.push(Group {
+                shard,
+                commitments: 0..shape.columns.len(),
+                level,
+            });
         }
         // One opening matrix binds every group's partials, applied in slices
         // of at most `OPEN_SLICE` of the batch's blocks; `n_d` is ranked at one
@@ -495,7 +472,6 @@ impl Schedule {
         let (levels, terminal) = tail(len)?;
         let s = Schedule {
             shapes: shapes.to_vec(),
-            grouping,
             groups,
             levels,
             terminal,

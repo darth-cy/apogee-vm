@@ -22,7 +22,7 @@ use emulator::GuestIo;
 use field::{Fp, Fp2};
 use pcs_verify::proof::Profile;
 use pcs_verify::verify::recode;
-use pcs_verify::{Schedule, Shape, GROUPING};
+use pcs_verify::{Schedule, Shape};
 use verifier::{verify_block, BlockProof, SetupClaim, VerifyError, VerifyingKey};
 use verifier_core::wire::Writer;
 use verifier_core::{
@@ -298,7 +298,7 @@ fn the_reference_proofs_seven_bit_flipped_copies_are_refused() {
             opening_shape(&circuit.artifact)
         })
         .collect();
-    let s = Schedule::new(&shapes, GROUPING).expect("a table plans the batch");
+    let s = Schedule::new(&shapes).expect("a table plans the batch");
     let terminal = &mut node.openings[0].opening.terminal;
     terminal.response =
         recode(&s.terminal, &terminal.response, Profile::Node).expect("an honest response");

@@ -1530,7 +1530,6 @@ pub fn kappa_at<B: Builder>(
 // -- the native run ------------------------------------------------------------------
 
 use field::Fp as Lane64;
-use pcs_verify::params::Grouping;
 use pcs_verify::proof::Proof;
 use pcs_verify::Shard;
 use transcript::WIDTH;
@@ -1551,11 +1550,11 @@ pub struct Fixed {
     pub profile: usize,
 }
 
-/// The folds of the opening `proof` of `shards`, of kinds `kinds`, under
-/// `Grouping::Shard`, natively through the generic programs: `SHARD`'s
-/// totals, `OPENINGS`, `ROOT(μ)`, `PROFILE`, a `GROUP(κ)` a shard, an
-/// `OPENSLICE` an opening slice, `ROOT_END(μ)`, then a `FOLD` a later level
-/// as [`super::run::run`] runs them. `first` the first shard's position.
+/// The folds of the opening `proof` of `shards`, of kinds `kinds`, natively
+/// through the generic programs: `SHARD`'s totals, `OPENINGS`, `ROOT(μ)`,
+/// `PROFILE`, a `GROUP(κ)` a shard, an `OPENSLICE` an opening slice,
+/// `ROOT_END(μ)`, then a `FOLD` a later level as [`super::run::run`] runs
+/// them. `first` the first shard's position.
 pub fn run(
     kinds: &[Kind],
     shards: &[Shard],
@@ -1569,8 +1568,7 @@ pub fn run(
         .iter()
         .map(|k| KindAt::of(k).ok_or(refused("no table plans the batch")))
         .collect::<Result<_, _>>()?;
-    let schedule = pcs_verify::Schedule::new(&shapes, Grouping::Shard)
-        .ok_or(refused("no table plans the batch"))?;
+    let schedule = pcs_verify::Schedule::new(&shapes).ok_or(refused("no table plans the batch"))?;
     check(
         proof.folds.len() == schedule.folds(),
         "the proof has the wrong folds",

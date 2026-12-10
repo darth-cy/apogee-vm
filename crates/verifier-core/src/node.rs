@@ -1453,7 +1453,7 @@ mod tests {
     use constraints::{family_circuit, FamilyCircuit};
     use gkr_verify::{boundary_factors, GkrProof};
     use pcs::sample::setup_prefix;
-    use pcs::{commit, open, setup_need, Schedule, ShardOpener, Source, GROUPING};
+    use pcs::{commit, open, setup_need, Schedule, ShardOpener, Source};
     use pcs_verify::Setup;
     use poly::{MultilinearPoly, PolyBacking};
     use transcript::string_digest;
@@ -1637,8 +1637,7 @@ mod tests {
             .artifact;
         let shape = opening_shape(&artifact);
         let root = shape.root().expect("a root level");
-        let schedule =
-            Schedule::new(core::slice::from_ref(&shape), GROUPING).expect("a batch of one plans");
+        let schedule = Schedule::new(core::slice::from_ref(&shape)).expect("a batch of one plans");
         let prefix = setup_prefix(setup_need(&schedule));
         let vk = key(&prefix);
 

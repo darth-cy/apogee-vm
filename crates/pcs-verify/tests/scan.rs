@@ -16,7 +16,7 @@ use pcs_verify::proof::Scan;
 use pcs_verify::relation::Layout;
 use pcs_verify::setup::{extension, scan, setup_eval, sigma, SetupClaim};
 use pcs_verify::verify::absorb_round;
-use pcs_verify::{setup_need, Grouping, Schedule, Shape, SETUP_VARS};
+use pcs_verify::{setup_need, Schedule, Shape, SETUP_VARS};
 use poly::eq_table;
 use transcript::Transcript;
 
@@ -227,8 +227,7 @@ fn extension_and_setup_eval_are_the_direct_sums() {
 /// One `ω` a fold, over several random setups: `Σ_p S[p]·ω(p)` is the views'
 /// direct scan for each — so `ω` is every setup coefficient's weight, never
 /// a value that happens to match one setup — at every fold of a few planner
-/// batches, one with two opening slices across its groups, under either
-/// grouping.
+/// batches, one with two opening slices across its groups.
 #[test]
 fn the_weight_is_the_views_direct_scan_on_random_setups() {
     let batches = [
@@ -238,28 +237,26 @@ fn the_weight_is_the_views_direct_scan_on_random_setups() {
     ];
     let mut rng = Rng(5);
     for (i, batch) in batches.iter().enumerate() {
-        for g in [Grouping::Shard, Grouping::Commitment] {
-            let s = Schedule::new(batch, g).expect("a table plans it");
-            let root = s
-                .groups
-                .iter()
-                .map(|g| {
-                    let shape = &s.shapes[g.shard];
-                    let columns = shape.columns[g.commitments.clone()].iter().sum();
-                    (shape.num_vars as usize, columns)
-                })
-                .collect();
-            let mut claims = Claims::Root(root);
-            for h in 0..s.folds() {
-                let parts = s.parts(h);
-                // The same seed draws the same public inputs, and so one `ω`.
-                let seed = 1000 * i as u64 + h as u64;
-                for _ in 0..3 {
-                    let setup: Vec<Fp> = (0..setup_need(&s)).map(|_| rng.fp()).collect();
-                    check_fold(&parts, &claims, &setup, seed);
-                }
-                claims = Claims::After(Layout::new(&parts).vars());
+        let s = Schedule::new(batch).expect("a table plans it");
+        let root = s
+            .groups
+            .iter()
+            .map(|g| {
+                let shape = &s.shapes[g.shard];
+                let columns = shape.columns[g.commitments.clone()].iter().sum();
+                (shape.num_vars as usize, columns)
+            })
+            .collect();
+        let mut claims = Claims::Root(root);
+        for h in 0..s.folds() {
+            let parts = s.parts(h);
+            // The same seed draws the same public inputs, and so one `ω`.
+            let seed = 1000 * i as u64 + h as u64;
+            for _ in 0..3 {
+                let setup: Vec<Fp> = (0..setup_need(&s)).map(|_| rng.fp()).collect();
+                check_fold(&parts, &claims, &setup, seed);
             }
+            claims = Claims::After(Layout::new(&parts).vars());
         }
     }
 }

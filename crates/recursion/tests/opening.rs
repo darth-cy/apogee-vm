@@ -1,9 +1,8 @@
 //! An opening batch's folds as the leaf runs them, through the generic
 //! opening (`docs/spec/recursion.md` §5.1, §6.6 check 1), held to
-//! `pcs_verify::verify_grouped` under shard grouping on the pcs tests'
-//! synthetic batches — one shard, five and three — whose tails between them
-//! have every fold kind: packing, then evaluation trace with and without
-//! compression, on the Euclidean route.
+//! `pcs_verify::verify` on the pcs tests' synthetic batches — one shard, five
+//! and three — whose tails between them have every fold kind: packing, then
+//! evaluation trace with and without compression, on the Euclidean route.
 //!
 //! - every honest batch's folds accept, a setup claim a fold, and the
 //!   consumer claim chain is the shards' links;
@@ -21,11 +20,10 @@ use std::sync::OnceLock;
 
 use batches::{batch, open, shards, Batch, FIVE};
 use field::{Fp, Fp2};
-use pcs_verify::params::Grouping;
 use pcs_verify::proof::Proof;
 use pcs_verify::relation::Layout;
 use pcs_verify::verify::log2_ceil;
-use pcs_verify::{verify_grouped, Commitment, Schedule, Shape, Shard};
+use pcs_verify::{verify, Commitment, Schedule, Shape, Shard};
 use recursion::programs::open::run::Refusal;
 use recursion::programs::opening::generic::{run as generic_run, Fixed};
 use recursion::programs::opening::run::{fresh, kinds_of, Folded};
@@ -52,7 +50,7 @@ const ONE_GROUPS: [&[usize]; 1] = [&[0, 1]];
 const FIVE_GROUPS: [&[usize]; 5] = [&[0, 1, 2], &[0, 2], &[0, 1], &[0, 1, 2], &[0, 2]];
 const THREE_GROUPS: [&[usize]; 3] = [&[0, 1], &[0, 1, 2], &[0, 1, 2]];
 
-/// A batch and its opening under shard grouping.
+/// A batch and its opening.
 struct Opened {
     batch: Batch,
     groups: &'static [&'static [usize]],
@@ -67,7 +65,7 @@ impl Opened {
         keys: &[(usize, usize)],
     ) -> Opened {
         let batch = batch(seed, shapes, keys);
-        let proof = open(&batch, Grouping::Shard);
+        let proof = open(&batch);
         Opened {
             batch,
             groups,
@@ -83,7 +81,7 @@ impl Opened {
 
     fn schedule(&self) -> Schedule {
         let shapes: Vec<Shape> = self.batch.shards.iter().map(|s| s.shape.clone()).collect();
-        Schedule::new(&shapes, Grouping::Shard).expect("a table plans it")
+        Schedule::new(&shapes).expect("a table plans it")
     }
 }
 
@@ -124,10 +122,9 @@ fn node(o: &Opened, sh: &[Shard], proof: &Proof) -> Result<Folded, Refusal> {
     generic_run(&o.kinds(sh), sh, proof, 0, fresh(), fixed_of(o))
 }
 
-/// `verify_grouped`'s answer under shard grouping, in a fresh transcript:
-/// its refusal, or none.
+/// `verify`'s answer, in a fresh transcript: its refusal, or none.
 fn native(sh: &[Shard], proof: &Proof) -> Option<VerifyError> {
-    verify_grouped(&mut Transcript::new(), sh, Grouping::Shard, proof)
+    verify(&mut Transcript::new(), sh, proof)
         .err()
         .map(VerifyError::Opening)
 }
@@ -291,7 +288,7 @@ fn alterations(proof: &Proof, s: &Schedule) -> Vec<(String, Change)> {
 }
 
 /// **Every message of every fold altered is refused as natively**: the
-/// generic programs refuse with `verify_grouped`'s own class.
+/// generic programs refuse with `verify`'s own class.
 #[test]
 fn every_fold_message_altered_is_refused_as_natively() {
     for o in [one(), five(), three()] {
@@ -310,7 +307,7 @@ fn every_fold_message_altered_is_refused_as_natively() {
 /// **Every input of a shard altered is refused as natively**: a point
 /// coordinate, a value and a payload lane of each shard, which reach the
 /// opening through its claims and payloads, refused by the generic programs
-/// with `verify_grouped`'s class.
+/// with `verify`'s class.
 #[test]
 fn every_input_of_a_shard_altered_is_refused_as_natively() {
     for o in [five(), three()] {

@@ -9,10 +9,8 @@
 use constants::family;
 use constants::K;
 use constraints::family_circuit;
-use pcs_verify::{Grouping, Ledger, Schedule, Shape, GROUPING};
+use pcs_verify::{Ledger, Schedule, Shape};
 use verifier_core::{opening_shape, Kind, MAX_KIND_COLUMNS};
-
-const GROUPINGS: [Grouping; 2] = [Grouping::Shard, Grouping::Commitment];
 
 /// Every supported application family's shard at its standard height
 /// (`docs/spec/circuits.md` §1.1, `family::DEFAULT_HEIGHTS`): every family
@@ -56,15 +54,15 @@ impl Least {
         }
     }
 
-    /// Plan `shapes` under `g`, which must be within the budget, and keep
-    /// its margins.
-    fn plan(&mut self, name: &str, shapes: &[Shape], g: Grouping, print: bool) {
-        let s = Schedule::plan(shapes, g).unwrap_or_else(|r| panic!("{name}, {g:?}: {r}"));
+    /// Plan `shapes`, which must be within the budget, and keep its
+    /// margins.
+    fn plan(&mut self, name: &str, shapes: &[Shape], print: bool) {
+        let s = Schedule::plan(shapes).unwrap_or_else(|r| panic!("{name}: {r}"));
         let l = Ledger::of(&s);
-        assert!(l.clone().check().is_ok(), "{name}, {g:?}");
+        assert!(l.clone().check().is_ok(), "{name}");
         if print {
             println!(
-                "{name}, {g:?}: {} folds, ε_int 2^-{:.2}, (219) margin {:.2} bits; \
+                "{name}: {} folds, ε_int 2^-{:.2}, (219) margin {:.2} bits; \
                  Tree 2^{:.0}, N_exp 2^{:.2}, (172) margin {:.0} bits",
                 s.folds(),
                 l.error_bits(),
@@ -75,10 +73,10 @@ impl Least {
             );
         }
         if l.fs_margin() < self.fs.0 {
-            self.fs = (l.fs_margin(), format!("{name}, {g:?}"));
+            self.fs = (l.fs_margin(), name.to_string());
         }
         if l.tree_margin() < self.tree.0 {
-            self.tree = (l.tree_margin(), format!("{name}, {g:?}"));
+            self.tree = (l.tree_margin(), name.to_string());
         }
     }
 
@@ -93,23 +91,19 @@ impl Least {
 
 /// **Mixed standard batches and the menu are within the budget**: one shard
 /// of every supported family at its standard height as one batch, and
-/// seeded mixes of them, 1 to `K` shards in random order, under either
-/// grouping; and every registered family at every menu height it has a
-/// circuit for, alone under either grouping and `K` of it under
-/// `GROUPING`.
+/// seeded mixes of them, 1 to `K` shards in random order; and every
+/// registered family at every menu height it has a circuit for, alone and
+/// `K` of it.
 #[test]
 fn mixed_standard_batches_and_the_menu_are_within_the_budget() {
     let mut least = Least::new();
     let standard = standard();
     let every: Vec<Shape> = standard.iter().map(|(_, s)| s.clone()).collect();
-    for g in GROUPINGS {
-        least.plan(
-            "every supported family at its standard height",
-            &every,
-            g,
-            true,
-        );
-    }
+    least.plan(
+        "every supported family at its standard height",
+        &every,
+        true,
+    );
     let mut rng = Rng(0x5354_414e_4441_5244);
     for round in 0..8 {
         let n = 1 + (rng.u64() % u64::from(K)) as usize;
@@ -120,14 +114,7 @@ fn mixed_standard_batches_and_the_menu_are_within_the_budget() {
                     .clone()
             })
             .collect();
-        for g in GROUPINGS {
-            least.plan(
-                &format!("standard mix {round} of {n} shards"),
-                &mix,
-                g,
-                false,
-            );
-        }
+        least.plan(&format!("standard mix {round} of {n} shards"), &mix, false);
     }
     let mut shapes = 0;
     for f in (0..family::COUNT).filter(|f| !family::RETIRED.contains(f)) {
@@ -137,11 +124,9 @@ fn mixed_standard_batches_and_the_menu_are_within_the_budget() {
             };
             let shape = opening_shape(&c.artifact);
             let name = format!("family {f} at 2^{vars}");
-            for g in GROUPINGS {
-                least.plan(&name, std::slice::from_ref(&shape), g, false);
-            }
+            least.plan(&name, std::slice::from_ref(&shape), false);
             let full = vec![shape; K as usize];
-            least.plan(&format!("{name}, {K} shards"), &full, GROUPING, false);
+            least.plan(&format!("{name}, {K} shards"), &full, false);
             shapes += 1;
         }
     }
@@ -153,8 +138,8 @@ fn mixed_standard_batches_and_the_menu_are_within_the_budget() {
 /// **The bounded worst batches are within the budget**: `K` positions of a
 /// kind of `MAX_KIND_COLUMNS` columns — in one group, and
 /// three equal ones — at every height from `2^12` to `2^22`, each kind one
-/// `Kind::bounded` admits, under either grouping. The largest, at `2^22`,
-/// is the format's worst `ε_int`.
+/// `Kind::bounded` admits. The largest, at `2^22`, is the format's worst
+/// `ε_int`.
 #[test]
 fn the_bounded_worst_batches_are_within_the_budget() {
     let mut least = Least::new();
@@ -168,9 +153,7 @@ fn the_bounded_worst_batches_are_within_the_budget() {
             assert_eq!(kind.bounded(), Ok(()), "{kind:?}");
             let batch = vec![kind.shape(); K as usize];
             let name = format!("{K} x 2^{num_vars} by {columns:?}");
-            for g in GROUPINGS {
-                least.plan(&name, &batch, g, num_vars == 22);
-            }
+            least.plan(&name, &batch, num_vars == 22);
         }
     }
     least.report();

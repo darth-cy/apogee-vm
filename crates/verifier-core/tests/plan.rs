@@ -1,11 +1,10 @@
 //! The planner over the menu (`docs/spec/pcs.md` §5): every registered shape
 //! alone, every supported family at its standard height as one batch, and
 //! batches of `K` shards — of every menu shape, and of the menu's largest
-//! together — plan under either grouping, every view within the setup a key
-//! carries; `K`'s room under the planner's own limit
-//! (`docs/spec/proof.md` §5.1);
-//! every fold's successor is aligned (§4, R10), and the tail after the root is
-//! one a root successor's class.
+//! together — plan, every view within the setup a key carries; `K`'s room
+//! under the planner's own limit (`docs/spec/proof.md` §5.1); every fold's
+//! successor is aligned (§4, R10), and the tail after the root is one a root
+//! successor's class.
 
 #[path = "../../pcs-verify/tests/common/mod.rs"]
 mod common;
@@ -20,10 +19,8 @@ use constants::K;
 use constraints::family_circuit;
 use pcs_verify::params::{Level, Terminal};
 use pcs_verify::relation::Layout;
-use pcs_verify::{setup_need, Grouping, Schedule, Shape, SETUP_LEN};
+use pcs_verify::{setup_need, Schedule, Shape, SETUP_LEN};
 use verifier_core::opening_shape;
-
-const GROUPINGS: [Grouping; 2] = [Grouping::Shard, Grouping::Commitment];
 
 /// The most shards an opening batch holds (`docs/spec/proof.md` §5.1).
 const BATCH: usize = K as usize;
@@ -50,24 +47,22 @@ fn entries(s: &Shape) -> usize {
     s.columns.iter().sum::<usize>() << s.num_vars
 }
 
-/// Whether a table plans `shapes` under `g` with every view in the setup.
-fn plans(shapes: &[Shape], g: Grouping) -> bool {
-    Schedule::new(shapes, g).is_some_and(|s| setup_need(&s) <= SETUP_LEN)
+/// Whether a table plans `shapes` with every view in the setup.
+fn plans(shapes: &[Shape]) -> bool {
+    Schedule::new(shapes).is_some_and(|s| setup_need(&s) <= SETUP_LEN)
 }
 
-/// Every menu shape opened alone plans within the setup under either
-/// grouping, and its one group under `Grouping::Shard` is its root level.
+/// Every menu shape opened alone plans within the setup, and its one group
+/// is its root level.
 #[test]
 fn every_menu_shape_alone_plans_as_its_root() {
     for (f, vars, shape) in menu() {
         let root = shape.root().expect("a menu shape has a root level");
-        for g in GROUPINGS {
-            assert!(
-                plans(std::slice::from_ref(&shape), g),
-                "family {f} at 2^{vars}, {g:?}"
-            );
-        }
-        let s = Schedule::new(&[shape], Grouping::Shard).unwrap();
+        assert!(
+            plans(std::slice::from_ref(&shape)),
+            "family {f} at 2^{vars}"
+        );
+        let s = Schedule::new(&[shape]).unwrap();
         assert_eq!(s.groups[0].level, root, "family {f} at 2^{vars}");
     }
 }
@@ -81,24 +76,19 @@ fn aligned(s: &Schedule) {
     }
 }
 
-/// Every menu shape alone, under either grouping, has an aligned successor
-/// at every fold, and any two of one root class one tail (R10): the tails a
-/// node verifies are as few as the classes.
+/// Every menu shape alone has an aligned successor at every fold, and any two
+/// of one root class one tail (R10): the tails a node verifies are as few as
+/// the classes.
 #[test]
 fn every_menu_successor_is_aligned_and_its_tail_its_class() {
     let mut tails: BTreeMap<usize, (Vec<Level>, Terminal)> = BTreeMap::new();
     for (f, vars, shape) in menu() {
-        for g in GROUPINGS {
-            let s = Schedule::new(std::slice::from_ref(&shape), g).unwrap();
-            aligned(&s);
-            let class = Layout::new(&s.parts(0)).class();
-            let tail = (s.levels.clone(), s.terminal.clone());
-            let first = tails.entry(class).or_insert_with(|| tail.clone());
-            assert_eq!(
-                *first, tail,
-                "family {f} at 2^{vars}, {g:?}: one class, one tail"
-            );
-        }
+        let s = Schedule::new(std::slice::from_ref(&shape)).unwrap();
+        aligned(&s);
+        let class = Layout::new(&s.parts(0)).class();
+        let tail = (s.levels.clone(), s.terminal.clone());
+        let first = tails.entry(class).or_insert_with(|| tail.clone());
+        assert_eq!(*first, tail, "family {f} at 2^{vars}: one class, one tail");
     }
     println!(
         "{} root classes on the menu: {:?}",
@@ -110,8 +100,7 @@ fn every_menu_successor_is_aligned_and_its_tail_its_class() {
 /// One shard of every supported application family at its standard height
 /// (`docs/spec/circuits.md` §1.1, `family::DEFAULT_HEIGHTS`; every family
 /// neither retired nor `RX`'s, which have no standard height) opens as one
-/// batch, within the setup, under either grouping, every fold's successor
-/// aligned.
+/// batch, within the setup, every fold's successor aligned.
 #[test]
 fn every_standard_family_plans_as_one_batch() {
     let shapes: Vec<Shape> = (0..family::COUNT)
@@ -119,25 +108,22 @@ fn every_standard_family_plans_as_one_batch() {
         .map(|f| shape_of(f, family::DEFAULT_HEIGHTS[f as usize].trailing_zeros()))
         .collect();
     assert!(!shapes.is_empty());
-    for g in GROUPINGS {
-        assert!(plans(&shapes, g), "{g:?}");
-        let s = Schedule::new(&shapes, g).unwrap();
-        aligned(&s);
-        let root = Layout::new(&s.parts(0));
-        println!(
-            "{g:?}: root successor {} of class 2^{}, folds {}",
-            root.len,
-            root.vars(),
-            s.folds()
-        );
-    }
+    assert!(plans(&shapes));
+    let s = Schedule::new(&shapes).unwrap();
+    aligned(&s);
+    let root = Layout::new(&s.parts(0));
+    println!(
+        "root successor {} of class 2^{}, folds {}",
+        root.len,
+        root.vars(),
+        s.folds()
+    );
 }
 
 /// The batch bound: `K` shards of every menu shape, of the menu's largest
 /// shapes together, and of every family at its tallest height, plan within
-/// the setup under either grouping — up to 96 groups a batch under
-/// `Grouping::Commitment`. A case that does not is reported with the most
-/// shards of it that do.
+/// the setup. A case that does not is reported with the most shards of it
+/// that do.
 #[test]
 fn a_batch_of_k_shards_plans() {
     let menu = menu();
@@ -159,26 +145,24 @@ fn a_batch_of_k_shards_plans() {
     cases.push(("every family at its tallest height".into(), tallest));
 
     let mut short = Vec::new();
-    for g in GROUPINGS {
-        for (name, shapes) in &cases {
-            let start = Instant::now();
-            let s = Schedule::new(shapes, g);
-            let took = start.elapsed().as_secs_f64();
-            match s.filter(|s| setup_need(s) <= SETUP_LEN) {
-                Some(s) => println!(
-                    "{name}, {g:?}: {} groups, folds {}, level 1 input (the root class) {}, setup {}, planned in {took:.3}s",
-                    s.groups.len(),
-                    s.folds(),
-                    s.levels.first().map_or(0, |l| l.input_len),
-                    setup_need(&s),
-                ),
-                None => {
-                    let most = (1..shapes.len())
-                        .rev()
-                        .find(|&n| plans(&shapes[..n], g))
-                        .unwrap_or(0);
-                    short.push(format!("{name}, {g:?}: plans at most {most} shards"));
-                }
+    for (name, shapes) in &cases {
+        let start = Instant::now();
+        let s = Schedule::new(shapes);
+        let took = start.elapsed().as_secs_f64();
+        match s.filter(|s| setup_need(s) <= SETUP_LEN) {
+            Some(s) => println!(
+                "{name}: {} groups, folds {}, level 1 input (the root class) {}, setup {}, planned in {took:.3}s",
+                s.groups.len(),
+                s.folds(),
+                s.levels.first().map_or(0, |l| l.input_len),
+                setup_need(&s),
+            ),
+            None => {
+                let most = (1..shapes.len())
+                    .rev()
+                    .find(|&n| plans(&shapes[..n]))
+                    .unwrap_or(0);
+                short.push(format!("{name}: plans at most {most} shards"));
             }
         }
     }
@@ -194,24 +178,17 @@ fn a_batch_of_k_shards_plans() {
 /// class has a rank: `η² = 64·‖c‖₁²·S_max` within the rank table's last
 /// Euclidean row, `⌈log2 η²⌉ = 66`, about 8.9·10^10 entries, so a class of at
 /// most `2^36` (R10 plans the tail from the class). Sixteen times `K` shards
-/// of every menu shape still plan under `Grouping::Shard`, the protocol's.
-/// Under `Grouping::Commitment`, the three-group path, a shard's root
-/// successor is longer, and ten times `K` plan: `RX_IO` at `2^22`, the
-/// fewest, plans 322. Thirty-two times `K` of the menu's costliest shard,
-/// the one with the most entries, do not plan under either, so the limit is
+/// of every menu shape still plan. Thirty-two times `K` of the menu's
+/// costliest shard, the one with the most entries, do not, so the limit is
 /// real and `K` is what keeps a batch under it.
 #[test]
 fn k_leaves_the_planner_room() {
     let menu = menu();
+    let room = 16 * BATCH;
     let mut short = Vec::new();
-    for (g, room) in [
-        (Grouping::Shard, 16 * BATCH),
-        (Grouping::Commitment, 10 * BATCH),
-    ] {
-        for (f, vars, shape) in &menu {
-            if !plans(&vec![shape.clone(); room], g) {
-                short.push(format!("{room} shards of family {f} at 2^{vars}, {g:?}"));
-            }
+    for (f, vars, shape) in &menu {
+        if !plans(&vec![shape.clone(); room]) {
+            short.push(format!("{room} shards of family {f} at 2^{vars}"));
         }
     }
     assert!(
@@ -225,14 +202,12 @@ fn k_leaves_the_planner_room() {
         .map(|(.., s)| s)
         .max_by_key(|&s| (entries(s), Reverse(s)))
         .expect("a menu");
-    let one = Schedule::new(std::slice::from_ref(costliest), Grouping::Shard)
-        .expect("the costliest shape plans alone");
+    let one =
+        Schedule::new(std::slice::from_ref(costliest)).expect("the costliest shape plans alone");
     let alone = Layout::new(&one.parts(0)).len;
-    for g in GROUPINGS {
-        assert!(
-            Schedule::new(&vec![costliest.clone(); 32 * BATCH], g).is_none(),
-            "32 times {BATCH} of the costliest shape, {alone} root-successor \
-             entries alone, plan under {g:?}: the planner's limit has moved"
-        );
-    }
+    assert!(
+        Schedule::new(&vec![costliest.clone(); 32 * BATCH]).is_none(),
+        "32 times {BATCH} of the costliest shape, {alone} root-successor \
+         entries alone, plan: the planner's limit has moved"
+    );
 }

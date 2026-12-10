@@ -1,6 +1,6 @@
 //! What the opening suites share: columns of every backing a shard holds; a
 //! shard of them committed under its root level, at a random point; and a
-//! batch of such shards, opened and checked under a grouping.
+//! batch of such shards, opened and checked.
 
 #![allow(dead_code)]
 
@@ -8,8 +8,8 @@ use field::{Fp, Fp2};
 use pcs::params::Level;
 use pcs::sample::setup_prefix;
 use pcs::{
-    check_claim, commit, open_grouped, setup_need, shared_setup, verify_grouped, Grouping, Opener,
-    Proof, Schedule, Setup, Shape, Shard, ShardOpener, Source,
+    check_claim, commit, setup_need, shared_setup, Opener, Proof, Schedule, Setup, Shape, Shard,
+    ShardOpener, Source,
 };
 use poly::{MultilinearPoly, PolyBacking};
 use transcript::Transcript;
@@ -111,7 +111,7 @@ pub fn schedule(n: u32, groups: &[usize]) -> (Schedule, Level) {
         num_vars: n,
         columns: groups.to_vec(),
     };
-    let s = Schedule::new(std::slice::from_ref(&shape), Grouping::Shard).expect("a table plans it");
+    let s = Schedule::new(std::slice::from_ref(&shape)).expect("a table plans it");
     (s, shape.root().expect("a root level"))
 }
 
@@ -213,10 +213,6 @@ pub fn prove_over(c: &Case, setup: &[Fp], t: &mut Transcript) -> pcs::Proof {
     pcs::open(t, setup, &[shard])
 }
 
-/// The two groupings: a group a shard, the protocol's, and a group a column
-/// group (`docs/spec/pcs.md` §7.1).
-pub const BOTH: [Grouping; 2] = [Grouping::Shard, Grouping::Commitment];
-
 /// A batch: its commitments — a column group's columns and opener, a family's
 /// `S` once however many shards hold it — and its shards in order.
 pub struct Batch {
@@ -287,8 +283,8 @@ pub fn batch(seed: u64, shapes: &[(u32, &[usize])], keys: &[(usize, usize)]) -> 
     }
 }
 
-/// The batch's opening under `grouping`, in a fresh transcript.
-pub fn open(b: &Batch, grouping: Grouping) -> Proof {
+/// The batch's opening, in a fresh transcript.
+pub fn open(b: &Batch) -> Proof {
     let refs: Vec<Vec<&MultilinearPoly>> = b
         .commitments
         .iter()
@@ -307,7 +303,7 @@ pub fn open(b: &Batch, grouping: Grouping) -> Proof {
             values: &sh.values,
         })
         .collect();
-    open_grouped(&mut Transcript::new(), &b.setup.0, &shards, grouping)
+    pcs::open(&mut Transcript::new(), &b.setup.0, &shards)
 }
 
 /// The batch's shards as the verifier is given them.
@@ -326,16 +322,11 @@ pub fn shards(b: &Batch) -> Vec<Shard<'_>> {
         .collect()
 }
 
-/// Verify `proof` of `shards`, a batch over `b`'s setup, under `grouping`, in
-/// a fresh transcript, then check the setup claim it returns against that
-/// setup: the whole of an opening's acceptance (`docs/spec/pcs.md` §7.3).
-pub fn check(
-    b: &Batch,
-    shards: &[Shard],
-    grouping: Grouping,
-    proof: &Proof,
-) -> Result<(), pcs::Error> {
-    let claim = verify_grouped(&mut Transcript::new(), shards, grouping, proof)?;
+/// Verify `proof` of `shards`, a batch over `b`'s setup, in a fresh
+/// transcript, then check the setup claim it returns against that setup: the
+/// whole of an opening's acceptance (`docs/spec/pcs.md` §7.3).
+pub fn check(b: &Batch, shards: &[Shard], proof: &Proof) -> Result<(), pcs::Error> {
+    let claim = pcs::verify(&mut Transcript::new(), shards, proof)?;
     check_claim(&b.setup.0, &claim)
 }
 

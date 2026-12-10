@@ -43,7 +43,7 @@ pub mod terms;
 use constants::recursion::seal;
 use constants::transcript_tags as tags;
 use field::{Fp, Fp2};
-use pcs_verify::params::{Grouping, Level, Method, Schedule, Shape, D_C, D_F2, SETUP_VARS};
+use pcs_verify::params::{Level, Method, Schedule, Shape, D_C, D_F2, SETUP_VARS};
 use pcs_verify::relation::Layout;
 use pcs_verify::verify::{levels, log2_ceil, successor_shape, tree};
 use transcript::{RATE, WIDTH};
@@ -262,7 +262,7 @@ impl Plan {
 }
 
 /// The root fold of a batch shape `𝔰` (`docs/spec/recursion.md` §5.1): its
-/// positions' kinds in order and the grouping, which fix its schedule
+/// positions' kinds in order, which fix its schedule
 /// (`pcs_verify::Schedule::new`), and so `ROOT(𝔰)`, `PROFILE(𝔰)`, every
 /// `GROUP(𝔰, g)` and `ROOT_END(𝔰)`. A position is a shard of the batch or a
 /// padding shard of its kind alike: the mask is data, never a constant.
@@ -270,19 +270,17 @@ impl Plan {
 pub struct Root {
     pub plan: Plan,
     pub kinds: Vec<Kind>,
-    pub grouping: Grouping,
 }
 
 impl Root {
-    /// The root of a batch of shards of `kinds`, in order, under `grouping`;
-    /// `None` where no table plans it.
-    pub fn new(kinds: &[Kind], grouping: Grouping) -> Option<Root> {
+    /// The root of a batch of shards of `kinds`, in order; `None` where no
+    /// table plans it.
+    pub fn new(kinds: &[Kind]) -> Option<Root> {
         let shapes: Vec<Shape> = kinds.iter().map(Kind::shape).collect();
-        let schedule = Schedule::new(&shapes, grouping)?;
+        let schedule = Schedule::new(&shapes)?;
         Some(Root {
             plan: Plan::new(schedule, 0),
             kinds: kinds.to_vec(),
-            grouping,
         })
     }
 
@@ -1218,9 +1216,9 @@ fn sum_into<B: Builder, K>(b: &mut B, acc: B::V, parts: &[(K, B::V)]) -> B::V {
 /// the empty commitment's — and `u` and the values two lanes each. `SHARD`
 /// makes the producer's link of the same lanes, `κ` its `(f, h)`'s
 /// (`shard::run::claim_link` natively); `GROUP(𝔰, g)`'s caller extends the
-/// consumer's with what [`group`] read and `κ_g`, under `Grouping::Shard`.
-/// Without `κ`, two kinds alike in variables, column total and every
-/// commitment's payload count could trade columns between commitments.
+/// consumer's with what [`group`] read and `κ_g`. Without `κ`, two kinds
+/// alike in variables, column total and every commitment's payload count
+/// could trade columns between commitments.
 pub fn claim_link<B: Builder>(
     b: &mut B,
     chi: &Digest<B::V>,

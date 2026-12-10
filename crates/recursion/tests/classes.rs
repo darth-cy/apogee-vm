@@ -1,7 +1,7 @@
 //! The leaf's class set (`docs/spec/recursion.md` §6.4): the superset holds
 //! every class the native planner gives a sampled batch, at every `K`.
 
-use pcs_verify::params::{Schedule, GROUPING};
+use pcs_verify::params::Schedule;
 use pcs_verify::relation::Layout;
 use recursion::classes::{class_of, kind_of, sampled, standard_pairs, superset, Bounds, Parts};
 use recursion::table::Leaf;
@@ -18,8 +18,7 @@ fn kinds() -> Vec<Kind> {
 /// its rows and its class.
 fn layout_of(batch: &[Kind]) -> (usize, usize, (u32, u32)) {
     let shapes: Vec<_> = batch.iter().map(Kind::shape).collect();
-    let s =
-        Schedule::plan(&shapes, GROUPING).unwrap_or_else(|e| panic!("a legal batch plans: {e}"));
+    let s = Schedule::plan(&shapes).unwrap_or_else(|e| panic!("a legal batch plans: {e}"));
     let l = Layout::new(&s.parts(0));
     let class = class_of(batch).expect("it plans");
     (l.len, l.rows(), class)
@@ -174,7 +173,7 @@ fn probe() {
 #[test]
 #[ignore = "a probe: prints the tails' and roots' rows"]
 fn probe_costs() {
-    use pcs_verify::params::{Schedule, GROUPING};
+    use pcs_verify::params::Schedule;
     use recursion::class::{self, Rows};
     use recursion::emit::{self, Spec};
     use recursion::node::batch;
@@ -202,7 +201,7 @@ fn probe_costs() {
     let mut walks: std::collections::BTreeMap<(u32, usize, bool), Rows> = Default::default();
     for (mu, batch) in &by_mu {
         let shapes: Vec<_> = batch.iter().map(|&i| kinds[i].shape()).collect();
-        let schedule = Schedule::plan(&shapes, GROUPING).expect("it plans");
+        let schedule = Schedule::plan(&shapes).expect("it plans");
         let mut t = Rows::default();
         for h in 1..schedule.folds() {
             t = t.plus(&rows("fold", &|b| {

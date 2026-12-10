@@ -155,7 +155,7 @@ impl Profile {
 mod tests {
     use super::*;
     use alloc::vec;
-    use pcs_verify::{Schedule, GROUPING};
+    use pcs_verify::Schedule;
 
     fn kind(v: u32, m: usize, w: usize, s: usize) -> Kind {
         Kind {
@@ -201,7 +201,7 @@ mod tests {
         // Two the planner plans, which bounds alone refuse: `2^30` rows of
         // one column, and 400 columns at `2^12`.
         for k in [kind(30, 1, 0, 0), kind(12, 400, 0, 0)] {
-            assert!(Schedule::new(&[k.shape()], GROUPING).is_some(), "{k:?}");
+            assert!(Schedule::new(&[k.shape()]).is_some(), "{k:?}");
             assert!(k.bounded().is_err(), "{k:?}");
         }
     }

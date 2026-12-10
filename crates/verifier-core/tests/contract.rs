@@ -2,9 +2,8 @@
 //! (`docs/spec/pcs.md` §4), over the menu: every registered shape alone, the
 //! supported families at their standard heights, mixed batches of 1 to 64
 //! shards and of 128, and the largest batches, of `K` shards and of 64 —
-//! every fold of each schedule, under either
-//! grouping, at random draws of `r₂`, the challenges and every other public
-//! input. `pcs-verify`'s `tests/contract.rs` holds the synthetic cases and
+//! every fold of each schedule, at random draws of `r₂`, the challenges and
+//! every other public input. `pcs-verify`'s `tests/contract.rs` holds the synthetic cases and
 //! the check both run.
 
 #[path = "../../pcs-verify/tests/common/mod.rs"]
@@ -15,10 +14,8 @@ use constants::family;
 use constants::K;
 use constraints::family_circuit;
 use pcs_verify::relation::Layout;
-use pcs_verify::{Grouping, Schedule, Shape};
+use pcs_verify::{Schedule, Shape};
 use verifier_core::opening_shape;
-
-const GROUPINGS: [Grouping; 2] = [Grouping::Shard, Grouping::Commitment];
 
 /// Every registered family at every menu height it has a circuit for: the
 /// family, the height's variables, and the shape of its shards.
@@ -38,13 +35,10 @@ fn shape_of(f: u32, vars: u32) -> Shape {
     opening_shape(&family_circuit(f, vars).expect("a menu shape").artifact)
 }
 
-/// Every fold of `batch`'s schedule under either grouping, `draws` draws a
-/// fold.
+/// Every fold of `batch`'s schedule, `draws` draws a fold.
 fn check(batch: &[Shape], draws: u64, seed: u64) {
-    for (i, g) in GROUPINGS.into_iter().enumerate() {
-        let s = Schedule::new(batch, g).expect("the menu plans");
-        check_schedule(&s, draws, seed + i as u64);
-    }
+    let s = Schedule::new(batch).expect("the menu plans");
+    check_schedule(&s, draws, seed);
 }
 
 /// Every menu shape opened alone.
@@ -103,7 +97,7 @@ fn largest_batches(n: usize) -> [Vec<Shape>; 2] {
 /// Every fold of each of `batches`, its root successor printed.
 fn check_largest(batches: &[Vec<Shape>], seed: u64) {
     for (i, batch) in batches.iter().enumerate() {
-        let s = Schedule::new(batch, Grouping::Shard).expect("the menu plans");
+        let s = Schedule::new(batch).expect("the menu plans");
         let root = Layout::new(&s.parts(0));
         println!("root successor {} of class {}", root.len, root.class());
         check(batch, 1, seed + 10 * i as u64);

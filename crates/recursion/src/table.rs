@@ -36,7 +36,6 @@ use std::fmt;
 use std::sync::OnceLock;
 
 use field::Fp;
-use pcs_verify::params::Grouping;
 use program::rx::{IoMask, RxOp};
 use transcript::RATE;
 use verifier_core::Kind;
@@ -508,7 +507,7 @@ impl Leaf {
             .iter()
             .map(|kd| KindAt::of(kd).ok_or_else(|| TableError::NoPlan(vec![*kd])))
             .collect::<Result<Vec<_>, _>>()?;
-        let plan_of = |ks: &[Kind]| Root::new(ks, Grouping::Shard).map(|r| r.plan);
+        let plan_of = |ks: &[Kind]| Root::new(ks).map(|r| r.plan);
         let longest = kinds
             .iter()
             .filter_map(|kd| plan_of(std::slice::from_ref(kd)))

@@ -10,10 +10,10 @@
 //! another. So a setup view is read by `relation::view` alone, which `view_at`
 //! alone calls, which the walk `relation::relation` alone calls, which nothing
 //! in the crate calls: the prover and the tests walk the rows, the verifier
-//! never. `verify`, `verify_grouped`, a fold and the terminal take no setup,
-//! and the fold's public inputs carry none. And the crate defines no ring
-//! product, the three the verifier formed before its terminal was evaluated
-//! (`ring::mul`, `embed_mul`, `Sparse::mul_acc`) among them.
+//! never. `verify`, a fold and the terminal take no setup, and the fold's
+//! public inputs carry none. And the crate defines no ring product, the
+//! three the verifier formed before its terminal was evaluated (`ring::mul`,
+//! `embed_mul`, `Sparse::mul_acc`) among them.
 //!
 //! The source is read as the compiler reads it, comments and the contents of
 //! string and character literals aside, so prose naming a view or a product
@@ -197,20 +197,15 @@ fn a_setup_view_is_read_by_the_walk_alone_and_nothing_in_the_crate_walks() {
     );
 }
 
-/// **Nothing on the verifier's path takes a setup**: `verify`,
-/// `verify_grouped`, a fold and the terminal have no setup parameter — no
-/// prefix of base-field coefficients, no `Setup` — and the one `Public` the
-/// verifier builds, a fold's, gives an empty setup.
+/// **Nothing on the verifier's path takes a setup**: `verify`, a fold and the
+/// terminal have no setup parameter — no prefix of base-field coefficients,
+/// no `Setup` — and the one `Public` the verifier builds, a fold's, gives an
+/// empty setup.
 #[test]
 fn the_verifier_takes_no_setup_and_its_folds_give_none() {
     let files = sources();
     let verify = file(&files, "verify.rs");
-    for head in [
-        "pub fn verify(",
-        "pub fn verify_grouped(",
-        "fn fold(",
-        "pub fn terminal(",
-    ] {
+    for head in ["pub fn verify(", "fn fold(", "pub fn terminal("] {
         let p = parameters(verify, head);
         for word in ["setup", "Setup", "[Fp]"] {
             assert!(!p.contains(word), "`{head}` takes `{word}`: ({p})");

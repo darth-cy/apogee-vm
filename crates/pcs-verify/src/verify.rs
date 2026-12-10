@@ -10,9 +10,7 @@ use poly::{eq_eval, eq_table};
 use transcript::Transcript;
 
 use crate::contract::kappa;
-use crate::params::{
-    lanes, Grouping, Level, Method, Schedule, Shape, Terminal, D_C, D_F2, GROUPING,
-};
+use crate::params::{lanes, Level, Method, Schedule, Shape, Terminal, D_C, D_F2};
 use crate::proof::{Commitment, Fold, Profile, Proof, Response, Round, Tensor};
 use crate::relation::{Claim, Layout, Opening, PackGroup, Pat, Patterns, Public, CHUNK};
 use crate::ring::{embed_eval, eval, fp, powers, trace_weights};
@@ -1035,8 +1033,8 @@ pub struct Shard<'a> {
 }
 
 /// Verify that every shard of an opening batch, in order, takes its values
-/// at its point given the setup claim this returns, under the protocol's
-/// grouping, [`GROUPING`]. `t` is the caller's live transcript, which has
+/// at its point given the setup claim this returns, a group a shard
+/// (`docs/spec/pcs.md` §7.1). `t` is the caller's live transcript, which has
 /// absorbed everything that fixes the batch: every shard's commitments,
 /// point and claims.
 ///
@@ -1045,20 +1043,6 @@ pub struct Shard<'a> {
 /// returned unchecked: the opening is accepted only once
 /// [`check_claim`](crate::setup::check_claim) holds it to the prefix.
 pub fn verify(t: &mut Transcript, shards: &[Shard], proof: &Proof) -> Result<SetupClaim, Error> {
-    verify_grouped(t, shards, GROUPING, proof)
-}
-
-/// Internal, not an acceptance: `pub` for the suites of the second grouping,
-/// `Grouping::Commitment`, and it goes with that grouping.
-///
-/// [`verify`] under `grouping` (`docs/spec/pcs.md` §7.1).
-#[doc(hidden)]
-pub fn verify_grouped(
-    t: &mut Transcript,
-    shards: &[Shard],
-    grouping: Grouping,
-    proof: &Proof,
-) -> Result<SetupClaim, Error> {
     // The refusals of `docs/spec/pcs.md` §7.2, in its order, each over every
     // shard, and every one before any message is read.
     check(!shards.is_empty(), "an opening batch has no shard")?;
@@ -1108,7 +1092,7 @@ pub fn verify_grouped(
             "a commitment is not of its root level's shape",
         )?;
     }
-    let s = Schedule::plan(&shapes, grouping).map_err(|r| r.message())?;
+    let s = Schedule::plan(&shapes).map_err(|r| r.message())?;
     check(
         proof.folds.len() == s.folds(),
         "the proof has the wrong folds",

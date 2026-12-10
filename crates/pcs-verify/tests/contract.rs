@@ -1,10 +1,10 @@
 //! The verifier's contraction, run by run, against its reference, the walk
 //! (`docs/spec/pcs.md` §4): one value, one set of row targets and one `κ̃` at
-//! every fold of every schedule here, under either grouping, at several random
-//! draws of `r₂`, the challenges and every other public input — each fold's
-//! successor aligned (R10) and no term of its walk on a padding entry. The
-//! shapes and levels are synthetic, to reach every case; the menu's are
-//! `verifier-core`'s `tests/contract.rs`.
+//! every fold of every schedule here, at several random draws of `r₂`, the
+//! challenges and every other public input — each fold's successor aligned
+//! (R10) and no term of its walk on a padding entry. The shapes and levels
+//! are synthetic, to reach every case; the menu's are `verifier-core`'s
+//! `tests/contract.rs`.
 
 mod common;
 
@@ -13,9 +13,7 @@ use field::Fp;
 use pcs_verify::params::{Level, Method, FAMILY_128, FAMILY_64, OPEN_SLICE};
 use pcs_verify::relation::setup_len;
 use pcs_verify::verify::log2_ceil;
-use pcs_verify::{Grouping, Schedule, Shape};
-
-const GROUPINGS: [Grouping; 2] = [Grouping::Shard, Grouping::Commitment];
+use pcs_verify::{Schedule, Shape};
 
 fn shape(num_vars: u32, columns: &[usize]) -> Shape {
     Shape {
@@ -24,13 +22,10 @@ fn shape(num_vars: u32, columns: &[usize]) -> Shape {
     }
 }
 
-/// Every fold of the schedule of `batch` under either grouping, `draws` draws
-/// a fold.
+/// Every fold of the schedule of `batch`, `draws` draws a fold.
 fn check(batch: &[Shape], draws: u64, seed: u64) {
-    for (i, g) in GROUPINGS.into_iter().enumerate() {
-        let s = Schedule::new(batch, g).expect("a table plans it");
-        check_schedule(&s, draws, seed + i as u64);
-    }
+    let s = Schedule::new(batch).expect("a table plans it");
+    check_schedule(&s, draws, seed);
 }
 
 /// `pcs-verify`'s planner batches: one shard; shards of one, two and three

@@ -15,7 +15,7 @@
 
 use constants::guest_memory::ADVICE_ORIGIN;
 use field::{Fp, Fp2};
-use pcs_verify::params::{Schedule, GROUPING, OPEN_SLICE};
+use pcs_verify::params::{Schedule, OPEN_SLICE};
 use recursion::classes::{kind_of, standard_pairs};
 use recursion::emit::{self, Spec, Stores};
 use recursion::programs::opening::arith::{eq_at, High};
@@ -208,7 +208,7 @@ fn the_opening_matrix_is_the_planners_on_planned_batches() {
         let kind = kind_of(f, h).unwrap();
         for n in [1usize, 2, 3, 5, 8, 13] {
             let shapes = vec![kind.shape(); n];
-            let s = Schedule::plan(&shapes, GROUPING).expect("it plans");
+            let s = Schedule::plan(&shapes).expect("it plans");
             let blocks: usize = s.groups.iter().map(|g| g.level.blocks).sum();
             let l = &s.groups[0].level;
             let w = l.open_blocks;

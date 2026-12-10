@@ -17,7 +17,7 @@ mod common;
 use common::{statement, vk, PIN};
 use field::{Fp, Fp2};
 use pcs::sample::setup_prefix;
-use pcs::{commit, open, setup_need, Schedule, ShardOpener, Source, GROUPING};
+use pcs::{commit, open, setup_need, Schedule, ShardOpener, Source};
 use poly::{MultilinearPoly, PolyBacking};
 use transcript::Digest;
 use verifier_core::{
@@ -178,8 +178,7 @@ fn opened() -> Opened {
     );
     let shape = opening_shape(&artifact);
     let root = shape.root().expect("a root level");
-    let schedule =
-        Schedule::new(core::slice::from_ref(&shape), GROUPING).expect("a batch of one plans");
+    let schedule = Schedule::new(core::slice::from_ref(&shape)).expect("a batch of one plans");
     let prefix = setup_prefix(setup_need(&schedule));
 
     // The window's columns, committed into the statement, which moves the
