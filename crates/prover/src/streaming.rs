@@ -59,7 +59,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use emulator::{EmuError, GuestIo, ShardChunk, StreamedExecution, StreamingRun};
 use rayon::prelude::*;
@@ -396,9 +396,6 @@ pub(crate) fn check_batch(max_in_flight: usize) -> Result<(), ProverError> {
 /// §2): 0 for an app's block, `ℓ` for a recursion node's proof at layer `ℓ`.
 /// One above `constants::MAX_LAYER`, 256, is [`ProverError::Layer`], and a
 /// `max_in_flight` of 0 [`ProverError::Batch`], before any work.
-/// [`crate::OPEN_DELAY_VAR`], a measurement switch read before pass 1, delays
-/// each opening in its turn; one that does not parse is
-/// [`ProverError::OpenDelay`] before any work.
 pub fn prove_block_streaming<H: Handover>(
     setup: &ProverSetup,
     io: &GuestIo,
@@ -408,10 +405,6 @@ pub fn prove_block_streaming<H: Handover>(
 ) -> Result<BlockSummary, ProverError> {
     crate::check_layer(layer)?;
     check_batch(max_in_flight)?;
-    // The measurement switch that delays pass 2's openings, read once, here,
-    // so one that does not parse is refused before any work
-    // (`docs/spec/streaming.md` §2, "The opening delay").
-    let delay = crate::open_delay()?;
     debug_only!(debug::banner("prove_block_streaming"));
     dlog!(
         Phase,
@@ -431,14 +424,10 @@ pub fn prove_block_streaming<H: Handover>(
     let batches = runs_of(n, K);
     dlog!(
         Phase,
-        "apogee stream   batches k={} batches={} in_flight={} {}",
+        "apogee stream   batches k={} batches={} in_flight={}",
         K,
         batches.len(),
-        max_in_flight,
-        match delay.is_zero() {
-            true => String::new(),
-            false => format!("delay_ms={}", delay.as_millis()),
-        }
+        max_in_flight
     );
     let hook = Mutex::new(handover);
     pass2(
@@ -450,7 +439,6 @@ pub fn prove_block_streaming<H: Handover>(
         Pass2 {
             batches,
             boundaries: &boundaries,
-            delay,
             hook: &hook,
             layer,
         },
@@ -759,11 +747,10 @@ fn chunk_source<'a>(
 }
 
 /// What pass 2 hands its batches over by: the runs of `K`, pass 1's boundary
-/// states, the opening delay, the hook and the layer.
+/// states, the hook and the layer.
 struct Pass2<'a, 'h, H> {
     batches: Vec<[u32; 2]>,
     boundaries: &'a Boundaries,
-    delay: Duration,
     hook: &'a Mutex<&'h mut H>,
     layer: u32,
 }
@@ -788,10 +775,6 @@ struct Pass2<'a, 'h, H> {
 /// shards the rule admits at once, at most `max_in_flight`, and the round's
 /// own thread opens and hands over what the round completes once its tasks
 /// have ended (`docs/spec/streaming.md` §2).
-///
-/// Each opening sleeps `delay` first, in its turn: the measurement switch
-/// [`crate::OPEN_DELAY_VAR`], zero where it is unset
-/// (`docs/spec/streaming.md` §2, "The opening delay").
 fn pass2<H: Handover>(
     setup: &ProverSetup,
     io: &GuestIo,
@@ -833,13 +816,7 @@ fn pass2<H: Handover>(
     // hands it over before it returns (`crate::eager`).
     let eager: Eager<(ShardProof, HeldShard), ()> =
         Eager::bounded(args.batches, order.len(), 2 * K as usize);
-    let delay = args.delay;
     let open = |start: u32, shards: Vec<(ShardProof, HeldShard)>| -> Result<(), ProverError> {
-        // The opening delay, in this opening's turn, so the batches that
-        // complete meanwhile wait behind it, held: a measurement's backlog.
-        if !delay.is_zero() {
-            std::thread::sleep(delay);
-        }
         let (proofs, held): (Vec<ShardProof>, Vec<HeldShard>) = shards.into_iter().unzip();
         let opening = open_batch(&ctx, start, held).0;
         handoff.hand_over(start, proofs, opening)
