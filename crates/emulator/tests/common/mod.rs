@@ -7,7 +7,6 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 
 use constants::family;
 use emulator::{trace_run, Execution, GuestIo};
@@ -245,66 +244,3 @@ pub const TRACED: [&str; 9] = [
     "alu",
     "mem",
 ];
-
-/// The profile a from-source guest is built at: `debug`, unless
-/// `APOGEE_GUEST_PROFILE` names another — the variable
-/// the behaviour suites read.
-pub fn guest_profile() -> String {
-    std::env::var("APOGEE_GUEST_PROFILE").unwrap_or_else(|_| "debug".into())
-}
-
-/// Build `guests/<name>` from source at `profile`, into a fresh target
-/// directory, and return the ELF bytes.
-///
-/// The command is the manual's: `cargo build --target
-/// riscv64imac-unknown-none-elf` from the guest's own directory, with the
-/// target and the linker flags coming from
-/// `guests/.cargo/config.toml`, and nothing from the ambient environment that
-/// could reach rustc.
-pub fn build_guest(name: &str, profile: &str) -> Vec<u8> {
-    assert!(
-        matches!(profile, "debug" | "release"),
-        "unknown guest profile {profile:?}: expected \"debug\" or \"release\""
-    );
-    let guest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../guests")
-        .join(name);
-    let target_dir = std::env::temp_dir().join(format!(
-        "apogee-emulator-{name}-{profile}-{}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&target_dir);
-
-    let mut command = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
-    command
-        .current_dir(&guest_dir)
-        .args(["build", "--target", "riscv64imac-unknown-none-elf"])
-        .env("CARGO_TARGET_DIR", &target_dir);
-    if profile == "release" {
-        command.arg("--release");
-    }
-    for key in [
-        "RUSTFLAGS",
-        "CARGO_ENCODED_RUSTFLAGS",
-        "CARGO_BUILD_RUSTFLAGS",
-        "CARGO_BUILD_TARGET",
-        "RUSTC_WRAPPER",
-        "RUSTC_WORKSPACE_WRAPPER",
-    ] {
-        command.env_remove(key);
-    }
-    let out = command.output().expect("running cargo for a guest");
-    assert!(
-        out.status.success(),
-        "{name}: guest build failed\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-
-    let elf = target_dir
-        .join("riscv64imac-unknown-none-elf")
-        .join(profile)
-        .join(name);
-    let bytes = fs::read(&elf).unwrap_or_else(|e| panic!("reading {}: {e}", elf.display()));
-    let _ = fs::remove_dir_all(&target_dir);
-    bytes
-}

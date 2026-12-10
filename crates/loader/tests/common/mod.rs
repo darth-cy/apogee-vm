@@ -11,7 +11,6 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 
 use loader::{ProgramImage, Slot};
 
@@ -127,80 +126,4 @@ pub fn to_postcard(image: &ProgramImage) -> Vec<u8> {
     let mut buf = vec![0u8; bound];
     let used = postcard::to_slice(image, &mut buf).expect("the buffer bound holds");
     used.to_vec()
-}
-
-/// Build one guest into a fresh target directory and return its ELF bytes.
-///
-/// The command is the manual's, typed out: nothing but `cargo build --target
-/// riscv64imac-unknown-none-elf`, from the guest's own directory, with the
-/// target and the linker flags coming from
-/// `guests/.cargo/config.toml`.
-///
-/// Everything that could reach rustc from the ambient environment is cleared,
-/// because a guest ELF is an artifact whose bytes get compared and a stray
-/// `RUSTFLAGS` would make the comparison meaningless.
-pub fn build(name: &str, slot: &str) -> Vec<u8> {
-    build_profile(name, slot, "debug")
-}
-
-/// The profile the behaviour suite builds at: `debug`, unless
-/// `APOGEE_GUEST_PROFILE` names another.
-///
-/// `guests/Cargo.toml` pins dev and release to the same *semantics* -- release
-/// keeps `overflow-checks` on, and the guest's own `debug-assertions` -- so
-/// every test that witnesses behaviour must give the same answer under either.
-/// That is what holds the pin honest: unpinned, a release guest commits a
-/// wrapped `u32` to its journal where a dev guest panics, which would make the
-/// optimisation level part of the statement being proven.
-///
-/// `layout.rs` and `reproducible.rs` stay on debug deliberately -- they are
-/// about dev builds.
-pub fn profile() -> String {
-    std::env::var("APOGEE_GUEST_PROFILE").unwrap_or_else(|_| "debug".into())
-}
-
-/// [`build`], at a named cargo profile: `debug` or `release`.
-pub fn build_profile(name: &str, slot: &str, profile: &str) -> Vec<u8> {
-    assert!(
-        matches!(profile, "debug" | "release"),
-        "unknown guest profile {profile:?}: expected \"debug\" or \"release\""
-    );
-    let guest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../guests")
-        .join(name);
-    let target_dir = std::env::temp_dir().join(format!("apogee-{slot}-{profile}-{name}"));
-    let _ = fs::remove_dir_all(&target_dir);
-
-    let mut command = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
-    command
-        .current_dir(&guest_dir)
-        .args(["build", "--target", "riscv64imac-unknown-none-elf"])
-        .env("CARGO_TARGET_DIR", &target_dir);
-    if profile == "release" {
-        command.arg("--release");
-    }
-    for key in [
-        "RUSTFLAGS",
-        "CARGO_ENCODED_RUSTFLAGS",
-        "CARGO_BUILD_RUSTFLAGS",
-        "CARGO_BUILD_TARGET",
-        "RUSTC_WRAPPER",
-        "RUSTC_WORKSPACE_WRAPPER",
-    ] {
-        command.env_remove(key);
-    }
-    let out = command.output().expect("running cargo for a guest");
-    assert!(
-        out.status.success(),
-        "{name}: guest build failed\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-
-    let elf = target_dir
-        .join("riscv64imac-unknown-none-elf")
-        .join(profile)
-        .join(name);
-    let bytes = fs::read(&elf).unwrap_or_else(|e| panic!("reading {}: {e}", elf.display()));
-    let _ = fs::remove_dir_all(&target_dir);
-    bytes
 }

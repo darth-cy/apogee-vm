@@ -202,13 +202,40 @@ pub fn guest_elf(name: &str) -> Vec<u8> {
     if let Some(elf) = built.get(name) {
         return elf.clone();
     }
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let target = root.join("target/guests");
+    let elf = build_guest(name, &repository().join("target/guests"));
+    built.insert(name.to_string(), elf.clone());
+    elf
+}
+
+/// [`guest_elf`]'s build, clean: into a fresh target directory of its own,
+/// removed afterwards, and never cached, so two calls are two builds. What a
+/// check that two builds of a guest agree compares.
+pub fn clean_guest_elf(name: &str) -> Vec<u8> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let target = std::env::temp_dir().join(format!(
+        "apogee-guest-{name}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = fs::remove_dir_all(&target);
+    let elf = build_guest(name, &target);
+    let _ = fs::remove_dir_all(&target);
+    elf
+}
+
+/// The repository's root.
+fn repository() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// `guests/<name>` built into `target` at the dev profile, [`guest_elf`]'s
+/// way: its ELF's bytes.
+fn build_guest(name: &str, target: &Path) -> Vec<u8> {
     let mut command = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
     command
-        .current_dir(root.join("guests").join(name))
+        .current_dir(repository().join("guests").join(name))
         .args(["build", "--target", "riscv64imac-unknown-none-elf"])
-        .env("CARGO_TARGET_DIR", &target);
+        .env("CARGO_TARGET_DIR", target);
     for key in [
         "RUSTFLAGS",
         "CARGO_ENCODED_RUSTFLAGS",
@@ -228,9 +255,7 @@ pub fn guest_elf(name: &str) -> Vec<u8> {
         String::from_utf8_lossy(&out.stderr)
     );
     let path = target.join("riscv64imac-unknown-none-elf/debug").join(name);
-    let elf = fs::read(&path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
-    built.insert(name.to_string(), elf.clone());
-    elf
+    fs::read(&path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()))
 }
 
 /// `llvm-objdump -d -M no-aliases` of `elf`: one `(address, encoding, text)`

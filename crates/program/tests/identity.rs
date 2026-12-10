@@ -204,8 +204,8 @@ fn a_segment_without_file_bytes_does_not_move_the_identity_by_its_size() {
 #[test]
 #[ignore = "builds guests/fib twice from source; run with --ignored"]
 fn a_rebuilt_guest_has_the_same_identity() {
-    let a = common::build("fib", "identity-a");
-    let b = common::build("fib", "identity-b");
+    let a = test_support::clean_guest_elf("fib");
+    let b = test_support::clean_guest_elf("fib");
     let ia = identity_of(&load_elf(&a).unwrap(), &provable());
     let ib = identity_of(&load_elf(&b).unwrap(), &provable());
     assert_eq!(ia, ib, "two clean builds");

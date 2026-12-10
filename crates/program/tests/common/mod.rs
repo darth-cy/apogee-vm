@@ -8,7 +8,6 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 
 use constants::family;
 use loader::{load_elf, ProgramImage, Segment, Slot};
@@ -142,52 +141,4 @@ pub fn image_of(at: u32, words: &[u32]) -> ProgramImage {
         delegations: Vec::new(),
         rx: Vec::new(),
     }
-}
-
-/// Build one guest from source into a fresh target directory, the way
-/// `crates/loader/tests/common` does and for the same reasons: nothing from the
-/// ambient environment reaches rustc, because the bytes are compared.
-pub fn build(name: &str, slot: &str) -> Vec<u8> {
-    build_profile(name, slot, "debug")
-}
-
-/// The same, at `profile` — `debug` or `release`.
-///
-/// `guests/Cargo.toml` pins both profiles to the same semantics; they differ in
-/// `opt-level`.
-pub fn build_profile(name: &str, slot: &str, profile: &str) -> Vec<u8> {
-    let guest_dir = root().join("guests").join(name);
-    let target_dir = std::env::temp_dir().join(format!("apogee-program-{slot}-{name}"));
-    let _ = fs::remove_dir_all(&target_dir);
-    let mut command = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
-    command
-        .current_dir(&guest_dir)
-        .args(["build", "--target", "riscv64imac-unknown-none-elf"])
-        .env("CARGO_TARGET_DIR", &target_dir);
-    if profile == "release" {
-        command.arg("--release");
-    }
-    for key in [
-        "RUSTFLAGS",
-        "CARGO_ENCODED_RUSTFLAGS",
-        "CARGO_BUILD_RUSTFLAGS",
-        "CARGO_BUILD_TARGET",
-        "RUSTC_WRAPPER",
-        "RUSTC_WORKSPACE_WRAPPER",
-    ] {
-        command.env_remove(key);
-    }
-    let out = command.output().expect("running cargo for a guest");
-    assert!(
-        out.status.success(),
-        "{name}: guest build failed\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let bytes = read(
-        target_dir
-            .join(format!("riscv64imac-unknown-none-elf/{profile}"))
-            .join(name),
-    );
-    let _ = fs::remove_dir_all(&target_dir);
-    bytes
 }

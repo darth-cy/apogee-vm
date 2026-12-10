@@ -12,10 +12,7 @@
 //! unstable in the pinned cargo. That is why no guest ELF is committed: every
 //! suite builds the guests it runs from `guests/` (`test_support::guest_elf`).
 
-mod common;
-
-use common::build;
-use test_support::{sha256, to_hex};
+use test_support::{clean_guest_elf, sha256, to_hex};
 
 #[test]
 fn two_clean_builds_agree() {
@@ -30,8 +27,8 @@ fn two_clean_builds_agree() {
         "control",
         "alu",
     ] {
-        let a = build(name, "repro-a");
-        let b = build(name, "repro-b");
+        let a = clean_guest_elf(name);
+        let b = clean_guest_elf(name);
         assert_eq!(
             to_hex(&sha256(&a)),
             to_hex(&sha256(&b)),
