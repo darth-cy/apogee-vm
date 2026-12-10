@@ -834,12 +834,14 @@ pub fn decode_program(
 
 /// [`decode_program`], with `detached` families unavailable to claim a pc.
 ///
-/// **A test hook, and the only way to force a detachment.** It exists to show
-/// that detachment is sound: an instruction whose family is not available is
-/// claimed by no family, which is the same loud failure as an instruction no
-/// family knows. Production derivation detaches nothing it did not derive.
-/// Detaching `INIT_TEARDOWN` or `ZERO_WINDOWS` leaves it out of the family
-/// set, which is refused.
+/// **A test hook, and the only way to force a detachment**: internal, and
+/// public only for `program`'s own tests. It exists to show that detachment
+/// is sound: an instruction whose family is not available is claimed by no
+/// family, which is the same loud failure as an instruction no family knows.
+/// Production derivation detaches nothing it did not derive. Detaching
+/// `INIT_TEARDOWN` or `ZERO_WINDOWS` leaves it out of the family set, which
+/// is refused.
+#[doc(hidden)]
 pub fn decode_program_detaching(
     image: &ProgramImage,
     params: &ProgramParams,

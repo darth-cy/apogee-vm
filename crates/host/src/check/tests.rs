@@ -1,15 +1,17 @@
 //! `host::check` over the guests the executor's suites run, a guest that never
-//! exits, and tamper twins written into the witness through the harness's own
-//! cell writer, `checker::tamper_columns`.
+//! exits, and tamper twins written into the witness through the tamper
+//! harness's own cell writer, `tamper_columns`.
 //!
 //! Nothing here proves. A guest's execution families are at `2^20`, the
 //! least menu height a family with a timestamp channel has, and every other
 //! family at `2^16`, as the proving suites' are; two shards are in flight.
 
+#[path = "../../../checker/tests/tamper/cells.rs"]
+mod cells;
 #[path = "../../../emulator/tests/common/mod.rs"]
 mod common;
 
-use checker::{tamper_columns, Cell};
+use cells::{tamper_columns, Cell};
 use constants::family::{self, ADD_SUB_LUI_AUIPC as ADD, INIT_TEARDOWN as INIT};
 use constants::{guest_memory, lookup_channel};
 use loader::{ProgramImage, Segment, Slot};

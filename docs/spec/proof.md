@@ -375,7 +375,7 @@ counts adjusted, passes B1–B3 and misses that shard's memory events on one sid
 The class names the fault: a tampered witness proved honestly, its multiplicities recounted, its
 memory columns recommitted and statement rebuilt, fails at the gate (`Constraint`) or table
 membership (`Lookup`) it broke in `verify_shard`'s order, and at the multiset (`MemoryArgument`)
-in `verify_block`'s, which alone reads every shard's roots, `checker::TamperHarness` asserting each
+in `verify_block`'s, which alone reads every shard's roots, `checker`'s tamper harness asserting each
 ([circuits.md](circuits.md) §3). A tamper only an opening sees — a
 setup column moved with the memory it initializes, a generic-table row no lookup reads — is
 `Opening`: the key fixes the setup commitments.

@@ -17,11 +17,6 @@ field.workspace = true
 # forward pass the cross-check runs.
 gkr.workspace = true
 poly.workspace = true
-# `TamperHarness`: a statement re-proved through `prover`, and one shard or the
-# block verified through `verifier::verify_shard` or `verifier::verify_block`.
-gkr-verify.workspace = true
-program.workspace = true
-prover.workspace = true
 # `evaluate_rows`: a shard's rows split over the pool, as the forward pass
 # splits them.
 rayon.workspace = true
@@ -29,10 +24,17 @@ trace.workspace = true
 # The transcript-tape validator: `TranscriptEvent`, the global commit phase's
 # absorb sequence as the checker renders and diffs it.
 transcript.workspace = true
-verifier.workspace = true
 verifier-core.workspace = true
 
 [dev-dependencies]
+# The tamper harness, `tests/tamper/`: a statement re-proved through `prover`,
+# and one shard or the block verified through `verifier::verify_shard` or
+# `verifier::verify_block`. The family suites take their columns from
+# `prover` and their tables from `program` too.
+gkr-verify.workspace = true
+program.workspace = true
+prover.workspace = true
+verifier.workspace = true
 # `tests/falcon_decode.rs`' key and signature, fresh from the host's signer.
 apogee-falcon512.workspace = true
 # `tests/memory.rs`' honest statement and `tests/multiset.rs`' tampers: a

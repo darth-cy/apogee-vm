@@ -20,10 +20,14 @@
 //! 15 `add x0, t0, t1` (carrying, discarded), row 37 `addi a7, x0, 93`, row 38
 //! the exit, at cycle 39. Everything from row 39 up is padding.
 
+#[path = "tamper/cells.rs"]
+mod cells;
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;
+#[path = "tamper/harness.rs"]
+mod harness;
 
-use checker::{Cell, Tamper, TamperHarness};
+use cells::Cell;
 use constants::extra_mask::jump_branch_slt as kind;
 use constants::family::JUMP_BRANCH_SLT as JBS;
 use constants::family::{ADD_SUB_LUI_AUIPC as ADD, INIT_TEARDOWN as INIT};
@@ -31,6 +35,7 @@ use constants::lookup_channel;
 use constraints::memory::CYCLE;
 use constraints::PolyAddress;
 use field::Fp;
+use harness::{Tamper, TamperHarness};
 use poly::MultilinearPoly;
 use prover::{shard_columns, ProverSetup};
 use trace::{Role, TraceArchive};

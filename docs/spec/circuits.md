@@ -203,18 +203,19 @@ They do not re-implement `check_memory`, the copower rule ([lookup.md](lookup.md
 delegation builder's selector rule (§2), or `validate`'s other construction rules, the degree
 ceiling among them.
 
-**`checker::TamperHarness`** re-proves a statement with witness cells or boundary scalars changed,
-as an honest prover would prove the changed witness — each channel's multiplicities recounted unless
-one is what changed or the changed tuple is in no table, a fresh global commit phase where the
-boundary or a memory column moved, the changed memory columns recommitted in it, every shard
-re-proved — then verifies a shard or the block and asserts the refusal's class (a `Lookup`'s channel
-too), a multiset fault through the block, whose memory argument alone reads every shard's roots
-([proof.md](proof.md) §6), or that a change breaking nothing verifies. A setup column cannot be
-recommitted, the key fixing it, so a twin that moves one — the image column, a generic-table row —
-is refused by the opening, `Opening`. It relies on the prover checking nothing ([gkr.md](gkr.md) §5)
-and runs on the archived path ([streaming.md](streaming.md) §6). `checker::tamper_columns` is its
-cell writer, the tamper and the recount on one shard's columns, which `host::check`'s twins write
-into the streamed witness ([streaming.md](streaming.md) §7).
+**The tamper harness** (`crates/checker/tests/tamper/`) re-proves a statement with witness cells or
+boundary scalars changed, as an honest prover would prove the changed witness — each channel's
+multiplicities recounted unless one is what changed or the changed tuple is in no table, a fresh
+global commit phase where the boundary or a memory column moved, the changed memory columns
+recommitted in it, every shard re-proved — then verifies a shard or the block and asserts the
+refusal's class (a `Lookup`'s channel too), a multiset fault through the block, whose memory
+argument alone reads every shard's roots ([proof.md](proof.md) §6), or that a change breaking
+nothing verifies. A setup column cannot be recommitted, the key fixing it, so a twin that moves one
+— the image column, a generic-table row — is refused by the opening, `Opening`. It relies on the
+prover checking nothing ([gkr.md](gkr.md) §5) and runs on the archived path
+([streaming.md](streaming.md) §6). `tamper_columns` is its cell writer, the tamper and the recount
+on one shard's columns, which `host::check`'s twins write into the streamed witness
+([streaming.md](streaming.md) §7).
 
 **A dump** (`checker::dump`, [tools.md](../tools.md) §4) prints the columns by address and
 name, each list's gates in [gkr.md](gkr.md) §1's template with their relations, the flat relations

@@ -294,7 +294,7 @@ once in either pass.
 The per-shard component reads one through `ShardSource::archived`, with the same fills and shard
 proving: `prover::statement_inputs` (counts, order, windows, boundary, every shard's memory
 commitment), `global_commit_phase`, `shard_columns`, `prove_shard`, `prove_shard_columns` and
-`open_batch`. `checker::TamperHarness` is built on it
+`open_batch`. `checker`'s tamper harness is built on it
 ([circuits.md](circuits.md) §3): it writes changed cells into shards' columns, re-runs the global
 commit phase where a tamper moves the boundary, and re-proves, which needs an execution held still
 and read twice. Streaming has no such seam: pass 2 rebuilds, by re-executing, the columns pass 1

@@ -49,7 +49,7 @@ const ZERO: u32 = family::ZERO_WINDOWS;
 /// archive beside it is the execution, held so that the tests below can read
 /// its cycle profile and build one shard's columns for the tamper twin —
 /// `statement_inputs` and `shard_columns` are the per-shard component
-/// `checker::TamperHarness` is built on, and they are path-neutral — and
+/// `checker`'s tamper harness is built on, and they are path-neutral — and
 /// assemble the block again from that component (`docs/spec/streaming.md`
 /// §6).
 fn proved() -> (ProverSetup, TraceArchive, BlockProof) {

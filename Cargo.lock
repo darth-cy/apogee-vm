@@ -493,6 +493,7 @@ dependencies = [
  "gkr",
  "isa",
  "loader",
+ "poly",
  "program",
  "prover",
  "test-support",

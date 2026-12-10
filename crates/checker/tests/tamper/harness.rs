@@ -29,30 +29,21 @@
 //! verifies, and the harness says so.
 
 use std::mem::discriminant;
-use std::slice;
 
 use constraints::PolyAddress;
 use field::Fp;
 use gkr_verify::BoundaryFinals;
-use poly::{MultilinearPoly, PolyBacking};
+use poly::MultilinearPoly;
 use program::FamilyId;
 use prover::{
     global_commit_phase, memory_commitment_of, open_batch, prove_shard_columns, shard_columns,
     statement_inputs, GlobalCommitState, ProverSetup, ProvingContext, StatementInputs,
 };
-use trace::{build_multiplicities, TraceArchive};
+use trace::TraceArchive;
 use verifier::{verify_block, verify_shard, OpeningBatch, PublicInputs, ShardProof, VerifyError};
 use verifier_core::{order_shards, BlockProof};
 
-/// One committed cell of one shard, and the value it is set to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Cell {
-    pub family: FamilyId,
-    pub shard: u32,
-    pub address: PolyAddress,
-    pub row: usize,
-    pub value: Fp,
-}
+use crate::cells::{tamper_columns, Cell};
 
 /// A tamper: cells rewritten in the witness, and optionally the statement's
 /// boundary scalars replaced — the public exit status staying the honest one.
@@ -83,13 +74,6 @@ type Proved = (
     Vec<Option<OpeningBatch>>,
     PublicInputs,
 );
-
-/// `column` with `row` set to `value`.
-fn with_cell(column: &MultilinearPoly, row: usize, value: Fp) -> MultilinearPoly {
-    let mut values: Vec<Fp> = (0..column.len()).map(|i| column.get_base(i)).collect();
-    values[row] = value;
-    MultilinearPoly::new(PolyBacking::Fp(values))
-}
 
 impl<'a> TamperHarness<'a> {
     /// Prove `archive`'s statement honestly, open every shard alone, and
@@ -203,15 +187,6 @@ impl<'a> TamperHarness<'a> {
             other => {
                 panic!("expected a {expected:?}-class block refusal of {tamper:?}, got {other:?}")
             }
-        }
-    }
-
-    /// Assert [`run_block`] still verifies.
-    ///
-    /// [`run_block`]: TamperHarness::run_block
-    pub fn assert_block_verifies(&self, tamper: &Tamper) {
-        if let Err(e) = self.run_block(tamper) {
-            panic!("expected {tamper:?} to still verify as a block, got {e:?}");
         }
     }
 
@@ -367,58 +342,6 @@ fn tampered_columns(
     let mine: Vec<Cell> = mine.iter().map(|c| **c).collect();
     tamper_columns(setup, (family, index), &mut columns, &mine);
     columns
-}
-
-/// Shard `(family, index)`'s committed columns with `cells`' for that shard
-/// written into them, and its channels recounted as the honest prover would:
-/// a channel whose counts are the tamper keeps them, and one whose table does
-/// not hold a tampered tuple has no count and keeps its honest one — neither
-/// stops another channel's recount. The harness's own tamper of a shard, for
-/// any path that holds a shard's columns: `host::check`'s twins use it. Cells
-/// of other shards are ignored; a cell naming a column the shard lacks
-/// panics.
-pub fn tamper_columns(
-    setup: &ProverSetup,
-    (family, index): (FamilyId, u32),
-    columns: &mut [(PolyAddress, MultilinearPoly)],
-    cells: &[Cell],
-) {
-    let mine: Vec<&Cell> = cells
-        .iter()
-        .filter(|c| (c.family, c.shard) == (family, index))
-        .collect();
-    if mine.is_empty() {
-        return;
-    }
-    for c in &mine {
-        let column = columns
-            .iter_mut()
-            .find(|(a, _)| *a == c.address)
-            .unwrap_or_else(|| panic!("shard ({family}, {index}) has no {}", c.address));
-        column.1 = with_cell(&column.1, c.row, c.value);
-    }
-    let circuit = &setup
-        .families
-        .iter()
-        .find(|f| f.family == family)
-        .expect("a registered family")
-        .circuit;
-    for spec in &circuit.channels {
-        if mine.iter().any(|c| c.address == spec.multiplicity) {
-            continue;
-        }
-        let Ok(recount) = build_multiplicities(&circuit.artifact, columns, slice::from_ref(spec))
-        else {
-            continue;
-        };
-        for (address, column) in recount {
-            let slot = columns
-                .iter_mut()
-                .find(|(a, _)| *a == address)
-                .expect("a count");
-            slot.1 = column;
-        }
-    }
 }
 
 #[cfg(test)]

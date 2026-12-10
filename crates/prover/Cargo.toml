@@ -33,8 +33,7 @@ verifier-core.workspace = true
 postcard.workspace = true
 test-support.workspace = true
 # The transcript-tape validator over the statement the block was actually
-# proved for. A dev-dependency cycle -- `checker` depends on this crate --
-# which cargo resolves: the dev graph is built separately.
+# proved for.
 checker.workspace = true
 # `verify_shard` and `verify_block`, which every proving suite ends in.
 verifier.workspace = true

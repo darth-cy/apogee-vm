@@ -948,12 +948,16 @@ pub fn prove_shard(
     prove_shard_columns(ctx, family, shard_idx, columns).0
 }
 
+/// A test hook: internal, and public only for the tamper harness and
+/// `prover`'s own tests.
+///
 /// [`prove_shard`] over columns the caller supplies — the honest ones from
 /// [`shard_columns`], or a tampered copy — with the shard held for its
 /// opening batch, and the shard transcript's event log, which ends with the
 /// GKR pass. The prover checks nothing about them: a wrong column makes a
 /// proof the verifier refuses, a wrong `M` column one whose opening fails
 /// against the statement's commitment.
+#[doc(hidden)]
 pub fn prove_shard_columns(
     ctx: &ProvingContext,
     family: FamilyId,

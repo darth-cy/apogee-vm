@@ -1,7 +1,7 @@
 //! The trace archive: the self-contained post-execution snapshot, held whole
 //! in memory — an execution's family buffers, its memory event log, its cycle
 //! profile, its public values and its advice. The prover's per-shard
-//! component reads one, and `checker::TamperHarness` is built on it
+//! component reads one, and `checker`'s tamper harness is built on it
 //! (`docs/spec/streaming.md` §6).
 //!
 //! # What it holds

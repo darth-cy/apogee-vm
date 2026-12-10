@@ -396,7 +396,7 @@ pub fn public_io_io(advice: &[u8]) -> GuestIo {
 /// `prover::prove_block_streaming` at [`IN_FLIGHT`], its shards opened in
 /// the runs of `K`, 32, so a small statement is one batch
 /// (`docs/spec/proof.md` §5.1). The archived path's per-shard component
-/// serves `checker`'s column-fill suites and `checker::TamperHarness`, and
+/// serves `checker`'s column-fill suites and its tamper harness, and
 /// `tests/block.rs` alone assembles a whole block from it, to hold the two
 /// paths' bytes equal (`docs/spec/streaming.md` §6).
 pub fn streamed(setup: &ProverSetup, io: &GuestIo) -> BlockProof {

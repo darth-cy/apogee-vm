@@ -9,11 +9,6 @@
 //! no code shared. Gates are evaluated only through `gkr::eval_gate` and
 //! `gkr::gate_values`, the kernel that is the semantic authority.
 //!
-//! It also holds [`TamperHarness`], the tamper-twin harness: a statement
-//! re-proved with a witness cell or the boundary changed, and one shard
-//! verified through `verifier::verify_shard` or the whole block through
-//! `verifier::verify_block`.
-//!
 //! The sampled checks draw deterministic pseudo-random points (splitmix64,
 //! fixed seeds), so every verdict is reproducible; each trial wrongly accepts
 //! two different polynomials with probability about `degree / p`.
@@ -32,12 +27,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod memory;
 mod rows;
-mod tamper;
 mod tape;
 
 pub use memory::{frame_witness_from_log, memory_columns_from_log};
 pub use rows::{evaluate_rows, RowFailure};
-pub use tamper::{tamper_columns, Cell, Tamper, TamperHarness};
 pub use tape::{check_global_tape, expected_global_tape, global_tape, tape};
 
 /// Independent pseudo-random points per sampled check.

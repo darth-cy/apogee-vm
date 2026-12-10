@@ -14,8 +14,7 @@ publish.workspace = true
 # execution's witness to its circuits before it is proved, committing nothing
 # (`docs/spec/streaming.md` §7).
 [dependencies]
-# `host::check`: the row evaluator, the native channel sums, and the tamper
-# twins' cell writer for its tests.
+# `host::check`: the row evaluator and the native channel sums.
 checker.workspace = true
 constants.workspace = true
 constraints.workspace = true
@@ -32,7 +31,10 @@ transcript.workspace = true
 
 [dev-dependencies]
 # The suites' guests, built from source, and the executor suites' inputs for
-# them (`crates/emulator/tests/common`, included by path).
+# them (`crates/emulator/tests/common`, included by path); and the tamper
+# twins' cell writer (`crates/checker/tests/tamper/cells.rs`, included by
+# path), which writes `poly` columns and recounts them through `trace`.
 isa.workspace = true
+poly.workspace = true
 test-support.workspace = true
 trace.workspace = true
