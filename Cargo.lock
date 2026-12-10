@@ -156,12 +156,17 @@ dependencies = [
  "ark-ff",
  "constants",
  "constraints",
+ "emulator",
  "field",
  "gkr",
+ "host",
  "poly",
+ "program",
+ "rayon",
  "sumcheck",
  "test-support",
  "transcript",
+ "verifier-core",
 ]
 
 [[package]]

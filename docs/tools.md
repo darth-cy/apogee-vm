@@ -12,12 +12,25 @@ pipeline's dev-box gate.
 
 ```text
 cargo run --release -p bench [-- <routine>...]   every routine, or those named; --list lists them
+cargo run --release -p bench -- block <elf> <input> <advice> [<journal>]
 ```
 
 The routines time one component each, over their own data: `field-arith` (`Fp` and `Fp2` against
 `ark-ff`),
 `poly-bind`, `zerocheck-prove`, `zerocheck-verify` and `gkr-prove`. Their numbers are
 machine-dependent and internal.
+
+`block` is the one routine over files, and a bare run leaves it out. It proves one ordinary block:
+a guest's ELF, public input and advice, read from the files named, under
+`ProgramParams::defaults()`, through `host::prove` at `K = 32`, 32 shards an opening batch, with
+one shard in flight per thread of rayon's pool, which `RAYON_NUM_THREADS` sets. It writes the proof
+in its wire form (`BlockProof::to_bytes`, [proof.md](spec/proof.md) §9), reads it back and checks
+it with `host::verify`; with `<journal>`, the statement's output must also be that file's bytes.
+It prints the shard count, the cycles, the opening batches, the prover's CPU seconds (the process's
+user and system time over the prove call, from `/proc/self/stat`), its wall clock, the process's
+peak resident set (`VmHWM`, from `/proc/self/status`), the proof's bytes in that wire form, and
+the verification's wall clock. The two `/proc` readings are Linux's and print `n/a` elsewhere; the
+dev box, where it runs, gives relative answers only.
 
 ## 2. The cycle profiler
 

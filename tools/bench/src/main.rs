@@ -4,6 +4,7 @@
 //!     cargo run --release -p bench                        # every routine
 //!     cargo run --release -p bench -- zerocheck-verify    # just this one
 //!     cargo run --release -p bench -- --list
+//!     cargo run --release -p bench -- block <elf> <input> <advice> [<journal>]
 //!
 //! Routines are independent: each builds its own data from its own stream off
 //! the one seed, prints its own table, and shares nothing but the timing
@@ -12,8 +13,13 @@
 //! routines each spend seconds digesting a 2^20-row witness before they measure
 //! anything — and there is no reason to pay for a routine you did not ask for.
 //!
+//! `block` is the one routine over files: it proves one block of a guest at
+//! `K = 32` and reports its costs (`block.rs`). It needs its files, so a bare
+//! run does not run it.
+//!
 //! Numbers are internal only. Machine-dependent; make no public claims.
 
+mod block;
 mod field_arith;
 mod gkr_prove;
 mod poly_bind;
@@ -54,11 +60,16 @@ const ROUTINES: [(&str, &str, fn()); 5] = [
 
 fn usage() {
     println!("usage: cargo run --release -p bench [-- <routine>...]");
+    println!("       cargo run --release -p bench -- block <elf> <input> <advice> [<journal>]");
     println!("With no routine, every routine runs in the order listed.\n");
     let width = ROUTINES.iter().map(|r| r.0.len()).max().unwrap_or(0);
     for (name, what, _) in ROUTINES {
         println!("  {name:width$}  {what}");
     }
+    println!(
+        "  {:width$}  one block of a guest proved at K = 32 and verified, its costs",
+        "block"
+    );
 }
 
 fn main() {
@@ -69,6 +80,13 @@ fn main() {
         .any(|a| a == "--list" || a == "--help" || a == "-h")
     {
         usage();
+        return;
+    }
+
+    if args.first().map(String::as_str) == Some("block") {
+        println!("=== block ===");
+        block::run(&args[1..]);
+        println!("\nMachine-dependent; internal use only.");
         return;
     }
 
