@@ -175,14 +175,10 @@ fn a_joins_rx_run_is_its_native_run() {
 
     // The circuit check over the honest execution.
     let class = vm.table.class;
-    let node = prover::ProverSetup::new(prover::Program {
-        image: vm.loaded.clone(),
-        tables: vm.tables.clone(),
-        config: vm.config.clone(),
-    })
-    .unwrap_or_else(|e| panic!("{}'s image registers: {e:?}", class.name()));
+    let node = NodeSetup::new(vm.table)
+        .unwrap_or_else(|e| panic!("{}'s image registers: {e:?}", class.name()));
     let report = host::check(
-        &node,
+        &node.setup,
         &io(&input, &plan.advice),
         host::DEFAULT_MAX_IN_FLIGHT,
         4 * u64::from(class.slots()),
