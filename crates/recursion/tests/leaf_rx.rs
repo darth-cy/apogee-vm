@@ -49,12 +49,13 @@ fn each_slots_call_is_the_ecall_at_its_own_pc() {
 }
 
 /// **The leaf's image loads and derives at the class's heights**: the leaf
-/// over the standard pairs at `K = 8`, its table emitted, its image loaded
+/// over the standard pairs at `K`, its table emitted, its image loaded
 /// and decoded as the tracer takes it, `START` and `FINISH` in the first and
 /// last slots' reach.
 #[test]
 fn the_leafs_image_loads_and_derives_at_its_class() {
-    let leaf = Leaf::new(&standard_pairs(), 8).unwrap_or_else(|e| panic!("the leaf: {e}"));
+    let leaf = Leaf::new(&standard_pairs(), constants::K as usize)
+        .unwrap_or_else(|e| panic!("the leaf: {e}"));
     let t = table::table(&leaf).unwrap_or_else(|e| panic!("the leaf's table: {e}"));
     let vm = Vm::of(t);
     for name in [names::START, names::FINISH, names::FLIP] {
@@ -74,8 +75,8 @@ fn public_io_advice() -> Vec<u8> {
 }
 
 /// **A leaf's RX run is its native run** (§6.6 item 2): `guests/public-io`'s
-/// block proved at `K = 4`, its first batch's handoff, the leaf of `N22`
-/// over the block's config pairs at that `K`.
+/// block proved in the runs of `K`, its first batch's handoff, the leaf of
+/// `N22` over the block's config pairs at `K`.
 ///
 /// - Value for value: RX accepts the honest run, every slot storing what it
 ///   stores natively and the journal the native one, and every program kind
@@ -88,16 +89,16 @@ fn public_io_advice() -> Vec<u8> {
 #[test]
 #[ignore = "proves guests/public-io's block (a 2^20 statement) and runs N22's leaf in RX: the dev server, --release --test-threads=1"]
 fn a_leafs_rx_run_is_its_native_run() {
-    const K: u32 = 4;
+    use constants::K;
     let setup = common::public_io_setup();
-    let block = common::streamed_k(&setup, &common::public_io_io(&public_io_advice()), K);
+    let block = common::streamed(&setup, &common::public_io_io(&public_io_advice()));
     let vk = &setup.vk;
     let pairs: Vec<(u32, u32)> = vk.config.families.clone();
     let leaf = Leaf::new(&pairs, K as usize).unwrap_or_else(|e| panic!("the leaf: {e}"));
     let vm = Vm::of(table::table(&leaf).unwrap_or_else(|e| panic!("the leaf's table: {e}")));
     let input = leaf_input();
     let items = [Item::Batch(
-        LeafBatch::of_block(vk, &block, 0, K).expect("batch 0's handoff"),
+        LeafBatch::of_block(vk, &block, 0).expect("batch 0's handoff"),
     )];
 
     // Value for value, every kind the run calls compared.

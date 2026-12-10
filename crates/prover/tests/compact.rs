@@ -203,7 +203,7 @@ fn permuted(words: &[u32]) -> Vec<u32> {
 #[ignore = "proves the driver's statement twice: six shards of 2^16 rows or fewer"]
 fn the_driver_proves_at_the_compact_height_and_verifies() {
     let setup = common::driver_setup();
-    let block = common::streamed_k(&setup, &common::empty_io(), common::WHOLE);
+    let block = common::streamed(&setup, &common::empty_io());
     verifier::verify_block(&setup.vk, &block, block.statement(), 0).expect("the block verifies");
     let statement = block.statement();
     assert_eq!(statement.exit_status, common::DRIVER_RESULT);
@@ -232,15 +232,8 @@ fn the_driver_proves_at_the_compact_height_and_verifies() {
 
     let mut archive = common::driver_archive(&setup.program);
     let plan = plan_shards(archive.cycle_profile(), &setup.program.config);
-    let archived = prove_block(
-        &setup,
-        &mut archive,
-        &plan,
-        common::WHOLE,
-        Resume::Refuse,
-        0,
-    )
-    .expect("the archived block proves");
+    let archived = prove_block(&setup, &mut archive, &plan, Resume::Refuse, 0)
+        .expect("the archived block proves");
     assert!(
         archived.to_bytes() == block.to_bytes(),
         "the archived block is not the streamed one"

@@ -84,31 +84,28 @@ pub struct LeafBatch<'a> {
 }
 
 impl<'a> LeafBatch<'a> {
-    /// Opening batch `j` of `block` under `vk`, proved at batch size `k`: its
-    /// handoff, the statement's `glob` at layer 0 and its boundary state at
-    /// the batch's start from one pass over the statement.
+    /// Opening batch `j` of `block` under `vk`, its batches the runs of `K`:
+    /// its handoff, the statement's `glob` at layer 0 and its boundary state
+    /// at the batch's start from one pass over the statement.
     /// `derive_global_phase`'s refusal where it refuses the statement, and a
     /// batch not of the statement's shards `BATCH_LEN`.
     pub fn of_block(
         vk: &'a VerifyingKey,
         block: &'a BlockProof,
         j: usize,
-        k: u32,
     ) -> Result<LeafBatch<'a>, VerifyError> {
-        LeafBatch::of_block_at(vk, block, j, k, 0)
+        LeafBatch::of_block_at(vk, block, j, 0)
     }
 
     /// A child node's block as its one batch (`docs/spec/orchestration.md`
-    /// §1.1): its statement at the child's `layer`, every shard of it.
+    /// §1.1): its statement at the child's `layer`, every shard of it, a
+    /// node's statement being at most `K` positions.
     pub fn of_node(
         vk: &'a VerifyingKey,
         block: &'a BlockProof,
         layer: u32,
     ) -> Result<LeafBatch<'a>, VerifyError> {
-        let k = u32::try_from(block.shards.len())
-            .unwrap_or(u32::MAX)
-            .clamp(1, verifier_core::MAX_BATCH_SHARDS);
-        LeafBatch::of_block_at(vk, block, 0, k, layer)
+        LeafBatch::of_block_at(vk, block, 0, layer)
     }
 
     /// A handed-over batch (`prover::BatchReady`) under its block's key
@@ -139,7 +136,6 @@ impl<'a> LeafBatch<'a> {
         vk: &'a VerifyingKey,
         block: &'a BlockProof,
         j: usize,
-        k: u32,
         layer: u32,
     ) -> Result<LeafBatch<'a>, VerifyError> {
         let public = &block.statement;
@@ -151,10 +147,7 @@ impl<'a> LeafBatch<'a> {
             .get(a..b)
             .filter(|s| !s.is_empty())
             .ok_or(steps::BATCH_LEN)?;
-        if !(1..=verifier_core::MAX_BATCH_SHARDS).contains(&k) {
-            return Err(steps::BATCH_LEN);
-        }
-        let (_, boundaries) = global_commit_bounded(vk, public, layer, k);
+        let (_, boundaries) = global_commit_bounded(vk, public, layer, constants::K);
         let start = *boundaries
             .starts
             .iter()

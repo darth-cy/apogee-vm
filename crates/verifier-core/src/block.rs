@@ -6,7 +6,7 @@
 //! batch**, a range of its shards whose column claims one Akita proof opens
 //! (`docs/spec/proof.md` §1, §5.1). A [`BlockProof`] is that set, closed: the
 //! static `VmConfig` it was proven under, the statement, the proofs in
-//! statement order, and the batches in order, which partition the shards.
+//! statement order, and the batches in order, the runs of `K` of the shards.
 //! The openings are the one evidence a block adds to its shard proofs:
 //! `verify_block` is the shard checks of `verify_shard` over every shard,
 //! each batch's opening and its setup claim, and the block's own structural
@@ -20,6 +20,7 @@ use alloc::vec::Vec;
 
 use constants::family;
 use constants::memory::{READ_ROOT, WRITE_ROOT};
+use constants::K;
 use field::Fp2;
 
 use crate::statement::{check_order, check_statement_rows, statement_shards, VmConfig};
@@ -27,20 +28,6 @@ use crate::types::{
     read_opening, write_opening, Opening, PublicInputs, ShardProof, VerifyError, VerifyingKey,
 };
 use crate::wire::{Read, Reader, Writer};
-
-/// The most shards one opening batch holds, `docs/spec/proof.md` §5.1: 256
-/// groups for the opening at one group a shard (`docs/spec/pcs.md` §7).
-/// [`BlockProof::shape`] refuses a longer batch, and the prover cuts no
-/// longer one, however much its machine could hold.
-///
-/// What bounds it: every batch within it plans — the planner plans a root
-/// successor's class of at most `2^36` entries, past which the root
-/// terminal's Euclidean bound leaves the rank table, and 256 of the costliest
-/// shard a registered family makes are 3.3·10^10 entries at one group a shard
-/// and 4.4·10^10 at three (`tests/plan.rs`); and one batch's verification
-/// draws at most about 3·10^5 root challenges. A deployment's batch size `K`
-/// is at most it (`docs/spec/proof.md` §5.1).
-pub const MAX_BATCH_SHARDS: u32 = 256;
 
 /// An opening batch, `docs/spec/proof.md` §5.1: the statement positions
 /// `[start, end)` and the one opening of every column claim of their shards,
@@ -55,16 +42,13 @@ pub struct OpeningBatch {
     pub opening: Opening,
 }
 
-/// The **runs of `K`** a statement of `n` positions is cut into
+/// The **runs of `k`** a statement of `n` positions is cut into
 /// (`docs/spec/proof.md` §5.1): batch `j` the positions
-/// `[jK, min((j + 1)K, n))`. The prover's partition; a function of `n` and
-/// `K` alone. `k` is from 1 to [`MAX_BATCH_SHARDS`]; anything else is a
+/// `[jk, min((j + 1)k, n))`, a function of `n` and `k` alone. A block's
+/// batches are the runs of [`K`]. `k` is from 1 to `K`; anything else is a
 /// caller error and panics.
 pub fn runs_of(n: u32, k: u32) -> Vec<[u32; 2]> {
-    assert!(
-        (1..=MAX_BATCH_SHARDS).contains(&k),
-        "a batch size is from 1 to MAX_BATCH_SHARDS, not {k}"
-    );
+    assert!((1..=K).contains(&k), "a batch size is from 1 to K, not {k}");
     (0..n.div_ceil(k))
         .map(|j| [j * k, ((j + 1) * k).min(n)])
         .collect()
@@ -137,9 +121,9 @@ pub struct BlockReconciliation {
 /// `verify_block` holds the carried copy to the key's. The statement is
 /// carried for the same reason and held to the one the verifier was given.
 ///
-/// The prover cuts the batches, runs of its `K` ([`runs_of`]);
-/// [`BlockProof::shape`] holds them to a partition of the positions, any
-/// partition, and no shard proof depends on it.
+/// The prover cuts the batches, the runs of [`K`] ([`runs_of`]);
+/// [`BlockProof::shape`] holds them to that cut, and no shard proof depends
+/// on it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockProof {
     pub config: VmConfig,
@@ -180,8 +164,8 @@ impl BlockProof {
         &self.shards
     }
 
-    /// The opening batches, in order: a partition of the shards in decoded
-    /// blocks.
+    /// The opening batches, in order: the runs of [`K`] of the shards in
+    /// decoded blocks.
     pub fn openings(&self) -> &[OpeningBatch] {
         &self.openings
     }
@@ -235,7 +219,7 @@ impl BlockProof {
 
     /// Decode, refusing anything [`BlockProof::to_bytes`] would not write,
     /// any block whose statement and proofs are different shard sets, and any
-    /// whose batches are not a partition of its shards. So a decoded block's
+    /// whose batches are not the runs of [`K`] of its shards. So a decoded block's
     /// public-data API is total.
     pub fn from_bytes(bytes: &[u8]) -> Result<BlockProof, &'static str> {
         let mut r = Reader::new(bytes);
@@ -263,14 +247,13 @@ impl BlockProof {
     /// in `u64` first, also the number of proofs; at most `2^32` rows
     /// ([`check_statement_rows`]); the proof at position `p` naming
     /// `(order[p], i_p)`; every proof with its two root outputs, so every
-    /// record B4 and B5 read has them; and the opening batches a partition of
-    /// the positions (§5.1). Checked at decode and again by `verify_block`,
-    /// which takes blocks built in memory too ([`BlockProof::check`]).
+    /// record B4 and B5 read has them; and the opening batches the runs of
+    /// [`K`] (§5.1). Checked at decode and again by `verify_block`, which
+    /// takes blocks built in memory too ([`BlockProof::check`]).
     ///
-    /// The partition: the batches run consecutively from position 0 to the
-    /// last, each nonempty and of at most [`MAX_BATCH_SHARDS`] positions. So
-    /// no position is skipped or opened twice, a batch indexes only shards the
-    /// block has, and a block of no shard has no batch.
+    /// The cut: the batches are [`runs_of`] the positions at `K`, and no
+    /// other cut. So no position is skipped or opened twice, a batch indexes
+    /// only shards the block has, and a block of no shard has no batch.
     pub fn shape(&self) -> Result<(), &'static str> {
         self.exactness().map_err(|e| match e {
             VerifyError::Statement(why) | VerifyError::Malformed(why) => why,
@@ -279,7 +262,7 @@ impl BlockProof {
     }
 
     /// [`BlockProof::shape`] with its classes: `Statement` for the
-    /// statement's and the partition's rules, `Malformed` for a proof without
+    /// statement's and the cut's rules, `Malformed` for a proof without
     /// its two root outputs.
     fn exactness(&self) -> Result<(), VerifyError> {
         let statement = VerifyError::Statement;
@@ -307,24 +290,14 @@ impl BlockProof {
                 "the block's proofs are not the statement's shards, in statement order",
             ));
         }
-        let mut next: u64 = 0;
-        for batch in &self.openings {
-            if u64::from(batch.start) != next {
-                return Err(statement(
-                    "the opening batches are not consecutive from position 0",
-                ));
-            }
-            if batch.end <= batch.start || batch.end - batch.start > MAX_BATCH_SHARDS {
-                return Err(statement(
-                    "an opening batch is empty or longer than MAX_BATCH_SHARDS",
-                ));
-            }
-            next = u64::from(batch.end);
-        }
-        if next != self.shards.len() as u64 {
-            return Err(statement(
-                "the opening batches do not end at the last position",
-            ));
+        // The cut: the runs of `K`, the last holding the rest, and no other.
+        // The final proof's leaf accepts any batches of 1 to `K` shards
+        // instead, and that is sound too: it checks every batch in full, and
+        // closing holds the batches to cover every shard once, in order
+        // (`docs/spec/recursion.md` §4.3, §4.4).
+        let runs = u32::try_from(self.shards.len()).map(|n| runs_of(n, K));
+        if !runs.is_ok_and(|runs| self.openings.iter().map(|b| [b.start, b.end]).eq(runs)) {
+            return Err(statement("the opening batches are not the runs of K"));
         }
         for proof in &self.shards {
             roots_of(proof)?;
@@ -532,8 +505,8 @@ mod tests {
         );
     }
 
-    /// The runs of `K`: batch `j` is `[jK, min((j + 1)K, n))`, the last one
-    /// short, at `n` one less than, equal to and one more than `K`.
+    /// The runs of `k`: batch `j` is `[jk, min((j + 1)k, n))`, the last one
+    /// short, at `n` one less than, equal to and one more than `k`.
     #[test]
     fn the_runs_of_k_cut_n_positions() {
         assert_eq!(runs_of(0, 4), Vec::<[u32; 2]>::new());
@@ -542,7 +515,7 @@ mod tests {
         assert_eq!(runs_of(5, 4), vec![[0, 4], [4, 5]]);
         assert_eq!(runs_of(9, 4), vec![[0, 4], [4, 8], [8, 9]]);
         assert_eq!(runs_of(3, 1), vec![[0, 1], [1, 2], [2, 3]]);
-        assert_eq!(runs_of(300, MAX_BATCH_SHARDS), vec![[0, 256], [256, 300]]);
+        assert_eq!(runs_of(70, K), vec![[0, 32], [32, 64], [64, 70]]);
     }
 
     /// A RAM window family owns no cycles: its shards claim the trivial

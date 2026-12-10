@@ -71,9 +71,9 @@ fn public_io_advice() -> Vec<u8> {
 }
 
 /// **A join's RX run is its native run** (§6.6 item 2): `guests/public-io`'s
-/// block proved at `K = 4`, a leaf of `N22` proved over each of its batches,
-/// and the join of `N22` over those leaves, closing the block they
-/// complete.
+/// block proved in the runs of `K`, one batch, a leaf of `N22` proved over
+/// it, and the join of `N22` over that leaf, closing the block it
+/// completes.
 ///
 /// - Value for value: RX accepts the honest run, every slot storing what it
 ///   stores natively and the journal the native one, and every program kind
@@ -85,9 +85,9 @@ fn public_io_advice() -> Vec<u8> {
 #[test]
 #[ignore = "proves guests/public-io's block, sets up N22's leaf, proves a leaf a batch and runs N22's join in RX: the dev server, --release --test-threads=1"]
 fn a_joins_rx_run_is_its_native_run() {
-    const K: u32 = 4;
+    use constants::K;
     let setup = common::public_io_setup();
-    let block = common::streamed_k(&setup, &common::public_io_io(&public_io_advice()), K);
+    let block = common::streamed(&setup, &common::public_io_io(&public_io_advice()));
     let vk = &setup.vk;
     let pairs: Vec<(u32, u32)> = vk.config.families.clone();
 
@@ -102,12 +102,12 @@ fn a_joins_rx_run_is_its_native_run() {
 
     // A leaf a batch, each proved and verified at layer 1.
     let mut leaves = Vec::new();
-    while let Ok(batch) = LeafBatch::of_block(vk, &block, leaves.len(), K) {
+    while let Ok(batch) = LeafBatch::of_block(vk, &block, leaves.len()) {
         let proof = prove_leaf(&leaf_node, &admitted, &[Item::Batch(batch)], 1)
             .unwrap_or_else(|e| panic!("leaf {}: {e}", leaves.len()));
         leaves.push(proof);
     }
-    assert!(leaves.len() >= 2, "a block of more than K shards");
+    assert_eq!(leaves.len(), 1, "a block of K shards or fewer, one batch");
 
     // The join over them, closing the block from its closing inputs.
     let items: Vec<Item> = leaves

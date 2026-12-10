@@ -12,8 +12,7 @@ mod common;
 use constants::family;
 use prover::ProverSetup;
 use trace::TraceArchive;
-use verifier::{verify_shard, Opening, PublicInputs, ShardProof};
-use verifier_core::reduce_shard;
+use verifier::{verify_block, BlockProof};
 
 const ADD: u32 = family::ADD_SUB_LUI_AUIPC;
 const JBS: u32 = family::JUMP_BRANCH_SLT;
@@ -22,22 +21,16 @@ const MD: u32 = family::MUL_DIV;
 const INIT: u32 = family::INIT_TEARDOWN;
 const ZERO: u32 = family::ZERO_WINDOWS;
 
-/// The whole statement, proved by the one proving path, each shard with the
-/// opening of its batch alone.
-fn proved() -> (
-    ProverSetup,
-    TraceArchive,
-    PublicInputs,
-    Vec<ShardProof>,
-    Vec<Opening>,
-) {
+/// The whole statement, proved by the one proving path as a block: its
+/// shards one batch, the runs of `K`.
+fn proved() -> (ProverSetup, TraceArchive, BlockProof) {
     let setup = common::alu_setup();
     // The archive is built and **not** proved from: the log's self-check below
     // reads it, which is a reading of the execution and not a proving path
     // (`docs/spec/streaming.md` §1).
     let archive = common::alu_archive(&setup.program);
-    let (public, proofs, openings) = common::streamed_shards(&setup, &common::empty_io());
-    (setup, archive, public, proofs, openings)
+    let block = common::streamed(&setup, &common::empty_io());
+    (setup, archive, block)
 }
 
 /// The byte length a proof of `artifact` has: `docs/spec/proof.md` §9's
@@ -59,8 +52,8 @@ fn proof_bytes(a: &constraints::CircuitArtifact) -> usize {
 /// and exits 0, every one of its checks run; the streaming prover proves one
 /// shard of each execution family, of `INIT_TEARDOWN` and of each public
 /// window, seven in all, `ZERO_WINDOWS` and `ADVICE_WINDOWS` proving none;
-/// `verify_shard` accepts every one against the one statement; and every proof
-/// has its circuit's shape.
+/// `verify_block` accepts them, one batch, against the one statement; and
+/// every proof has its circuit's shape.
 ///
 /// Every proof's shape is read off the registry's circuit
 /// (`docs/spec/circuits.md` §1 tabulates the shapes). What the trace holds,
@@ -71,7 +64,8 @@ fn proof_bytes(a: &constraints::CircuitArtifact) -> usize {
 #[test]
 #[ignore = "four 2^20-row execution shards: one statement's proof peaks near 21 GB at 4 in flight"]
 fn a1_the_guest_proves_and_every_shard_verifies() {
-    let (setup, archive, public, proofs, openings) = proved();
+    let (setup, archive, block) = proved();
+    let (public, proofs) = (&block.statement, &block.shards);
     let config = &setup.program.config;
     assert_eq!(
         config.families,
@@ -122,11 +116,11 @@ fn a1_the_guest_proves_and_every_shard_verifies() {
         "one shard per family that runs, in statement order"
     );
 
-    for (proof, opening) in proofs.iter().zip(&openings) {
-        assert_eq!(
-            verify_shard(&setup.vk, proof, opening, &public, 0).map(|_| ()),
-            Ok(())
-        );
+    assert_eq!(
+        verify_block(&setup.vk, &block, public, 0).map(|_| ()),
+        Ok(())
+    );
+    for proof in proofs {
         let circuit = setup.vk.circuit(proof.family).expect("a circuit");
         let a = &circuit.artifact;
         assert_eq!(proof.gkr.layers.len(), a.depth());
@@ -137,17 +131,5 @@ fn a1_the_guest_proves_and_every_shard_verifies() {
         }
         assert_eq!(proof.outputs.len(), 2 + 2 * circuit.channels.len());
         assert_eq!(proof.to_bytes().len(), proof_bytes(a));
-    }
-
-    // Each shard reduces to one claim per committed column, in layout order —
-    // memory, witness, setup, the add/sub family's 27 + 37 + 11 — and the claims
-    // open against the statement's, the proof's and the key's commitments.
-    let reduced = |at: usize| {
-        if let Err(e) = reduce_shard(&setup.vk, &proofs[at], &openings[at], &public, 0) {
-            panic!("the honest shard verifies: {e}");
-        }
-    };
-    for at in [1, 3, 4] {
-        reduced(at);
     }
 }

@@ -18,11 +18,9 @@
 
 use std::time::Instant;
 
+use constants::K;
 use emulator::GuestIo;
 use verifier_core::BlockProof;
-
-/// The batch size: an opening batch holds 32 shards.
-const K: u32 = 32;
 
 /// The clock ticks a second of `/proc/self/stat`'s times: Linux's `USER_HZ`,
 /// 100 on every architecture this runs on.
@@ -50,7 +48,7 @@ pub fn run(args: &[String]) {
 
     let cpu = cpu_seconds();
     let started = Instant::now();
-    let proven = host::prove(&setup, &io, K, in_flight).expect("the block proves");
+    let proven = host::prove(&setup, &io, in_flight).expect("the block proves");
     let wall = started.elapsed();
     let cpu = cpu_seconds().zip(cpu).map(|(after, before)| after - before);
     let peak = peak_rss_bytes();

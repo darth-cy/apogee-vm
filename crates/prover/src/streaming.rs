@@ -26,8 +26,8 @@
 //!
 //! What differs from the archived path (`docs/spec/streaming.md` §6) is
 //! **when** a column exists. Every absorption, every challenge and every proof
-//! byte is what [`crate::prove_block`] produces over the same execution at the
-//! same `K`, by construction; `crates/prover/tests/block.rs` holds the block it
+//! byte is what [`crate::prove_block`] produces over the same execution, by
+//! construction; `crates/prover/tests/block.rs` holds the block it
 //! makes from an archive to the streamed block's bytes.
 //!
 //! What it buys is a working set that does not grow with the shard or cycle
@@ -70,8 +70,10 @@ use transcript::Digest;
 use verifier_core::{
     position_window, runs_of, statement_shards, window_height, BlockProof, Boundaries,
     BoundaryFinals, BoundaryState, Commitment, GlobalChallenges, OpeningBatch, ProgramIdentity,
-    PublicInputs, ShardProof, VmConfig, MAX_BATCH_SHARDS, MAX_STATEMENT_ROWS,
+    PublicInputs, ShardProof, VmConfig, MAX_STATEMENT_ROWS,
 };
+
+use constants::K;
 
 use constraints::PolyAddress;
 use poly::MultilinearPoly;
@@ -119,10 +121,9 @@ pub struct StreamingReport {
     /// `max_in_flight`; 0 where no pass 2 ran ([`witness_block_streaming`]).
     /// No proof depends on either (`docs/spec/streaming.md` §5).
     pub pass2_max_in_flight: usize,
-    /// `K`, the batch size the statement's positions were cut by: batch `j`
-    /// is `[jK, min((j + 1)K, n))` (`docs/spec/streaming.md` §2).
-    pub k: u32,
-    /// How many opening batches the statement's positions were cut into.
+    /// How many opening batches the statement's positions were cut into, the
+    /// runs of `K`: batch `j` is `[jK, min((j + 1)K, n))`
+    /// (`docs/spec/streaming.md` §2).
     pub batches: usize,
     /// The most bytes pass 2 held for the openings at once: proved shards'
     /// committed columns and `M` and `W` openers ([`HeldShard::bytes`]), each
@@ -340,15 +341,9 @@ pub struct BlockSummary {
 ///   7 at once, and 4% for an 18-shard one.
 pub const DEFAULT_MAX_IN_FLIGHT: usize = 8;
 
-/// `k` and `max_in_flight`, if a proof is made at them: `K` from 1 to
-/// `MAX_BATCH_SHARDS` and at least one shard in flight, or
-/// [`ProverError::Batch`], before any work (`docs/spec/streaming.md` §1).
-pub(crate) fn check_batch(k: u32, max_in_flight: usize) -> Result<(), ProverError> {
-    if !(1..=MAX_BATCH_SHARDS).contains(&k) {
-        return Err(ProverError::Batch(format!(
-            "K is from 1 to {MAX_BATCH_SHARDS}, not {k}"
-        )));
-    }
+/// `max_in_flight`, if a proof is made at it: at least one shard in flight,
+/// or [`ProverError::Batch`], before any work (`docs/spec/streaming.md` §1).
+pub(crate) fn check_batch(max_in_flight: usize) -> Result<(), ProverError> {
     if max_in_flight == 0 {
         return Err(ProverError::Batch(
             "max_in_flight is at least 1, not 0".into(),
@@ -358,7 +353,7 @@ pub(crate) fn check_batch(k: u32, max_in_flight: usize) -> Result<(), ProverErro
 }
 
 /// Prove one execution of `setup`'s program over `io` as a block, streaming,
-/// in batches of `K = k` positions, handing each batch to `handover` once it
+/// in batches of [`K`] positions, handing each batch to `handover` once it
 /// is opened (`docs/spec/streaming.md` §1, §2), and return the block's
 /// [`BlockSummary`]: a server's entry point, which never assembles the
 /// block. A standalone caller collects the batches with [`Collect`] and
@@ -399,21 +394,20 @@ pub(crate) fn check_batch(k: u32, max_in_flight: usize) -> Result<(), ProverErro
 ///
 /// **The block is proved at `layer`**, the caller's (`docs/spec/proof.md`
 /// §2): 0 for an app's block, `ℓ` for a recursion node's proof at layer `ℓ`.
-/// One above `constants::MAX_LAYER`, 256, is [`ProverError::Layer`], and a `k`
-/// outside 1 to `MAX_BATCH_SHARDS` or a `max_in_flight` of 0
-/// [`ProverError::Batch`], before any work. [`crate::OPEN_DELAY_VAR`], a
-/// measurement switch read before pass 1, delays each opening in its turn;
-/// one that does not parse is [`ProverError::OpenDelay`] before any work.
+/// One above `constants::MAX_LAYER`, 256, is [`ProverError::Layer`], and a
+/// `max_in_flight` of 0 [`ProverError::Batch`], before any work.
+/// [`crate::OPEN_DELAY_VAR`], a measurement switch read before pass 1, delays
+/// each opening in its turn; one that does not parse is
+/// [`ProverError::OpenDelay`] before any work.
 pub fn prove_block_streaming<H: Handover>(
     setup: &ProverSetup,
     io: &GuestIo,
-    k: u32,
     max_in_flight: usize,
     handover: &mut H,
     layer: u32,
 ) -> Result<BlockSummary, ProverError> {
     crate::check_layer(layer)?;
-    check_batch(k, max_in_flight)?;
+    check_batch(max_in_flight)?;
     // The measurement switch that delays pass 2's openings, read once, here,
     // so one that does not parse is refused before any work
     // (`docs/spec/streaming.md` §2, "The opening delay").
@@ -422,24 +416,23 @@ pub fn prove_block_streaming<H: Handover>(
     dlog!(
         Phase,
         "apogee stream   begin k={} max_in_flight={} families={}",
-        k,
+        K,
         max_in_flight,
         setup.families.len()
     );
     let mut report = StreamingReport {
         pass1_max_in_flight: max_in_flight,
         pass2_max_in_flight: max_in_flight,
-        k,
         ..StreamingReport::default()
     };
-    let (global, done, boundaries) = pass1(setup, io, k, max_in_flight, layer, &mut report)?;
+    let (global, done, boundaries) = pass1(setup, io, max_in_flight, layer, &mut report)?;
     let n = u32::try_from(global.statement.order.len())
         .expect("a statement of at most 2^32 rows has fewer than 2^32 positions");
-    let batches = runs_of(n, k);
+    let batches = runs_of(n, K);
     dlog!(
         Phase,
         "apogee stream   batches k={} batches={} in_flight={} {}",
-        k,
+        K,
         batches.len(),
         max_in_flight,
         match delay.is_zero() {
@@ -519,7 +512,7 @@ pub(crate) fn fill_order(config: &VmConfig, counts: &[u32], filled: &[ShardId]) 
 /// shards. Its commitments are placed in that order for the global transcript
 /// to absorb, at `layer` (`docs/spec/proof.md` §2), and the same pass over the
 /// positions records each batch's boundary state at its first position, runs
-/// of `k`, and the statement's end.
+/// of `K`, and the statement's end.
 ///
 /// **The row cap holds as it runs**: before a filled shard is kept, its rows
 /// and the window shards the exit will add as far as the run knows them are
@@ -528,7 +521,6 @@ pub(crate) fn fill_order(config: &VmConfig, counts: &[u32], filled: &[ShardId]) 
 fn pass1(
     setup: &ProverSetup,
     io: &GuestIo,
-    k: u32,
     max_in_flight: usize,
     layer: u32,
     report: &mut StreamingReport,
@@ -601,7 +593,7 @@ fn pass1(
         boundary,
         memory_commitments,
     };
-    let (global, boundaries) = global_commit_bounded_of(&setup.vk, statement, layer, k);
+    let (global, boundaries) = global_commit_bounded_of(&setup.vk, statement, layer);
     report.pass1_ns = started.elapsed().as_nanos() as u64;
     dlog!(
         Phase,
@@ -817,7 +809,6 @@ fn pass2<H: Handover>(
         setup,
         global: global.clone(),
     };
-    let k = report.k;
     report.batches = args.batches.len();
     let handoff = Handoff {
         shared: Shared {
@@ -832,7 +823,6 @@ fn pass2<H: Handover>(
             key: setup.vk.identity,
             layer: args.layer,
             batches: args.batches.len(),
-            k,
         },
         hook: args.hook,
     };
@@ -842,7 +832,7 @@ fn pass2<H: Handover>(
     // handed over — or leaves it to the opener of the batch before it — and
     // hands it over before it returns (`crate::eager`).
     let eager: Eager<(ShardProof, HeldShard), ()> =
-        Eager::bounded(args.batches, order.len(), Some(2 * k as usize));
+        Eager::bounded(args.batches, order.len(), Some(2 * K as usize));
     let delay = args.delay;
     let open = |start: u32, shards: Vec<(ShardProof, HeldShard)>| -> Result<(), ProverError> {
         // The opening delay, in this opening's turn, so the batches that
@@ -1039,7 +1029,6 @@ struct Shared<'a> {
     key: ProgramIdentity,
     layer: u32,
     batches: usize,
-    k: u32,
 }
 
 impl Shared<'_> {
@@ -1048,7 +1037,7 @@ impl Shared<'_> {
     /// positions the statement's, its boundary state pass 1's at `start`, the
     /// strings where it holds their windows, the key by its handle.
     fn ready(&self, start: u32, proofs: &[ShardProof], opening: &OpeningBatch) -> BatchReady {
-        let batch = (start / self.k) as usize;
+        let batch = (start / K) as usize;
         let positions: Vec<Position> = (opening.start as usize..opening.end as usize)
             .map(|p| {
                 let (family, index) = self.order[p];
@@ -2283,16 +2272,15 @@ mod tests {
         (config, statement)
     }
 
-    /// `interleaved`'s batches at `K = 3` as the prover hands them over,
-    /// their proofs left out and their openings empty: what is under test is
-    /// the rest; and the statement's boundary states.
+    /// `interleaved`'s batches at `K` as the prover hands them over, their
+    /// proofs left out and their openings empty: what is under test is the
+    /// rest; and the statement's boundary states.
     fn handed_over() -> (VmConfig, PublicInputs, Boundaries, Vec<BatchReady>) {
         let (config, statement) = interleaved();
         let vk = bare_key(config.clone());
-        let k = 3;
-        let (global, boundaries) = global_commit_bounded(&vk, &statement, 0, k);
+        let (global, boundaries) = global_commit_bounded(&vk, &statement, 0, K);
         let order = statement_shards(&config, &statement);
-        let batches = runs_of(statement.order.len() as u32, k);
+        let batches = runs_of(statement.order.len() as u32, K);
         let shared = Shared {
             config: &config,
             statement: &statement,
@@ -2305,7 +2293,6 @@ mod tests {
             key: vk.identity,
             layer: 0,
             batches: batches.len(),
-            k,
         };
         let readies = batches
             .iter()
@@ -2331,7 +2318,7 @@ mod tests {
         Transcript::restore(&snapshot)
     }
 
-    /// **A nonfirst batch's handoff carries what its leaf needs**
+    /// **A batch's handoff carries what its leaf needs**
     /// (`docs/spec/orchestration.md` §2, `docs/spec/recursion.md` §4.3):
     /// from the handoff alone — no other batch, no statement — the cursor's
     /// values are what their seal seals, and walking the batch's own
@@ -2339,12 +2326,12 @@ mod tests {
     /// position's G6a messages and the cursor past each, reaches the next
     /// batch's boundary state, or the statement's end after the last. Its
     /// strings are the ones it holds the windows of, and its key goes by its
-    /// handle.
+    /// handle. Eight positions are one batch at `K`.
     #[test]
-    fn a_nonfirst_batch_carries_what_its_leaf_needs() {
+    fn a_batch_carries_what_its_leaf_needs() {
         let (_, statement, boundaries, readies) = handed_over();
-        assert_eq!(readies.len(), 3, "runs of three over eight positions");
-        for (j, ready) in readies.iter().enumerate().skip(1) {
+        assert_eq!(readies.len(), 1, "eight positions are one run of K");
+        for (j, ready) in readies.iter().enumerate() {
             assert_eq!(
                 ready.start.cursor.seal(),
                 ready.start.seal,
@@ -2371,29 +2358,17 @@ mod tests {
                 "batch {j}'s sponge reaches the next start"
             );
             assert_eq!(ready.batch, j);
-            assert_eq!(ready.batches, 3);
+            assert_eq!(ready.batches, 1);
             assert_eq!(ready.key, ProgramIdentity([Fp::from_u64(7); 8]));
         }
-        // Batch 1 starts past two add/sub shards and zero window 5.
-        assert_eq!(readies[1].start.cursor.counts[ADD as usize], 2);
-        assert_eq!(readies[1].start.cursor.last_zero, 5);
         assert_eq!(boundaries.end.cursor.last_zero, 9, "z_n");
-        assert_eq!(readies[0].strings, Strings::default());
         assert_eq!(
-            readies[1].strings,
+            readies[0].strings,
             Strings {
                 input: Some(statement.input.clone()),
-                output: None
-            },
-            "batch 1 holds the public input's window"
-        );
-        assert_eq!(
-            readies[2].strings,
-            Strings {
-                input: None,
                 output: Some(statement.output.clone())
             },
-            "batch 2 holds the journal's"
+            "the batch holds both public windows"
         );
     }
 
@@ -2424,13 +2399,13 @@ mod tests {
                 identity,
                 verifier_core::io_digest(&statement.input, &statement.output),
             ),
-            batches: 3,
+            batches: 1,
             report: StreamingReport::default(),
         };
         let block = collect.into_block(&summary);
         assert_eq!(block.statement, statement);
         let ranges: Vec<[u32; 2]> = block.openings.iter().map(|o| [o.start, o.end]).collect();
-        assert_eq!(ranges, [[0, 3], [3, 6], [6, 8]]);
+        assert_eq!(ranges, [[0, 8]]);
     }
 
     /// **The pause rule in the pipeline** (`docs/spec/streaming.md` §2, §5):

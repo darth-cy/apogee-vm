@@ -114,15 +114,12 @@ fn every_value_round_trips_byte_for_byte() {
     assert_eq!(ShardProof::from_bytes(&bytes), Ok(proof.clone()));
     assert_eq!(ShardProof::from_bytes(&bytes).unwrap().to_bytes(), bytes);
 
-    // Blocks of no batch (and no shard), of one, and of three, one of whose
-    // openings is not empty.
-    let mut three = common::block(&[[0, 1], [1, 3], [3, 4]]);
-    three.openings[1].opening = one_fold_opening();
-    for block in [
-        common::shardless_block(&[]),
-        common::block(&[[0, 4]]),
-        three,
-    ] {
+    // Blocks of no batch (and no shard), of one, and of two — `K + 1`
+    // shards, the runs of `K` — one of whose openings is not empty.
+    let k = constants::K;
+    let mut two = common::wide_block(k - 2, &[[0, k], [k, k + 1]]);
+    two.openings[1].opening = one_fold_opening();
+    for block in [common::shardless_block(&[]), common::block(&[[0, 4]]), two] {
         let bytes = block.to_bytes();
         assert_eq!(BlockProof::from_bytes(&bytes), Ok(block.clone()));
         assert_eq!(BlockProof::from_bytes(&bytes).unwrap().to_bytes(), bytes);

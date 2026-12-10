@@ -72,8 +72,8 @@ pub fn verify_shard(
 ///    global transcript at `layer`, once (`derive_global_phase`);
 /// 3. B3, **shard-set exactness**: the proofs are the statement's shards, the
 ///    one at position `p` naming `(order[p], i_p)`, each once, no gap and no
-///    extra; the opening batches partition the positions, consecutive from
-///    the first to the last, each of 1 to `MAX_BATCH_SHARDS`; and each proof
+///    extra; the opening batches are the runs of `K`, 32, of the positions,
+///    the last holding the rest, and no other cut; and each proof
 ///    has its circuit's outputs, its two roots among them (`Malformed`
 ///    otherwise), before B4 and B5 read them (`BlockProof::check`);
 /// 4. B4, the time windows: ordered and disjoint within each cycle-owning
@@ -242,6 +242,7 @@ pub fn load_verifying_key(bytes: &[u8]) -> Result<VerifyingKey, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use constants::K;
 
     /// A commitment of group `g` — 0, 1, 2 for `M`, `W`, `S` — of family
     /// `f`'s columns' shape at `2^vars` rows, every lane zero.
@@ -384,7 +385,7 @@ mod tests {
                 public_shell(family::PUBLIC_INPUT),
                 public_shell(family::PUBLIC_OUTPUT),
             ],
-            openings: batches(&[[0, 1], [1, 2], [2, 3]]),
+            openings: batches(&[[0, 3]]),
         };
         (statement, block)
     }
@@ -465,42 +466,43 @@ mod tests {
         );
     }
 
-    /// **Check 3 holds the opening batches to a partition of the shards**
+    /// **Check 3 holds the opening batches to the runs of `K`**
     /// (`docs/spec/proof.md` §5.1, B3): a batch past the first shard, a gap,
     /// an overlap, batches out of order, an empty batch, `b` below `a`, a
-    /// last `b` short of or past the last shard, no batch at all, and
-    /// `MAX_BATCH_SHARDS + 1` shards in one batch are each `Statement`, by
-    /// name. Every partition passes check 3 and the window rule and is
-    /// refused at check 5 instead, as [`shell_block`] is: `MAX_BATCH_SHARDS +
-    /// 1` shards as the ceiling and 1 among them.
+    /// last `b` short of or past the last shard, no batch at all, `K + 1`
+    /// shards in one batch, and partitions into batches of at most `K` that
+    /// are not the runs of `K` are each `Statement`, by name. The runs of `K`
+    /// pass check 3 and the window rule and are refused at check 5 instead,
+    /// as [`shell_block`] is: 3 shards, `K` and `K + 1`.
     #[test]
-    fn the_block_refuses_batches_that_do_not_partition_its_shards() {
+    fn the_block_refuses_every_cut_but_the_runs_of_k() {
         let vk = key();
-        let consecutive = "the opening batches are not consecutive from position 0";
-        let bounded = "an opening batch is empty or longer than MAX_BATCH_SHARDS";
-        let covering = "the opening batches do not end at the last position";
-        const MAX: u32 = verifier_core::MAX_BATCH_SHARDS;
+        let cut = "the opening batches are not the runs of K";
         let three = |ranges: &[[u32; 2]]| {
             let (statement, mut block) = shell_block(&vk);
             block.openings = batches(ranges);
             (statement, block)
         };
         let cases = [
-            (three(&[[1, 3]]), consecutive),
-            (three(&[[0, 1], [2, 3]]), consecutive),
-            (three(&[[0, 2], [1, 3]]), consecutive),
-            (three(&[[1, 3], [0, 1]]), consecutive),
-            (three(&[[0, 0], [0, 3]]), bounded),
-            (three(&[[0, 2], [2, 1]]), bounded),
-            (three(&[[0, 2]]), covering),
-            (three(&[[0, 4]]), covering),
-            (three(&[]), covering),
-            (wide_shell_block(&vk, MAX - 2, &[[0, MAX + 1]]), bounded),
+            three(&[[1, 3]]),
+            three(&[[0, 1], [2, 3]]),
+            three(&[[0, 2], [1, 3]]),
+            three(&[[1, 3], [0, 1]]),
+            three(&[[0, 0], [0, 3]]),
+            three(&[[0, 2], [2, 1]]),
+            three(&[[0, 2]]),
+            three(&[[0, 4]]),
+            three(&[]),
+            three(&[[0, 1], [1, 3]]),
+            three(&[[0, 1], [1, 2], [2, 3]]),
+            wide_shell_block(&vk, K - 2, &[[0, K + 1]]),
+            wide_shell_block(&vk, K - 2, &[[0, 1], [1, K + 1]]),
+            wide_shell_block(&vk, K - 2, &[[0, K - 1], [K - 1, K + 1]]),
         ];
-        for ((statement, block), want) in cases {
+        for (statement, block) in cases {
             assert_eq!(
                 verify_block(&vk, &block, &statement, 0),
-                Err(VerifyError::Statement(want)),
+                Err(VerifyError::Statement(cut)),
                 "{:?}",
                 block.openings
             );
@@ -511,10 +513,8 @@ mod tests {
         ));
         let admitted = [
             three(&[[0, 3]]),
-            three(&[[0, 1], [1, 3]]),
-            three(&[[0, 1], [1, 2], [2, 3]]),
-            wide_shell_block(&vk, MAX - 3, &[[0, MAX]]),
-            wide_shell_block(&vk, MAX - 2, &[[0, MAX], [MAX, MAX + 1]]),
+            wide_shell_block(&vk, K - 3, &[[0, K]]),
+            wide_shell_block(&vk, K - 2, &[[0, K], [K, K + 1]]),
         ];
         for (statement, block) in admitted {
             assert_eq!(block.shape(), Ok(()));

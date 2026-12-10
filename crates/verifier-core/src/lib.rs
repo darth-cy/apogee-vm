@@ -27,7 +27,7 @@ pub mod wire;
 
 pub use block::{
     check_ts_windows, read_openings, runs_of, write_openings, BlockProof, BlockReconciliation,
-    OpeningBatch, ShardRecord, MAX_BATCH_SHARDS,
+    OpeningBatch, ShardRecord,
 };
 pub use node::{
     check_claims, claim_link, claims_chain, close_segments, commitment_digest, fam_digest,

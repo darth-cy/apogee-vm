@@ -174,7 +174,6 @@ fn a4_a_run_that_refuses_its_advice_has_no_proof() {
         prover::prove_block_streaming(
             &setup,
             &refused_io(),
-            common::WHOLE,
             common::IN_FLIGHT,
             &mut prover::Collect::default(),
             0

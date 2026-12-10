@@ -18,11 +18,12 @@
 //! `FLIP`, the batch's phase programs, `CLOSE`, a child's takeover, and the
 //! node's native run, §3, §4); and what makes a node of them: its one class
 //! ([`class`]), its table of programs ([`table`], §6.4), its
-//! image ([`image`], §2), the plan of a run ([`plan`], §6.5), what a node
-//! costs ([`cost`], `docs/spec/orchestration.md` §1.4) and a node proved
-//! over its plan ([`prove`], `docs/spec/orchestration.md` §2.1). And one
-//! block's final proof, [`prove_final`]: its leaves, then the joins of the
-//! fixed tree over them ([`fixed`], `docs/spec/orchestration.md` §3.1).
+//! image ([`image`], §2), the plan of a run ([`plan`], §6.5), what a run
+//! takes of the class ([`cost`], `docs/spec/orchestration.md` §1.4) and a
+//! node proved over its plan ([`prove`], `docs/spec/orchestration.md` §2.1).
+//! And one block's final proof, [`prove_final`]: its leaves, then the joins
+//! of the fixed tree over them ([`fixed`], `docs/spec/orchestration.md`
+//! §3.1).
 
 pub mod builder;
 pub mod class;
@@ -39,7 +40,6 @@ pub mod prove;
 pub mod table;
 
 pub use builder::{At, Builder, Class, Lane, Ledger, Saved};
-pub use cost::{cost, Cost, Price};
 pub use emit::{Emit, EmitError, Limits, Program, Spec, Stores, Target};
 pub use image::image;
 pub use native::{Duplex, Fail, Native, Powers, Tape};

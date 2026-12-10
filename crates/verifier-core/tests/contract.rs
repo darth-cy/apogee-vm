@@ -1,8 +1,8 @@
 //! The verifier's contraction, run by run, against its reference, the walk
 //! (`docs/spec/pcs.md` §4), over the menu: every registered shape alone, the
 //! supported families at their standard heights, mixed batches of 1 to 64
-//! shards and up to the ceiling,
-//! and the largest batches — every fold of each schedule, under either
+//! shards and of 128, and the largest batches, of `K` shards and of 64 —
+//! every fold of each schedule, under either
 //! grouping, at random draws of `r₂`, the challenges and every other public
 //! input. `pcs-verify`'s `tests/contract.rs` holds the synthetic cases and
 //! the check both run.
@@ -12,15 +12,13 @@ mod common;
 
 use common::{check_schedule, Rng};
 use constants::family;
+use constants::K;
 use constraints::family_circuit;
 use pcs_verify::relation::Layout;
 use pcs_verify::{Grouping, Schedule, Shape};
 use verifier_core::opening_shape;
 
 const GROUPINGS: [Grouping; 2] = [Grouping::Shard, Grouping::Commitment];
-
-/// The most shards an opening batch holds (`docs/spec/proof.md` §5.1).
-const MAX_BATCH_SHARDS: usize = verifier_core::MAX_BATCH_SHARDS as usize;
 
 /// Every registered family at every menu height it has a circuit for: the
 /// family, the height's variables, and the shape of its shards.
@@ -71,9 +69,8 @@ fn every_standard_family_contracts_as_it_walks() {
 }
 
 /// Batches of the menu's shapes up to `2^16`, drawn at random: every size
-/// from 1 to 64, groups of every root level side by side, runs starting at
-/// every offset, then 128 and the ceiling, `MAX_BATCH_SHARDS`. Every size up
-/// to the ceiling would walk about thirty times as much.
+/// from 1 to 64, `K`, the ceiling, among them, groups of every root level
+/// side by side, runs starting at every offset, then 128.
 #[test]
 fn mixed_batches_of_one_to_the_ceiling_contract_as_they_walk() {
     let menu = menu();
@@ -83,7 +80,7 @@ fn mixed_batches_of_one_to_the_ceiling_contract_as_they_walk() {
         .map(|(.., s)| s)
         .collect();
     let mut rng = Rng(8000);
-    for n in (1..=64).chain([128, MAX_BATCH_SHARDS]) {
+    for n in (1..=64).chain([128]) {
         let batch: Vec<Shape> = (0..n)
             .map(|_| small[rng.u64() as usize % small.len()].clone())
             .collect();
@@ -113,21 +110,17 @@ fn check_largest(batches: &[Vec<Shape>], seed: u64) {
     }
 }
 
-/// The largest batches of 64 shards, the ceiling until 2026-11-30: the
-/// menu's 64 largest shapes, and 64 shards of its largest, a root successor
-/// of 6.5·10^9 entries. The same at the ceiling is ignored below.
+/// The largest batches of 64 shards, twice `K`: the menu's 64 largest
+/// shapes, and 64 shards of its largest, a root successor of 6.5·10^9
+/// entries. The same at `K` follows.
 #[test]
 fn the_largest_batches_contract_as_they_walk() {
     check_largest(&largest_batches(64), 9000);
 }
 
-/// The largest batches the verifier admits: `MAX_BATCH_SHARDS` shards of the
-/// menu's largest shapes, and of its largest, a root successor of
-/// 2.6·10^10 entries under `Grouping::Shard` and 3.7·10^10 under
-/// `Grouping::Commitment` (the prover's budget cuts it where its machine is
-/// smaller).
+/// The largest batches the verifier admits: `K` shards of the menu's
+/// largest shapes, and of its largest.
 #[test]
-#[ignore = "walks about 6·10^10 root-successor entries, four times the batches of 64"]
 fn the_largest_batches_at_the_ceiling_contract_as_they_walk() {
-    check_largest(&largest_batches(MAX_BATCH_SHARDS), 9100);
+    check_largest(&largest_batches(K as usize), 9100);
 }

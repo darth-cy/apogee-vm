@@ -29,7 +29,7 @@ use pcs_verify::SetupClaim;
 use poly::{MultilinearPoly, PolyBacking};
 use transcript::Digest;
 
-use crate::block::{OpeningBatch, MAX_BATCH_SHARDS};
+use crate::block::OpeningBatch;
 use crate::statement::{
     batch_transcript, check_memory_windows, check_order, check_statement_rows, global_commit,
     public_io_words, shard_challenges, shard_position, shard_transcript, statement_shards,
@@ -392,9 +392,9 @@ pub fn verify_shard_local(
 /// opens them only given the setup claim, which [`check_setup_claim`] holds to
 /// the key's setup, step 12. A caller that accepts the batch without step 12
 /// accepts rows whose setup part the prover chose. `global` is
-/// [`derive_global_phase`]`(vk, public, layer)`. A batch, or a list of proofs
-/// or claims, that is not one the partition makes is refused as `Statement`;
-/// nothing a caller hands this makes it panic.
+/// [`derive_global_phase`]`(vk, public, layer)`. A batch of no shard or of
+/// more than `K`, or a list of proofs or claims not its shards', is refused
+/// as `Statement`; nothing a caller hands this makes it panic.
 pub fn verify_opening_batch(
     vk: &VerifyingKey,
     global: &GlobalChallenges,
@@ -426,14 +426,12 @@ fn open_batch(
     opening: &Opening,
 ) -> Result<SetupClaim, VerifyError> {
     let statement = VerifyError::Statement;
-    // The batch is one a partition admits, and the proofs and claims are its
+    // The batch holds 1 to `K` shards, and the proofs and claims are its
     // shards', in its order: refused rather than indexed by.
     let len = end
         .checked_sub(start)
-        .filter(|n| (1..=MAX_BATCH_SHARDS).contains(n))
-        .ok_or(statement(
-            "an opening batch is empty or longer than MAX_BATCH_SHARDS",
-        ))? as usize;
+        .filter(|n| (1..=constants::K).contains(n))
+        .ok_or(statement("an opening batch is empty or longer than K"))? as usize;
     if shards.len() != len || claims.len() != len {
         return Err(statement(
             "an opening batch has not one proof and one claim set per shard",

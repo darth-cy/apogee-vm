@@ -105,7 +105,7 @@ pub fn setup(elf: &[u8]) -> Result<ProverSetup, String> {
 }
 
 /// Execute the guest over `io` and prove the block, streaming, in batches of
-/// `K = k` positions.
+/// `constants::K` positions.
 ///
 /// One untraced execution of the guest, then one call into
 /// `prover::prove_block_streaming` at layer 0, an app's block's
@@ -113,10 +113,9 @@ pub fn setup(elf: &[u8]) -> Result<ProverSetup, String> {
 /// twice — once to its statement, once to prove each shard as it fills — and
 /// never works more than `max_in_flight` shards at once, one per worker,
 /// keeping of each proved shard what its opening batch reads until the batch
-/// is opened, as soon as its last shard is proved. The batches are runs of
-/// `K` in the statement's order, the execution's (`docs/spec/streaming.md`
-/// §2): `k` from 1 to `verifier_core::MAX_BATCH_SHARDS`, the caller's — a
-/// deployment's batch size. `max_in_flight` must be at least 1;
+/// is opened, as soon as its last shard is proved. The batches are the runs
+/// of `K`, 32, in the statement's order, the execution's
+/// (`docs/spec/streaming.md` §2). `max_in_flight` must be at least 1;
 /// `docs/spec/streaming.md` §5 is what it bounds and why the caller chooses it.
 ///
 /// A guest whose run is fatal — a misaligned access, a read outside the
@@ -132,12 +131,7 @@ pub fn setup(elf: &[u8]) -> Result<ProverSetup, String> {
 /// too, but the status exists only at the exit, so it learns it only after
 /// its first pass has committed every shard the execution filled. The cost is
 /// one run of the guest with no tracer, the cheapest of the three.
-pub fn prove(
-    setup: &ProverSetup,
-    io: &GuestIo,
-    k: u32,
-    max_in_flight: usize,
-) -> Result<Proven, String> {
+pub fn prove(setup: &ProverSetup, io: &GuestIo, max_in_flight: usize) -> Result<Proven, String> {
     let started = Instant::now();
     let refused = |e: ProverError| format!("the block does not prove: {e:?}");
     // A fatal run is the error the prover would have returned for it, from the
@@ -153,7 +147,7 @@ pub fn prove(
     // opens, and a standalone caller collects them into the block
     // (`docs/spec/streaming.md` §1).
     let mut batches = prover::Collect::default();
-    let summary = prover::prove_block_streaming(setup, io, k, max_in_flight, &mut batches, 0)
+    let summary = prover::prove_block_streaming(setup, io, max_in_flight, &mut batches, 0)
         .map_err(refused)?;
     let block = batches.into_block(&summary);
     let report = summary.report;

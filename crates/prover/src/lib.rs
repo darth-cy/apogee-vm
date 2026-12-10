@@ -105,7 +105,7 @@ use verifier_core::{
     advice_first_window, batch_transcript, committed_groups, global_commit, identity_digest,
     opening_shape, shard_challenges, shard_transcript, statement_shards, window_height,
     BoundaryFinals, FamilyCircuit, GkrProof, OpeningBatch, PublicInputs, ShardProof, VerifyingKey,
-    VmConfig, MAX_BATCH_SHARDS, TRIVIAL_TS_WINDOW,
+    VmConfig, TRIVIAL_TS_WINDOW,
 };
 
 pub use fill::{family_fill, Fill, ShardRows, ShardSource};
@@ -131,11 +131,10 @@ pub enum ProverError {
     /// A trace this prover cannot prove, or a column it cannot build.
     Trace(String),
     /// A trace archive whose phases do not decode, or that `advance` would
-    /// resume at another layer, under another key or with openings of another
-    /// batch size than `resume` keeps (`docs/spec/streaming.md` §6).
+    /// resume at another layer, under another key or with openings not the
+    /// runs of `K` where `resume` keeps them (`docs/spec/streaming.md` §6).
     Archive(String),
-    /// A batch size `K` outside 1 to [`MAX_BATCH_SHARDS`], or a
-    /// `max_in_flight` of 0: refused before any work
+    /// A `max_in_flight` of 0: refused before any work
     /// (`docs/spec/streaming.md` §1).
     Batch(String),
     /// [`OPEN_DELAY_VAR`] that names no delay, which the string names: a
@@ -665,17 +664,17 @@ pub(crate) fn global_commit_of(
     global_state(statement, global)
 }
 
-/// [`global_commit_of`] and, in the same pass over the positions, every batch
-/// of size `k`'s boundary state and the statement's end
+/// [`global_commit_of`] and, in the same pass over the positions, every
+/// batch's boundary state, the runs of `K`, and the statement's end
 /// (`verifier_core::global_commit_bounded`): the streaming prover's way into
 /// it, once pass 1 has fixed the statement (`docs/spec/streaming.md` §2).
 pub(crate) fn global_commit_bounded_of(
     vk: &VerifyingKey,
     statement: PublicInputs,
     layer: u32,
-    k: u32,
 ) -> (GlobalCommitState, verifier_core::Boundaries) {
-    let (global, boundaries) = verifier_core::global_commit_bounded(vk, &statement, layer, k);
+    let (global, boundaries) =
+        verifier_core::global_commit_bounded(vk, &statement, layer, constants::K);
     (global_state(statement, global), boundaries)
 }
 
@@ -1205,9 +1204,9 @@ pub fn open_batch(
 ) -> (OpeningBatch, Vec<TranscriptEvent>) {
     let end = u32::try_from(shards.len())
         .ok()
-        .filter(|n| (1..=MAX_BATCH_SHARDS).contains(n))
+        .filter(|n| (1..=constants::K).contains(n))
         .and_then(|n| start.checked_add(n))
-        .expect("an opening batch holds 1 to MAX_BATCH_SHARDS shards");
+        .expect("an opening batch holds 1 to K shards");
     let order = statement_shards(&ctx.setup.vk.config, &ctx.global.statement);
     assert!(
         order

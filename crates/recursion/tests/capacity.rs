@@ -1,5 +1,5 @@
 //! **The leaf fits its class** (`docs/spec/recursion.md` §6.4's gate,
-//! `docs/spec/orchestration.md` §1.3, §7): at a candidate `K`, the leaf's
+//! `docs/spec/orchestration.md` §1.3, §7): at `K`, 32, the leaf's
 //! table over the standard pairs keeps a `−1` row below each of `N22`'s
 //! program-table heights (`docs/spec/rx.md` §3.2), or its image would not
 //! derive; and the worst run a legal batch of `K` shards can make fits
@@ -19,6 +19,7 @@
 //! `MERGE`; `BATCH_BEGIN(K)` and `BATCH_END`.
 
 use constants::guest_memory::PUBLIC_PAYLOAD_BYTES;
+use constants::K;
 use pcs_verify::params::OPEN_SLICE;
 use recursion::class::{self, Rows};
 use recursion::classes::{standard_pairs, Parts};
@@ -28,7 +29,7 @@ use recursion::programs::response::pieces;
 use recursion::programs::shard::{Shape, INPUT_STRING, OUTPUT_STRING};
 use recursion::programs::terminal::Term;
 use recursion::table::{
-    self, names, string_pieces, Leaf, Table, BATCH_POSITIONS, OPENINGS_PIECES, TAIL_AT,
+    names, string_pieces, Leaf, Table, BATCH_POSITIONS, OPENINGS_PIECES, TAIL_AT,
 };
 
 /// A program's rows in the table.
@@ -163,24 +164,17 @@ fn worst_calls(leaf: &Leaf, t: &Table) -> Vec<String> {
     calls
 }
 
-/// The leaf at `k`, its table, and its worst run's cost.
-fn measure(k: usize) -> (Leaf, Table, Cost) {
-    let leaf = Leaf::new(&standard_pairs(), k).unwrap_or_else(|e| panic!("K {k}: the leaf: {e}"));
-    let t = table::table(&leaf).unwrap_or_else(|e| panic!("K {k}: the leaf's table: {e}"));
-    let c = estimate(&t, &worst_calls(&leaf, &t)).unwrap_or_else(|e| panic!("K {k}: {e:?}"));
-    (leaf, t, c)
-}
-
 fn pct(n: u64, h: u64) -> f64 {
     100.0 * n as f64 / h as f64
 }
 
-/// One line of the K table.
-fn line(k: usize, leaf: &Leaf, t: &Table, c: &Cost) -> String {
+/// The leaf's line: its successor sizes, programs, table and worst run
+/// against `N22`.
+fn line(leaf: &Leaf, t: &Table, c: &Cost) -> String {
     let h = class::HEIGHTS;
     let tr = t.rows();
     format!(
-        "K {k:>3}: {:>2} μ, {:>3} programs | table ARITH {:5.1}% ROUNDS {:5.1}% IO {:5.1}% CHAL {:5.1}% | \
+        "K {K}: {:>2} μ, {:>3} programs | table ARITH {:5.1}% ROUNDS {:5.1}% IO {:5.1}% CHAL {:5.1}% | \
          worst run ARITH {:6.1}% ROUNDS {:6.1}% IO {:5.1}% CHAL {:5.1}%, {} of {} slots | {}",
         leaf.roots.len(),
         t.entries.len(),
@@ -201,29 +195,20 @@ fn line(k: usize, leaf: &Leaf, t: &Table, c: &Cost) -> String {
     )
 }
 
-/// **The leaf at `K = 8` fits `N22`**: its table keeps a `−1` row below
-/// each program-table height, and its worst run passes none of the class's
-/// limits.
+/// **The leaf at `K` fits `N22`**: its table, the one `prove_final` sets up
+/// beside the join's, which constructs too, keeps a `−1` row below each
+/// program-table height, and its worst run passes none of the class's
+/// limits. A node's statement is one batch: its shape is at most `K`
+/// positions.
 #[test]
-fn the_leaf_at_k_8_fits_n22() {
-    let (leaf, t, c) = measure(8);
-    println!("{}", line(8, &leaf, &t, &c));
-    assert_eq!(c.over(), None, "the worst run at K = 8");
-}
-
-/// **The K table** (`docs/spec/recursion.md` §6.4's gate): each candidate
-/// `K`'s successor sizes, programs, table and worst run against `N22`, and
-/// the largest `K` that fits. A probe of several tables: run by name.
-#[test]
-#[ignore = "the K gate's probe: emits a leaf table a candidate; run by name"]
-fn the_k_table() {
-    let mut largest = 0;
-    for k in [1usize, 2, 4, 8, 16, 24, 32, 40, 48, 56, 64] {
-        let (leaf, t, c) = measure(k);
-        println!("{}", line(k, &leaf, &t, &c));
-        if c.fits() {
-            largest = k;
-        }
-    }
-    println!("the largest K that fits N22: {largest}");
+fn the_leaf_at_k_fits_n22() {
+    let leaf = Leaf::new(&standard_pairs(), K as usize).unwrap_or_else(|e| panic!("the leaf: {e}"));
+    let (t, _join) = recursion::prove::node_tables();
+    let c = estimate(&t, &worst_calls(&leaf, &t)).unwrap_or_else(|e| panic!("{e:?}"));
+    println!("{}", line(&leaf, &t, &c));
+    assert_eq!(c.over(), None, "the worst run at K");
+    assert!(
+        class::shape().expect("the node shape").len() <= K as usize,
+        "a node's statement is one batch"
+    );
 }

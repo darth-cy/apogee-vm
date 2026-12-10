@@ -316,7 +316,7 @@ pub fn tall_vk() -> VerifyingKey {
 
 /// A block under [`tall_vk`]: 1,023 add/sub shards at `2^22`, the init
 /// window's, the two public windows' and `advice` advice windows at `2^16`,
-/// their shells cut into batches of at most `MAX_BATCH_SHARDS`.
+/// their shells cut into the runs of `K`.
 ///
 /// The window rules hold every statement to `2^13` rows past a multiple of
 /// `2^16`: its two public shards are at `2^12` and every other shard at
@@ -363,11 +363,7 @@ pub fn tall_block(advice: u32) -> BlockProof {
             }
         })
         .collect();
-    let most = verifier_core::MAX_BATCH_SHARDS;
-    let ranges: Vec<[u32; 2]> = (0..n)
-        .step_by(most as usize)
-        .map(|a| [a, (a + most).min(n)])
-        .collect();
+    let ranges = verifier_core::runs_of(n, constants::K);
     BlockProof {
         config: vk.config.clone(),
         statement: public,

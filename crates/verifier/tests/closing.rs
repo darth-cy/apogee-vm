@@ -1,20 +1,20 @@
 //! Closing a proved block (`docs/spec/proof.md` §10.2, §10.3): the add/sub
-//! statement proved at two shards a batch, each batch's shards through steps
-//! 4–10c, its segment made by `segment_of_batch` with step 11, the segments
-//! closed by `close_segments` and every batch's setup claim held. The honest
-//! block closes to its claim, with `verify_block`'s setup claims; it and its
-//! tampered copies close exactly when `verify_block` accepts them, refused
-//! with the same class; and its segments swapped, dropped, from another
-//! statement's block, under another `glob`, with a chain link moved or a
-//! string's digest wrong are refused by the check each breaks.
+//! statement proved, its four shards one batch, each batch's shards through
+//! steps 4–10c, its segment made by `segment_of_batch` with step 11, the
+//! segments closed by `close_segments` and every batch's setup claim held.
+//! The honest block closes to its claim, with `verify_block`'s setup claims;
+//! it and its tampered copies close exactly when `verify_block` accepts
+//! them, refused with the same class; and its segment dropped, from another
+//! statement's block, under another `glob` or with a string's digest wrong
+//! is refused by the check each breaks.
 //!
 //! `#[ignore]`d with the rest of the proving suites: it proves the add/sub
-//! statement twice, 3.9 GB each. The cut is `batches.rs`': `[0, 1)`, the
-//! init window alone, then `[1, 3)` and `[3, 4)`.
+//! statement twice, 3.9 GB each.
 
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;
 
+use constants::K;
 use emulator::GuestIo;
 use field::{Fp, Fp2};
 use transcript::io_digest;
@@ -26,9 +26,6 @@ use verifier_core::{
     check_setup_claim, close_segments, derive_global_phase, global_commit_bounded,
     segment_of_batch, string_digest, verify_shard_local, ClosingInputs, Segment, Setup,
 };
-
-/// Two shards a batch: `K` = 2.
-const TWO: u32 = 2;
 
 /// A closing's answer: the block's claim, its segments in batch order, and
 /// its batches' setup claims.
@@ -48,7 +45,7 @@ fn close_block(
     let public = block.statement();
     let global = derive_global_phase(vk, public, 0)?;
     // Every batch's boundary state, in the prover's one pass.
-    let (_, bounds) = global_commit_bounded(vk, public, 0, TWO);
+    let (_, bounds) = global_commit_bounded(vk, public, 0, K);
     let mut segments = Vec::with_capacity(block.openings.len());
     let mut setup = Vec::with_capacity(block.openings.len());
     for batch in &block.openings {
@@ -98,18 +95,17 @@ fn moved_setup(vk: &VerifyingKey) -> VerifyingKey {
 fn a_block_cut_into_batches_closes_exactly_when_verify_block_accepts_it() {
     let setup = common::setup();
     let vk = &setup.vk;
-    let block = common::streamed_k(&setup, &common::empty_io(), TWO);
-    let other = common::streamed_k(
+    let block = common::streamed(&setup, &common::empty_io());
+    let other = common::streamed(
         &setup,
         &GuestIo {
             input: vec![1, 2, 3],
             advice: Vec::new(),
         },
-        TWO,
     );
     let public = block.statement();
     let n = block.openings.len();
-    assert!(n >= 2, "a block of several batches");
+    assert_eq!(n, 1, "the four shards one batch");
 
     // The honest block closes to its claim, one segment a batch, with the
     // setup claims `verify_block` answers; so does the other statement's,
@@ -199,22 +195,10 @@ fn a_block_cut_into_batches_closes_exactly_when_verify_block_accepts_it() {
         Ok((claim, global.digest))
     );
     let close = |s: &[Segment]| close_segments(&[], vk, &inputs, s).map(|c| c.0);
-    let mut s = honest.clone();
-    s.swap(0, 1);
-    assert_eq!(close(&s), Err(closing::LINK), "two swapped");
     for j in 0..n {
         let mut s = honest.clone();
         s.remove(j);
-        let at_an_end = j == 0 || j == n - 1;
-        assert_eq!(
-            close(&s),
-            Err(if at_an_end {
-                closing::RANGE
-            } else {
-                closing::LINK
-            }),
-            "segment {j} dropped"
-        );
+        assert_eq!(close(&s), Err(closing::RANGE), "segment {j} dropped");
 
         let mut s = honest.clone();
         s[j] = theirs[j].clone();
@@ -235,9 +219,6 @@ fn a_block_cut_into_batches_closes_exactly_when_verify_block_accepts_it() {
         seg.glob = layer_1;
     }
     assert_eq!(close(&s), Err(closing::GLOB), "the layer-1 challenges");
-    let mut s = honest.clone();
-    s[0].w_b = honest[1].w_b;
-    assert_eq!(close(&s), Err(closing::LINK), "a cursor link moved");
 
     let input = honest
         .iter()

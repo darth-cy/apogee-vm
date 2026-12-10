@@ -18,29 +18,27 @@ use prover::{
 };
 use trace::TraceArchive;
 use transcript::TranscriptEvent::{self, Absorb, Challenge};
-use verifier::{verify_shard, Opening, PublicInputs, ShardProof, VerifyError};
-use verifier_core::{global_commit, order_shards, reduce_shard};
+use verifier::{
+    verify_block, verify_shard, BlockProof, PublicInputs, ShardProof, VerifyError, VerifyingKey,
+};
+use verifier_core::{
+    derive_global_phase, global_commit, order_shards, reduce_shard, verify_shard_local,
+};
 
 const ADD: u32 = family::ADD_SUB_LUI_AUIPC;
 const INIT: u32 = family::INIT_TEARDOWN;
 
 /// The whole statement, streamed: the setup, the execution's archive — read
-/// for its log, never proved from — and the statement with its shard proofs
-/// and each shard's opening, the batch of that shard alone.
-fn proved() -> (
-    ProverSetup,
-    TraceArchive,
-    PublicInputs,
-    Vec<ShardProof>,
-    Vec<Opening>,
-) {
+/// for its log, never proved from — and the block, its shards one batch, the
+/// runs of `K`.
+fn proved() -> (ProverSetup, TraceArchive, BlockProof) {
     let setup = common::setup();
     // The archive is built and **not** proved from: the log's self-check below
     // reads it, which is a reading of the execution and not a proving path
     // (`docs/spec/streaming.md` §1).
     let archive = common::archive(&setup.program);
-    let (public, proofs, openings) = common::streamed_shards(&setup, &common::empty_io());
-    (setup, archive, public, proofs, openings)
+    let block = common::streamed(&setup, &common::empty_io());
+    (setup, archive, block)
 }
 
 /// The byte length a proof of `artifact` has: `docs/spec/proof.md` §9's
@@ -64,8 +62,8 @@ fn proof_bytes(a: &constraints::CircuitArtifact) -> usize {
 /// The tiny guest decodes into exactly the add/sub family and the window
 /// families, every pc claimed by the first; its trace self-checks; the
 /// streaming prover proves one `INIT_TEARDOWN` shard, one `ADD_SUB_LUI_AUIPC`
-/// shard and one shard of each public window; `verify_shard` accepts each
-/// against one statement, with the opening of its batch alone; and every
+/// shard and one shard of each public window; `verify_block` accepts them,
+/// one batch, against one statement; and every
 /// proof has its circuit's shape — its round counts, its claim counts, and a
 /// byte length that is a function of the key and the family alone. (The emulator's reading of the same guest is
 /// `crates/emulator/tests/guests.rs`': the exit status and the journal, and
@@ -73,7 +71,8 @@ fn proof_bytes(a: &constraints::CircuitArtifact) -> usize {
 #[test]
 #[ignore = "2^20 rows: one statement's proof peaks at 3.9 GB"]
 fn a1_the_tiny_guest_proves_and_both_shards_verify() {
-    let (setup, archive, public, proofs, openings) = proved();
+    let (setup, archive, block) = proved();
+    let (public, proofs) = (&block.statement, &block.shards);
     let config = &setup.program.config;
     assert_eq!(
         config.families,
@@ -133,11 +132,11 @@ fn a1_the_tiny_guest_proves_and_both_shards_verify() {
         ]
     );
 
-    for (proof, opening) in proofs.iter().zip(&openings) {
-        assert_eq!(
-            verify_shard(&setup.vk, proof, opening, &public, 0).map(|_| ()),
-            Ok(())
-        );
+    assert_eq!(
+        verify_block(&setup.vk, &block, public, 0).map(|_| ()),
+        Ok(())
+    );
+    for proof in proofs {
         let circuit = setup.vk.circuit(proof.family).expect("a circuit");
         let a = &circuit.artifact;
         assert_eq!(
@@ -164,6 +163,14 @@ fn a1_the_tiny_guest_proves_and_both_shards_verify() {
 // Statement twins
 // ---------------------------------------------------------------------------
 
+/// One shard's checks against `public` under `vk` short of its opening, steps
+/// 1 to 10a (`docs/spec/proof.md` §6): its opening is its batch's, which
+/// every shard of the statement shares.
+fn alone(vk: &VerifyingKey, proof: &ShardProof, public: &PublicInputs) -> Result<(), VerifyError> {
+    let global = derive_global_phase(vk, public, 0)?;
+    verify_shard_local(vk, &global, proof, public).map(|_| ())
+}
+
 fn statement_refusal<T: std::fmt::Debug>(result: Result<T, VerifyError>, what: &str) {
     assert!(
         matches!(result, Err(VerifyError::Statement(_))),
@@ -179,56 +186,44 @@ fn statement_refusal<T: std::fmt::Debug>(result: Result<T, VerifyError>, what: &
 #[test]
 #[ignore = "2^20 rows: one statement's proof peaks at 3.9 GB"]
 fn a5_every_statement_twin_is_refused_as_statement() {
-    let (setup, _, public, proofs, openings) = proved();
-    let vk = &setup.vk;
-    for (proof, o) in proofs.iter().zip(&openings) {
+    let (setup, _, block) = proved();
+    let (vk, public) = (&setup.vk, &block.statement);
+    for proof in &block.shards {
         let mut k = vk.clone();
         k.identity.0[0] += field::Fp::ONE;
-        statement_refusal(verify_shard(&k, proof, o, &public, 0), "identity");
+        statement_refusal(alone(&k, proof, public), "identity");
 
         let mut p = public.clone();
         p.output = vec![42];
-        statement_refusal(verify_shard(vk, proof, o, &p, 0), "the public I/O digest");
+        statement_refusal(alone(vk, proof, &p), "the public I/O digest");
 
         let mut k = vk.clone();
         k.config.bytecode_size_words += 1;
-        statement_refusal(
-            verify_shard(&k, proof, o, &public, 0),
-            "the static VmConfig",
-        );
+        statement_refusal(alone(&k, proof, public), "the static VmConfig");
         let mut k = vk.clone();
         k.config.families[0].1 = 1 << 22;
-        statement_refusal(verify_shard(&k, proof, o, &public, 0), "a static height");
+        statement_refusal(alone(&k, proof, public), "a static height");
 
         let mut p = public.clone();
         p.shard_counts[0] = 2;
-        statement_refusal(verify_shard(vk, proof, o, &p, 0), "the add/sub shard count");
+        statement_refusal(alone(vk, proof, &p), "the add/sub shard count");
         let mut p = public.clone();
         p.shard_counts[2] = 1;
         p.windows = vec![1];
         p.order.push(family::ZERO_WINDOWS);
         p.memory_commitments.push(p.memory_commitments[0].clone());
-        statement_refusal(
-            verify_shard(vk, proof, o, &p, 0),
-            "a zero-window shard added",
-        );
+        statement_refusal(alone(vk, proof, &p), "a zero-window shard added");
 
         let mut p = public.clone();
         p.memory_commitments.swap(0, 1);
-        statement_refusal(
-            verify_shard(vk, proof, o, &p, 0),
-            "two memory commitments swapped",
-        );
+        statement_refusal(alone(vk, proof, &p), "two memory commitments swapped");
         let mut p = public.clone();
         p.memory_commitments[1].0[0][0] += field::Fp::ONE;
-        statement_refusal(
-            verify_shard(vk, proof, o, &p, 0),
-            "a memory commitment replaced",
-        );
+        statement_refusal(alone(vk, proof, &p), "a memory commitment replaced");
 
         let mut p = public.clone();
         p.input = vec![0, 0, 0, 0];
-        statement_refusal(verify_shard(vk, proof, o, &p, 0), "other public inputs");
+        statement_refusal(alone(vk, proof, &p), "other public inputs");
     }
 }
 

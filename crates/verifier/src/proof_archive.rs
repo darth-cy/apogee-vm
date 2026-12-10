@@ -380,8 +380,8 @@ mod tests {
     }
 
     /// **Write then read is the identity**, over a synthetic key and a block
-    /// whose shards are shells, in two opening batches, one of whose openings
-    /// is not the empty one.
+    /// whose shards are shells, in one opening batch whose opening is not the
+    /// empty one.
     ///
     /// It verifies nothing and is not meant to: the property is that the four
     /// files carry the four values and each comes back through its own
@@ -424,9 +424,9 @@ mod tests {
             outputs: vec![field::Fp2::ONE; 2],
             gkr: GkrProof { layers: vec![] },
         };
-        let mut openings = crate::tests::batches(&[[0, 1], [1, 3]]);
-        openings[1].opening.terminal.nonce = 7;
-        openings[1].opening.terminal.response = verifier_core::Response::Rice(vec![1, 2, 3]);
+        let mut openings = crate::tests::batches(&[[0, 3]]);
+        openings[0].opening.terminal.nonce = 7;
+        openings[0].opening.terminal.response = verifier_core::Response::Rice(vec![1, 2, 3]);
         let block = BlockProof {
             config: vk.config.clone(),
             statement: statement.clone(),

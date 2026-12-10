@@ -19,7 +19,7 @@ use verifier_core::{
     check_statement_rows, committed_groups, derive_global_phase, global_commit, identity_digest,
     memory_slots, reduce_shard, shard_challenges, shard_transcript, statement_rows,
     statement_shards, verify_global_memory, verify_opening_batch, BlockProof, ColumnClaims,
-    Commitment, Opening, OpeningBatch, VerifyError, VmConfig, MAX_BATCH_SHARDS, MAX_STATEMENT_ROWS,
+    Commitment, Opening, OpeningBatch, VerifyError, VmConfig, MAX_STATEMENT_ROWS,
     TRIVIAL_TS_WINDOW,
 };
 
@@ -1022,7 +1022,7 @@ fn an_opening_batch_hands_the_opening_every_shard() {
 
 /// `verify_opening_batch` takes a batch, proofs and claims from its caller,
 /// and refuses as `Statement` — never by a panic — any that are not one batch
-/// of a partition and its shards' in order.
+/// of 1 to `K` shards and its shards' in order.
 #[test]
 fn an_opening_batch_not_of_its_shards_is_refused_as_statement() {
     let (key, public, shards, claims) = four_shard_batch();
@@ -1038,17 +1038,13 @@ fn an_opening_batch_not_of_its_shards_is_refused_as_statement() {
         };
         verify_opening_batch(&key, &global, &public, shards, claims, &batch).expect_err("refused")
     };
-    let bounded =
-        VerifyError::Statement("an opening batch is empty or longer than MAX_BATCH_SHARDS");
+    let bounded = VerifyError::Statement("an opening batch is empty or longer than K");
     assert_eq!(check(&[], &[], [0, 0]), bounded);
     assert_eq!(check(&shards, &claims, [4, 0]), bounded);
     assert_eq!(check(&shards, &claims, [u32::MAX, 3]), bounded);
-    let many = vec![shards[1].clone(); MAX_BATCH_SHARDS as usize + 1];
-    let many_claims = vec![claims[1].clone(); MAX_BATCH_SHARDS as usize + 1];
-    assert_eq!(
-        check(&many, &many_claims, [0, MAX_BATCH_SHARDS + 1]),
-        bounded
-    );
+    let many = vec![shards[1].clone(); constants::K as usize + 1];
+    let many_claims = vec![claims[1].clone(); constants::K as usize + 1];
+    assert_eq!(check(&many, &many_claims, [0, constants::K + 1]), bounded);
 
     let counts =
         VerifyError::Statement("an opening batch has not one proof and one claim set per shard");

@@ -1,8 +1,8 @@
 //! Opening batches end to end (`docs/spec/proof.md` §5.1, §5.2, §6): one
-//! execution proved as a block of several batches, `verify_block` over it,
+//! execution proved as a block, its shards one batch, `verify_block` over it,
 //! and every field a batch adds tampered with, each refused with the class
-//! §6 names — `Statement` for a cut that is not a partition (B3), `Opening`
-//! for an opening moved to another range, order or statement, or changed.
+//! §6 names — `Statement` for a cut that is not the runs of `K` (B3),
+//! `Opening` for an opening from another statement, or changed.
 //! And each batch's setup claim (steps 11 and 12, B6 and B7): returned by
 //! its opening unchecked, the same under any key, and refused at step 12
 //! alone under a key whose setup the block was not proved over. And the
@@ -10,15 +10,10 @@
 //! B adds to an opening, each refused as `Opening`.
 //!
 //! `#[ignore]`d with the rest of the proving suites: the first test proves
-//! the add/sub statement twice, which peaks at 3.9 GB each. It needs a block
-//! of at least two batches, and the default cut opens the add/sub statement's
-//! four shards as one, so it proves them at two shards a batch: `[0, 1)`,
-//! `INIT_TEARDOWN`'s shard alone, for the leading window shards end batch 0
-//! (`docs/spec/streaming.md` §2), then `[1, 3)` and `[3, 4)`, the output
-//! window alone. The second proves it once, at one shard a batch. The third
-//! reads the dev server's reference proof from the archive
-//! `APOGEE_REFERENCE_PROOF` names, or else proves the add/sub statement once
-//! at the default cut.
+//! the add/sub statement twice, which peaks at 3.9 GB each, its four shards
+//! one batch. The second proves it once. The third reads the dev server's
+//! reference proof from the archive `APOGEE_REFERENCE_PROOF` names, or else
+//! proves the add/sub statement once.
 
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;
@@ -26,13 +21,12 @@ mod common;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 
-use constants::family;
 use emulator::GuestIo;
 use field::{Fp, Fp2};
 use pcs_verify::proof::Profile;
 use pcs_verify::verify::recode;
 use pcs_verify::{Schedule, Shape, GROUPING};
-use verifier::{verify_block, verify_shard, BlockProof, SetupClaim, VerifyError, VerifyingKey};
+use verifier::{verify_block, BlockProof, SetupClaim, VerifyError, VerifyingKey};
 use verifier_core::wire::Writer;
 use verifier_core::{
     check_setup_claim, derive_global_phase, opening_shape, verify_global_memory,
@@ -45,21 +39,17 @@ const FALSE: VerifyError = VerifyError::Opening("the setup claim does not hold")
 /// The merge's refusal of an `s*` it does not close on, at step 11.
 const UNCLOSED: VerifyError = VerifyError::Opening("the merge does not close");
 
-/// Two shards a batch: `K` = 2.
-const TWO: u32 = 2;
-
 /// The add/sub statement's block, and the same program's run over an input
 /// it never reads: another statement under the same key, with the same shards.
 fn proved() -> (VerifyingKey, BlockProof, BlockProof) {
     let setup = common::setup();
-    let block = common::streamed_k(&setup, &common::empty_io(), TWO);
-    let other = common::streamed_k(
+    let block = common::streamed(&setup, &common::empty_io());
+    let other = common::streamed(
         &setup,
         &GuestIo {
             input: vec![1, 2, 3],
             advice: Vec::new(),
         },
-        TWO,
     );
     (setup.vk.clone(), block, other)
 }
@@ -86,25 +76,13 @@ fn opening_at(b: &BlockProof, i: usize) -> (usize, usize) {
     (head.bytes.len() + 4 + before + 12, opening_len(i))
 }
 
-/// The batch holding statement position `p`.
-fn batch_of(b: &BlockProof, p: u32) -> usize {
-    b.openings
-        .iter()
-        .position(|o| o.start <= p && p < o.end)
-        .expect("a partition covers every shard")
-}
-
 #[test]
 #[ignore = "proves the add/sub statement twice, 3.9 GB each"]
-fn a_block_of_several_batches_verifies_and_binds_every_batch_field() {
+fn a_block_verifies_and_binds_every_batch_field() {
     let (vk, block, other) = proved();
     let public = block.statement();
     let n = block.openings.len();
-    assert!(
-        n >= 2,
-        "this suite needs a block of at least two batches: {:?}",
-        ranges(&block)
-    );
+    assert_eq!(ranges(&block), [[0, 4]], "the four shards one batch");
     let verify = |b: &BlockProof| verify_block(&vk, b, public, 0);
     type Answer = Result<Vec<SetupClaim>, VerifyError>;
     let is_statement = |r: Answer| matches!(r, Err(VerifyError::Statement(_)));
@@ -121,17 +99,6 @@ fn a_block_of_several_batches_verifies_and_binds_every_batch_field() {
         Ok(n)
     );
     assert_eq!(ranges(&other), ranges(&block));
-    // A batch of one shard is what `verify_shard` opens, and its answer is
-    // that batch's setup claim.
-    for (i, o) in block.openings.iter().enumerate() {
-        if o.end - o.start == 1 {
-            let shard = &block.shards[o.start as usize];
-            assert_eq!(
-                verify_shard(&vk, shard, &o.opening, public, 0),
-                Ok(claims[i])
-            );
-        }
-    }
 
     // A batch's `start` or `end` moved alone: no partition, refused at B3
     // and at decode.
@@ -150,7 +117,7 @@ fn a_block_of_several_batches_verifies_and_binds_every_batch_field() {
             }
         }
     }
-    // A batch dropped, duplicated, or two reordered; two shards swapped.
+    // A batch dropped or duplicated; two shards swapped.
     let mut b = block.clone();
     b.openings.remove(n - 1);
     assert!(is_statement(verify(&b)), "a batch dropped");
@@ -158,66 +125,15 @@ fn a_block_of_several_batches_verifies_and_binds_every_batch_field() {
     b.openings.insert(1, b.openings[0].clone());
     assert!(is_statement(verify(&b)), "a batch duplicated");
     let mut b = block.clone();
-    b.openings.swap(0, 1);
-    assert!(is_statement(verify(&b)), "two batches reordered");
-    let mut b = block.clone();
     b.shards.swap(0, 1);
     assert!(is_statement(verify(&b)), "two shards swapped");
 
-    // The boundary between batches 0 and 1 moved, every opening kept where it
-    // was — or, for two batches of one shard, the two made one under the
-    // first's opening: still a partition, and O1 absorbs `a` and `b`.
-    let mut b = block.clone();
-    let [first, second] = [0, 1].map(|i| b.openings[i].end - b.openings[i].start);
-    if second > 1 {
-        b.openings[0].end += 1;
-        b.openings[1].start += 1;
-    } else if first > 1 {
-        b.openings[0].end -= 1;
-        b.openings[1].start -= 1;
-    } else {
-        b.openings[0].end = b.openings[1].end;
-        b.openings.remove(1);
-    }
-    assert_eq!(b.shape(), Ok(()));
-    assert!(is_opening(verify(&b)), "a boundary moved: {:?}", ranges(&b));
-
-    // Two batches of one length, their openings swapped.
-    let len = |i: usize| block.openings[i].end - block.openings[i].start;
-    let (i, j) = (0..n)
-        .flat_map(|i| (i + 1..n).map(move |j| (i, j)))
-        .find(|&(i, j)| len(i) == len(j))
-        .expect("two batches of one length");
-    let mut b = block.clone();
-    let opening = b.openings[i].opening.clone();
-    b.openings[i].opening = b.openings[j].opening.clone();
-    b.openings[j].opening = opening;
-    assert!(
-        is_opening(verify(&b)),
-        "batches {i} and {j} swapped openings"
-    );
-
     // Each batch's opening replaced by the same range's from the other
-    // statement's block: O1 absorbs the global digest. But a batch of the
-    // output window alone, `[3, 4)` here, may be the same opening in both
-    // blocks: neither run writes an output, so the window's committed columns
-    // are zero in both, and an opening of zero columns may be the same bytes
-    // whatever its transcript — a proof of this block's claims, zero at any
-    // point, as of the other's. Every other batch's opening is the other
-    // statement's own.
-    for (i, o) in block.openings.iter().enumerate() {
-        let shards = &block.shards[o.start as usize..o.end as usize];
-        let zero = shards.iter().all(|s| s.family == family::PUBLIC_OUTPUT);
-        let same = other.openings[i].opening == o.opening;
-        assert!(
-            zero || !same,
-            "batch {i}: only the output window's may be the same in both"
-        );
-        if !same {
-            let mut b = block.clone();
-            b.openings[i].opening = other.openings[i].opening.clone();
-            assert!(is_opening(verify(&b)), "batch {i} from another statement");
-        }
+    // statement's block: O1 absorbs the global digest.
+    for i in 0..n {
+        let mut b = block.clone();
+        b.openings[i].opening = other.openings[i].opening.clone();
+        assert!(is_opening(verify(&b)), "batch {i} from another statement");
     }
 
     // A lane of an opening changed in memory, and a byte of it on the wire.
@@ -245,22 +161,15 @@ fn a_block_of_several_batches_verifies_and_binds_every_batch_field() {
 
     // The add/sub shard (position 1) broken in its GKR proof and its batch's
     // opening broken too: the shard's `Constraint`, for B6 checks a batch's
-    // shards before its opening. And the first batch's opening broken with
-    // the last shard: `Opening`, for B6 checks the batches in order.
+    // shards before its opening.
     let mut b = block.clone();
     b.shards[1].gkr.layers[0].final_evals[0] += Fp2::ONE;
-    b.openings[batch_of(&block, 1)].opening.terminal.quotients[0][0] += Fp::ONE;
+    b.openings[0].opening.terminal.quotients[0][0] += Fp::ONE;
     assert!(
         matches!(verify(&b), Err(VerifyError::Constraint { .. })),
         "{:?}",
         verify(&b)
     );
-    let last = block.shards.len() - 1;
-    assert_ne!(batch_of(&block, 0), batch_of(&block, last as u32));
-    let mut b = block.clone();
-    b.openings[0].opening.terminal.quotients[0][0] += Fp::ONE;
-    b.shards[last].gkr.layers[0].final_evals[0] += Fp2::ONE;
-    assert!(is_opening(verify(&b)), "{:?}", verify(&b));
 }
 
 /// `vk` with its setup's first coefficient moved: a key whose setup is not the
@@ -277,32 +186,29 @@ fn moved_setup(vk: &VerifyingKey) -> VerifyingKey {
 
 /// **A false setup claim is refused at step 12, and nowhere before**
 /// (`docs/spec/proof.md` §6, steps 11 and 12, B6 and B7). The add/sub
-/// statement, proved at one shard a batch, is checked under a key whose setup
+/// statement, its four shards one batch, is checked under a key whose setup
 /// has one coefficient moved. Nothing but step 12 reads the setup, so under
 /// that key the global phase is the same, every shard passes steps 4–10c,
 /// step 10b passes, and every opening passes step 11 with the claim it has
 /// under the block's own key: a claim true over the setup the block was
 /// proved over and false over the moved one. `verify_block` refuses the
-/// block at B7 and `verify_shard` each shard at step 12, both `Opening`;
-/// under the block's own key both accept, answering with the claims
-/// `verify_opening_batch` returned, in batch order.
+/// block at B7, `Opening`; under the block's own key it accepts, answering
+/// with the claims `verify_opening_batch` returned, in batch order.
 ///
 /// And step 12 comes last. The last batch's merge with its `s*` moved is
 /// refused at that batch's opening under either key: B7 runs once every batch
-/// has opened, so batch 0's false claim is never what refuses the block, and
-/// `verify_shard` answers at step 11. A statement whose last shard's read root
-/// moved — a root no challenge absorbs and no other shard's step 10a reads —
-/// fails step 10b, and `verify_shard` of the first shard answers
-/// `MemoryArgument` under either key: 10b before 12.
+/// has opened, so the moved key's false claim is never what refuses the
+/// block. A statement whose last shard's read root moved — a root no
+/// challenge absorbs and no other shard's step 10a reads — fails step 10b,
+/// B5, as `MemoryArgument` under either key: 10b before 12.
 #[test]
 #[ignore = "proves the add/sub statement, 3.9 GB"]
 fn a_false_setup_claim_is_refused_at_step_12_and_nowhere_before() {
     let setup = common::setup();
-    let block = common::streamed_k(&setup, &common::empty_io(), common::ALONE);
+    let block = common::streamed(&setup, &common::empty_io());
     let (vk, public) = (&setup.vk, block.statement());
     let moved = moved_setup(vk);
     let n = block.openings.len();
-    assert_eq!(n, block.shards.len(), "one shard a batch");
 
     // Steps 0–11 batch by batch, under either key: one claim a batch, true
     // over the block's setup and false over the moved one.
@@ -336,29 +242,15 @@ fn a_false_setup_claim_is_refused_at_step_12_and_nowhere_before() {
 
     // The entry points: accepted under the block's key, with those claims;
     // refused at step 12 under the moved one.
-    assert_eq!(verify_block(vk, &block, public, 0), Ok(claims.clone()));
+    assert_eq!(verify_block(vk, &block, public, 0), Ok(claims));
     assert_eq!(verify_block(&moved, &block, public, 0), Err(FALSE));
-    for (o, claim) in block.openings.iter().zip(&claims) {
-        let shard = &block.shards[o.start as usize];
-        assert_eq!(verify_shard(vk, shard, &o.opening, public, 0), Ok(*claim));
-        assert_eq!(
-            verify_shard(&moved, shard, &o.opening, public, 0),
-            Err(FALSE)
-        );
-    }
 
     // B7 after every batch's B6, step 12 after 11: the last batch's `s*`
     // moved is refused at its opening under either key.
     let mut late = block.clone();
     late.openings[n - 1].opening.terminal.merge.s += Fp2::ONE;
-    let o = &late.openings[n - 1];
-    let last = &late.shards[o.start as usize];
     for key in [vk, &moved] {
         assert_eq!(verify_block(key, &late, public, 0), Err(UNCLOSED));
-        assert_eq!(
-            verify_shard(key, last, &o.opening, public, 0),
-            Err(UNCLOSED)
-        );
     }
 
     // B5 before step 12: the last shard's read root moved in its proof,
@@ -376,8 +268,7 @@ fn a_false_setup_claim_is_refused_at_step_12_and_nowhere_before() {
 /// The block the seven copies are made from, and its key: the dev server's
 /// reference proof when `APOGEE_REFERENCE_PROOF` names its archive as
 /// `<directory>/<stem>` (`verifier::proof_archive`, which every proving run
-/// writes), and otherwise the add/sub statement's, proved here at
-/// [`common::WHOLE`].
+/// writes), and otherwise the add/sub statement's, proved here.
 fn reference() -> (VerifyingKey, BlockProof) {
     let Ok(path) = std::env::var("APOGEE_REFERENCE_PROOF") else {
         let setup = common::setup();

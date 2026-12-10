@@ -16,6 +16,13 @@ pub const PROTOCOL_VERSION: u32 = 3;
 /// entry point takes it from its caller, and step 1 refuses one above this.
 pub const MAX_LAYER: u32 = 256;
 
+/// `K`, the batch size (`docs/spec/proof.md` §5.1): a block's opening
+/// batches are the runs of `K` statement positions, batch `j` the positions
+/// `[jK, min((j + 1)K, n))`, the last holding the rest. The prover cuts no
+/// other, `verify_block` accepts no other, and no batch is opened of more
+/// than `K` shards.
+pub const K: u32 = 32;
+
 /// **One tag, one message kind.** The typed layer frames every message as
 /// `tag, length, payload...` and nothing more, so injectivity of the absorbed
 /// stream rests on each tag naming exactly one kind of message — scalars *or*

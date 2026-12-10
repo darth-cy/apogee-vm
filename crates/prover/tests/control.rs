@@ -12,8 +12,8 @@ mod common;
 use constants::family;
 use prover::ProverSetup;
 use trace::TraceArchive;
-use verifier::{verify_shard, Opening, PublicInputs, ShardProof};
-use verifier_core::reduce_shard;
+use verifier::{verify_block, BlockProof};
+use verifier_core::{derive_global_phase, verify_shard_local};
 
 const ADD: u32 = family::ADD_SUB_LUI_AUIPC;
 const JBS: u32 = family::JUMP_BRANCH_SLT;
@@ -21,22 +21,16 @@ const MD: u32 = family::MUL_DIV;
 const INIT: u32 = family::INIT_TEARDOWN;
 const ZERO: u32 = family::ZERO_WINDOWS;
 
-/// The whole statement, proved by the one proving path, each shard with the
-/// opening of its batch alone.
-fn proved() -> (
-    ProverSetup,
-    TraceArchive,
-    PublicInputs,
-    Vec<ShardProof>,
-    Vec<Opening>,
-) {
+/// The whole statement, proved by the one proving path as a block: its
+/// shards one batch, the runs of `K`.
+fn proved() -> (ProverSetup, TraceArchive, BlockProof) {
     let setup = common::control_setup();
     // The archive is built and **not** proved from: the log's self-check below
     // reads it, which is a reading of the execution and not a proving path
     // (`docs/spec/streaming.md` §1).
     let archive = common::control_archive(&setup.program);
-    let (public, proofs, openings) = common::streamed_shards(&setup, &common::empty_io());
-    (setup, archive, public, proofs, openings)
+    let block = common::streamed(&setup, &common::empty_io());
+    (setup, archive, block)
 }
 
 /// The byte length a proof of `artifact` has: `docs/spec/proof.md` §9's
@@ -56,8 +50,8 @@ fn proof_bytes(a: &constraints::CircuitArtifact) -> usize {
 /// The guest decodes into the add/sub, jump/branch/slt and mul/div families —
 /// the last for the shifts that build its 64-bit constants — and the window
 /// families; its trace self-checks; the streaming prover proves one shard of
-/// each family that has one; `verify_shard` accepts every one against one
-/// statement, whose result is the guest's 17 passed checks; and every proof
+/// each family that has one; `verify_block` accepts them, one batch, against
+/// one statement, whose result is the guest's 17 passed checks; and every proof
 /// has its circuit's shape. What the trace holds, row by row, is
 /// `crates/checker/tests/families.rs` over the same fixture, and the
 /// emulator's reading of it is `crates/emulator/tests/guests.rs`', which checks
@@ -65,7 +59,8 @@ fn proof_bytes(a: &constraints::CircuitArtifact) -> usize {
 #[test]
 #[ignore = "2^20 rows: one statement's proof peaks at 8.7 GB at 4 in flight"]
 fn a1_the_guest_proves_and_every_shard_verifies() {
-    let (setup, archive, public, proofs, openings) = proved();
+    let (setup, archive, block) = proved();
+    let (public, proofs) = (&block.statement, &block.shards);
     let config = &setup.program.config;
     assert_eq!(
         config.families,
@@ -112,11 +107,11 @@ fn a1_the_guest_proves_and_every_shard_verifies() {
         ]
     );
 
-    for (proof, opening) in proofs.iter().zip(&openings) {
-        assert_eq!(
-            verify_shard(&setup.vk, proof, opening, &public, 0).map(|_| ()),
-            Ok(())
-        );
+    assert_eq!(
+        verify_block(&setup.vk, &block, public, 0).map(|_| ()),
+        Ok(())
+    );
+    for proof in proofs {
         let circuit = setup.vk.circuit(proof.family).expect("a circuit");
         let a = &circuit.artifact;
         assert_eq!(proof.gkr.layers.len(), a.depth());
@@ -128,15 +123,6 @@ fn a1_the_guest_proves_and_every_shard_verifies() {
         assert_eq!(proof.outputs.len(), 2 + 2 * circuit.channels.len());
         assert_eq!(proof.to_bytes().len(), proof_bytes(a));
     }
-
-    // Each shard reduces to one claim per committed column, in layout order —
-    // memory, witness, setup — and the claims open against the statement's,
-    // the proof's and the key's commitments.
-    for at in [1, 2] {
-        if let Err(e) = reduce_shard(&setup.vk, &proofs[at], &openings[at], &public, 0) {
-            panic!("the honest shard verifies: {e}");
-        }
-    }
 }
 
 /// The generic table's binding: a key whose generic table is another table's
@@ -147,7 +133,7 @@ fn a1_the_guest_proves_and_every_shard_verifies() {
 #[ignore = "2^20 rows: one statement's proof peaks at 8.7 GB at 4 in flight"]
 fn a_key_with_another_generic_table_is_another_statement() {
     use poly::{MultilinearPoly, PolyBacking};
-    let (setup, _, public, proofs, openings) = proved();
+    let (setup, _, block) = proved();
     let mut vk = setup.vk.clone();
     let at = vk
         .config
@@ -180,10 +166,12 @@ fn a_key_with_another_generic_table_is_another_statement() {
         &vk.circuits,
     );
     assert_ne!(vk.identity, setup.vk.identity);
-    for (proof, opening) in proofs.iter().zip(&openings) {
+    let public = &block.statement;
+    let global = derive_global_phase(&vk, public, 0).expect("the statement holds under either key");
+    for proof in &block.shards {
         assert!(
             matches!(
-                verify_shard(&vk, proof, opening, &public, 0),
+                verify_shard_local(&vk, &global, proof, public),
                 Err(verifier::VerifyError::Statement(_))
             ),
             "shard ({}, {}) under another generic table",

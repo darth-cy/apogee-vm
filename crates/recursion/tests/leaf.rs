@@ -254,17 +254,17 @@ fn public_io_advice() -> Vec<u8> {
 
 /// **A leaf over `guests/public-io`'s first batch proves and verifies**
 /// (`docs/spec/orchestration.md` §2.1, `docs/spec/recursion.md` §4.3): the
-/// block proved at `K = 4`, its first batch as its handoff carries it, the
-/// leaf of `N22` over the block's config pairs at that `K`, proved and
+/// block proved in the runs of `K`, its first batch as its handoff carries
+/// it, the leaf of `N22` over the block's config pairs at `K`, proved and
 /// verified at layer 1 by `prove_leaf` admitting `N22`'s identity, held as
 /// `holds_the_leaf` holds it.
 #[test]
 #[ignore = "proves guests/public-io's block (a 2^20 statement), sets up N22's leaf image and proves a leaf: the dev server, --release --test-threads=1"]
 fn a_public_io_batchs_leaf_proves_and_verifies() {
-    const K: u32 = 4;
+    use constants::K;
     let setup = common::public_io_setup();
     let io = common::public_io_io(&public_io_advice());
-    let block = common::streamed_k(&setup, &io, K);
+    let block = common::streamed(&setup, &io);
     let vk = &setup.vk;
     verifier::verify_block(vk, &block, block.statement(), 0).expect("the block verifies");
 
@@ -274,7 +274,7 @@ fn a_public_io_batchs_leaf_proves_and_verifies() {
     let node = NodeSetup::new(t).unwrap_or_else(|e| panic!("N22's image: {e}"));
     let admitted = vec![node.identity()];
     let items = [Item::Batch(
-        LeafBatch::of_block(vk, &block, 0, K).expect("batch 0's handoff"),
+        LeafBatch::of_block(vk, &block, 0).expect("batch 0's handoff"),
     )];
     let Item::Batch(batch) = &items[0] else {
         panic!("a leaf's item is a batch")

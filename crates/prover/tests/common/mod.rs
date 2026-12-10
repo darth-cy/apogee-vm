@@ -38,13 +38,14 @@
 
 #![allow(dead_code)]
 
+use constants::K;
 use constants::{delegation, ecall, family, guest_memory};
 use emulator::{trace_run, GuestIo};
 use loader::load_elf;
 use program::{decode_program, ProgramParams};
 use prover::{Program, ProverSetup, StreamingReport};
 use trace::{IoStreams, PhaseTiming, TraceArchive};
-use verifier_core::{runs_of, BlockProof, Kind, Opening, PublicInputs, ShardProof};
+use verifier_core::{runs_of, BlockProof, Kind};
 
 /// The execution family's height: `2^20`, the smallest a family carrying a
 /// timestamp obligation can have (`docs/spec/lookup.md` §3).
@@ -396,49 +397,34 @@ pub fn public_io_io(advice: &[u8]) -> GuestIo {
     }
 }
 
-/// `K` where a suite's batches do not matter: the ceiling, so a small
-/// statement is one batch (`docs/spec/proof.md` §5.1).
-pub const WHOLE: u32 = verifier_core::MAX_BATCH_SHARDS;
-
-/// `K` of one: every shard opened alone.
-pub const ALONE: u32 = 1;
-
 /// **Prove one execution as a block, the way this repository proves.**
 ///
 /// `prover::prove_block_streaming` at [`IN_FLIGHT`], its shards opened in
-/// runs of [`WHOLE`]; a test that asserts other batches takes [`streamed_k`].
-/// The archived path, `prover::prove_block`, serves `checker`'s column-fill
-/// suites and `checker::TamperHarness` through its per-shard component, and
-/// `tests/block.rs` alone proves a whole block through it, to hold the two
-/// paths' bytes equal (`docs/spec/streaming.md` §6).
+/// the runs of `K`, 32, so a small statement is one batch
+/// (`docs/spec/proof.md` §5.1). The archived path, `prover::prove_block`,
+/// serves `checker`'s column-fill suites and `checker::TamperHarness`
+/// through its per-shard component, and `tests/block.rs` alone proves a
+/// whole block through it, to hold the two paths' bytes equal
+/// (`docs/spec/streaming.md` §6).
 pub fn streamed(setup: &ProverSetup, io: &GuestIo) -> BlockProof {
-    streamed_k(setup, io, WHOLE)
+    streamed_at(setup, io, 0)
 }
 
-/// [`streamed`], its shards opened in runs of `k`, on any machine: a test's
-/// way to a block of several batches from a small statement
-/// (`docs/spec/proof.md` §5.1).
-pub fn streamed_k(setup: &ProverSetup, io: &GuestIo, k: u32) -> BlockProof {
-    streamed_k_at(setup, io, k, 0)
-}
-
-/// [`streamed_k`] at `layer`. Every suite proves an app's block, at layer 0,
+/// [`streamed`] at `layer`. Every suite proves an app's block, at layer 0,
 /// but the one that holds a block to the layer it was proved at
 /// (`docs/spec/proof.md` §2).
-pub fn streamed_k_at(setup: &ProverSetup, io: &GuestIo, k: u32, layer: u32) -> BlockProof {
+pub fn streamed_at(setup: &ProverSetup, io: &GuestIo, layer: u32) -> BlockProof {
     let mut batches = prover::Collect::default();
-    let summary = prover::prove_block_streaming(setup, io, k, IN_FLIGHT, &mut batches, layer)
+    let summary = prover::prove_block_streaming(setup, io, IN_FLIGHT, &mut batches, layer)
         .expect("the block proves");
     let report = summary.report.clone();
     let block = batches.into_block(&summary);
-    assert_eq!(report.k, k, "the report's K is the one given");
     in_bounds(&block, &report);
     block
 }
 
 /// The report's bounds: the shards in flight, both passes at the bound
-/// given, one batch counted per opening, and the batches the runs of its
-/// `K`.
+/// given, one batch counted per opening, and the batches the runs of `K`.
 fn in_bounds(block: &BlockProof, report: &StreamingReport) {
     assert!(
         report.peak_in_flight <= IN_FLIGHT,
@@ -458,43 +444,14 @@ fn in_bounds(block: &BlockProof, report: &StreamingReport) {
     let ranges: Vec<[u32; 2]> = block.openings.iter().map(|o| [o.start, o.end]).collect();
     assert_eq!(
         ranges,
-        runs_of(block.shards.len() as u32, report.k),
+        runs_of(block.shards.len() as u32, K),
         "the batches are the runs of K"
     );
     assert!(
-        report.held_shards <= 2 * report.k as usize,
+        report.held_shards <= 2 * K as usize,
         "{} proved shards held, past the pause rule's 2K",
         report.held_shards
     );
-}
-
-/// The statement, its shard proofs, and each shard's opening: the opening of
-/// the batch of that shard alone, `[p, p + 1)` for its position `p`, which is
-/// what `verifier::verify_shard` takes with it (`docs/spec/proof.md` §5.1).
-///
-/// A `BlockProof` carries all three, in statement order, so a suite that
-/// verifies loose shards takes them from the block rather than from a second
-/// proving run (`docs/spec/proof.md` §1.3). It is proved at one shard a batch
-/// ([`ALONE`]), and this asserts the batches.
-pub fn streamed_shards(
-    setup: &ProverSetup,
-    io: &GuestIo,
-) -> (PublicInputs, Vec<ShardProof>, Vec<Opening>) {
-    let block = streamed_k(setup, io, ALONE);
-    let openings = block
-        .openings
-        .into_iter()
-        .enumerate()
-        .map(|(p, batch)| {
-            assert_eq!(
-                [batch.start, batch.end],
-                [p as u32, p as u32 + 1],
-                "batch {p} is not shard {p} alone"
-            );
-            batch.opening
-        })
-        .collect();
-    (block.statement, block.shards, openings)
 }
 
 pub fn setup() -> ProverSetup {

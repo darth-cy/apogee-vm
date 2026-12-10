@@ -17,6 +17,7 @@
 
 use std::fmt;
 
+use constants::K;
 use emulator::GuestIo;
 use loader::LoaderError;
 use program::ProgramError;
@@ -193,9 +194,9 @@ pub fn io(input: &NodeInput, plan: &Plan) -> GuestIo {
 /// The node of `node`'s class under `input` over `items`, proved
 /// (`docs/spec/orchestration.md` §2.1): the plan, `crate::plan`, refused
 /// before any VM runs as the plan refuses; the class's image over [`io`],
-/// proved by `prove_block_streaming` at `max_in_flight` in one batch, `K`
-/// its node shape's length `𝔫`, at `input.layer`; and the journal read
-/// back from the proved statement, held to the native run's.
+/// proved by `prove_block_streaming` at `max_in_flight` in one batch, its
+/// node shape `𝔫` being at most `K` positions, at `input.layer`; and the
+/// journal read back from the proved statement, held to the native run's.
 ///
 /// The proof is not verified here: a caller that hands it on unverified
 /// trusts the RX programs to be the native back end's, which the journal's
@@ -240,20 +241,10 @@ fn prove_planned(
     max_in_flight: usize,
 ) -> Result<NodeProof, ProveError> {
     let io = io(input, &plan);
-    // One batch of the node's statement, as long as its class's shape.
-    let k = u32::try_from(node.shape.len())
-        .unwrap_or(u32::MAX)
-        .clamp(1, verifier_core::MAX_BATCH_SHARDS);
     let mut batches = prover::Collect::default();
-    let summary = prover::prove_block_streaming(
-        &node.setup,
-        &io,
-        k,
-        max_in_flight,
-        &mut batches,
-        input.layer,
-    )
-    .map_err(ProveError::Prover)?;
+    let summary =
+        prover::prove_block_streaming(&node.setup, &io, max_in_flight, &mut batches, input.layer)
+            .map_err(ProveError::Prover)?;
     let block = batches.into_block(&summary);
     let report = summary.report;
     let journal =
@@ -293,9 +284,6 @@ pub fn prove_leaf(
     Ok(proof)
 }
 
-/// `K`, the most shards a batch holds; stage 4 replaces it with the core's constant.
-const K: u32 = 32;
-
 /// A final proof (`docs/spec/proof.md` §10.4): the top node's key and block,
 /// and the one block claim it covers. It carries no admitted list: whoever
 /// accepts it verifies it under its own (`verifier::verify_final`).
@@ -308,7 +296,7 @@ pub struct FinalProof {
 
 /// One block's **final proof** (`docs/spec/proof.md` §10.4), proved step by
 /// step: the leaf's and the join's setups built, heavy; `setup`'s guest run
-/// over `io` and its block proved at layer 0 in batches of `K` shards; a
+/// over `io` and its block proved at layer 0 in the runs of `K`; a
 /// leaf over each batch ([`prove_leaf`]); the joins of the fixed tree over
 /// the leaves at fan-in 3 ([`FixedTree`], [`crate::fixed::F`]), level by
 /// level, the block closed in the lowest join covering its leaves
@@ -323,7 +311,7 @@ pub fn prove_final(setup: &ProverSetup, io: &GuestIo) -> Result<FinalProof, Prov
     let admitted = [leaf.identity(), join.identity()];
     let in_flight = prover::DEFAULT_MAX_IN_FLIGHT;
     let mut batches = prover::Collect::default();
-    let summary = prover::prove_block_streaming(setup, io, K, in_flight, &mut batches, 0)
+    let summary = prover::prove_block_streaming(setup, io, in_flight, &mut batches, 0)
         .map_err(ProveError::Prover)?;
     let mut leaves = Vec::with_capacity(batches.batches().len());
     for batch in batches.batches() {
@@ -385,14 +373,13 @@ pub fn prove_final(setup: &ProverSetup, io: &GuestIo) -> Result<FinalProof, Prov
     })
 }
 
-/// The leaf's and the join's setups (`docs/spec/recursion.md` §6.4): the
-/// leaf's table over the standard pairs at `K`; the join's, the batch
-/// programs over the node statement's pairs at its shard count, then the
-/// closing programs over the standard pairs with the headers they open, a
-/// base block's at every family count from the five window families to every
-/// pair, and the node config's. Heavy: each setup commits its image's setup
-/// columns.
-fn node_setups() -> Result<(NodeSetup, NodeSetup), ProveError> {
+/// The leaf's and the join's tables, which [`prove_final`] sets up
+/// (`docs/spec/recursion.md` §6.4): the leaf's over the standard pairs at
+/// `K`; the join's, the batch programs over the node statement's pairs at its
+/// shard count, then the closing programs over the standard pairs with the
+/// headers they open, a base block's at every family count from the five
+/// window families to every pair, and the node config's. No image is derived.
+pub fn node_tables() -> (Table, Table) {
     let pairs = standard_pairs();
     let leaf = Leaf::new(&pairs, K as usize)
         .and_then(|leaf| crate::table::table(&leaf))
@@ -402,6 +389,13 @@ fn node_setups() -> Result<(NodeSetup, NodeSetup), ProveError> {
     let mut configs: Vec<(u64, usize)> = (5..=pairs.len()).map(|m| (BASE, m)).collect();
     configs.push((NODE, class::config().len()));
     let join = join_table(&nodes, &pairs, &configs).expect("the standard pairs' join table");
+    (leaf, join)
+}
+
+/// The leaf's and the join's setups, over [`node_tables`]. Heavy: each setup
+/// commits its image's setup columns.
+fn node_setups() -> Result<(NodeSetup, NodeSetup), ProveError> {
+    let (leaf, join) = node_tables();
     Ok((NodeSetup::new(leaf)?, NodeSetup::new(join)?))
 }
 

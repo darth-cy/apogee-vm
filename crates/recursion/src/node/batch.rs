@@ -78,10 +78,9 @@ pub mod stage {
     pub const SLICES: u64 = 11;
 }
 
-/// `BATCH_BEGIN`'s refusal of a range no partition makes, `BlockProof::shape`'s
-/// and `verify_opening_batch`'s (B3, `Statement`).
-pub const BATCH_LEN: Class =
-    VerifyError::Statement("an opening batch is empty or longer than MAX_BATCH_SHARDS");
+/// `BATCH_BEGIN`'s refusal of a range of no shard or of more than the leaf's
+/// bound, `verify_opening_batch`'s past `K` (`Statement`).
+pub const BATCH_LEN: Class = VerifyError::Statement("an opening batch is empty or longer than K");
 /// `ROOT_END`'s: the claims the groups opened are not the ones the shards
 /// left. A native verifier hands the claims over; no step of it refuses this.
 pub const CLAIMS: Class = VerifyError::Malformed("the groups' claims are not the shards'");

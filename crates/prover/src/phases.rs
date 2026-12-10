@@ -12,8 +12,10 @@ use transcript::{Transcript, TranscriptSnapshot};
 use verifier_core::wire::{Read, Reader, Writer};
 use verifier_core::{
     read_commitment, read_gkr, runs_of, statement_shards, write_commitment, write_gkr, BlockProof,
-    OpeningBatch, ProgramIdentity, PublicInputs, ShardProof, MAX_BATCH_SHARDS,
+    OpeningBatch, ProgramIdentity, PublicInputs, ShardProof,
 };
+
+use constants::K;
 
 #[cfg(feature = "debug-info")]
 use crate::debug;
@@ -269,11 +271,11 @@ const _: () = assert!(OPENED_MARKER as u64 > MOST_SHARDS);
 
 /// `PostOpening`: the marker and the layout's version, the `K` its batches
 /// were cut by, every shard's proof, then every opening batch.
-fn encode_opened(k: u32, proofs: &[ShardProof], openings: &[OpeningBatch]) -> Vec<u8> {
+fn encode_opened(proofs: &[ShardProof], openings: &[OpeningBatch]) -> Vec<u8> {
     let mut w = Writer::new();
     w.u32(OPENED_MARKER);
     w.u32(OPENED_VERSION);
-    w.u32(k);
+    w.u32(K);
     encode_proofs(&mut w, proofs);
     encode_openings(&mut w, openings);
     w.bytes
@@ -283,8 +285,8 @@ fn encode_opened(k: u32, proofs: &[ShardProof], openings: &[OpeningBatch]) -> Ve
 type Section = (u32, Vec<ShardProof>, Vec<OpeningBatch>);
 
 /// [`encode_opened`]'s inverse. A section without the marker, of another
-/// version, or whose `K` is not from 1 to `MAX_BATCH_SHARDS` does not decode,
-/// nor one with a byte too many or too few (`docs/spec/streaming.md` §6).
+/// version, or whose `K` is not [`K`] does not decode, nor one with a byte
+/// too many or too few (`docs/spec/streaming.md` §6).
 fn decode_opened(bytes: &[u8]) -> Read<Section> {
     let mut r = Reader::new(bytes);
     if r.u32()? != OPENED_MARKER {
@@ -294,8 +296,8 @@ fn decode_opened(bytes: &[u8]) -> Read<Section> {
         return Err("its layout's version is not 2");
     }
     let k = r.u32()?;
-    if !(1..=MAX_BATCH_SHARDS).contains(&k) {
-        return Err("its K is not 1 to MAX_BATCH_SHARDS");
+    if k != K {
+        return Err("its K is not 32");
     }
     let proofs = decode_proofs(&mut r)?;
     let openings = decode_openings(&mut r)?;
@@ -369,8 +371,8 @@ fn fill(
 /// each later phase of `archive` in order and timing it; a phase `archive`
 /// already holds is read back instead of recomputed. **Resume** is
 /// `TraceArchive::import` and this: an archive exported after any phase
-/// finishes to the same bytes as an uninterrupted run at the same `k`, the
-/// statement's runs of `K` the post-opening phase opens
+/// finishes to the same bytes as an uninterrupted run, the statement's runs
+/// of [`K`] the post-opening phase opens
 /// (`docs/spec/streaming.md` §2, §6), which the streaming path opens too.
 ///
 /// **The statement is the streaming run's**: its order the order the
@@ -391,8 +393,7 @@ fn fill(
 ///
 /// **The block is proved at `layer`**, the caller's (`docs/spec/proof.md`
 /// §2), one above `constants::MAX_LAYER` refused before any work, **under
-/// `setup`'s key and at `k`**, one outside 1 to `MAX_BATCH_SHARDS`
-/// refused before any work too, `ProverError::Batch`. An archive resumes only
+/// `setup`'s key**. An archive resumes only
 /// at the layer and under the key it was begun with (`docs/spec/streaming.md`
 /// §6): its `PostCommit` records the layer G1 absorbed and the key's identity
 /// G5 absorbed, and one begun at another layer or under another key, or whose
@@ -402,22 +403,20 @@ fn fill(
 ///
 /// **Its openings resume as `resume` says.** Its `PostOpening` holds the
 /// batches the batch transcripts read and the `K` that cut them.
-/// [`Resume::Refuse`] keeps them where they are `k`'s runs and refuses them
-/// where not, `ProverError::Archive`; [`Resume::Rebuild`] keeps them where
-/// they decode and are `k`'s runs, and otherwise empties `PostOpening` and
-/// `Final` and opens every batch again at `k` from `PostGkr`, which reads no
-/// `K`. An archive that holds no openings opens at `k` whatever `resume`
-/// says. So the same `k` and `layer` finish to the same bytes.
+/// [`Resume::Refuse`] keeps them where they are the runs of `K` and refuses
+/// them where not, `ProverError::Archive`; [`Resume::Rebuild`] keeps them
+/// where they decode and are the runs of `K`, and otherwise empties
+/// `PostOpening` and `Final` and opens every batch again from `PostGkr`,
+/// which reads no `K`. An archive that holds no openings opens whatever
+/// `resume` says. So the same `layer` finishes to the same bytes.
 pub fn advance(
     setup: &ProverSetup,
     archive: &mut TraceArchive,
     until: Phase,
-    k: u32,
     resume: Resume,
     layer: u32,
 ) -> Result<(), ProverError> {
     crate::check_layer(layer)?;
-    crate::streaming::check_batch(k, 1)?;
     if until == Phase::PostExecution {
         return Ok(());
     }
@@ -457,7 +456,7 @@ pub fn advance(
     let ctx = ProvingContext { setup, global };
     let shards = statement_shards(&setup.vk.config, &ctx.global.statement);
     let n = u32::try_from(shards.len()).expect("a statement has fewer than 2^32 positions");
-    let runs = runs_of(n, k);
+    let runs = runs_of(n, K);
     let windows = ctx.global.statement.windows.clone();
     // The base layer of one shard, built inside that shard's own rayon task:
     // no shared state, and the columns are dropped with the task that made
@@ -590,10 +589,11 @@ pub fn advance(
 
     // PostOpening. Its openings were made in the region above, or, where the
     // archive held `PostGkr`, every batch is closed and they are made now,
-    // one batch at a time in batch order, at `k` (`docs/spec/streaming.md`
-    // §2, §6). Held, they are what `resume` makes of them: kept as `k`'s
-    // runs, refused, or dropped with the final section and made again now at
-    // `k`, a section that does not decode among them.
+    // one batch at a time in batch order, the runs of `K`
+    // (`docs/spec/streaming.md` §2, §6). Held, they are what `resume` makes of
+    // them: kept as the runs of `K`, refused, or dropped with the final
+    // section and made again now, a section that does not decode among
+    // them.
     let held = match archive.content(Phase::PostOpening) {
         Some(bytes) => {
             let section = decode_opened(bytes).map_err(archive_error(Phase::PostOpening));
@@ -656,7 +656,7 @@ pub fn advance(
                 proofs.len(),
                 openings.len()
             );
-            let content = encode_opened(k, &proofs, &openings);
+            let content = encode_opened(&proofs, &openings);
             fill(archive, Phase::PostOpening, content, since.elapsed())?;
             (proofs, openings)
         }
@@ -682,13 +682,13 @@ pub fn advance(
 /// than silently proving a different shard set. The rest is [`advance`] to
 /// `Phase::Final` and [`finish`]: the global commit phase once, at `layer`,
 /// over the statement in the streaming run's order, every shard proved from
-/// its own forked transcript, every run of `k` opened in its own, and the five
-/// phase sections left in `archive`, so a killed run resumes to the same
+/// its own forked transcript, every run of [`K`] opened in its own, and the
+/// five phase sections left in `archive`, so a killed run resumes to the same
 /// bytes, only under the key and `layer` it was begun with, its openings of
 /// another `K` refused or rebuilt as `resume` says ([`advance`]); a final
 /// section whose block `BlockProof::shape` refuses is refused,
-/// `ProverError::Archive`. At the same `k` and `layer` the block is the
-/// streaming path's over the same execution, byte for byte.
+/// `ProverError::Archive`. At the same `layer` the block is the streaming
+/// path's over the same execution, byte for byte.
 ///
 /// The window families run no cycles, so `plan` counts 0 for each; their
 /// shards — exactly one `INIT_TEARDOWN`, one `ZERO_WINDOWS` per touched
@@ -698,16 +698,14 @@ pub fn prove_block(
     setup: &ProverSetup,
     archive: &mut TraceArchive,
     plan: &ShardPlan,
-    k: u32,
     resume: Resume,
     layer: u32,
 ) -> Result<BlockProof, ProverError> {
     crate::check_layer(layer)?;
-    crate::streaming::check_batch(k, 1)?;
     debug_only!(debug::banner("prove_block"));
     dlog!(
         Phase,
-        "apogee block    begin families={} plan={:?} k={k}",
+        "apogee block    begin families={} plan={:?} k={K}",
         setup.families.len(),
         plan.shards
     );
@@ -720,7 +718,7 @@ pub fn prove_block(
             plan.shards, derived.shards
         )));
     }
-    advance(setup, archive, Phase::Final, k, resume, layer)?;
+    advance(setup, archive, Phase::Final, resume, layer)?;
     let (statement, shards, openings) = finish(archive)?;
     let block = BlockProof {
         config: setup.vk.config.clone(),
@@ -729,7 +727,7 @@ pub fn prove_block(
         openings,
     };
     // This run's final section is the statement's shards in statement order,
-    // its batches the runs of `k`; an imported one may not be, and is refused
+    // its batches the runs of `K`; an imported one may not be, and is refused
     // as what it is rather than by a panic (`docs/spec/streaming.md` §6).
     block.shape().map_err(archive_error(Phase::Final))?;
     dlog!(
@@ -891,19 +889,19 @@ mod tests {
     /// **`PostOpening` is layout 2** (`docs/spec/streaming.md` §6): the
     /// marker, the version 2, `K`, the proofs, the batches, read back
     /// exactly; a section without the marker — the layouts before recorded
-    /// cuts — of version 1, the cut's, or of a `K` outside 1 to
-    /// `MAX_BATCH_SHARDS` does not decode, nor one a byte too long or short.
+    /// cuts — of version 1, the cut's, or of a `K` other than 32 does not
+    /// decode, nor one a byte too long or short.
     #[test]
     fn the_post_opening_section_is_layout_2() {
         let proofs = stand_ins(&three());
-        let openings = ranged(&[[0, 2], [2, 3]]);
-        let bytes = encode_opened(2, &proofs, &openings);
+        let openings = ranged(&[[0, 3]]);
+        let bytes = encode_opened(&proofs, &openings);
         assert_eq!(bytes[..4], u32::MAX.to_le_bytes());
         assert_eq!(bytes[4..8], 2u32.to_le_bytes());
-        assert_eq!(bytes[8..12], 2u32.to_le_bytes());
+        assert_eq!(bytes[8..12], K.to_le_bytes());
         assert_eq!(
             decode_opened(&bytes),
-            Ok((2, proofs.clone(), openings.clone()))
+            Ok((K, proofs.clone(), openings.clone()))
         );
         let mut long = bytes.clone();
         long.push(0);
@@ -925,14 +923,10 @@ mod tests {
         let mut one = bytes.clone();
         one[4..8].copy_from_slice(&1u32.to_le_bytes());
         assert_eq!(decode_opened(&one), Err("its layout's version is not 2"));
-        for k in [0, MAX_BATCH_SHARDS + 1] {
+        for k in [0, K - 1, K + 1] {
             let mut bad = bytes.clone();
             bad[8..12].copy_from_slice(&k.to_le_bytes());
-            assert_eq!(
-                decode_opened(&bad),
-                Err("its K is not 1 to MAX_BATCH_SHARDS"),
-                "K = {k}"
-            );
+            assert_eq!(decode_opened(&bad), Err("its K is not 32"), "K = {k}");
         }
     }
 
@@ -1117,8 +1111,7 @@ mod tests {
     /// (`docs/spec/streaming.md` §6), before any section after it is read:
     /// its statement has no order, and read as one its window list stands
     /// where the order does, which the occurrence rule refuses; and so is a
-    /// statement whose order breaks the rule. A `K` outside 1 to
-    /// `MAX_BATCH_SHARDS` is refused before any work.
+    /// statement whose order breaks the rule.
     #[test]
     fn a_statement_that_breaks_the_occurrence_rule_is_refused_at_post_commit() {
         let (config, counts) = four();
@@ -1144,7 +1137,7 @@ mod tests {
         // read back; one that does not is refused.
         let mut ok = committed(statement(good.clone()));
         assert_eq!(
-            advance(&setup, &mut ok, Phase::PostCommit, 2, Resume::Refuse, 3),
+            advance(&setup, &mut ok, Phase::PostCommit, Resume::Refuse, 3),
             Ok(())
         );
         for (order, why) in [
@@ -1163,7 +1156,7 @@ mod tests {
         ] {
             let mut archive = committed(statement(order));
             assert_eq!(
-                advance(&setup, &mut archive, Phase::Final, 2, Resume::Refuse, 3),
+                advance(&setup, &mut archive, Phase::Final, Resume::Refuse, 3),
                 Err(ProverError::Archive(format!("PostCommit: {why}")))
             );
         }
@@ -1173,23 +1166,10 @@ mod tests {
         let old = statement(Vec::new());
         let mut archive = committed(old);
         assert_eq!(
-            advance(&setup, &mut archive, Phase::Final, 2, Resume::Refuse, 3),
+            advance(&setup, &mut archive, Phase::Final, Resume::Refuse, 3),
             Err(ProverError::Archive(
                 "PostCommit: the order has not one entry per shard the counts give".into()
             ))
         );
-        for k in [0, MAX_BATCH_SHARDS + 1] {
-            assert!(matches!(
-                advance(
-                    &setup,
-                    &mut empty_archive(),
-                    Phase::Final,
-                    k,
-                    Resume::Refuse,
-                    0
-                ),
-                Err(ProverError::Batch(_))
-            ));
-        }
     }
 }

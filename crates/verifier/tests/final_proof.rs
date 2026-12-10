@@ -116,7 +116,7 @@ fn prove(setup: &ProverSetup, input: &NodeInput, journal: &NodeJournal) -> Block
         input: input.to_bytes(),
         advice: journal.to_bytes(),
     };
-    let block = common::streamed_k_at(setup, &io, common::WHOLE, LAYER);
+    let block = common::streamed_at(setup, &io, LAYER);
     assert_eq!(block.statement.input, input.to_bytes());
     assert_eq!(
         block.statement.output,

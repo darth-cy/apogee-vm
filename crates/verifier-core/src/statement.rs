@@ -610,9 +610,9 @@ pub fn global_commit(vk: &VerifyingKey, statement: &PublicInputs, layer: u32) ->
 /// block's closing ends at, `z_n` among it, computed once for every batch,
 /// never by a replay of the statement a batch.
 ///
-/// `k`, the batch size, is from 1 to `crate::MAX_BATCH_SHARDS`; anything
-/// else is a caller error and panics, as are the statements
-/// [`global_commit`] refuses.
+/// `k`, the batch size, is from 1 to `constants::K`; anything else is a
+/// caller error and panics, as are the statements [`global_commit`]
+/// refuses.
 pub fn global_commit_bounded(
     vk: &VerifyingKey,
     statement: &PublicInputs,
@@ -620,8 +620,8 @@ pub fn global_commit_bounded(
     k: u32,
 ) -> (GlobalTranscript, Boundaries) {
     assert!(
-        (1..=crate::MAX_BATCH_SHARDS).contains(&k),
-        "global_commit_bounded: a batch size is from 1 to MAX_BATCH_SHARDS, not {k}"
+        (1..=constants::K).contains(&k),
+        "global_commit_bounded: a batch size is from 1 to K, not {k}"
     );
     let (global, boundaries) =
         global_transcript(&vk.config, vk.identity, statement, layer, Some(k));

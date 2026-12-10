@@ -1,9 +1,9 @@
 //! The planner over the menu (`docs/spec/pcs.md` §5): every registered shape
 //! alone, every supported family at its standard height as one batch, and
-//! batches of `MAX_BATCH_SHARDS`
-//! shards — of every menu shape, and of the menu's largest together — plan
-//! under either grouping, every view within the setup a key carries; the
-//! ceiling's room under the planner's own limit (`docs/spec/proof.md` §5.1);
+//! batches of `K` shards — of every menu shape, and of the menu's largest
+//! together — plan under either grouping, every view within the setup a key
+//! carries; `K`'s room under the planner's own limit
+//! (`docs/spec/proof.md` §5.1);
 //! every fold's successor is aligned (§4, R10), and the tail after the root is
 //! one a root successor's class.
 
@@ -16,6 +16,7 @@ use std::time::Instant;
 
 use common::check_aligned;
 use constants::family;
+use constants::K;
 use constraints::family_circuit;
 use pcs_verify::params::{Level, Terminal};
 use pcs_verify::relation::Layout;
@@ -25,7 +26,7 @@ use verifier_core::opening_shape;
 const GROUPINGS: [Grouping; 2] = [Grouping::Shard, Grouping::Commitment];
 
 /// The most shards an opening batch holds (`docs/spec/proof.md` §5.1).
-const MAX_BATCH_SHARDS: usize = verifier_core::MAX_BATCH_SHARDS as usize;
+const BATCH: usize = K as usize;
 
 /// Every registered family at every menu height it has a circuit for: the
 /// family, the height's variables, and the shape of its shards.
@@ -132,37 +133,28 @@ fn every_standard_family_plans_as_one_batch() {
     }
 }
 
-/// The batch bound: `MAX_BATCH_SHARDS` shards of every menu shape, of the
-/// menu's largest shapes together, and of every family at its tallest
-/// height, plan within the setup under either grouping — up to 192 groups a
-/// batch under `Grouping::Commitment`. A case that does not is reported with
-/// the most shards of it that do.
+/// The batch bound: `K` shards of every menu shape, of the menu's largest
+/// shapes together, and of every family at its tallest height, plan within
+/// the setup under either grouping — up to 96 groups a batch under
+/// `Grouping::Commitment`. A case that does not is reported with the most
+/// shards of it that do.
 #[test]
-fn a_batch_of_max_batch_shards_plans() {
+fn a_batch_of_k_shards_plans() {
     let menu = menu();
     let mut cases: Vec<(String, Vec<Shape>)> = menu
         .iter()
-        .map(|(f, vars, s)| {
-            (
-                format!("family {f} at 2^{vars}"),
-                vec![s.clone(); MAX_BATCH_SHARDS],
-            )
-        })
+        .map(|(f, vars, s)| (format!("family {f} at 2^{vars}"), vec![s.clone(); BATCH]))
         .collect();
     let mut by_size: Vec<&Shape> = menu.iter().map(|(.., s)| s).collect();
     by_size.sort_by_key(|&s| (Reverse(entries(s)), s));
     by_size.dedup();
-    let largest: Vec<Shape> = by_size
-        .into_iter()
-        .take(MAX_BATCH_SHARDS)
-        .cloned()
-        .collect();
+    let largest: Vec<Shape> = by_size.into_iter().take(BATCH).cloned().collect();
     cases.push(("the menu's largest shapes".into(), largest));
     let tallest: Vec<Shape> = (0..family::COUNT)
         .filter_map(|f| menu.iter().rev().find(|(g, ..)| *g == f))
         .map(|(.., s)| s.clone())
         .cycle()
-        .take(MAX_BATCH_SHARDS)
+        .take(BATCH)
         .collect();
     cases.push(("every family at its tallest height".into(), tallest));
 
@@ -192,34 +184,29 @@ fn a_batch_of_max_batch_shards_plans() {
     }
     assert!(
         short.is_empty(),
-        "batches of {MAX_BATCH_SHARDS} shards that do not plan:\n{}",
+        "batches of {BATCH} shards that do not plan:\n{}",
         short.join("\n")
     );
 }
 
-/// **The ceiling leaves the planner room** (`docs/spec/proof.md` §5.1). The
-/// planner plans a batch only while the terminal it weighs at the root
-/// successor's class has a rank: `η² = 64·‖c‖₁²·S_max` within the rank
-/// table's last Euclidean row, `⌈log2 η²⌉ = 66`, about 8.9·10^10 entries, so
-/// a class of at most `2^36` (R10 plans the tail from the class). Twice
-/// `MAX_BATCH_SHARDS` shards of every menu shape still plan under
-/// `Grouping::Shard`, the protocol's, so there the ceiling is at most half of
-/// what the planner takes. Under `Grouping::Commitment`, the three-group
-/// path, a shard's root successor is longer, and a quarter more than
-/// `MAX_BATCH_SHARDS` plan: `RX_IO` at `2^22`, the fewest, plans 322. Four
-/// times as many of the menu's costliest shard, the one with the most
-/// entries, do not plan under either, so the limit is real and the ceiling is
-/// what keeps a batch under it.
+/// **`K` leaves the planner room** (`docs/spec/proof.md` §5.1). The planner
+/// plans a batch only while the terminal it weighs at the root successor's
+/// class has a rank: `η² = 64·‖c‖₁²·S_max` within the rank table's last
+/// Euclidean row, `⌈log2 η²⌉ = 66`, about 8.9·10^10 entries, so a class of at
+/// most `2^36` (R10 plans the tail from the class). Sixteen times `K` shards
+/// of every menu shape still plan under `Grouping::Shard`, the protocol's.
+/// Under `Grouping::Commitment`, the three-group path, a shard's root
+/// successor is longer, and ten times `K` plan: `RX_IO` at `2^22`, the
+/// fewest, plans 322. Thirty-two times `K` of the menu's costliest shard,
+/// the one with the most entries, do not plan under either, so the limit is
+/// real and `K` is what keeps a batch under it.
 #[test]
-fn the_ceiling_leaves_the_planner_room() {
+fn k_leaves_the_planner_room() {
     let menu = menu();
     let mut short = Vec::new();
     for (g, room) in [
-        (Grouping::Shard, 2 * MAX_BATCH_SHARDS),
-        (
-            Grouping::Commitment,
-            MAX_BATCH_SHARDS + MAX_BATCH_SHARDS / 4,
-        ),
+        (Grouping::Shard, 16 * BATCH),
+        (Grouping::Commitment, 10 * BATCH),
     ] {
         for (f, vars, shape) in &menu {
             if !plans(&vec![shape.clone(); room], g) {
@@ -229,7 +216,7 @@ fn the_ceiling_leaves_the_planner_room() {
     }
     assert!(
         short.is_empty(),
-        "batches past the ceiling of {MAX_BATCH_SHARDS} that do not plan:\n{}",
+        "batches past K, {BATCH}, that do not plan:\n{}",
         short.join("\n")
     );
 
@@ -243,8 +230,8 @@ fn the_ceiling_leaves_the_planner_room() {
     let alone = Layout::new(&one.parts(0)).len;
     for g in GROUPINGS {
         assert!(
-            Schedule::new(&vec![costliest.clone(); 4 * MAX_BATCH_SHARDS], g).is_none(),
-            "four times {MAX_BATCH_SHARDS} of the costliest shape, {alone} root-successor \
+            Schedule::new(&vec![costliest.clone(); 32 * BATCH], g).is_none(),
+            "32 times {BATCH} of the costliest shape, {alone} root-successor \
              entries alone, plan under {g:?}: the planner's limit has moved"
         );
     }

@@ -583,14 +583,14 @@ fn join_table_of(pairs: &[(u32, u32)]) -> recursion::Table {
 #[test]
 #[ignore = "proves guests/public-io's block, sets up N22's leaf and join, proves a leaf a batch and the join closing them: the dev server, --release --test-threads=1"]
 fn a_final_proof_is_accepted_from_its_files_and_refused_altered() {
+    use constants::K;
     use recursion::node::run::{Child, Closing, Item, LeafBatch};
     use recursion::{prove_join, prove_leaf, NodeSetup};
     use verifier_core::ClosingInputs;
 
-    const K: u32 = 4;
     let setup = common::public_io_setup();
     let io = common::public_io_io(&public_io_advice());
-    let block = common::streamed_k(&setup, &io, K);
+    let block = common::streamed(&setup, &io);
     let vk = &setup.vk;
     let base = block.statement();
     let claim = BlockClaim {
@@ -612,7 +612,7 @@ fn a_final_proof_is_accepted_from_its_files_and_refused_altered() {
 
     // A leaf a batch, then the join over them, closing the block.
     let mut leaves = Vec::new();
-    while let Ok(batch) = LeafBatch::of_block(vk, &block, leaves.len(), K) {
+    while let Ok(batch) = LeafBatch::of_block(vk, &block, leaves.len()) {
         let proof = prove_leaf(
             &leaf_node,
             &admitted,
@@ -622,7 +622,7 @@ fn a_final_proof_is_accepted_from_its_files_and_refused_altered() {
         .unwrap_or_else(|e| panic!("leaf {}: {e}", leaves.len()));
         leaves.push(proof);
     }
-    assert!(leaves.len() >= 2, "a block of more than K shards");
+    assert_eq!(leaves.len(), 1, "a block of K shards or fewer, one batch");
     let items: Vec<Item> = leaves
         .iter()
         .map(|p| {
@@ -779,7 +779,7 @@ fn echo_top(setup: &prover::ProverSetup, input: &NodeInput, journal: &NodeJourna
         input: input.to_bytes(),
         advice: journal.to_bytes(),
     };
-    let block = common::streamed_k_at(setup, &io, common::WHOLE, LAYER);
+    let block = common::streamed_at(setup, &io, LAYER);
     assert_eq!(
         block.statement.output,
         journal.to_bytes(),

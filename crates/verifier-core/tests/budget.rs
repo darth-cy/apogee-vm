@@ -1,16 +1,16 @@
 //! The Fiat–Shamir budget over the format (`docs/spec/pcs.md` §5.1): mixed
 //! batches of the supported families at their standard heights, every menu
-//! shape alone and `MAX_BATCH_SHARDS` of it, and the bounded worst batches —
-//! `MAX_BATCH_SHARDS` kinds of
+//! shape alone and `K` of it, and the bounded worst batches — `K` kinds of
 //! `MAX_KIND_COLUMNS` columns at every height `Kind::bounded` admits — plan
 //! within (219) and (172), each case's margins printed and the least
 //! reported. A schedule past either is refused in `pcs-verify`'s
 //! `tests/budget.rs`.
 
 use constants::family;
+use constants::K;
 use constraints::family_circuit;
 use pcs_verify::{Grouping, Ledger, Schedule, Shape, GROUPING};
-use verifier_core::{opening_shape, Kind, MAX_BATCH_SHARDS, MAX_KIND_COLUMNS};
+use verifier_core::{opening_shape, Kind, MAX_KIND_COLUMNS};
 
 const GROUPINGS: [Grouping; 2] = [Grouping::Shard, Grouping::Commitment];
 
@@ -93,10 +93,10 @@ impl Least {
 
 /// **Mixed standard batches and the menu are within the budget**: one shard
 /// of every supported family at its standard height as one batch, and
-/// seeded mixes of them, 1 to `MAX_BATCH_SHARDS` shards in random order,
-/// under either grouping; and every registered family at every menu height
-/// it has a circuit for, alone under either grouping and `MAX_BATCH_SHARDS`
-/// of it under `GROUPING`.
+/// seeded mixes of them, 1 to `K` shards in random order, under either
+/// grouping; and every registered family at every menu height it has a
+/// circuit for, alone under either grouping and `K` of it under
+/// `GROUPING`.
 #[test]
 fn mixed_standard_batches_and_the_menu_are_within_the_budget() {
     let mut least = Least::new();
@@ -112,7 +112,7 @@ fn mixed_standard_batches_and_the_menu_are_within_the_budget() {
     }
     let mut rng = Rng(0x5354_414e_4441_5244);
     for round in 0..8 {
-        let n = 1 + (rng.u64() % u64::from(MAX_BATCH_SHARDS)) as usize;
+        let n = 1 + (rng.u64() % u64::from(K)) as usize;
         let mix: Vec<Shape> = (0..n)
             .map(|_| {
                 standard[(rng.u64() % standard.len() as u64) as usize]
@@ -140,13 +140,8 @@ fn mixed_standard_batches_and_the_menu_are_within_the_budget() {
             for g in GROUPINGS {
                 least.plan(&name, std::slice::from_ref(&shape), g, false);
             }
-            let full = vec![shape; MAX_BATCH_SHARDS as usize];
-            least.plan(
-                &format!("{name}, {MAX_BATCH_SHARDS} shards"),
-                &full,
-                GROUPING,
-                false,
-            );
+            let full = vec![shape; K as usize];
+            least.plan(&format!("{name}, {K} shards"), &full, GROUPING, false);
             shapes += 1;
         }
     }
@@ -155,8 +150,8 @@ fn mixed_standard_batches_and_the_menu_are_within_the_budget() {
     least.report();
 }
 
-/// **The bounded worst batches are within the budget**: `MAX_BATCH_SHARDS`
-/// positions of a kind of `MAX_KIND_COLUMNS` columns — in one group, and
+/// **The bounded worst batches are within the budget**: `K` positions of a
+/// kind of `MAX_KIND_COLUMNS` columns — in one group, and
 /// three equal ones — at every height from `2^12` to `2^22`, each kind one
 /// `Kind::bounded` admits, under either grouping. The largest, at `2^22`,
 /// is the format's worst `ε_int`.
@@ -171,8 +166,8 @@ fn the_bounded_worst_batches_are_within_the_budget() {
         ] {
             let kind = Kind { num_vars, columns };
             assert_eq!(kind.bounded(), Ok(()), "{kind:?}");
-            let batch = vec![kind.shape(); MAX_BATCH_SHARDS as usize];
-            let name = format!("{MAX_BATCH_SHARDS} x 2^{num_vars} by {columns:?}");
+            let batch = vec![kind.shape(); K as usize];
+            let name = format!("{K} x 2^{num_vars} by {columns:?}");
             for g in GROUPINGS {
                 least.plan(&name, &batch, g, num_vars == 22);
             }

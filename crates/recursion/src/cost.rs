@@ -1,134 +1,16 @@
-//! What a node costs, `docs/spec/orchestration.md` §1.4: [`cost`] counts
-//! what a node takes of the class's capacity to verify its items — the
-//! plan's native run, laid out as [`crate::plan`] lays it but never refused
-//! for its size — and prices the node's proof, the class's statement at its
-//! heights, by the recursion design's §8.1 constants ([`Price`]):
-//!
-//! ```text
-//! GKR          4.3 million cells a CPU-s       each shard's committed and inner column entries
-//! commitment   0.09 CPU-µs a committed entry   each shard's M, W and S columns times its rows
-//! opening      0.72 CPU-µs a successor entry   the node's one batch, every fold's successor
-//! ```
-//!
-//! The price is one: a node proves the class's statement whatever it
-//! verified, its padding rows as any other. What grows with the items is
-//! what they take of the capacity — rows, calls, advice — which decides
-//! whether the class holds them ([`Cost::over`]).
-//!
-//! Without items, a run is [`estimate`]d from the table alone, each call by
-//! its name.
+//! What a node's run takes of the class's capacity,
+//! `docs/spec/orchestration.md` §1.4: a run known by its phase calls' names
+//! is [`estimate`]d from the table alone, and [`Cost::over`] holds it to the
+//! class — rows, calls, advice and the table itself. The leaf's capacity test
+//! prices its worst run so.
 
-use std::sync::OnceLock;
-
-use constraints::CircuitArtifact;
-use pcs_verify::params::GROUPING;
-use pcs_verify::relation::Layout as Successor;
-use pcs_verify::{Schedule, Shape};
-use verifier_core::{Kind, NodeInput};
-
-use crate::builder::LANE_BYTES;
-use crate::class::{self, Rows, ADVICE_BYTES, HEIGHTS, SLOTS};
+use crate::class::{Rows, ADVICE_BYTES, HEIGHTS, SLOTS};
 use crate::image::FRAME_BYTES;
-use crate::node::run::{run_in, Item, Run};
 use crate::plan::PlanError;
 use crate::table::{names, Table};
 
-/// GKR, forward and backward: cells a CPU-second (the recursion design's
-/// §8.1, 228 shard-seconds over the reference run's 3.62 billion cells).
-pub const GKR_CELLS_PER_CPU_S: f64 = 4.3e6;
-
-/// The commitment: CPU-µs a committed entry (§8.1, 28 shard-seconds over
-/// 1.13 billion entries).
-pub const COMMIT_CPU_US: f64 = 0.09;
-
-/// The opening: CPU-µs a successor entry (§8.1 as stage A corrected it on
-/// 2026-11-30: the reference block's one batched opening, 0.361 CPU-µs a
-/// root-successor entry on its machine, ×2.01 to the reference box; 1.8
-/// until then).
-pub const OPEN_CPU_US: f64 = 0.72;
-
-/// A node's proof (`docs/spec/orchestration.md` §1.4): what the class's
-/// statement `𝔫` holds at its heights, which its CPU-seconds are priced
-/// over. One for every node: each proves the same shards and opens them as
-/// one batch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Price {
-    /// GKR's cells: each shard's committed columns' entries and each gate
-    /// list's, `w_k·2^{n_k}`.
-    pub cells: u64,
-    /// Each shard's committed entries: its `M`, `W` and `S` columns times its
-    /// rows.
-    pub committed: u64,
-    /// The opening's successor entries, every fold's: each fold's
-    /// successor layout's `len`, its padding to the class left out.
-    pub successor: u64,
-}
-
-impl Price {
-    /// The node's: the registry's circuits at the class's heights, its node
-    /// shape's schedule. Computed once.
-    pub fn node() -> Price {
-        static PRICE: OnceLock<Price> = OnceLock::new();
-        *PRICE.get_or_init(Price::compute)
-    }
-
-    fn compute() -> Price {
-        let (mut cells, mut committed) = (0, 0);
-        // A family at 0, `ZERO_WINDOWS`, proves no shard.
-        for (f, h, count) in class::profile().families.into_iter().filter(|f| f.2 > 0) {
-            let circuit = constraints::family_circuit(f, h.trailing_zeros())
-                .unwrap_or_else(|| panic!("no circuit of family {f} at height {h}"));
-            let (c, m) = shard(&circuit.artifact);
-            cells += u64::from(count) * c;
-            committed += u64::from(count) * m;
-        }
-        let kinds = class::shape().expect("the registry holds the node shape");
-        let shapes: Vec<Shape> = kinds.iter().map(Kind::shape).collect();
-        let schedule = Schedule::new(&shapes, GROUPING).expect("a table plans the node shape");
-        let successor = (0..schedule.folds())
-            .map(|h| Successor::new(&schedule.parts(h)).len as u64)
-            .sum();
-        Price {
-            cells,
-            committed,
-            successor,
-        }
-    }
-
-    /// GKR's CPU-seconds.
-    pub fn gkr(&self) -> f64 {
-        self.cells as f64 / GKR_CELLS_PER_CPU_S
-    }
-
-    /// The commitment's CPU-seconds.
-    pub fn commitment(&self) -> f64 {
-        self.committed as f64 * COMMIT_CPU_US / 1e6
-    }
-
-    /// The opening's CPU-seconds.
-    pub fn opening(&self) -> f64 {
-        self.successor as f64 * OPEN_CPU_US / 1e6
-    }
-
-    /// The proof's CPU-seconds: GKR, the commitment and the opening.
-    pub fn cpu(&self) -> f64 {
-        self.gkr() + self.commitment() + self.opening()
-    }
-}
-
-/// A shard of `artifact`'s circuit: its GKR cells, its committed columns'
-/// entries and each gate list's, `w_k·2^{n_k}` (the design's cells a row
-/// times its rows); and its committed entries.
-fn shard(artifact: &CircuitArtifact) -> (u64, u64) {
-    let committed = (artifact.committed().len() as u64) << artifact.trace_vars;
-    let inner: u64 = (1..=artifact.depth())
-        .map(|k| u64::from(artifact.layer_width(k)) << artifact.layer_vars(k))
-        .sum();
-    (committed + inner, committed)
-}
-
 /// What a node takes to verify its items (`docs/spec/orchestration.md`
-/// §1.4), and its proof's price.
+/// §1.4).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cost {
     /// Each RX family's rows, as the plan counts them: every call's
@@ -144,20 +26,9 @@ pub struct Cost {
     /// Each RX family's part of the class's table, which derivation holds
     /// below the family's height.
     pub table: Rows,
-    pub price: Price,
 }
 
 impl Cost {
-    /// Its permutations: `RX_ROUNDS`' rows, sixteen a permutation.
-    pub fn perms(&self) -> u64 {
-        self.rows.rounds / 16
-    }
-
-    /// Its proof's CPU-seconds ([`Price::cpu`]).
-    pub fn cpu(&self) -> f64 {
-        self.price.cpu()
-    }
-
     /// The first of the class's limits the node passes: the
     /// `PlanError::Capacity` [`crate::plan`] returns for the same items, in
     /// its order — the `K − 2` prover slots, the advice's `k` windows, one
@@ -193,67 +64,9 @@ impl Cost {
         }
         None
     }
-
-    /// Whether the class holds the node: no limit passed.
-    pub fn fits(&self) -> bool {
-        self.over().is_none()
-    }
 }
 
-/// What a node of `table` takes to verify `items`
-/// under `input`, and its proof's price (`docs/spec/orchestration.md` §1.4):
-/// the plan's native run, counted as the plan lays it out and never refused
-/// for its size, which [`Cost::over`] holds to the class. Refused as the plan
-/// refuses but for the capacity: the native run's refusal, or a call whose
-/// program the table lacks.
-pub fn cost(table: &Table, input: &NodeInput, items: &[Item]) -> Result<Cost, PlanError> {
-    let run = run_in(table.layout, input, &table.leaf, items).map_err(PlanError::Refused)?;
-    cost_of(table, &run)
-}
-
-/// [`cost`] of a run in hand, as [`crate::plan::lay`] lays one out: refused
-/// only where a call's program is not in the table.
-pub fn cost_of(table: &Table, run: &Run) -> Result<Cost, PlanError> {
-    let calls = &run.calls;
-    assert!(
-        calls.len() >= 2
-            && calls[0].program == names::START
-            && calls[calls.len() - 1].program == names::FINISH,
-        "a run is START, its calls, FINISH"
-    );
-    let entry = |name: &str| {
-        table
-            .get(name)
-            .ok_or_else(|| PlanError::NoProgram(name.into()))
-    };
-    let lane = u64::from(LANE_BYTES);
-    // The advice's payload: the frame list of slots 1 to K − 2, FINISH's
-    // data, then each call's.
-    let slots = u64::from(SLOTS) - 2;
-    let finish = &calls[calls.len() - 1];
-    let mut advice = u64::from(FRAME_BYTES) * slots + lane * finish.data.len() as u64;
-    let mut rows = entry(names::START)?
-        .rows()
-        .plus(&entry(names::FINISH)?.rows());
-    let prover = &calls[1..calls.len() - 1];
-    for call in prover {
-        rows = rows.plus(&entry(&call.program)?.rows());
-        advice += lane * call.data.len() as u64;
-    }
-    // Every slot's frame row, whether it runs or not.
-    rows.io += u64::from(SLOTS);
-    Ok(Cost {
-        rows,
-        calls: prover.len() as u64,
-        advice,
-        table: table.rows(),
-        price: Price::node(),
-    })
-}
-
-// -- an estimate from the table ----------------------------------------------------------
-
-/// [`cost_of`] of a run known only by its phase calls' names, in order
+/// What a run known only by its phase calls' names, in order, takes
 /// (`docs/spec/orchestration.md` §1.4): `START`, each call then its `FLIP`,
 /// `FINISH`, a frame row a slot among `RX_IO`'s, each call's data the most
 /// its program reads at its data pointer (`table::Entry::data`), `FINISH`'s
@@ -279,6 +92,5 @@ pub fn estimate(table: &Table, calls: &[String]) -> Result<Cost, PlanError> {
         calls: 2 * calls.len() as u64,
         advice,
         table: table.rows(),
-        price: Price::node(),
     })
 }
