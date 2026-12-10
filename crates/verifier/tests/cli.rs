@@ -12,7 +12,7 @@
 //!   but `final` and three operands;
 //! - an `<admitted>` not of its form is a usage error, whatever the proof;
 //! - a final proof with a file missing or cut short is refused, the file
-//!   named, and so is a block's archive, which has no `.claims`;
+//!   named;
 //! - a synthetic final proof — a key over the registry's circuits, a block of
 //!   shells whose statement is a top node's — is refused at F1 and F2 by
 //!   verifiers admitting other lists, at F2 when its statement is not a top
@@ -40,7 +40,7 @@ use std::process::Command;
 use constants::family;
 use constants::recursion::FAM_MAX;
 use field::{Fp, Fp2};
-use verifier::proof_archive::{write_admitted, write_final, write_proof, FinalPaths};
+use verifier::proof_archive::{write_admitted, write_final, FinalPaths};
 use verifier::{
     BlockClaim, BlockProof, NodeInput, NodeJournal, ProgramIdentity, PublicInputs, SetupClaim,
     VerifyingKey,
@@ -424,8 +424,6 @@ fn synthetic() -> Synthetic {
 /// **A final proof's files are read before any check, and one missing or
 /// cut short is refused by name** (`verifier::proof_archive::read_final`):
 /// each of the synthetic final proof's four, removed and then a byte short.
-/// A block's archive (`write_proof`'s) is no final proof: it has no
-/// `.claims`.
 #[test]
 fn a_final_proof_with_a_file_missing_or_cut_short_is_refused_by_name() {
     let s = synthetic();
@@ -446,9 +444,6 @@ fn a_final_proof_with_a_file_missing_or_cut_short_is_refused_by_name() {
         final_form(&admitted, &dir, "top").refused(name);
         std::fs::write(path, &bytes).expect("the file restored");
     }
-
-    write_proof(&dir, "app", &s.vk, &s.block).expect("the block's archive writes");
-    final_form(&admitted, &dir, "app").refused("app.claims");
     std::fs::remove_dir_all(&dir).ok();
 }
 

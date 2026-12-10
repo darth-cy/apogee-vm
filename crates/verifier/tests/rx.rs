@@ -1,12 +1,10 @@
 //! The RX guests end to end (`docs/spec/rx.md`): `guests/rx-chain`,
 //! `guests/rx-ops` and `guests/rx-data`, the last's challenges in
 //! `RX_CHAL`'s data mode (§5.4), each proved as a block over `RX_RUN`'s four
-//! families,
-//! verified by `verify_block` at layer 0, and verified again from the files
-//! `verifier::proof_archive::write_proof` dumps, the whole block with its
-//! every opening batch. Each block's journal is its execution's, which
-//! `crates/emulator/tests/rx.rs` holds to the native values. The `verifier`
-//! CLI takes no block: it accepts a final proof alone (`docs/tools.md` §6).
+//! families and verified by `verify_block` at layer 0. Each block's journal
+//! is its execution's, which `crates/emulator/tests/rx.rs` holds to the
+//! native values. The `verifier` CLI takes no block: it accepts a final proof
+//! alone (`docs/tools.md` §6).
 //!
 //! `#[ignore]`d with the rest of the proving suites: each proves a statement
 //! whose execution families are at `2^20`. Run them with
@@ -18,17 +16,13 @@
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;
 
-use std::path::PathBuf;
-
 use constants::family;
 use verifier_core::BlockProof;
 
 /// `name`'s run proved, streamed: its block verifies with one setup claim
 /// held a batch, exits 0 and journals what its execution does. Each RX
-/// family's shard count is `want`'s. Then its files, written and read back,
-/// verify as the block did: the key, the run's claimed identity, the
-/// statement and the block, the same setup claims.
-fn proves_verifies_and_reads_back(name: &str, want: [(u32, u32); 4]) -> BlockProof {
+/// family's shard count is `want`'s.
+fn proves_and_verifies(name: &str, want: [(u32, u32); 4]) -> BlockProof {
     let setup = common::rx_setup(name);
     let io = common::rx_io(name);
     let block = common::streamed(&setup, &io);
@@ -56,27 +50,6 @@ fn proves_verifies_and_reads_back(name: &str, want: [(u32, u32); 4]) -> BlockPro
         .collect();
     assert_eq!(counts, want, "{name}: the RX families' shards");
 
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("rx-files-{name}-{}", std::process::id()));
-    verifier::proof_archive::write_proof(&dir, name, &setup.vk, &block)
-        .unwrap_or_else(|e| panic!("{name}: the proof writes: {e:?}"));
-    let (vk, identity, public, read) = verifier::proof_archive::read_proof(&dir, name)
-        .unwrap_or_else(|e| panic!("{name}: the proof reads back: {e}"));
-    assert_eq!(
-        identity,
-        setup.vk.identity.to_bytes(),
-        "{name}: the run's claim"
-    );
-    assert_eq!(
-        &public,
-        read.statement(),
-        "{name}: the block's own statement"
-    );
-    assert_eq!(read.to_bytes(), block.to_bytes(), "{name}: the block");
-    let again = verifier::verify_block(&vk, &read, &public, 0)
-        .unwrap_or_else(|e| panic!("{name}: the block from its files: {e:?}"));
-    assert_eq!(again, claims, "{name}: the same setup claims");
-    std::fs::remove_dir_all(&dir).ok();
     block
 }
 
@@ -87,8 +60,8 @@ fn proves_verifies_and_reads_back(name: &str, want: [(u32, u32); 4]) -> BlockPro
 /// calls leave empty.
 #[test]
 #[ignore = "proves rx-chain's statement: execution families at 2^20, three RX_ROUNDS shards"]
-fn rx_chain_proves_verifies_and_reads_back() {
-    proves_verifies_and_reads_back(
+fn rx_chain_proves_and_verifies() {
+    proves_and_verifies(
         "rx-chain",
         [
             (family::RX_IO, 1),
@@ -102,8 +75,8 @@ fn rx_chain_proves_verifies_and_reads_back() {
 /// `rx-ops`, every op in one call: a shard of each RX family.
 #[test]
 #[ignore = "proves rx-ops' statement: execution families at 2^20, a shard of each RX family"]
-fn rx_ops_proves_verifies_and_reads_back() {
-    proves_verifies_and_reads_back(
+fn rx_ops_proves_and_verifies() {
+    proves_and_verifies(
         "rx-ops",
         [
             (family::RX_IO, 1),
@@ -119,8 +92,8 @@ fn rx_ops_proves_verifies_and_reads_back() {
 /// RX family, its data `CHECK`s' coordinates read at their ports.
 #[test]
 #[ignore = "proves rx-data's statement: execution families at 2^20, a shard of each RX family"]
-fn rx_data_proves_verifies_and_reads_back() {
-    proves_verifies_and_reads_back(
+fn rx_data_proves_and_verifies() {
+    proves_and_verifies(
         "rx-data",
         [
             (family::RX_IO, 1),

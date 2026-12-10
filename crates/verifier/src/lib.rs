@@ -8,9 +8,9 @@
 //! protocol. The `verifier` binary is the CLI, which accepts a final proof and
 //! nothing else (`docs/tools.md` §6).
 //!
-//! [`proof_archive`] is the one other thing here: the four files a proved
-//! block leaves on disk, and the four a final proof does, which are exactly
-//! what `verifier final <admitted> <dir> <stem>` reads back, beside the
+//! [`proof_archive`] is the one other thing here: the four files a final
+//! proof leaves on disk, which are exactly what
+//! `verifier final <admitted> <dir> <stem>` reads back, beside the
 //! admitted list's file. It sits in this crate rather than in the host SDK
 //! because the **reader** is here: one definition of the format, beside the
 //! thing that consumes it.

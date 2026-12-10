@@ -11,15 +11,12 @@
 //!
 //! `#[ignore]`d with the rest of the proving suites: the first test proves
 //! the add/sub statement twice, which peaks at 3.9 GB each, its four shards
-//! one batch. The second proves it once. The third reads the dev server's
-//! reference proof from the archive `APOGEE_REFERENCE_PROOF` names, or else
-//! proves the add/sub statement once.
+//! one batch. The second proves it once, and so does the third.
 
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::Path;
 
 use emulator::GuestIo;
 use field::{Fp, Fp2};
@@ -265,28 +262,12 @@ fn a_false_setup_claim_is_refused_at_step_12_and_nowhere_before() {
     }
 }
 
-/// The block the seven copies are made from, and its key: the dev server's
-/// reference proof when `APOGEE_REFERENCE_PROOF` names its archive as
-/// `<directory>/<stem>` (`verifier::proof_archive`, which every proving run
-/// writes), and otherwise the add/sub statement's, proved here.
+/// The block the seven copies are made from, and its key: the add/sub
+/// statement's, proved here.
 fn reference() -> (VerifyingKey, BlockProof) {
-    let Ok(path) = std::env::var("APOGEE_REFERENCE_PROOF") else {
-        let setup = common::setup();
-        let block = common::streamed(&setup, &common::empty_io());
-        return (setup.vk.clone(), block);
-    };
-    let path = Path::new(&path);
-    let dir = path
-        .parent()
-        .expect("APOGEE_REFERENCE_PROOF is <directory>/<stem>");
-    let stem = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .expect("APOGEE_REFERENCE_PROOF is <directory>/<stem>");
-    let (vk, _, public, block) =
-        verifier::proof_archive::read_proof(dir, stem).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(&public, block.statement(), "the archive's statement");
-    (vk, block)
+    let setup = common::setup();
+    let block = common::streamed(&setup, &common::empty_io());
+    (setup.vk.clone(), block)
 }
 
 /// **The reference proof's seven bit-flipped copies are each refused**
@@ -300,7 +281,7 @@ fn reference() -> (VerifyingKey, BlockProof) {
 /// low one of the message's first byte, so each copy decodes, to another
 /// opening, and `verify_block` refuses it as `Opening`, never by a panic.
 #[test]
-#[ignore = "proves the add/sub statement, 3.9 GB, unless APOGEE_REFERENCE_PROOF names a proof archive"]
+#[ignore = "proves the add/sub statement, 3.9 GB"]
 fn the_reference_proofs_seven_bit_flipped_copies_are_refused() {
     let (vk, block) = reference();
     let public = block.statement();
