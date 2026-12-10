@@ -229,9 +229,8 @@ it, and `checker::check_padding` and `checker::check_padding_identity` test it.
 `gkr::forward` materializes every layer from the committed columns; `gkr::prove` proves those
 values as they stand, one `sumcheck::SumcheckProof` per transition; `gkr_verify::verify` replays
 the schedule, checking, from the outputs, one value each, to `BaseClaim`s or a `GkrError`.
-`gkr::self_check`, naming the first failing gate, row and relation, and
-`gkr::explain_self_check`, listing that row's operands, are a debugging hook costing a second
-forward pass. Rayon splits rows and row pairs, never lists or rounds:
+`gkr::self_check`, naming the first failing gate, row and relation, is a debugging hook costing a
+second forward pass. Rayon splits rows and row pairs, never lists or rounds:
 proofs do not depend on the thread count.
 
 ### 5.1 What the caller owes
