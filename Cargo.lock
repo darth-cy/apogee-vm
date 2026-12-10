@@ -1089,7 +1089,6 @@ dependencies = [
  "emulator",
  "field",
  "loader",
- "pcs-verify",
  "program",
  "prover",
  "recursion",

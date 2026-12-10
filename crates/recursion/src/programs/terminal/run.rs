@@ -6,9 +6,9 @@
 //!
 //! As `opening::run`'s, the plan refuses, before the call and with
 //! `pcs_verify::verify`'s class and message, a message whose count or length
-//! is not its schedule's. The node reads the response's lanes: a Rice-coded
-//! response is laid out as the lanes it encodes (`verify::recode`), and what
-//! that refuses is refused with `verify`'s message. Every value the proof
+//! is not its schedule's. The node reads the response's lanes: the Rice-coded
+//! response is laid out as the lanes it encodes (`verify::response`), and
+//! what that refuses is refused with `verify`'s message. Every value the proof
 //! carries is the programs' to check.
 //!
 //! [`run`], [`opening`] and [`terminal`] run `TERMINAL` as the node does,
@@ -24,8 +24,8 @@
 use constants::transcript_tags::CLAIM_MERGE;
 use field::{Fp, Fp2};
 use pcs_verify::params::SETUP_VARS;
-use pcs_verify::proof::{Merge, Profile, Proof, Response, Terminal};
-use pcs_verify::verify::recode;
+use pcs_verify::proof::{Merge, Proof, Terminal};
+use pcs_verify::verify::response;
 use pcs_verify::{Error, Schedule, SetupClaim, Shape, Shard};
 use transcript::{Transcript, WIDTH};
 
@@ -71,22 +71,10 @@ fn load_claim(b: &mut Native, n: usize, cur: &mut Cursor) -> Claim<Fp2> {
     }
 }
 
-/// The response's lanes as the node reads them (R7): its lanes, `⌈N_z/k⌉` of
-/// them, or a Rice code's, recoded.
-fn lanes_of(term: &Term, r: &Response) -> Result<Vec<Fp>, Refusal> {
-    match r {
-        Response::Lanes(packed) => {
-            check(
-                packed.len() == term.lanes().2,
-                "the response has the wrong lanes",
-            )?;
-            Ok(packed.clone())
-        }
-        Response::Rice(_) => match recode(&term.tm, r, Profile::Node).map_err(refused)? {
-            Response::Lanes(packed) => Ok(packed),
-            Response::Rice(_) => unreachable!("a response in the node profile is lanes"),
-        },
-    }
+/// The response's lanes as the node reads them (R7): the `⌈N_z/k⌉` lanes its
+/// Rice `code` encodes.
+fn lanes_of(term: &Term, code: &[u8]) -> Result<Vec<Fp>, Refusal> {
+    Ok(response(&term.tm, code).map_err(refused)?.1)
 }
 
 /// Each lane's `k` fields of `w` bits, lowest first: the hints

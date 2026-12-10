@@ -15,7 +15,7 @@ use pcs_verify::SETUP_LEN;
 use verifier_core::wire::{Reader, Writer};
 use verifier_core::{
     identity_digest, read_opening, write_opening, BlockProof, Commitment, Opening, PublicInputs,
-    Response, Setup, ShardProof, VerifyingKey, VmConfig,
+    Setup, ShardProof, VerifyingKey, VmConfig,
 };
 
 /// A commitment's bytes: its count, then each payload's count and lanes.
@@ -404,53 +404,60 @@ fn the_block_reader_refuses_what_is_not_a_batch() {
     }
 }
 
-/// The terminal on the wire, `docs/spec/proof.md` §9, in either profile
-/// (`docs/spec/pcs.md` §7.2, R7): after its nonce the response's encoding
-/// byte, then a Rice code's bytes (0, native) or the lanes' list (1, node);
-/// then the quotients, the scan and the merge, the same bytes in both. Each
-/// round-trips byte for byte, and an encoding byte of 2 is refused by name.
+/// The terminal on the wire, `docs/spec/proof.md` §9 (`docs/spec/pcs.md`
+/// §7.2, R7): after its nonce the response's encoding byte, 0, its one
+/// encoding, then the Rice code's bytes; then the quotients, the scan and the
+/// merge. It round-trips byte for byte. A response in another encoding is
+/// refused by name, never read: the retired lanes form, `1` then the list of
+/// its lanes, spliced in for the code, and the bytes 2 and 255.
 #[test]
-fn a_terminal_of_either_profile_round_trips() {
-    let mut native = one_fold_opening();
-    let t = &mut native.terminal;
+fn a_terminal_round_trips_and_a_response_in_another_encoding_is_refused() {
+    let mut o = one_fold_opening();
+    let t = &mut o.terminal;
     t.partials = vec![vec![Fp::from_u64(3); 64]; 2];
-    t.nonce = 5;
-    t.response = Response::Rice(vec![0xa5, 0x01]);
+    t.nonce = 0x0b11_5eed;
+    t.response = vec![0xa5, 0x01];
     t.quotients = vec![vec![Fp::from_u64(7); 63]; 3];
     t.setup = Scan {
         sigma: x(8),
         rounds: vec![vec![x(9), x(10)]],
         s: x(11),
     };
-    let mut node = native.clone();
-    node.terminal.response = Response::Lanes(vec![Fp::from_u64(1 << 62), Fp::ZERO]);
-    for o in [&native, &node] {
-        let b = opening_bytes(o);
-        let mut r = Reader::new(&b);
-        assert_eq!(read_opening(&mut r), Ok(o.clone()));
-        assert_eq!(r.finish(), Ok(()));
-    }
-    // Everything before the response is one; the encoding byte differs first.
-    let (a, b) = (opening_bytes(&native), opening_bytes(&node));
-    let at = a.iter().zip(&b).position(|(x, y)| x != y).unwrap();
-    assert_eq!((a[at], b[at]), (0, 1));
-    assert_eq!(&a[at - 4..at], &5u32.to_le_bytes(), "after the nonce");
-    assert_eq!(&a[at + 1..at + 5], &2u32.to_le_bytes());
-    assert_eq!(&a[at + 5..at + 7], &[0xa5, 0x01]);
+    let b = opening_bytes(&o);
+    let mut r = Reader::new(&b);
+    assert_eq!(read_opening(&mut r), Ok(o.clone()));
+    assert_eq!(r.finish(), Ok(()));
+    // After the nonce, the encoding byte and the code — its count, then its
+    // bytes; then the quotients — their count, each its count and lanes.
+    let at = 4 + b
+        .windows(4)
+        .position(|w| w == 0x0b11_5eedu32.to_le_bytes())
+        .expect("the terminal's nonce");
+    assert_eq!(b[at], 0);
     assert_eq!(&b[at + 1..at + 5], &2u32.to_le_bytes());
-    assert_eq!(&b[at + 5..at + 13], &Fp::from_u64(1 << 62).to_bytes());
-    assert_eq!(&b[at + 13..at + 21], &Fp::ZERO.to_bytes());
-    // Then the quotients — their count, each its count and lanes — the scan
-    // and the merge, alike.
-    assert_eq!(&a[at + 7..], &b[at + 21..]);
-    assert_eq!(&a[at + 7..at + 11], &3u32.to_le_bytes(), "three quotients");
-    assert_eq!(&a[at + 11..at + 15], &63u32.to_le_bytes());
-    let mut bad = a.clone();
-    bad[at] = 2;
-    assert_eq!(
-        read_opening(&mut Reader::new(&bad)),
-        Err("a response's encoding is not 0 or 1")
-    );
+    assert_eq!(&b[at + 5..at + 7], &[0xa5, 0x01]);
+    assert_eq!(&b[at + 7..at + 11], &3u32.to_le_bytes(), "three quotients");
+    assert_eq!(&b[at + 11..at + 15], &63u32.to_le_bytes());
+
+    let mut lanes = b[..at].to_vec();
+    lanes.push(1);
+    lanes.extend(2u32.to_le_bytes());
+    lanes.extend(Fp::from_u64(1 << 62).to_bytes());
+    lanes.extend(Fp::ZERO.to_bytes());
+    lanes.extend(&b[at + 7..]);
+    let mut other = vec![("the lanes form", lanes)];
+    for byte in [2, 255] {
+        let mut bad = b.clone();
+        bad[at] = byte;
+        other.push(("an encoding never defined", bad));
+    }
+    for (name, bad) in other {
+        assert_eq!(
+            read_opening(&mut Reader::new(&bad)),
+            Err("a response's encoding is not 0"),
+            "{name}"
+        );
+    }
 }
 
 /// A base field element marked `k`, its bytes found nowhere else in the
@@ -468,9 +475,9 @@ fn mark2(k: u64) -> Fp2 {
 }
 
 /// An opening carrying every message stage B adds, each marked: a fold's
-/// scan of two rounds; every partial; the response in lanes (`node`) or
-/// Rice-coded; two quotients; the terminal's scan; the merge of two rounds.
-fn stage_b_opening(node: bool) -> Opening {
+/// scan of two rounds; every partial; the response; two quotients; the
+/// terminal's scan; the merge of two rounds.
+fn stage_b_opening() -> Opening {
     let mut o = one_fold_opening();
     o.folds[0].setup = Scan {
         sigma: mark2(1),
@@ -480,11 +487,7 @@ fn stage_b_opening(node: bool) -> Opening {
     let t = &mut o.terminal;
     t.partials = vec![vec![mark(7); 64]; 2];
     t.nonce = 0x0b11_5eed;
-    t.response = if node {
-        Response::Lanes(vec![mark(8), mark(9)])
-    } else {
-        Response::Rice(vec![0xa5, 0x01])
-    };
+    t.response = vec![0xa5, 0x01];
     t.quotients = vec![vec![mark(10); 63], vec![mark(11); 63]];
     t.setup = Scan {
         sigma: mark2(12),
@@ -500,14 +503,14 @@ fn stage_b_opening(node: bool) -> Opening {
 
 /// **The messages stage B adds are refused on the wire, never by a panic**
 /// (`docs/spec/proof.md` §9): an opening carrying a fold's scan, every
-/// partial, the response in either encoding, the quotients, the terminal's
-/// scan and the merge round-trips, and is refused cut at every length; with
-/// `σ_S`, a scan round's value, `s`, a quotient's coefficient, a lane, `σ_T`,
-/// a terminal scan round's value, `s_T`, a merge round's value or `s*` at the
-/// modulus, as not canonical; and with the count of a fold's scan rounds, of
-/// a round's values, of the quotients, of a quotient's coefficients, of the
-/// lanes or of the Rice code's bytes, of the terminal's scan rounds or of the
-/// merge's rounds at `u32::MAX`, as longer than the bytes left. Every bit of
+/// partial, the response, the quotients, the terminal's scan and the merge
+/// round-trips, and is refused cut at every length; with `σ_S`, a scan
+/// round's value, `s`, a quotient's coefficient, `σ_T`, a terminal scan
+/// round's value, `s_T`, a merge round's value or `s*` at the modulus, as not
+/// canonical; and with the count of a fold's scan rounds, of a round's
+/// values, of the quotients, of a quotient's coefficients, of the Rice code's
+/// bytes, of the terminal's scan rounds or of the merge's rounds at
+/// `u32::MAX`, as longer than the bytes left. Every bit of
 /// it flipped is refused or reads as another opening, which only its
 /// verification judges.
 #[test]
@@ -515,84 +518,74 @@ fn the_messages_stage_b_adds_are_refused_on_the_wire_never_a_panic() {
     let read = |bytes: &[u8]| read_opening(&mut Reader::new(bytes));
     let mut modulus = Fp::MINUS_ONE.to_bytes();
     modulus[0] += 1;
-    for node in [false, true] {
-        let o = stage_b_opening(node);
-        let b = opening_bytes(&o);
-        let mut r = Reader::new(&b);
-        assert_eq!(read_opening(&mut r), Ok(o.clone()), "node {node}");
-        assert_eq!(r.finish(), Ok(()));
-        for cut in 0..b.len() {
-            assert!(read(&b[..cut]).is_err(), "node {node}: cut at {cut}");
-        }
+    let o = stage_b_opening();
+    let b = opening_bytes(&o);
+    let mut r = Reader::new(&b);
+    assert_eq!(read_opening(&mut r), Ok(o.clone()));
+    assert_eq!(r.finish(), Ok(()));
+    for cut in 0..b.len() {
+        assert!(read(&b[..cut]).is_err(), "cut at {cut}");
+    }
 
-        // Where each marked message starts: its first lane's first byte.
-        let at = |x: Fp| {
-            b.windows(8)
-                .position(|w| w == x.to_bytes())
-                .expect("a marked message")
-        };
-        let mut fields = vec![
-            ("σ_S", at(mark(1))),
-            ("a fold scan round's value", at(mark(3))),
-            ("s", at(mark(6))),
-            ("a quotient's coefficient", at(mark(11))),
-            ("σ_T", at(mark(12))),
-            ("a terminal scan round's value", at(mark(0x100 | 14))),
-            ("s_T", at(mark(15))),
-            ("a merge round's value", at(mark(18))),
-            ("s*", at(mark(0x100 | 20))),
-        ];
-        if node {
-            fields.push(("a lane", at(mark(9))));
-        }
-        for (name, i) in fields {
-            let mut bad = b.clone();
-            bad[i..i + 8].copy_from_slice(&modulus);
-            assert_eq!(
-                read(&bad),
-                Err("a field element is not canonical"),
-                "node {node}: {name} at the modulus"
-            );
-        }
+    // Where each marked message starts: its first lane's first byte.
+    let at = |x: Fp| {
+        b.windows(8)
+            .position(|w| w == x.to_bytes())
+            .expect("a marked message")
+    };
+    let fields = [
+        ("σ_S", at(mark(1))),
+        ("a fold scan round's value", at(mark(3))),
+        ("s", at(mark(6))),
+        ("a quotient's coefficient", at(mark(11))),
+        ("σ_T", at(mark(12))),
+        ("a terminal scan round's value", at(mark(0x100 | 14))),
+        ("s_T", at(mark(15))),
+        ("a merge round's value", at(mark(18))),
+        ("s*", at(mark(0x100 | 20))),
+    ];
+    for (name, i) in fields {
+        let mut bad = b.clone();
+        bad[i..i + 8].copy_from_slice(&modulus);
+        assert_eq!(
+            read(&bad),
+            Err("a field element is not canonical"),
+            "{name} at the modulus"
+        );
+    }
 
-        // Each count stage B adds, just before what it counts.
-        let nonce = b
-            .windows(4)
-            .position(|w| w == 0x0b11_5eedu32.to_le_bytes())
-            .expect("the terminal's nonce");
-        let mut counts = vec![
-            ("a fold scan's rounds", at(mark(1)) + 16),
-            ("a fold scan round's values", at(mark(2)) - 4),
-            ("the quotients", at(mark(10)) - 8),
-            ("a quotient's coefficients", at(mark(11)) - 4),
-            ("the terminal scan's rounds", at(mark(12)) + 16),
-            ("the merge's rounds", at(mark(15)) + 16),
-            ("a merge round's values", at(mark(18)) - 4),
-        ];
-        let response = if node {
-            "the lanes"
-        } else {
-            "the Rice code's bytes"
-        };
-        // After the nonce, the response's encoding byte, then its count.
-        counts.push((response, nonce + 5));
-        for (name, i) in counts {
-            let mut bad = b.clone();
-            bad[i..i + 4].copy_from_slice(&u32::MAX.to_le_bytes());
-            assert_eq!(
-                read(&bad),
-                Err("a count is longer than the bytes left"),
-                "node {node}: {name}"
-            );
-        }
+    // Each count stage B adds, just before what it counts.
+    let nonce = b
+        .windows(4)
+        .position(|w| w == 0x0b11_5eedu32.to_le_bytes())
+        .expect("the terminal's nonce");
+    let mut counts = vec![
+        ("a fold scan's rounds", at(mark(1)) + 16),
+        ("a fold scan round's values", at(mark(2)) - 4),
+        ("the quotients", at(mark(10)) - 8),
+        ("a quotient's coefficients", at(mark(11)) - 4),
+        ("the terminal scan's rounds", at(mark(12)) + 16),
+        ("the merge's rounds", at(mark(15)) + 16),
+        ("a merge round's values", at(mark(18)) - 4),
+    ];
+    // After the nonce, the response's encoding byte, then its count.
+    counts.push(("the Rice code's bytes", nonce + 5));
+    for (name, i) in counts {
+        let mut bad = b.clone();
+        bad[i..i + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(
+            read(&bad),
+            Err("a count is longer than the bytes left"),
+            "{name}"
+        );
+    }
 
-        for byte in 0..b.len() {
-            for bit in 0..8 {
-                let mut flipped = b.clone();
-                flipped[byte] ^= 1 << bit;
-                if let Ok(other) = read(&flipped) {
-                    assert_ne!(other, o, "node {node}: byte {byte} bit {bit}");
-                }
+    for byte in 0..b.len() {
+        for bit in 0..8 {
+            let mut flipped = b.clone();
+            flipped[byte] ^= 1 << bit;
+            if let Ok(other) = read(&flipped) {
+                assert_ne!(other, o, "byte {byte} bit {bit}");
             }
         }
     }

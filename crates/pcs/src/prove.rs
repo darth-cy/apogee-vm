@@ -8,7 +8,7 @@ use field::{Fp, Fp2};
 use pcs_verify::params::{
     Level, Method, Schedule, Shape, Terminal as TerminalParams, D_F1, D_F2, NONCES,
 };
-use pcs_verify::proof::{Fold, Merge, Profile, Proof, Stage, Tensor, Terminal};
+use pcs_verify::proof::{Fold, Merge, Proof, Stage, Tensor, Terminal};
 use pcs_verify::relation::{
     norm_binding, open_width, relation, view, Layout, Opening, Patterns, Public, Seg, CHUNK,
 };
@@ -16,8 +16,8 @@ use pcs_verify::ring::{digit_top, digits, eval, fp, full_digits, lift, powers, S
 use pcs_verify::sample::fold_challenges;
 use pcs_verify::setup::{setup_eval, weight_dense, SetupClaim};
 use pcs_verify::verify::{
-    batch_weights, challenges, encode, eq_at, leaves, levels, log2_ceil, node_sum, pack_claims,
-    pack_lanes, successor_shape, terminal_weight, tree,
+    batch_weights, challenges, eq_at, leaves, levels, log2_ceil, node_sum, pack_claims, pack_lanes,
+    rice_encode, rice_k, successor_shape, terminal_weight, tree,
 };
 use poly::eq_table;
 use rayon::prelude::*;
@@ -1161,11 +1161,10 @@ fn quotients(
 /// `w̃(point)` on the final fold's successor `w`, whose blocks' inner images
 /// `images` ([`terminal_images`]) the transcript has absorbed: the tensor
 /// reduction; every partial (R6); the nonce; the response, absorbed as its
-/// lanes and sent Rice-coded, the native profile, which
-/// `pcs_verify::verify::recode` turns into the node's (R7); the quotients by
-/// exact division and the row weights after `α_T` (R5); and `σ_T` and its
-/// scan. Returns the terminal, its merge empty for [`open`] to fill,
-/// and the scan's setup claim.
+/// lanes and sent Rice-coded (R7); the quotients by exact division and the
+/// row weights after `α_T` (R5); and `σ_T` and its scan. Returns the
+/// terminal, its merge empty for [`open`] to fill, and the scan's setup
+/// claim.
 pub fn terminal(
     t: &mut Transcript,
     setup: &[Fp],
@@ -1241,7 +1240,7 @@ pub fn terminal(
         tensor: tensor_proof,
         partials,
         nonce,
-        response: encode(tm, &z, Profile::Native),
+        response: rice_encode(&z, rice_k(tm)),
         quotients,
         setup: scan,
         merge: Merge::default(),

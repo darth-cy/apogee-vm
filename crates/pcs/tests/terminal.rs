@@ -3,26 +3,24 @@
 //! a random setup prefix the `A_term` view's size, and the inner images the
 //! final fold would have sent and absorbed. An honest terminal verifies, its
 //! claim holds and both sides end on one transcript; every quotient
-//! coefficient, a partial, an inner image and a lane changed is refused; a
-//! false quotient with every later message refitted is refused by its own
-//! row; `α_T` follows the last quotient coefficient; a lane at `2^63`, a
-//! field `2Z + 1` and a nonzero tail are refused; the response's two
-//! encodings are one proof; `ω̃_T` is its dense table's extension, which
-//! scans (159)'s `A_term` part; and `ζ` follows `s_T`, which a zero response
-//! leaves free of its scan. Light: a few thousand coefficients, and the
+//! coefficient, a partial and an inner image changed is refused; a false
+//! quotient with every later message refitted is refused by its own row;
+//! `α_T` follows the last quotient coefficient; `ω̃_T` is its dense table's
+//! extension, which scans (159)'s `A_term` part; and `ζ` follows `s_T`,
+//! which a zero response leaves free of its scan. Light: a few thousand coefficients, and the
 //! scan's 22 rounds over them; the last test's merge runs over the setup's
 //! `2^22`-entry cube.
 
 use constants::transcript_tags::{PCS_CHALLENGE, PCS_MESSAGE};
 use field::{Fp, Fp2};
 use pcs::params::{euclid_cap, lanes, Terminal as Params, FAMILY_64};
-use pcs::proof::{Profile, Response, Terminal};
+use pcs::proof::Terminal;
 use pcs::relation::view;
 use pcs::ring::{eval, fp, powers};
 use pcs::setup::merge as prove_merge;
 use pcs::verify::{
-    absorb_round, challenges, eq_at, isqrt, log2_ceil, pack_lanes, recode, response,
-    terminal_weight, terminal_weight_at, unpack_lanes, Error,
+    absorb_round, challenges, eq_at, log2_ceil, response, terminal_weight, terminal_weight_at,
+    Error,
 };
 use pcs::{setup_eval, SetupClaim, SETUP_VARS};
 use pcs_verify::setup::{extension, merge};
@@ -172,10 +170,6 @@ fn an_honest_terminal_verifies_and_its_claim_holds() {
         assert!(p.partials.iter().all(|e| e.len() == 64));
         assert_eq!(p.quotients.len(), n_a + 1);
         assert!(p.quotients.iter().all(|r| r.len() == 63));
-        assert!(
-            matches!(p.response, Response::Rice(_)),
-            "the native profile"
-        );
         let (got, mut vt) = check(&c, &p);
         assert_eq!(got, Ok(claim), "m {m}, n_A {n_a}");
         assert_eq!(setup_eval(&c.setup, &claim.rho), claim.s, "S̃(ρ_T) = s_T");
@@ -279,105 +273,6 @@ fn alpha_t_follows_the_last_quotient_coefficient() {
     let mut q = p.clone();
     *q.quotients.last_mut().unwrap().last_mut().unwrap() += Fp::ONE;
     assert_eq!(check(&c, &q).0, Err(IMAGES));
-}
-
-/// The lanes (R7): packing and unpacking are inverse at the fields' ends
-/// `−Z` and `Z`, every lane below `2^63`; a lane at `2^63`, a field `2Z + 1`,
-/// a nonzero field past the last coefficient and a lane fewer are each
-/// refused, alone and in a terminal's node-profile response, and a lane
-/// changed within its fields is refused later.
-#[test]
-fn a_lane_past_its_fields_or_a_field_above_2z_is_refused() {
-    let c = case(9, 1, 2, 2);
-    let s = c.tm.s_max;
-    let (w, k) = lanes(s);
-    let top = isqrt(s) as i64;
-    assert!(k >= 2 && w as usize * k <= 63, "w {w}, k {k}");
-    let low = (1u64 << w) - 1;
-    let field = |lane: Fp, f: u64| Fp::from_u64((lane.to_u64() & !low) | f);
-    // A last lane of one field, then a tail.
-    let n = 3 * k + 1;
-    let ends: Vec<i64> = (0..n).map(|i| [-top, top, 0, 1 - top][i % 4]).collect();
-    let packed = pack_lanes(&ends, s);
-    assert_eq!(packed.len(), 4);
-    assert!(packed.iter().all(|l| l.to_u64() < 1 << 63));
-    assert_eq!(unpack_lanes(&packed, n, s), Ok(ends));
-    let mut bad = packed.clone();
-    bad[0] = Fp::from_u64(1 << 63);
-    assert_eq!(
-        unpack_lanes(&bad, n, s),
-        Err("a response lane has a bit past its fields")
-    );
-    let mut bad = packed.clone();
-    bad[1] = field(bad[1], 2 * top as u64 + 1);
-    assert_eq!(
-        unpack_lanes(&bad, n, s),
-        Err("a response field is above 2Z")
-    );
-    let mut bad = packed.clone();
-    bad[3] = Fp::from_u64(bad[3].to_u64() | 1 << w);
-    assert_eq!(
-        unpack_lanes(&bad, n, s),
-        Err("the last response lane's tail is not zero")
-    );
-    assert_eq!(
-        unpack_lanes(&packed[..3], n, s),
-        Err("the response has the wrong lanes")
-    );
-
-    // In a terminal: its response recoded to the node profile's lanes.
-    let (p, _, _) = prove(&c);
-    let Ok(Response::Lanes(honest)) = recode(&c.tm, &p.response, Profile::Node) else {
-        panic!("an honest response recodes to lanes")
-    };
-    let with = |lanes: Vec<Fp>| {
-        let mut q = p.clone();
-        q.response = Response::Lanes(lanes);
-        check(&c, &q).0
-    };
-    assert!(with(honest.clone()).is_ok());
-    let mut bad = honest.clone();
-    bad[0] = Fp::from_u64(1 << 63);
-    assert_eq!(with(bad), Err("a response lane has a bit past its fields"));
-    let mut bad = honest.clone();
-    bad[0] = field(bad[0], 2 * top as u64 + 1);
-    assert_eq!(with(bad), Err("a response field is above 2Z"));
-    let mut bad = honest.clone();
-    bad.pop();
-    assert_eq!(with(bad), Err("the response has the wrong lanes"));
-    let mut bad = honest.clone();
-    bad[1] = Fp::from_u64(bad[1].to_u64() ^ 1);
-    assert!(with(bad).is_err(), "a lane changed within its fields");
-}
-
-/// The response's two encodings are one proof (R7): recoded to lanes, the
-/// same `z` and the same lanes absorbed, `⌈N_z/k⌉` of them; recoded back, the
-/// prover's own Rice code; both verify to the prover's claim and end on the
-/// prover's transcript.
-#[test]
-fn rice_and_lanes_are_one_proof() {
-    let c = case(10, 4, 3, 2);
-    let (p, claim, mut pt) = prove(&c);
-    let mut q = p.clone();
-    q.response = recode(&c.tm, &p.response, Profile::Node).expect("an honest response");
-    let count = (c.tm.m * 64).div_ceil(lanes(c.tm.s_max).1);
-    assert!(matches!(&q.response, Response::Lanes(l) if l.len() == count));
-    assert_eq!(
-        response(&c.tm, &p.response),
-        response(&c.tm, &q.response),
-        "one z, one set of lanes"
-    );
-    assert_eq!(
-        recode(&c.tm, &q.response, Profile::Native),
-        Ok(p.response.clone()),
-        "the one Rice code"
-    );
-    let (a, mut ta) = check(&c, &p);
-    let (b, mut tb) = check(&c, &q);
-    assert_eq!((a, b), (Ok(claim), Ok(claim)));
-    let next = pt.challenge(PCS_CHALLENGE);
-    assert_eq!(ta.challenge(PCS_CHALLENGE), next, "the native profile's");
-    assert_eq!(tb.challenge(PCS_CHALLENGE), next, "the node profile's");
 }
 
 /// `ω̃_T(ρ)` from its three axes is its dense table's extension at random

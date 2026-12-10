@@ -13,9 +13,8 @@ use common::{case, prove, schedule, zero_case, Case};
 use constants::transcript_tags::{PCS_CHALLENGE, PCS_MESSAGE};
 use field::{Fp, Fp2};
 use pcs::params::{lanes, Method, OPEN_SLICE};
-use pcs::proof::{Profile, Response};
 use pcs::relation::Layout;
-use pcs::verify::{log2_ceil, recode};
+use pcs::verify::log2_ceil;
 use pcs::{check_claim, setup_eval, verify, Commitment, Schedule, SetupClaim, Shard, SETUP_VARS};
 use transcript::{Transcript, TranscriptEvent};
 
@@ -203,10 +202,7 @@ fn every_proof_field_is_bound() {
             *p.terminal.partials.last_mut().unwrap().last_mut().unwrap() += Fp::ONE
         }),
         ("terminal nonce", |p| p.terminal.nonce ^= 1),
-        ("terminal response", |p| match &mut p.terminal.response {
-            Response::Rice(code) => code[0] ^= 4,
-            Response::Lanes(lanes) => lanes[0] += Fp::ONE,
-        }),
+        ("terminal response", |p| p.terminal.response[0] ^= 4),
         ("terminal quotient", |p| {
             p.terminal.quotients[0][0] += Fp::ONE
         }),
@@ -441,11 +437,10 @@ fn every_challenge_stage_b_adds_follows_what_it_must() {
 /// is the honest log cut where the message would start: a fold's scan of a
 /// round fewer or with a round long, after the fold's `σ_S`, which the fused
 /// check reads first; a partial fewer or short (R6), after the tensor
-/// reduction; a lane fewer in the node profile (R7), after the challenges'
-/// root; a quotient fewer or short, after the lanes; the terminal's scan of a
-/// round fewer or with a round long, after `σ_T`; the merge of a round fewer,
-/// after `s_T` and before `ζ`, and with a round long after `ζ`, before its
-/// first round. The node profile's honest log is the native one's.
+/// reduction; a quotient fewer or short, after the response's lanes (R7);
+/// the terminal's scan of a round fewer or with a round long, after `σ_T`;
+/// the merge of a round fewer, after `s_T` and before `ζ`, and with a round
+/// long after `ζ`, before its first round.
 #[test]
 fn a_message_stage_b_adds_of_the_wrong_length_is_refused_before_it_is_read() {
     let c = case(9, 12, &[4, 2]);
@@ -459,14 +454,10 @@ fn a_message_stage_b_adds_of_the_wrong_length_is_refused_before_it_is_read() {
     };
     let (honest, log) = run(&proof);
     assert_eq!(honest, Ok(()));
-    let mut node = proof.clone();
-    node.terminal.response =
-        recode(&s.terminal, &proof.terminal.response, Profile::Node).expect("an honest response");
-    assert_eq!(run(&node), (Ok(()), log.clone()), "one transcript (R7)");
 
     // Where each message would start: after each fold's σ_S, the fourth
     // event of its end; after the tensor reduction, where the terminal's tail
-    // starts; after its root; after the lanes; after σ_T; after s_T.
+    // starts; after the lanes; after σ_T; after s_T.
     let n = log.len();
     let end = fold_end();
     let sigma_s: Vec<usize> = (0..=n - end.len())
@@ -527,18 +518,6 @@ fn a_message_stage_b_adds_of_the_wrong_length_is_refused_before_it_is_read() {
         partials,
         &|p| {
             p.terminal.partials[0].pop();
-        },
-    );
-    edit(
-        "a lane fewer".into(),
-        &node,
-        "the response has the wrong lanes",
-        lanes_at,
-        &|p| match &mut p.terminal.response {
-            Response::Lanes(lanes) => {
-                lanes.pop();
-            }
-            Response::Rice(_) => unreachable!("recoded to the node profile"),
         },
     );
     edit(

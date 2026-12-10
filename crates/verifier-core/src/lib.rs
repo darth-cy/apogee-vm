@@ -68,5 +68,4 @@ pub use types::{
 // dependency to name them.
 pub use constraints::FamilyCircuit;
 pub use gkr_verify::{BoundaryFinals, GkrProof};
-pub use pcs_verify::proof::Response;
 pub use pcs_verify::{Commitment, Setup, SetupClaim, SETUP_VARS};

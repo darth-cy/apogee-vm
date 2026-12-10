@@ -21,7 +21,7 @@ use constraints::memory::check_memory;
 use constraints::{CircuitArtifact, FamilyCircuit, PolyAddress, VirtualKind};
 use field::{Fp, Fp2};
 use gkr_verify::{BoundaryFinals, GkrProof, SumcheckProof};
-use pcs_verify::proof::{Fold, Merge, Response, Scan, Stage, Tensor, Terminal};
+use pcs_verify::proof::{Fold, Merge, Scan, Stage, Tensor, Terminal};
 use pcs_verify::{Commitment, Setup, Shape};
 use transcript::{Digest, Transcript};
 
@@ -357,26 +357,17 @@ fn read_scan(r: &mut Reader) -> Read<Scan> {
 }
 
 /// The terminal's response, the wire's `Response` (`docs/spec/proof.md` §9):
-/// `0` then the Rice code's bytes, the native profile, or `1` then the lanes,
-/// the node profile's — one proof either way (`docs/spec/pcs.md` §7.2, R7).
-fn write_response(w: &mut Writer, r: &Response) {
-    match r {
-        Response::Rice(bytes) => {
-            w.u8(0);
-            w.bytes(bytes);
-        }
-        Response::Lanes(lanes) => {
-            w.u8(1);
-            w.fps(lanes);
-        }
-    }
+/// `0`, its one encoding, then the Rice code's bytes (`docs/spec/pcs.md`
+/// §7.2, R7). Any other first byte is refused, never read.
+fn write_response(w: &mut Writer, code: &[u8]) {
+    w.u8(0);
+    w.bytes(code);
 }
 
-fn read_response(r: &mut Reader) -> Read<Response> {
+fn read_response(r: &mut Reader) -> Read<Vec<u8>> {
     match r.u8()? {
-        0 => Ok(Response::Rice(r.bytes()?.to_vec())),
-        1 => Ok(Response::Lanes(r.fps()?)),
-        _ => Err("a response's encoding is not 0 or 1"),
+        0 => Ok(r.bytes()?.to_vec()),
+        _ => Err("a response's encoding is not 0"),
     }
 }
 

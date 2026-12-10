@@ -4,14 +4,12 @@
 //!
 //! - after the folds of the pcs tests' synthetic batches — one shard and
 //!   several, and a tail of every fold kind — `TERMINAL` returns `verify`'s
-//!   claim, which holds of the setup, the response in the node's lanes or
-//!   Rice-coded;
+//!   claim, which holds of the setup;
 //! - every terminal and merge message altered is refused with `verify`'s
 //!   class and message, a count or a length by the plan; images not the last
 //!   fold's successor are refused as `CARRY`;
 //! - on B7's synthetic terminals (m 1 to 8, n_A 1 to 5, 2 and 4 blocks) the
-//!   terminal returns `verify::terminal`'s claim, the prover's, and every
-//!   lane `unpack_lanes` refuses is refused with its message;
+//!   terminal returns `verify::terminal`'s claim, the prover's;
 //! - `MERGE` of two true claims is a true claim, its native counterpart's,
 //!   at the real 22 variables and the small analogue's 6; of a false claim
 //!   and a true one, refused at its close, or with `s*` fitted a false claim;
@@ -33,12 +31,10 @@ use batches::{batch, open, shards, Batch, FIVE};
 use constants::transcript_tags::{PCS_CHALLENGE, PCS_MESSAGE};
 use field::{Fp, Fp2};
 use pcs_verify::params::{euclid_cap, Terminal as Params, FAMILY_64};
-use pcs_verify::proof::{Merge, Profile, Proof, Response, Terminal};
+use pcs_verify::proof::{Merge, Proof, Terminal};
 use pcs_verify::ring::{embed_eval, fp, powers};
 use pcs_verify::setup::{merge_target, merged_weight};
-use pcs_verify::verify::{
-    absorb_round, interpolate, isqrt, recode, round_values, terminal_weight_at,
-};
+use pcs_verify::verify::{absorb_round, interpolate, round_values, terminal_weight_at};
 use pcs_verify::SETUP_VARS;
 use pcs_verify::{check_claim, setup_eval, verify, Schedule, SetupClaim, Shape, Shard};
 use poly::eq_table;
@@ -46,8 +42,8 @@ use recursion::programs::open::run::Refusal;
 use recursion::programs::opening::run::{fresh, kinds_of, Folded};
 use recursion::programs::opening::{Kind, Passed, Successor, CARRY};
 use recursion::programs::terminal::run::{
-    fields, merge_pair, merge_pair_native, merge_transcript, opening, opening_whole, run,
-    run_whole, terminal, terminal_whole, Ended,
+    merge_pair, merge_pair_native, merge_transcript, opening, opening_whole, run, run_whole,
+    terminal, terminal_whole, Ended,
 };
 use recursion::programs::terminal::{embedded, trace_weights, weight_at, Term, MERGE};
 use recursion::{Builder, Native, Saved, Tape};
@@ -87,13 +83,11 @@ const ONE_GROUPS: [&[usize]; 1] = [&[0, 1]];
 const FIVE_GROUPS: [&[usize]; 5] = [&[0, 1, 2], &[0, 2], &[0, 1], &[0, 1, 2], &[0, 2]];
 const THREE_GROUPS: [&[usize]; 3] = [&[0, 1], &[0, 1, 2], &[0, 1, 2]];
 
-/// A batch and its opening: as the prover sends it, Rice-coded, and in the
-/// node profile, its response in lanes.
+/// A batch and its opening, as the prover sends it.
 struct Opened {
     batch: Batch,
     groups: &'static [&'static [usize]],
-    rice: Proof,
-    lanes: Proof,
+    proof: Proof,
 }
 
 impl Opened {
@@ -104,16 +98,11 @@ impl Opened {
         keys: &[(usize, usize)],
     ) -> Opened {
         let batch = batch(seed, shapes, keys);
-        let rice = open(&batch);
-        let mut lanes = rice.clone();
-        let tm = schedule(&batch).terminal;
-        lanes.terminal.response =
-            recode(&tm, &rice.terminal.response, Profile::Node).expect("an honest response");
+        let proof = open(&batch);
         Opened {
             batch,
             groups,
-            rice,
-            lanes,
+            proof,
         }
     }
 
@@ -156,33 +145,24 @@ fn native(b: &Batch, proof: &Proof) -> Result<SetupClaim, VerifyError> {
     verify(&mut Transcript::new(), &shards(b), proof).map_err(VerifyError::Opening)
 }
 
-/// The lanes of a node-profile response.
-fn lanes_mut(p: &mut Proof) -> &mut Vec<Fp> {
-    match &mut p.terminal.response {
-        Response::Lanes(lanes) => lanes,
-        Response::Rice(_) => panic!("a response in the node profile"),
-    }
-}
-
 #[test]
 fn terminal_returns_verifys_claim_on_every_honest_batch() {
     for o in [one(), five(), three()] {
-        for proof in [&o.lanes, &o.rice] {
-            let want = native(&o.batch, proof).expect("verify accepts it");
-            let (folded, ended) = node(o, proof).unwrap_or_else(|r| panic!("{r:?}"));
-            assert_eq!(ended.claim, want, "the merge's claim");
-            assert_eq!(check_claim(&o.batch.setup.0, &ended.claim), Ok(()));
-            assert_eq!(
-                check_claim(&o.batch.setup.0, &ended.terminal),
-                Ok(()),
-                "the terminal's scan's claim is true"
-            );
-            assert_eq!(
-                folded.claims.len(),
-                schedule(&o.batch).folds(),
-                "the merge takes a claim a fold, then the terminal's"
-            );
-        }
+        let proof = &o.proof;
+        let want = native(&o.batch, proof).expect("verify accepts it");
+        let (folded, ended) = node(o, proof).unwrap_or_else(|r| panic!("{r:?}"));
+        assert_eq!(ended.claim, want, "the merge's claim");
+        assert_eq!(check_claim(&o.batch.setup.0, &ended.claim), Ok(()));
+        assert_eq!(
+            check_claim(&o.batch.setup.0, &ended.terminal),
+            Ok(()),
+            "the terminal's scan's claim is true"
+        );
+        assert_eq!(
+            folded.claims.len(),
+            schedule(&o.batch).folds(),
+            "the merge takes a claim a fold, then the terminal's"
+        );
     }
 }
 
@@ -190,13 +170,10 @@ fn terminal_returns_verifys_claim_on_every_honest_batch() {
 type Change = Box<dyn Fn(&mut Proof)>;
 
 /// Every message of the terminal and of the proof's merge altered:
-/// `(name, alteration)`. The response's lanes are the node profile's.
+/// `(name, alteration)`.
 fn alterations(term: &Term, proof: &Proof) -> Vec<(String, Change)> {
     let t = &proof.terminal;
     let (n_a, d) = (term.tm.n_a, term.tm.d_a);
-    let (w, k, count) = term.lanes();
-    let top = isqrt(term.tm.s_max) as u64;
-    let mask = (1u64 << w) - 1;
     let tensor_rounds = t.tensor.rounds.len();
     let blocks = t.partials.len();
     let mut out: Vec<(String, Change)> = Vec::new();
@@ -227,34 +204,7 @@ fn alterations(term: &Term, proof: &Proof) -> Vec<(String, Change)> {
     );
     add("the nonce", Box::new(|p| p.terminal.nonce += 1));
     add("a nonce out of range", Box::new(|p| p.terminal.nonce = 256));
-    add(
-        "a lane within its fields",
-        Box::new(|p| {
-            let lane = &mut lanes_mut(p)[1];
-            *lane = Fp::from_u64(lane.to_u64() ^ 2);
-        }),
-    );
-    add(
-        "a lane past its fields",
-        Box::new(|p| lanes_mut(p)[0] = Fp::from_u64(1 << 63)),
-    );
-    add(
-        "a field above 2Z",
-        Box::new(move |p| {
-            let lane = &mut lanes_mut(p)[0];
-            *lane = Fp::from_u64((lane.to_u64() & !mask) | (2 * top + 1));
-        }),
-    );
-    let used = term.coefficients() - (count - 1) * k;
-    if used < k {
-        add(
-            "a nonzero tail",
-            Box::new(move |p| {
-                let lane = &mut lanes_mut(p)[count - 1];
-                *lane = Fp::from_u64(lane.to_u64() | 1 << (w as usize * used));
-            }),
-        );
-    }
+    add("the response", Box::new(|p| p.terminal.response[0] ^= 4));
     add(
         "a quotient",
         Box::new(|p| bump_lane(&mut p.terminal.quotients[0][0])),
@@ -312,13 +262,6 @@ fn misshapen() -> Vec<(&'static str, Change)> {
             }),
         ),
         (
-            "a lane dropped",
-            Box::new(|p| {
-                lanes_mut(p).pop();
-            }),
-        ),
-        ("a lane too many", Box::new(|p| lanes_mut(p).push(Fp::ZERO))),
-        (
             "a quotient too many",
             Box::new(|p| p.terminal.quotients.push(vec![Fp::ZERO; 63])),
         ),
@@ -364,7 +307,7 @@ fn after_folds(s: &Schedule, folded: &Folded, proof: &Proof) -> Result<Ended, Re
 #[test]
 fn every_terminal_message_altered_is_refused_as_natively() {
     for o in [one(), three()] {
-        let proof = &o.lanes;
+        let proof = &o.proof;
         let s = schedule(&o.batch);
         let term = Term::new(&s);
         let (folded, _) = node(o, proof).expect("accepted");
@@ -383,7 +326,7 @@ fn every_terminal_message_altered_is_refused_as_natively() {
 #[test]
 fn a_message_of_the_wrong_count_or_length_is_refused_by_the_plan() {
     let o = three();
-    let proof = &o.lanes;
+    let proof = &o.proof;
     let s = schedule(&o.batch);
     let (folded, _) = node(o, proof).expect("accepted");
     for (name, alter) in misshapen() {
@@ -399,21 +342,15 @@ fn a_message_of_the_wrong_count_or_length_is_refused_by_the_plan() {
     }
 }
 
-/// The plan reads a Rice-coded response as the lanes it encodes, and refuses
-/// a code `verify` refuses with its message.
+/// The plan reads the Rice-coded response as the lanes it encodes, and
+/// refuses a code `verify` refuses with its message.
 #[test]
 fn a_rice_code_is_read_as_its_lanes() {
     let o = one();
-    let rice = &o.rice;
     let s = schedule(&o.batch);
-    let (folded, ended) = node(o, rice).expect("accepted");
-    let (_, lanes) = node(o, &o.lanes).expect("accepted");
-    assert_eq!(ended, lanes, "one proof in two encodings");
-    let mut p = rice.clone();
-    match &mut p.terminal.response {
-        Response::Rice(code) => code.push(0),
-        Response::Lanes(_) => panic!("the prover's response is Rice-coded"),
-    }
+    let (folded, _) = node(o, &o.proof).expect("accepted");
+    let mut p = o.proof.clone();
+    p.terminal.response.push(0);
     let want = native(&o.batch, &p).expect_err("refused");
     assert_eq!(
         want,
@@ -432,7 +369,7 @@ fn a_rice_code_is_read_as_its_lanes() {
 #[test]
 fn images_not_the_last_folds_successor_are_refused() {
     let o = three();
-    let proof = &o.lanes;
+    let proof = &o.proof;
     let s = schedule(&o.batch);
     let (folded, _) = node(o, proof).expect("accepted");
     let honest = &proof.folds.last().expect("a fold").successor;
@@ -460,9 +397,8 @@ fn images_not_the_last_folds_successor_are_refused() {
 /// A synthetic terminal (`crates/pcs/tests/terminal.rs`'s): at `m`, `n_A` and
 /// `blocks`, a setup prefix of the `A_term` view's size, a witness of digits
 /// in `[−8, 8)`, a point, the claim `w̃(point)` on it and the inner images
-/// the final fold sends; the prover's terminal, its response recoded to
-/// lanes, and its claim. The transcript the terminal starts from absorbed
-/// the images, as the final fold's has.
+/// the final fold sends; the prover's terminal and its claim. The transcript
+/// the terminal starts from absorbed the images, as the final fold's has.
 struct Case {
     term: Term,
     images: Vec<Vec<Fp>>,
@@ -493,8 +429,7 @@ fn case(seed: u64, m: usize, n_a: usize, blocks: usize) -> Case {
         .zip(&w)
         .fold(Fp2::ZERO, |a, (&e, &x)| a + e * fp(x as i64));
     let images = pcs::terminal_images(&setup, &tm, &w);
-    let (mut proof, claim) = pcs::terminal(&mut before(&images), &setup, &tm, &point, &images, &w);
-    proof.response = recode(&tm, &proof.response, Profile::Node).expect("an honest response");
+    let (proof, claim) = pcs::terminal(&mut before(&images), &setup, &tm, &point, &images, &w);
     Case {
         term: Term { tm, len, folds: 0 },
         images,
@@ -587,19 +522,6 @@ impl Case {
             },
         }
     }
-
-    fn lanes(&self) -> Vec<Fp> {
-        match &self.proof.response {
-            Response::Lanes(lanes) => lanes.clone(),
-            Response::Rice(_) => panic!("recoded to lanes"),
-        }
-    }
-
-    fn with_lanes(&self, lanes: Vec<Fp>) -> Terminal {
-        let mut p = self.proof.clone();
-        p.response = Response::Lanes(lanes);
-        p
-    }
 }
 
 #[test]
@@ -630,67 +552,6 @@ fn on_synthetic_terminals_the_node_returns_the_provers_claim() {
         assert_eq!(c.node(&c.proof), Ok(c.claim), "m {m}, n_A {n_a}");
         assert_eq!(setup_eval(&c.setup, &c.claim.rho), c.claim.s);
     }
-}
-
-/// Every lane `unpack_lanes` refuses — a lane at `2^63`, a field `2Z + 1`, a
-/// nonzero field past the last coefficient, at each end of the lanes — and
-/// a lane too few, each refused with its message, as `verify::terminal`
-/// refuses it; a lane changed within its fields is refused as natively.
-#[test]
-fn every_lane_unpack_lanes_refuses_is_refused_with_its_message() {
-    let c = case(9, 1, 2, 2);
-    let (w, k, count) = c.term.lanes();
-    let top = isqrt(c.term.tm.s_max) as u64;
-    let mask = (1u64 << w) - 1;
-    let used = c.term.coefficients() - (count - 1) * k;
-    assert!(used < k, "the last lane has a tail: w {w}, k {k}");
-    let honest = c.lanes();
-    assert_eq!(fields(&c.term, &honest).len(), count * k);
-    let field = |lane: Fp, f: u64| Fp::from_u64((lane.to_u64() & !mask) | f);
-    let mut cases: Vec<(String, Vec<Fp>, Option<&str>)> = Vec::new();
-    for at in [0, count - 1] {
-        let mut bad = honest.clone();
-        bad[at] = Fp::from_u64(1 << 63);
-        cases.push((
-            format!("lane {at} at 2^63"),
-            bad,
-            Some("a response lane has a bit past its fields"),
-        ));
-        let mut bad = honest.clone();
-        bad[at] = field(bad[at], 2 * top + 1);
-        cases.push((
-            format!("lane {at}'s first field 2Z + 1"),
-            bad,
-            Some("a response field is above 2Z"),
-        ));
-    }
-    let mut bad = honest.clone();
-    bad[count - 1] = Fp::from_u64(bad[count - 1].to_u64() | 1 << (w as usize * used));
-    cases.push((
-        "a nonzero tail".into(),
-        bad,
-        Some("the last response lane's tail is not zero"),
-    ));
-    let mut bad = honest.clone();
-    bad[1] = Fp::from_u64(bad[1].to_u64() ^ 1 << w);
-    cases.push(("a lane changed within its fields".into(), bad, None));
-    for (name, lanes, message) in cases {
-        let p = c.with_lanes(lanes);
-        let want = c.native(&p).expect_err("verify refuses it");
-        if let Some(m) = message {
-            assert_eq!(want, VerifyError::Opening(m), "{name}");
-        }
-        match c.node(&p) {
-            Err(Refusal::Call(fail)) => assert_eq!(fail.class, want, "{name}"),
-            other => panic!("{name}: {other:?}"),
-        }
-    }
-    let mut short = honest.clone();
-    short.pop();
-    let p = c.with_lanes(short);
-    let want = VerifyError::Opening("the response has the wrong lanes");
-    assert_eq!(c.native(&p), Err(want));
-    assert_eq!(c.node(&p), Err(Refusal::Plan(want)));
 }
 
 /// Every quotient coefficient, partial, image row, `σ_T`, a scan round and
@@ -974,36 +835,34 @@ fn a_batchs_terminal_class_is_its_schedules() {
         let term = Term::new(&s);
         assert_eq!(term.tm, s.terminal);
         assert_eq!(term.folds, s.folds());
-        let images = &o.lanes.folds.last().expect("a fold").successor;
+        let images = &o.proof.folds.last().expect("a fold").successor;
         assert_eq!(images.len(), term.blocks());
         assert!(images.iter().all(|x| x.len() == term.tm.n_a * term.tm.d_a));
-        assert_eq!(o.lanes.terminal.partials.len(), term.blocks());
-        assert_eq!(o.lanes.terminal.tensor.rounds.len() + 1, term.vars());
+        assert_eq!(o.proof.terminal.partials.len(), term.blocks());
+        assert_eq!(o.proof.terminal.tensor.rounds.len() + 1, term.vars());
     }
 }
 
 // -- the shared walk against the whole terminal ----------------------------------------
 
 /// **The walk gives the whole terminal's values** (`docs/spec/recursion.md`
-/// §6.4 items 2 and 3): on every honest batch, its response in lanes or
-/// Rice-coded, the node's opening — `PROFILE`'s shared `B` profile and the
-/// response's walk — leaves the folds and the claims the whole programs
-/// leave.
+/// §6.4 items 2 and 3): on every honest batch, the node's opening —
+/// `PROFILE`'s shared `B` profile and the response's walk — leaves the folds
+/// and the claims the whole programs leave.
 #[test]
 fn the_shared_parts_give_the_whole_programs_claims_on_every_honest_batch() {
     for o in [one(), five(), three()] {
-        for proof in [&o.lanes, &o.rice] {
-            let sh = shards(&o.batch);
-            let kinds = o.kinds(&sh);
-            let (wf, we) = opening_whole(&kinds, &sh, proof, 0, fresh())
-                .unwrap_or_else(|r| panic!("the whole refuses: {r:?}"));
-            let (sf, se) = node(o, proof).unwrap_or_else(|r| panic!("the shared refuse: {r:?}"));
-            assert_eq!(se, we, "the terminal's and the merge's claims");
-            assert_eq!(sf.claims, wf.claims, "the folds' claims");
-            assert_eq!(sf.last, wf.last, "the last fold's pass");
-            assert_eq!(sf.sponge, wf.sponge, "the transcript");
-            assert_eq!(sf.chain, wf.chain, "the consumer chain");
-        }
+        let proof = &o.proof;
+        let sh = shards(&o.batch);
+        let kinds = o.kinds(&sh);
+        let (wf, we) = opening_whole(&kinds, &sh, proof, 0, fresh())
+            .unwrap_or_else(|r| panic!("the whole refuses: {r:?}"));
+        let (sf, se) = node(o, proof).unwrap_or_else(|r| panic!("the shared refuse: {r:?}"));
+        assert_eq!(se, we, "the terminal's and the merge's claims");
+        assert_eq!(sf.claims, wf.claims, "the folds' claims");
+        assert_eq!(sf.last, wf.last, "the last fold's pass");
+        assert_eq!(sf.sponge, wf.sponge, "the transcript");
+        assert_eq!(sf.chain, wf.chain, "the consumer chain");
     }
 }
 
@@ -1012,7 +871,7 @@ fn the_shared_parts_give_the_whole_programs_claims_on_every_honest_batch() {
 #[test]
 fn every_terminal_message_altered_is_refused_alike_by_the_walk_and_the_whole() {
     for o in [one(), three()] {
-        let proof = &o.lanes;
+        let proof = &o.proof;
         let s = schedule(&o.batch);
         let term = Term::new(&s);
         let (folded, _) = node(o, proof).expect("accepted");
@@ -1033,7 +892,7 @@ fn every_terminal_message_altered_is_refused_alike_by_the_walk_and_the_whole() {
 }
 
 /// On B7's synthetic terminals, the walk returns the whole terminal's claim,
-/// and refuses each lane and message the whole refuses with its class.
+/// and refuses each message the whole refuses with its class.
 #[test]
 fn on_synthetic_terminals_the_walk_is_the_whole_terminal() {
     for (seed, m, n_a, blocks) in [
@@ -1045,28 +904,7 @@ fn on_synthetic_terminals_the_walk_is_the_whole_terminal() {
     ] {
         let c = case(seed, m, n_a, blocks);
         assert_eq!(c.node(&c.proof), c.whole(&c.proof), "m {m}, n_A {n_a}");
-        let (w, k, count) = c.term.lanes();
-        let top = isqrt(c.term.tm.s_max) as u64;
-        let mask = (1u64 << w) - 1;
-        let honest = c.lanes();
         let mut bad: Vec<(&str, Terminal)> = Vec::new();
-        for (name, at, x) in [
-            ("a first lane past its fields", 0, Fp::from_u64(1 << 63)),
-            (
-                "a last field above 2Z",
-                count - 1,
-                Fp::from_u64((honest[count - 1].to_u64() & !mask) | (2 * top + 1)),
-            ),
-            (
-                "a lane within its fields",
-                count / 2,
-                Fp::from_u64(honest[count / 2].to_u64() ^ 1 << w),
-            ),
-        ] {
-            let mut lanes = honest.clone();
-            lanes[at] = x;
-            bad.push((name, c.with_lanes(lanes)));
-        }
         let mut p = c.proof.clone();
         bump(&mut p.setup.s);
         bad.push(("s_T", p));
@@ -1075,11 +913,14 @@ fn on_synthetic_terminals_the_walk_is_the_whole_terminal() {
         bad.push(("a quotient", p));
         for (name, p) in &bad {
             let whole = c.whole(p).err();
-            assert!(whole.is_some(), "m {m}, k {k}: {name}: the whole refuses");
+            assert!(
+                whole.is_some(),
+                "m {m}, n_A {n_a}: {name}: the whole refuses"
+            );
             assert_eq!(
                 c.node(p).err().as_ref().map(Refusal::class),
                 whole.as_ref().map(Refusal::class),
-                "m {m}, k {k}: {name}"
+                "m {m}, n_A {n_a}: {name}"
             );
         }
     }

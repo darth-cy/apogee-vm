@@ -96,28 +96,6 @@ impl Default for Merge {
     }
 }
 
-/// The terminal's response `z` (`docs/spec/pcs.md` §7.2, R7) in one of its
-/// two encodings. Either is the same proof: the transcript absorbs `z`'s
-/// lanes whichever the wire carries, so one converts to the other
-/// (`crate::verify::recode`) and both verify alike.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Response {
-    /// v2.0.0's Rice code, the native profile's: each coefficient zigzagged,
-    /// `⌊log₂ σ⌋` low bits and the rest in unary, `σ² = S_max/N_z`.
-    Rice(Vec<u8>),
-    /// The lanes themselves, the node profile's: a node absorbs what it reads.
-    Lanes(Vec<Fp>),
-}
-
-/// Which of the response's encodings a proof carries (R7).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Profile {
-    /// Rice-coded, the shorter: for a verifier that runs natively.
-    Native,
-    /// In lanes: for a recursion node.
-    Node,
-}
-
 /// The evaluated terminal (paper §8.2; `docs/spec/pcs.md` §7.2, R5–R7), whose
 /// inner images the final fold sent: every partial, the nonce, the response,
 /// the quotients of (159) and (160), and the scan of (159)'s `A_term` part;
@@ -128,7 +106,10 @@ pub struct Terminal {
     /// Every block's partial `e_i` (R6).
     pub partials: Vec<Vec<Fp>>,
     pub nonce: u32,
-    pub response: Response,
+    /// The response `z` (`docs/spec/pcs.md` §7.2, R7), Rice-coded, its one
+    /// encoding: each coefficient zigzagged, `⌊log₂ σ⌋` low bits and the
+    /// rest in unary, `σ² = S_max/N_z`. The transcript absorbs `z`'s lanes.
+    pub response: Vec<u8>,
     /// `r_k` for each row `k < n_A` of (159), then `r_e` for (160): each the
     /// `d − 1` coefficients of the row's exact quotient by `X^d + 1`.
     pub quotients: Vec<Vec<Fp>>,
@@ -158,7 +139,7 @@ impl Default for Proof {
                 },
                 partials: Vec::new(),
                 nonce: 0,
-                response: Response::Rice(Vec::new()),
+                response: Vec::new(),
                 quotients: Vec::new(),
                 setup: Scan::default(),
                 merge: Merge::default(),

@@ -11,7 +11,7 @@ use transcript::Transcript;
 
 use crate::contract::kappa;
 use crate::params::{lanes, Level, Method, Schedule, Shape, Terminal, D_C, D_F2};
-use crate::proof::{Commitment, Fold, Profile, Proof, Response, Round, Tensor};
+use crate::proof::{Commitment, Fold, Proof, Round, Tensor};
 use crate::relation::{Claim, Layout, Opening, PackGroup, Pat, Patterns, Public, CHUNK};
 use crate::ring::{embed_eval, eval, fp, powers, trace_weights};
 use crate::sample::fold_challenges;
@@ -762,75 +762,21 @@ pub fn pack_lanes(z: &[i64], s_max: u128) -> Vec<Fp> {
         .collect()
 }
 
-/// [`pack_lanes`]' inverse, for `n` coefficients: refuses a lane count other
-/// than `⌈n/k⌉`, a lane with a bit at or above `k·w`, a field above `2Z` and
-/// a nonzero field past the last coefficient, so that every lane is below
-/// `2^63 < p` and the lanes accepted are the one encoding of the `z` returned.
-pub fn unpack_lanes(packed: &[Fp], n: usize, s_max: u128) -> Result<Vec<i64>, Error> {
-    let top = isqrt(s_max) as u64;
-    let (w, k) = lanes(s_max);
-    let w = w as usize;
-    check(
-        packed.len() == n.div_ceil(k),
-        "the response has the wrong lanes",
-    )?;
-    let mut z = Vec::with_capacity(n);
-    for lane in packed {
-        let v = lane.to_u64();
-        check(
-            v >> (w * k) == 0,
-            "a response lane has a bit past its fields",
-        )?;
-        for i in 0..k {
-            let f = (v >> (w * i)) & ((1u64 << w) - 1);
-            if z.len() < n {
-                check(f <= 2 * top, "a response field is above 2Z")?;
-                z.push(f as i64 - top as i64);
-            } else {
-                check(f == 0, "the last response lane's tail is not zero")?;
-            }
-        }
-    }
-    Ok(z)
-}
-
-/// The terminal's response from either encoding (R7): `z`, held to
-/// `‖z‖² ≤ S_max` on the integers (paper Lemma 10.34, terminal), and the
-/// lanes the transcript absorbs — read, or packed from the Rice-decoded `z`,
-/// which the bound keeps in `[−Z, Z]`. Rice is decoded under its unary cap.
-pub fn response(tm: &Terminal, r: &Response) -> Result<(Vec<i64>, Vec<Fp>), Error> {
+/// The terminal's response from its Rice `code` (R7), decoded under its
+/// unary cap: `z`, held to `‖z‖² ≤ S_max` on the integers (paper Lemma 10.34,
+/// terminal), and the lanes the transcript absorbs, packed from `z`, which
+/// the bound keeps in `[−Z, Z]`.
+pub fn response(tm: &Terminal, code: &[u8]) -> Result<(Vec<i64>, Vec<Fp>), Error> {
     let n = tm.m * tm.d_a;
-    let z = match r {
-        Response::Rice(bytes) => {
-            let k = rice_k(tm);
-            let max_unary = ((2 * isqrt(n as u128 * tm.s_max)) >> k) as usize + n;
-            rice_decode(bytes, n, k, max_unary)?
-        }
-        Response::Lanes(packed) => unpack_lanes(packed, n, tm.s_max)?,
-    };
+    let k = rice_k(tm);
+    let max_unary = ((2 * isqrt(n as u128 * tm.s_max)) >> k) as usize + n;
+    let z = rice_decode(code, n, k, max_unary)?;
     let norm = z.iter().fold(0u128, |a, &x| {
         a.saturating_add((x as i128 * x as i128) as u128)
     });
     check(norm <= tm.s_max, "the terminal response exceeds its bound")?;
-    let packed = match r {
-        Response::Rice(_) => pack_lanes(&z, tm.s_max),
-        Response::Lanes(packed) => packed.clone(),
-    };
+    let packed = pack_lanes(&z, tm.s_max);
     Ok((z, packed))
-}
-
-/// `z`, within its bound, in `profile`'s encoding (R7).
-pub fn encode(tm: &Terminal, z: &[i64], profile: Profile) -> Response {
-    match profile {
-        Profile::Native => Response::Rice(rice_encode(z, rice_k(tm))),
-        Profile::Node => Response::Lanes(pack_lanes(z, tm.s_max)),
-    }
-}
-
-/// A response in `profile`'s encoding: the same `z`, so the same proof under
-/// the same transcript (R7). Refuses what [`response`] refuses.
-pub fn recode(tm: &Terminal, r: &Response, profile: Profile) -> Result<Response, Error> {
-    Ok(encode(tm, &response(tm, r)?.0, profile))
 }
 
 /// The terminal scan's weight (`docs/spec/pcs.md` §7.2): `ω_T((k·m + j)·d +

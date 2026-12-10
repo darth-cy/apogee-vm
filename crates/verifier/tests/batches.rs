@@ -20,14 +20,11 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use emulator::GuestIo;
 use field::{Fp, Fp2};
-use pcs_verify::proof::Profile;
-use pcs_verify::verify::recode;
-use pcs_verify::{Schedule, Shape};
 use verifier::{verify_block, BlockProof, SetupClaim, VerifyError, VerifyingKey};
 use verifier_core::wire::Writer;
 use verifier_core::{
-    check_setup_claim, derive_global_phase, opening_shape, verify_global_memory,
-    verify_opening_batch, verify_shard_local, ColumnClaims, Response, Setup,
+    check_setup_claim, derive_global_phase, verify_global_memory, verify_opening_batch,
+    verify_shard_local, ColumnClaims, Setup,
 };
 
 /// Step 12's refusal.
@@ -274,45 +271,25 @@ fn reference() -> (VerifyingKey, BlockProof) {
 /// (`docs/spec/proof.md` §6, §9; `docs/spec/pcs.md` §4.1, §7.2, §7.3): one
 /// bit flipped on the wire in each of the seven messages stage B adds to an
 /// opening — batch 0's first fold's `σ_S`, the first value of its scan's first
-/// round, and its `s`; the response's first lane; the terminal's first
+/// round, and its `s`; the response's Rice code; the terminal's first
 /// quotient coefficient; the first value of the merge's first round; and
-/// `s*`. Batch 0's response is carried in lanes, the node profile, which
-/// verifies as the native one does, to the same claims (R7). The bit is the
-/// low one of the message's first byte, so each copy decodes, to another
-/// opening, and `verify_block` refuses it as `Opening`, never by a panic.
+/// `s*`. The bit is the low one of the message's first byte, so each copy
+/// decodes, to another opening, and `verify_block` refuses it as `Opening`,
+/// never by a panic.
 #[test]
 #[ignore = "proves the add/sub statement, 3.9 GB"]
 fn the_reference_proofs_seven_bit_flipped_copies_are_refused() {
     let (vk, block) = reference();
     let public = block.statement();
     let verify = |b: &BlockProof| verify_block(&vk, b, public, 0);
-    let claims = verify(&block).unwrap_or_else(|e| panic!("the reference proof verifies: {e}"));
-
-    // Batch 0's response in lanes, under the batch's schedule.
-    let mut node = block.clone();
-    let o = &node.openings[0];
-    let shapes: Vec<Shape> = node.shards[o.start as usize..o.end as usize]
-        .iter()
-        .map(|p| {
-            let circuit = vk.circuit(p.family).expect("a family of the key");
-            opening_shape(&circuit.artifact)
-        })
-        .collect();
-    let s = Schedule::new(&shapes).expect("a table plans the batch");
-    let terminal = &mut node.openings[0].opening.terminal;
-    terminal.response =
-        recode(&s.terminal, &terminal.response, Profile::Node).expect("an honest response");
-    assert_eq!(verify(&node), Ok(claims), "the node profile");
+    verify(&block).unwrap_or_else(|e| panic!("the reference proof verifies: {e}"));
 
     // Each message's first byte: its value's, first met in batch 0's
     // opening, the seven in wire order.
-    let bytes = node.to_bytes();
-    let (start, len) = opening_at(&node, 0);
-    let opening = &node.openings[0].opening;
+    let bytes = block.to_bytes();
+    let (start, len) = opening_at(&block, 0);
+    let opening = &block.openings[0].opening;
     let (fold, t) = (&opening.folds[0], &opening.terminal);
-    let Response::Lanes(lanes) = &t.response else {
-        unreachable!("recoded to lanes")
-    };
     let at = |value: &[u8]| {
         let within = bytes[start..start + len]
             .windows(value.len())
@@ -327,7 +304,7 @@ fn the_reference_proofs_seven_bit_flipped_copies_are_refused() {
             at(&fold.setup.rounds[0][0].to_bytes()),
         ),
         ("s", at(&fold.setup.s.to_bytes())),
-        ("a lane", at(&lanes[0].to_bytes())),
+        ("the response", at(&t.response)),
         (
             "a quotient's coefficient",
             at(&t.quotients[0][0].to_bytes()),
@@ -346,7 +323,7 @@ fn the_reference_proofs_seven_bit_flipped_copies_are_refused() {
         flipped[byte] ^= 1;
         let copy = BlockProof::from_bytes(&flipped)
             .unwrap_or_else(|e| panic!("{name}: the copy decodes: {e}"));
-        assert_ne!(copy.openings[0], node.openings[0], "{name}");
+        assert_ne!(copy.openings[0], block.openings[0], "{name}");
         let got = catch_unwind(AssertUnwindSafe(|| verify(&copy)));
         assert!(
             matches!(got, Ok(Err(VerifyError::Opening(_)))),

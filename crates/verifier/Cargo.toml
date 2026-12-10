@@ -17,9 +17,6 @@ verifier-core.workspace = true
 # does `tests/cli.rs` for its synthetic final proof.
 constraints.workspace = true
 field.workspace = true
-# `tests/batches.rs` recodes an opening's response to the node profile, under
-# its batch's schedule.
-pcs-verify.workspace = true
 # The suites prove the statements they verify through
 # `crates/prover/tests/common`.
 prover.workspace = true
