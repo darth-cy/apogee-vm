@@ -10,5 +10,3 @@ field.workspace = true
 poly.workspace = true
 transcript.workspace = true
 
-[dev-dependencies]
-test-support.workspace = true

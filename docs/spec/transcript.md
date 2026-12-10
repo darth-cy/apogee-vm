@@ -137,7 +137,7 @@ chunks) or
 ## 4. Tags
 
 `Tag = u64`: `constants::transcript_tags`, 37 tags numbered from 1 to 43 and named by
-`transcript_tags::NAMES[tag − 1]`; 0 is not a tag, and 13, 17, 24, 30, 37 and 42 are retired, never
+`transcript_tags::NAMES[tag − 1]`; 0 is not a tag, and 6, 13, 17, 24, 30, 37 and 42 are retired, never
 to be reassigned.
 Kinds: **S** scalars, `Fp` or `Fp2` (†† marks `Fp2`, two lanes a value), **B** bytes, **C**
 challenge. Where: G1–G9, the shard transcript and the batch transcript are
@@ -152,9 +152,9 @@ circuit check [streaming.md](streaming.md) §7; a recursion node's lists, seals 
 | 1 | `PROTOCOL_SUITE` | S | G1: `[PROTOCOL_VERSION, layer]` |
 | 2 | `PUBLIC_INPUTS` | S | G6: `io_digest`'s 8 lanes; `io_digest`'s sponge: `[d_in, d_out]` |
 | 3 | `SUMCHECK_ROUND` | S †† | a sumcheck round's coefficients |
-| 4 | `SUMCHECK_CHALLENGE` | C | a round's challenge; first, a zerocheck's eq-randomizers |
+| 4 | `SUMCHECK_CHALLENGE` | C | a sumcheck round's challenge |
 | 5 | `WITNESS_DIGEST` | S | `sumcheck::witness_digest`'s sponge, and its result † |
-| 6 | `SUMCHECK_FINAL_EVALS` | S †† | the zerocheck's final evaluations † |
+| 6 | — | | retired with the standalone zerocheck: no message carries it |
 | 7 | `PUBLIC_INPUT_STREAM` | B | the input's digest, `d_in`: the input |
 | 8 | `PUBLIC_OUTPUT_STREAM` | B | the output's digest, `d_out`: the output |
 | 9 | `PROGRAM_IDENTITY` | S | identity: `[code_version]`; G5: the identity's 8 lanes |

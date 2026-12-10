@@ -4,13 +4,12 @@
 use constants::transcript_tags as tags;
 
 /// Every tag by its constant, with its name, in number order.
-const TAGS: [(u64, &str); 37] = [
+const TAGS: [(u64, &str); 36] = [
     (tags::PROTOCOL_SUITE, "PROTOCOL_SUITE"),
     (tags::PUBLIC_INPUTS, "PUBLIC_INPUTS"),
     (tags::SUMCHECK_ROUND, "SUMCHECK_ROUND"),
     (tags::SUMCHECK_CHALLENGE, "SUMCHECK_CHALLENGE"),
     (tags::WITNESS_DIGEST, "WITNESS_DIGEST"),
-    (tags::SUMCHECK_FINAL_EVALS, "SUMCHECK_FINAL_EVALS"),
     (tags::PUBLIC_INPUT_STREAM, "PUBLIC_INPUT_STREAM"),
     (tags::PUBLIC_OUTPUT_STREAM, "PUBLIC_OUTPUT_STREAM"),
     (tags::PROGRAM_IDENTITY, "PROGRAM_IDENTITY"),
@@ -45,10 +44,10 @@ const TAGS: [(u64, &str); 37] = [
 ];
 
 /// The retired numbers: no message of the format carries them, and none is
-/// reassigned. 17, 24, 37 and 42 are the fixed statement order's window
-/// list, the time windows, the shard records' chain and the batch shapes
-/// (`docs/spec/transcript.md` §4).
-const RETIRED: [u64; 6] = [13, 17, 24, 30, 37, 42];
+/// reassigned. 6, 17, 24, 37 and 42 are the standalone zerocheck's final
+/// evaluations, the fixed statement order's window list, the time windows, the
+/// shard records' chain and the batch shapes (`docs/spec/transcript.md` §4).
+const RETIRED: [u64; 7] = [6, 13, 17, 24, 30, 37, 42];
 
 /// `NAMES` has one entry per number from 1 to 43, G6a's `SHARD_POSITION` the
 /// last: each tag's own name at `tag − 1`, and `"RETIRED"` at the retired
@@ -64,8 +63,13 @@ fn every_number_is_a_named_tag_or_retired() {
     // The retired numbers, still named so that none is reassigned, are the
     // numbers the format retired.
     assert_eq!(
-        [tags::MEMORY_WINDOWS, tags::SHARD_RECORD, tags::BATCH_SHAPE],
-        [17, 37, 42]
+        [
+            tags::SUMCHECK_FINAL_EVALS,
+            tags::MEMORY_WINDOWS,
+            tags::SHARD_RECORD,
+            tags::BATCH_SHAPE
+        ],
+        [6, 17, 37, 42]
     );
     for (tag, name) in TAGS {
         assert_eq!(tags::NAMES[tag as usize - 1], name, "tag {tag}");

@@ -4,8 +4,8 @@
 //! binds.
 
 use constants::transcript_tags::{
-    PUBLIC_INPUTS, PUBLIC_INPUT_STREAM, PUBLIC_OUTPUT_STREAM, SUMCHECK_CHALLENGE,
-    SUMCHECK_FINAL_EVALS, SUMCHECK_ROUND,
+    PUBLIC_INPUTS, PUBLIC_INPUT_STREAM, PUBLIC_OUTPUT_STREAM, SUMCHECK_CHALLENGE, SUMCHECK_ROUND,
+    WITNESS_DIGEST,
 };
 use field::{Fp, Fp2, A64_C5};
 use test_support::Rng;
@@ -147,7 +147,7 @@ fn every_difference_in_the_messages_moves_the_challenge() {
         &|_| {},
         &|t| t.append_scalars(SUMCHECK_ROUND, &[]),
         &|t| t.append_scalar(SUMCHECK_ROUND, a),
-        &|t| t.append_scalar(SUMCHECK_FINAL_EVALS, a),
+        &|t| t.append_scalar(WITNESS_DIGEST, a),
         &|t| t.append_scalars(SUMCHECK_ROUND, &[a, z]),
         &|t| {
             t.append_scalar(SUMCHECK_ROUND, a);

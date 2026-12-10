@@ -2,16 +2,14 @@
 //! on its own.
 //!
 //!     cargo run --release -p bench                        # every routine
-//!     cargo run --release -p bench -- zerocheck-verify    # just this one
+//!     cargo run --release -p bench -- gkr-prove           # just this one
 //!     cargo run --release -p bench -- --list
 //!     cargo run --release -p bench -- block <elf> <input> <advice> [<journal>]
 //!
 //! Routines are independent: each builds its own data from its own stream off
 //! the one seed, prints its own table, and shares nothing but the timing
 //! helpers. Running one alone gives the same number as running it with the
-//! others. That matters because the setup costs are not small — the zerocheck
-//! routines each spend seconds digesting a 2^20-row witness before they measure
-//! anything — and there is no reason to pay for a routine you did not ask for.
+//! others, and there is no reason to pay for a routine you did not ask for.
 //!
 //! `block` is the one routine over files: it proves one block of a guest at
 //! `K = 32` and reports its costs (`block.rs`). It needs its files, so a bare
@@ -23,14 +21,11 @@ mod block;
 mod field_arith;
 mod gkr_prove;
 mod poly_bind;
-mod square;
 mod timing;
-mod zerocheck_prove;
-mod zerocheck_verify;
 
 /// Every routine: selector, one line of what it measures, and the entry point.
 /// The order here is the order a bare `cargo run` runs them in.
-const ROUTINES: [(&str, &str, fn()); 5] = [
+const ROUTINES: [(&str, &str, fn()); 3] = [
     (
         "field-arith",
         "Fp mul, Fp2 mul, Fp2·Fp and Fp2 inverse against ark-ff",
@@ -40,16 +35,6 @@ const ROUTINES: [(&str, &str, fn()); 5] = [
         "poly-bind",
         "lift plus the full bind chain of a u32 column at 2^20",
         poly_bind::run,
-    ),
-    (
-        "zerocheck-prove",
-        "zerocheck prove wall-clock and peak polynomial memory at 2^20",
-        zerocheck_prove::run,
-    ),
-    (
-        "zerocheck-verify",
-        "sumcheck verification against naive verification at 2^22",
-        zerocheck_verify::run,
     ),
     (
         "gkr-prove",

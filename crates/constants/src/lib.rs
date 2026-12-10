@@ -45,11 +45,8 @@ pub mod transcript_tags {
     /// Scalars. One sumcheck round polynomial's coefficients.
     pub const SUMCHECK_ROUND: u64 = 3;
 
-    /// Challenge. Every challenge a sumcheck draws: first the `n` eq-randomizers
-    /// `r` that fix the zerocheck's equality polynomial, then the per-round
-    /// challenge for the round just absorbed. One tag, one kind; the two roles
-    /// are separated by their fixed position in the transcript script, not by
-    /// their tag.
+    /// Challenge. A sumcheck round's challenge, binding the variable of the
+    /// round just absorbed.
     pub const SUMCHECK_CHALLENGE: u64 = 4;
 
     /// Scalars. The digest that binds a witness's columns to the transcript
@@ -58,8 +55,9 @@ pub mod transcript_tags {
     /// `crates/sumcheck`.
     pub const WITNESS_DIGEST: u64 = 5;
 
-    /// Scalars. A sumcheck's `final_evals`: the claimed value of every input
-    /// polynomial at the fully bound point, absorbed before any later challenge.
+    /// **Retired** with the standalone zerocheck (`docs/spec/transcript.md`
+    /// §4): no message of the format carries 6. The number stays named so that
+    /// it is never reassigned.
     pub const SUMCHECK_FINAL_EVALS: u64 = 6;
 
     /// Bytes. The statement's public input inside `io_digest`'s own sponge.
@@ -266,7 +264,7 @@ pub mod transcript_tags {
     /// diffable against the order `docs/spec/proof.md` §2 specifies.
     ///
     /// One entry per number from 1 to the last tag: the tag's name, or
-    /// `"RETIRED"` at the retired 13, 17, 24, 30, 37 and 42. The lookup itself
+    /// `"RETIRED"` at the retired 6, 13, 17, 24, 30, 37 and 42. The lookup itself
     /// lives in `checker::tape`.
     pub const NAMES: [&str; 43] = [
         "PROTOCOL_SUITE",
@@ -274,7 +272,7 @@ pub mod transcript_tags {
         "SUMCHECK_ROUND",
         "SUMCHECK_CHALLENGE",
         "WITNESS_DIGEST",
-        "SUMCHECK_FINAL_EVALS",
+        "RETIRED",
         "PUBLIC_INPUT_STREAM",
         "PUBLIC_OUTPUT_STREAM",
         "PROGRAM_IDENTITY",

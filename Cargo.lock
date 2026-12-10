@@ -150,7 +150,6 @@ dependencies = [
  "host",
  "poly",
  "rayon",
- "sumcheck",
  "test-support",
  "transcript",
  "verifier-core",
@@ -981,7 +980,6 @@ dependencies = [
  "constants",
  "field",
  "poly",
- "test-support",
  "transcript",
 ]
 

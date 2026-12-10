@@ -15,9 +15,7 @@ cargo run --release -p bench -- block <elf> <input> <advice> [<journal>]
 ```
 
 The routines time one component each, over their own data: `field-arith` (`Fp` and `Fp2` against
-`ark-ff`),
-`poly-bind`, `zerocheck-prove`, `zerocheck-verify` and `gkr-prove`. Their numbers are
-machine-dependent and internal.
+`ark-ff`), `poly-bind` and `gkr-prove`. Their numbers are machine-dependent and internal.
 
 `block` is the one routine over files, and a bare run leaves it out. It proves one ordinary block:
 a guest's ELF, public input and advice, read from the files named, under

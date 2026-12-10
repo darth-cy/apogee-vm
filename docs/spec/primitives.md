@@ -1,7 +1,8 @@
 # Primitives: the field, polynomials, sumcheck
 
-The A64-C5 field and its quadratic extension, multilinear polynomials and the zerocheck. The byte
-encoding of a field element (§1) and the polynomial index convention (§2) are defined here.
+The A64-C5 field and its quadratic extension, multilinear polynomials and the sumcheck's rounds.
+The byte encoding of a field element (§1) and the polynomial index convention (§2) are defined
+here.
 
 - All of it is this repository's code: concrete types, no field trait, no `unsafe`, assembly or
   intrinsics. `field`, `poly` and `sumcheck` are `#![no_std]` and build for the guest
@@ -78,42 +79,20 @@ rather than return an error.
 
 ## 3. The sumcheck
 
-`crates/sumcheck` proves that a gate vanishes on the cube. A `sumcheck::Gate` is a sum of
-`GateTerm`s `coef·x_a·x_b`, the second factor optional, over input columns of `n` variables:
-degree at most 2 in each variable, by construction.
+`crates/sumcheck` holds one type the proving stack uses: `SumcheckProof { rounds: Vec<[Fp2; 4]>,
+final_evals: Vec<Fp2> }`, the proof of each layer transition in a `gkr_verify::GkrProof`. GKR's
+layer sumcheck ([gkr.md](gkr.md) §5) runs it, in `gkr::prove_sumcheck` and
+`gkr_verify::verify_sumcheck`.
 
-`G(y) = 0` on all of `{0,1}^n` is proved as the sumcheck `0 = Σ_y eq(r, y)·G(y)` at a random
-`r ∈ Fp2^n`. `eq·G` has degree at most 3 in each variable, so a round polynomial is a cubic and a
-round message its four `Fp2` coefficients `[c0, c1, c2, c3]`, ascending — four whatever the gate,
-so a proof's shape depends on `n` and the number of inputs alone. A coefficient `coef` is a base
-literal; the rounds, the challenges and `final_evals` are `Fp2`.
+Each round polynomial is a cubic, sent as its four `Fp2` coefficients `[c0, c1, c2, c3]`,
+ascending: four whatever the layer, so a proof's shape depends on its variables and inputs alone.
+Round `i` absorbs `g_i` as one `SUMCHECK_ROUND` message ([transcript.md](transcript.md) §4) and
+draws one `SUMCHECK_CHALLENGE`, `ρ_i`, which binds variable `i`. Before absorbing `g_i` the
+verifier checks `g_i(0) + g_i(1)` against the claim it inherits: for `g_0` the claim the sumcheck
+starts from, after it `g_{i−1}(ρ_{i−1})`. The last, `g_{n−1}(ρ_{n−1})`, is the caller's to check,
+and `final_evals` are the values it checks it with.
 
-`prove_zerocheck` and `verify_zerocheck` run one schedule, under the tags of
-[transcript.md](transcript.md) §4:
-
-```text
-1   the caller binds the columns to the transcript
-2   r_0 … r_{n−1}                                      n × SUMCHECK_CHALLENGE
-3   for i in 0..n:   g_i, one message of four          SUMCHECK_ROUND
-                     ρ_i, binding variable i           SUMCHECK_CHALLENGE
-4   final_evals: each input column at ρ, one message   SUMCHECK_FINAL_EVALS
-```
-
-The verifier checks the proof's shape, then `g_0(0) + g_0(1) = 0` and
-`g_i(0) + g_i(1) = g_{i−1}(ρ_{i−1})`, each before absorbing `g_i`, and, with `final_evals`
-absorbed, `g_{n−1}(ρ_{n−1}) = eq(r, ρ)·G(final_evals)`. It returns
-`SumcheckClaim { point: ρ, final_evals }` or a `SumcheckError`, and does not panic on a proof.
-
-That last check is one equation over all the claimed evaluations and ties none of them to its
-column: the caller owes a binding of each at `ρ`, as it owes step 1. The step 1 its callers use is
-`witness_digest`, a hash and not a commitment: a sponge of its own absorbs `[column count, n]` and
-each column's base cells under `WITNESS_DIGEST`, ends in `digest()`, and its 8 lanes enter the
-transcript under the same tag.
-
-**What uses it.** No proof in the system is this zerocheck, and no circuit is made of its `Gate`
-([gkr.md](gkr.md) §3). The proving stack takes one type from the crate,
-`SumcheckProof { rounds: Vec<[Fp2; 4]>, final_evals }`, as each layer of a `gkr_verify::GkrProof`.
-The GKR layer sumcheck ([gkr.md](gkr.md) §5) repeats step 3's rounds and checks under the same two
-tags, from a batched claim instead of 0 and to a final check of its own, in `gkr::prove_sumcheck`
-and `gkr_verify::verify_sumcheck`. `prove_zerocheck` and `verify_zerocheck` are called only by
-tests and `tools/bench`.
+The crate also holds `witness_digest`, with which tests that run GKR directly bind their columns
+to the transcript before any challenge: a hash and not a commitment. A sponge of its own absorbs
+`[column count, n]` and each column's base cells under `WITNESS_DIGEST`, ends in `digest()`, and
+its 8 lanes enter the transcript under the same tag. No proof path uses it.

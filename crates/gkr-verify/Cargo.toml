@@ -14,7 +14,5 @@ field.workspace = true
 poly.workspace = true
 # `SumcheckProof`, the sumcheck's fixed round shape, is a layer transition's
 # proof.
-# Nothing else of `sumcheck` is used: `prove_zerocheck` and `verify_zerocheck`
-# are standalone entry points the engine deliberately does not call.
 sumcheck.workspace = true
 transcript.workspace = true
