@@ -826,8 +826,8 @@ pub fn terminal_weight_at(tm: &Terminal, alpha: Fp2, w: &[Fp2], za: &[Fp2], rho:
 /// `w̃(point) = value` on the final fold's successor, `len` entries whose
 /// blocks' inner images `images` the final fold sent and the transcript has
 /// absorbed (R6): (159) and (160) as identities at `α_T`, drawn after every
-/// input of every row (R5), then (161); the response read from either
-/// encoding and absorbed as its lanes (R7). Reads no setup and forms no ring
+/// input of every row (R5), then (161); the response read from its Rice
+/// encoding (form byte 0) and absorbed as its lanes (R7). Reads no setup and forms no ring
 /// product: (159)'s `A_term` part is the prover's `σ_T`, proved by its scan.
 /// Returns the scan's setup claim, unchecked.
 pub fn terminal(
