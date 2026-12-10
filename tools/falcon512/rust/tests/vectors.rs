@@ -1,7 +1,7 @@
-//! The shared vectors, `tools/falcon512/vectors.json`, which the JS and
-//! Python suites read too: HashToPoint's points, the key digests, addresses
-//! and their texts as all three implementations compute them, address texts
-//! every parser reads or refuses, signatures each made, and malformed
+//! The shared vectors, `tools/falcon512/vectors.json`, which the JS suite
+//! reads too: HashToPoint's points, the key digests, addresses and their
+//! texts as both implementations compute them, address texts every parser
+//! reads or refuses, signatures each signer made, and malformed
 //! signatures, keys and contexts every verifier refuses. `standard_kat` is
 //! `kat.rs`'s.
 
@@ -52,7 +52,7 @@ fn address_texts_read_as_the_vectors_say() {
     }
 }
 
-/// Signatures made by each implementation verify here.
+/// Signatures made by each signer verify here.
 #[test]
 fn every_implementations_signatures_verify() {
     for v in vectors("signatures") {

@@ -9,14 +9,13 @@ signature does not verify here, nor the reverse. K is a sponge over the key, and
 K's first 32 bytes, written `0x`, 64 hex digits and an 8-digit checksum. The construction is
 specified in `docs/spec/precompiles.md`, “HashToPoint” in the section “The Falcon-512 lattice check”.
 
-Three implementations, each with its own suite. These packages live here temporarily and will move
-to their own repositories.
+Two implementations, each with its own suite. These packages live here temporarily and will move to
+their own repositories.
 
 | Directory | Implementation | Suite |
 |---|---|---|
 | `rust/` | crate `apogee-falcon512`: keys from a seed, signing, the verifier the guest SDK's is held to, and the forms a guest is advised a key and a signature in (`key_advice`, `signature_advice`) | `cargo test -p apogee-falcon512` |
 | `js/` | ES modules, no dependencies, Node.js ≥ 20 and browsers; also user addresses (below) | `node --test` in `js/` |
-| `python/` | package `apogee_falcon512`, standard library only, Python ≥ 3.9 | `python3 -m unittest discover -s tests` in `python/` |
 
 ## User addresses (JavaScript only)
 
@@ -38,8 +37,8 @@ address      = K(pk)[0..32]
 and returns the keys, the address and its text. The keygen is the reference implementation's, bit
 for bit, so the same phrase, passphrase and index recover the same keys and address everywhere.
 `js/README.md` has the API, and `js/test/fixtures/recovery.json` holds its vectors: the official
-BIP39 vectors, address seeds, and keys from the compiled reference C. The Rust and Python packages
-sign and verify, but derive no user addresses.
+BIP39 vectors, address seeds, and keys from the compiled reference C. The Rust package signs and
+verifies, but derives no user addresses.
 
 ## `vectors.json`
 
@@ -57,17 +56,17 @@ Every suite reads all of it. Bytes are lowercase hex.
 - `address_text`: `{case, text, address}`, departures from the real key's text, each refused
   (`address` null): `checksum_digit` and `address_digit` (one digit changed), `73_hex_digits`,
   `non_hex_digit` and `no_0x`; and `uppercase`, its digits in uppercase, which reads as the address.
-- `signatures`: `{signer, pk, msg, context, sig}`, two per implementation, each signed under a key
-  that implementation generated: an empty message under the empty context and a 92-byte message under
-  a 20-byte context.
-- `malformed`: `{case, pk, msg, context, sig}`, each one departure from the Python 92-byte signature,
-  whose `s2` has a zero coefficient: `negative_zero` (that zero's sign bit set, the same `s2` to a
-  lenient decoder), `padding_byte_bit` (a one in the first whole padding byte), `last_byte_bit` (a one
-  after the last coefficient, inside its byte), `header_0x29`, `one_byte_short`,
-  `key_coefficient_16383` (the key's first coefficient set to 2^14 − 1 ≥ q), `wrong_context` (the
-  context's last bit flipped), and `context_256_bytes` (a signature under a 256-byte context, valid
-  but for the context's length). Every verifier refuses each.
+- `signatures`: `{signer, pk, msg, context, sig}`, two per signer, each signed under a key that
+  signer generated: an empty message under the empty context and a 92-byte message under a 20-byte
+  context.
+- `malformed`: `{case, pk, msg, context, sig}`, each one departure from the `python` signer's
+  92-byte signature, whose `s2` has a zero coefficient: `negative_zero` (that zero's sign bit set,
+  the same `s2` to a lenient decoder), `padding_byte_bit` (a one in the first whole padding byte),
+  `last_byte_bit` (a one after the last coefficient, inside its byte), `header_0x29`,
+  `one_byte_short`, `key_coefficient_16383` (the key's first coefficient set to 2^14 − 1 ≥ q),
+  `wrong_context` (the context's last bit flipped), and `context_256_bytes` (a signature under a
+  256-byte context, valid but for the context's length). Every verifier refuses each.
 
-All three implementations computed `hash_to_point`, `key_digest` and the `address_text` verdicts and
-agreed; each verifies every `signatures` entry and the KAT through its core, and refuses every
+Both implementations compute `hash_to_point`, `key_digest` and the `address_text` verdicts as
+recorded; each verifies every `signatures` entry and the KAT through its core, and refuses every
 `malformed` entry.

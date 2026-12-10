@@ -720,8 +720,8 @@ fn falcon512_refuses_each_alteration() {
 
 /// The SDK's verifier agrees with the other implementations on
 /// `tools/falcon512/vectors.json`, each key and signature converted as a host
-/// converts them. Every signature there verifies under its context: two each
-/// from the Rust, JavaScript and Python libraries. The conversion refuses the
+/// converts them. Every signature there verifies under its context: two from
+/// each of the three signers it names. The conversion refuses the
 /// malformed signature under `0x29` and the one a byte short; every other
 /// malformed case ends its own execution, including the two a lenient
 /// decoder would pass: negative zero, and a one bit after the last

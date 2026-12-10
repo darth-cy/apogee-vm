@@ -123,8 +123,8 @@ time the signer. Verification uses only public data.
 ## Tests
 
 `npm test` (`node --test`): the Poseidon2 known answer, round trips and tampering, and HashToPoint,
-key digest and address properties; `test/vectors.test.js` reads the vectors shared with the Rust and
-Python implementations, `../vectors.json`, the official Falcon-512 KAT among them (through the verify
+key digest and address properties; `test/vectors.test.js` reads the vectors shared with the Rust
+implementation, `../vectors.json`, the official Falcon-512 KAT among them (through the verify
 core, with standard HashToPoint computed by the test). `test/keygen.test.js` holds `keygen` to keys
 the reference C made (KAT seeds and user address seeds) and SHAKE256 to node:crypto's;
 `test/recovery.test.js` checks the official BIP39 vectors, HKDF against an HMAC computation, and

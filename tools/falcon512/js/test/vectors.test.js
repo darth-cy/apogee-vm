@@ -1,4 +1,4 @@
-// The shared vectors, ../../vectors.json, which the Rust and Python suites read too.
+// The shared vectors, ../../vectors.json, which the Rust suite reads too.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

@@ -767,8 +767,8 @@ is injective, each field its tag, its length and whole lanes in a fixed order, s
 **Interoperability.** Keys and signatures are v1.2's encodings, and a key from v1.2's keygen is a
 key here, but a signature is not interchangeable with standard Falcon-512's: a standard signature
 does not verify under this HashToPoint, nor the reverse. `tools/falcon512` holds the host
-implementations, Rust, JavaScript and Python, which sign and verify under it, and `vectors.json`,
-the vectors all three agree on, whose signatures the SDK's verifier is held to in their advised
+implementations, Rust and JavaScript, which sign and verify under it, and `vectors.json`, the
+vectors both agree on, whose signatures the SDK's verifier is held to in their advised
 forms (§5).
 
 ## 8. `FALCON512_DECODE`
