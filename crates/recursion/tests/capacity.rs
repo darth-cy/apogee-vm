@@ -20,7 +20,7 @@
 
 use constants::guest_memory::PUBLIC_PAYLOAD_BYTES;
 use pcs_verify::params::OPEN_SLICE;
-use recursion::class::{Class, Rows};
+use recursion::class::{self, Rows};
 use recursion::classes::{standard_pairs, Parts};
 use recursion::cost::{estimate, Cost};
 use recursion::node::Sink;
@@ -165,8 +165,7 @@ fn worst_calls(leaf: &Leaf, t: &Table) -> Vec<String> {
 
 /// The leaf at `k`, its table, and its worst run's cost.
 fn measure(k: usize) -> (Leaf, Table, Cost) {
-    let leaf = Leaf::new(Class::N22, &standard_pairs(), k)
-        .unwrap_or_else(|e| panic!("K {k}: the leaf: {e}"));
+    let leaf = Leaf::new(&standard_pairs(), k).unwrap_or_else(|e| panic!("K {k}: the leaf: {e}"));
     let t = table::table(&leaf).unwrap_or_else(|e| panic!("K {k}: the leaf's table: {e}"));
     let c = estimate(&t, &worst_calls(&leaf, &t)).unwrap_or_else(|e| panic!("K {k}: {e:?}"));
     (leaf, t, c)
@@ -178,7 +177,7 @@ fn pct(n: u64, h: u64) -> f64 {
 
 /// One line of the K table.
 fn line(k: usize, leaf: &Leaf, t: &Table, c: &Cost) -> String {
-    let h = t.class.heights();
+    let h = class::HEIGHTS;
     let tr = t.rows();
     format!(
         "K {k:>3}: {:>2} μ, {:>3} programs | table ARITH {:5.1}% ROUNDS {:5.1}% IO {:5.1}% CHAL {:5.1}% | \
@@ -194,7 +193,7 @@ fn line(k: usize, leaf: &Leaf, t: &Table, c: &Cost) -> String {
         pct(c.rows.io, h.io),
         pct(c.rows.chal, h.chal),
         c.calls,
-        t.class.slots() - 2,
+        class::SLOTS - 2,
         match c.over() {
             None => "fits".to_string(),
             Some(e) => format!("over: {e:?}"),

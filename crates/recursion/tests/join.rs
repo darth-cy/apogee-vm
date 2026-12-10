@@ -342,12 +342,11 @@ fn open_calls_only_the_join_s_programs_admit_at_its_one_position() {
             "({f}, {h}) moves the sponge by 2"
         );
     }
-    let held: std::collections::BTreeSet<String> =
-        closing_programs(recursion::class::Class::N22, &pairs, &[(BASE, m)])
-            .expect("the closing programs emit")
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
+    let held: std::collections::BTreeSet<String> = closing_programs(&pairs, &[(BASE, m)])
+        .expect("the closing programs emit")
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
     let admits: Vec<&String> = held.iter().filter(|n| n.starts_with("ADMIT")).collect();
     assert_eq!(admits.len(), 1, "one ADMIT a config: {admits:?}");
 
@@ -867,7 +866,6 @@ fn the_join_s_closing_programs_emit() {
     let pairs = vk.config.families.clone();
     let m = pairs.len();
     let programs = recursion::table::closing_programs(
-        recursion::class::Class::N22,
         &pairs,
         &[(BASE, m), (recursion::programs::frame::NODE, m)],
     )

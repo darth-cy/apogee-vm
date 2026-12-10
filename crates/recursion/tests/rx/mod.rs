@@ -1,6 +1,6 @@
 //! The harness that holds a node's RX run to its native run
 //! (`docs/spec/recursion.md` §6.6 item 2), shared by `tests/leaf_rx.rs` and
-//! `tests/join_rx.rs`: a class's image as the tracer takes it, each slot's
+//! `tests/join_rx.rs`: a node's image as the tracer takes it, each slot's
 //! pc, an RX run's calls and stores, the native run watched — a leaf's over
 //! its batches, a join's over its children and closings — and the
 //! differential between them.
@@ -19,9 +19,9 @@ pub use field::{Fp, Fp2};
 pub use loader::{load_elf, ProgramImage};
 pub use pcs_verify::SetupClaim;
 pub use program::{decode_program, DecodedTables};
-pub use recursion::class::Class;
+pub use recursion::class;
 pub use recursion::classes::standard_pairs;
-pub use recursion::image::{self, finish_data, FRAME_BYTES, START_DATA};
+pub use recursion::image::{self, FINISH_DATA, FRAME_BYTES, START_DATA};
 pub use recursion::native::{self, Call, Item, LeafBatch, Refusal, Run, Watch};
 pub use recursion::node::run::{Child, Closing};
 pub use recursion::node::{CLAIM_LANES, JOURNAL_LANES};
@@ -35,7 +35,7 @@ pub use verifier_core::{
 };
 
 // ---------------------------------------------------------------------------
-// The harness: a class's image, a slot's pc, an RX run's calls
+// The harness: a node's image, a slot's pc, an RX run's calls
 // ---------------------------------------------------------------------------
 
 /// `FINISH`'s data: `R`, the node blob, the running claim.
@@ -52,11 +52,10 @@ pub struct Vm {
 
 impl Vm {
     pub fn of(table: Table) -> Vm {
-        let class = table.class;
-        let loaded = load_elf(&image::image(&table))
-            .unwrap_or_else(|e| panic!("{}'s image loads: {e:?}", class.name()));
-        let (tables, config) = decode_program(&loaded, &class.params())
-            .unwrap_or_else(|e| panic!("{}'s image derives: {e}", class.name()));
+        let loaded =
+            load_elf(&image::image(&table)).unwrap_or_else(|e| panic!("the image loads: {e:?}"));
+        let (tables, config) = decode_program(&loaded, &class::params())
+            .unwrap_or_else(|e| panic!("the image derives: {e}"));
         Vm {
             table,
             loaded,
@@ -67,7 +66,7 @@ impl Vm {
 
     /// `K`, the class's slots.
     pub fn slots(&self) -> u32 {
-        self.table.class.slots()
+        class::SLOTS
     }
 
     /// The image, slot `K − 1` running `FINISH` where `finish` holds and
@@ -247,7 +246,7 @@ pub fn frame_of(vm: &Vm, plan: &Plan, s: usize, finish: bool) -> [u32; 4] {
         s if s == k - 1 => {
             let e = entry(names::FINISH);
             let count = if finish { e.ops() } else { 0 };
-            [e.rpc as u32, count, finish_data(vm.table.class), 0]
+            [e.rpc as u32, count, FINISH_DATA, 0]
         }
         s => plan.frames[s - 1].words(),
     }

@@ -1,16 +1,16 @@
-//! A class's table, `docs/spec/recursion.md` §6.4: the programs
-//! [`table`] emits for a class and its leaf's parameters, in a fixed order, which the
+//! A node's table, `docs/spec/recursion.md` §6.4: the programs
+//! [`table`] emits for its leaf's parameters, in a fixed order, which the
 //! image concatenates into `.apogee.rx` (§2.2) and the plan's frames name by
 //! their offsets (§6.5).
 //!
 //! Every program is emitted once, under its spec and the class's limits
-//! ([`Class::limits`]), and named by its parameters ([`names`]), the names
-//! the native run gives its calls: a plan finds each call's program here by
-//! its name. What a class's table holds:
+//! ([`crate::class::LIMITS`]), and named by its parameters ([`names`]), the
+//! names the native run gives its calls: a plan finds each call's program
+//! here by its name. What a table holds:
 //!
 //! ```text
-//! START, FINISH, FLIP                       the fixed slots and the flip, at the class's layout
-//! OPEN(k, kind)                             for each config the table opens: a node class's,
+//! START, FINISH, FLIP                       the fixed slots and the flip, at the image's layout
+//! OPEN(k, kind)                             for each config the table opens: the node's,
 //!                                           NODE into ctx0; a profile's, BASE into ctx0 and ctx1
 //!   HEADER(k), STATEMENT_END(k)             a context's; the walk between them is both's
 //!   IDENTITY, ADMIT, WINDOW                 at the positions the config fixes
@@ -42,7 +42,7 @@ use transcript::RATE;
 use verifier_core::Kind;
 
 use crate::builder::LANE_BYTES;
-use crate::class::{Class, Rows};
+use crate::class::{Rows, LIMITS};
 use crate::classes;
 use crate::emit::{self, Emit, EmitError, Program, Spec};
 use crate::node::take::{Into as TakeInto, Link};
@@ -347,15 +347,14 @@ fn data_of(records: &[loader::RxRecord]) -> u64 {
     end
 }
 
-/// A class's table: its programs in order, op `t` of program `j`
+/// A node's table: its programs in order, op `t` of program `j`
 /// at rpc `entries[j].rpc + t`.
 #[derive(Clone, Debug)]
 pub struct Table {
-    pub class: Class,
     /// The leaf's parameters the table was emitted at.
     pub leaf: Leaf,
-    /// Where the class's image puts the frames and the ledger, which the
-    /// programs address.
+    /// Where the image puts the frames and the ledger
+    /// ([`crate::image::layout`]), which the programs address.
     pub layout: Layout,
     pub entries: Vec<Entry>,
     /// `IDENTITY`'s and `POSITION`'s constants of each `(f, h)` of the
@@ -384,7 +383,7 @@ impl Table {
     }
 }
 
-/// Why a class's table could not be emitted.
+/// Why a table could not be emitted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TableError {
     /// A family of a config or a shape with no registered circuit at its
@@ -421,7 +420,6 @@ impl std::error::Error for TableError {}
 
 /// The programs as they are emitted, each once, in order.
 struct Emitted {
-    class: Class,
     entries: Vec<Entry>,
     index: BTreeMap<String, usize>,
     circuits: BTreeMap<(u32, u32), Circuit>,
@@ -441,7 +439,7 @@ impl Emitted {
             return Ok(());
         }
         let spec = Spec {
-            limits: self.class.limits(),
+            limits: LIMITS,
             ..spec.clone()
         };
         let program = emit::program(&name, &spec, body).map_err(|error| TableError::Emit {
@@ -474,14 +472,13 @@ fn registered(f: u32, h: u32) -> Result<verifier_core::FamilyCircuit, TableError
 }
 
 /// A leaf's parameters (`docs/spec/recursion.md` §4.3, §5.1, §6.4): its
-/// class, its batch bound `K`, the supported `(family, height)` pairs and
-/// their kinds, the generic opening's fixed widths, and each successor size
-/// `μ` its class set reaches — a batch's root plan at `μ`, which `ROOT(μ)`
-/// and the tail of `μ` are compiled from, and the band of `ρ` at `μ`. What
+/// batch bound `K`, the supported `(family, height)` pairs and their kinds,
+/// the generic opening's fixed widths, and each successor size `μ` its
+/// class set reaches — a batch's root plan at `μ`, which `ROOT(μ)` and the
+/// tail of `μ` are compiled from, and the band of `ρ` at `μ`. What
 /// [`table`] emits from and the native run names its calls by.
 #[derive(Clone, Debug)]
 pub struct Leaf {
-    pub class: Class,
     pub k: usize,
     pub pairs: Vec<(u32, u32)>,
     pub kinds: Vec<KindAt>,
@@ -490,14 +487,14 @@ pub struct Leaf {
 }
 
 impl Leaf {
-    /// The leaf of `class` over `pairs` at batch bound `k`: the class set a
+    /// The leaf over `pairs` at batch bound `k`: the class set a
     /// conservative superset of every legal batch's — every `μ` of the
     /// layout bound's range that a schedule plans, each from a template
     /// batch (`recursion::classes::templates`), with the bound's band of `ρ`
     /// (`recursion::classes::Bounds`), never a sample. A pair with no
     /// registered circuit, a kind no root level covers, or a `μ` of the
     /// range no template reaches, is refused.
-    pub fn new(class: Class, pairs: &[(u32, u32)], k: usize) -> Result<Leaf, TableError> {
+    pub fn new(pairs: &[(u32, u32)], k: usize) -> Result<Leaf, TableError> {
         assert!(k >= 1, "a batch holds a shard");
         let mut kinds = Vec::with_capacity(pairs.len());
         for &(f, h) in pairs {
@@ -542,7 +539,6 @@ impl Leaf {
             roots.insert(mu as usize, (plan, (lo as usize, hi as usize)));
         }
         Ok(Leaf {
-            class,
             k,
             pairs: pairs.to_vec(),
             kinds: ats,
@@ -552,15 +548,13 @@ impl Leaf {
     }
 }
 
-/// The leaf's table (`docs/spec/recursion.md` §6.4): its programs at its
-/// class's layout, or why one cannot be emitted.
+/// The leaf's table (`docs/spec/recursion.md` §6.4): its programs at the
+/// image's layout, or why one cannot be emitted.
 pub fn table(leaf: &Leaf) -> Result<Table, TableError> {
-    let class = leaf.class;
-    let layout = class.layout();
+    let layout = crate::image::layout();
     let ledger = layout.ledger;
     let phase = specs::phase(&ledger);
     let mut t = Emitted {
-        class,
         entries: Vec::new(),
         index: BTreeMap::new(),
         circuits: BTreeMap::new(),
@@ -647,7 +641,6 @@ pub fn table(leaf: &Leaf) -> Result<Table, TableError> {
     })?;
 
     Ok(Table {
-        class,
         leaf: leaf.clone(),
         layout,
         entries: t.entries,
@@ -673,7 +666,6 @@ pub fn join_table(
         .last()
         .map_or(0, |e| e.rpc + e.program.records.len() as u64);
     let mut t = Emitted {
-        class: table.class,
         entries: std::mem::take(&mut table.entries),
         index: std::mem::take(&mut table.index),
         circuits: std::mem::take(&mut table.circuits),
@@ -690,7 +682,7 @@ pub fn join_table(
 }
 
 /// The join's closing programs (`docs/spec/recursion.md` §4.2, §4.4) at
-/// `class`'s layout: `OPEN` of each `(kind, m)` in `configs` — a base
+/// the image's layout: `OPEN` of each `(kind, m)` in `configs` — a base
 /// block's into `ctx1`, a child's into `ctx0` — with `IDENTITY` for each
 /// `(family, height)` of `pairs` and `ADMIT`, `GLOBAL` and `BOUNDARY` at
 /// every position of their sponges; `CLOSE` of a base block, first or next;
@@ -698,12 +690,10 @@ pub fn join_table(
 /// lists; `PASS`; and `BATCH_END(ctx0)`. Each program's name and ops, or the
 /// first one the RX compiler refuses.
 pub fn closing_programs(
-    class: Class,
     pairs: &[(u32, u32)],
     configs: &[(u64, usize)],
 ) -> Result<Vec<(String, u32)>, TableError> {
     let mut t = Emitted {
-        class,
         entries: Vec::new(),
         index: BTreeMap::new(),
         circuits: BTreeMap::new(),
@@ -726,7 +716,7 @@ fn closing_into(
 ) -> Result<(), TableError> {
     use crate::programs::frame::BASE;
     use crate::programs::open::{self, Frame};
-    let layout = t.class.layout();
+    let layout = crate::image::layout();
     let ledger = layout.ledger;
     let phase = specs::phase(&ledger);
     let circuits = pairs
@@ -830,21 +820,19 @@ const POSITIONS: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
 pub const OPENINGS_PIECES: [usize; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
 
 /// The generic opening's programs of a leaf (`docs/spec/recursion.md` §5.1,
-/// §6.4), emitted under `class`'s limits: `OPENINGS` at every position and
+/// §6.4), emitted under the class's limits: `OPENINGS` at every position and
 /// piece, a `ROOT(μ)` at every position and a `ROOT_END(μ)` for each
 /// successor size `roots` gives — a plan at that `μ` and its `ρ` band —
 /// `PROFILE`, a `GROUP(κ)` a supported kind, and `OPENSLICE`. The tails,
 /// the shards and the fixed programs are [`table`]'s.
 pub fn generic_leaf(
-    class: Class,
     g: &batch::Generic,
     kinds: &[KindAt],
     roots: &[(Plan, (usize, usize))],
 ) -> Result<Vec<Entry>, TableError> {
-    let layout = class.layout();
+    let layout = crate::image::layout();
     let phase = specs::phase(&layout.ledger);
     let mut t = Emitted {
-        class,
         entries: Vec::new(),
         index: BTreeMap::new(),
         circuits: BTreeMap::new(),
@@ -862,7 +850,7 @@ fn generic_programs(
     kinds: &[KindAt],
     roots: &[(Plan, (usize, usize))],
 ) -> Result<(), TableError> {
-    let ledger = t.class.layout().ledger;
+    let ledger = crate::image::layout().ledger;
     for at in BATCH_POSITIONS {
         for n in OPENINGS_PIECES {
             for first in [true, false] {

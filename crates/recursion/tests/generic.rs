@@ -582,7 +582,7 @@ fn a_band_without_the_batchs_rho_is_refused() {
 /// that breaks rx.md §3.3 or the ledger's rules, or that is past a call.
 #[test]
 fn the_generic_phase_programs_emit() {
-    use recursion::class::Class;
+    use recursion::class;
     use recursion::classes::{kind_of, standard_pairs};
     use recursion::emit::{self, Spec};
     use recursion::node::batch::{self as nb, Generic};
@@ -590,10 +590,9 @@ fn the_generic_phase_programs_emit() {
     use recursion::programs::opening::data::rank_steps;
     use recursion::programs::opening::Root;
 
-    let class = Class::N22;
-    let ledger = class.layout().ledger;
+    let ledger = recursion::image::layout().ledger;
     let phase = Spec {
-        limits: class.limits(),
+        limits: class::LIMITS,
         ..specs::phase(&ledger)
     };
     let kinds: Vec<Kind> = standard_pairs()
@@ -691,7 +690,7 @@ fn the_generic_phase_programs_emit() {
 /// the opening's programs below `N22`'s `RX_ARITH` height together.
 #[test]
 fn the_generic_leaf_table_builds() {
-    use recursion::class::Class;
+    use recursion::class;
     use recursion::classes::{kind_of, sampled, standard_pairs, Bounds};
     use recursion::node::batch::Generic;
     use recursion::programs::opening::data::rank_steps;
@@ -742,13 +741,12 @@ fn the_generic_leaf_table_builds() {
         .into_values()
         .map(|(p, (lo, hi))| (p, (lo as usize, hi as usize)))
         .collect();
-    let entries =
-        generic_leaf(Class::N22, &g, &ats, &roots).expect("the generic leaf's programs emit");
+    let entries = generic_leaf(&g, &ats, &roots).expect("the generic leaf's programs emit");
     let names: std::collections::BTreeSet<&str> =
         entries.iter().map(|e| e.program.name.as_str()).collect();
     assert_eq!(names.len(), entries.len(), "every program named once");
     let arith: u64 = entries.iter().map(|e| e.rows().arith).sum();
-    let height = Class::N22.heights().arith;
+    let height = class::HEIGHTS.arith;
     println!(
         "the generic leaf's opening programs: {} programs, {arith} RX_ARITH of {height}",
         entries.len()

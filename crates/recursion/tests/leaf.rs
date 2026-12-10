@@ -14,8 +14,8 @@ use std::time::Instant;
 use constants::guest_memory::ADVICE_ORIGIN;
 use field::{Fp, Fp2};
 use pcs_verify::SetupClaim;
-use recursion::class::{Class, WINDOW_HEIGHT};
-use recursion::image::{finish_data, FRAME_BYTES, START_DATA};
+use recursion::class::{self, WINDOW_HEIGHT};
+use recursion::image::{FINISH_DATA, FRAME_BYTES, START_DATA};
 use recursion::native::{Call, Item, LeafBatch, Run};
 use recursion::plan::{lay, PlanError};
 use recursion::programs::frame::Record;
@@ -86,7 +86,7 @@ fn synthetic(phases: &[(String, usize)]) -> Run {
 /// **A node's executor gets its input and its payload, in exactly its
 /// class's windows** (`docs/spec/recursion.md` §2.4,
 /// `docs/spec/orchestration.md` §1.1): `prove::io` hands the input's bytes
-/// and the plan's advice, then zeros to `Class::advice_bytes`, so the region
+/// and the plan's advice, then zeros to `class::ADVICE_BYTES`, so the region
 /// the executor lays out, its length word first, is `k·h` words, `k`
 /// `ADVICE_WINDOWS` shards; in that region word 0 is the payload's length,
 /// slot `j`'s frame lies at `START_DATA + 16j`, `FINISH`'s data at the
@@ -94,10 +94,9 @@ fn synthetic(phases: &[(String, usize)]) -> Run {
 /// holds a call of the most lanes that fit and refuses one lane more.
 #[test]
 fn a_nodes_executor_gets_its_payload_in_exactly_its_windows() {
-    let class = Class::N20;
-    let leaf = Leaf::new(class, &[(constants::family::INIT_TEARDOWN, 1 << 18)], 2)
+    let leaf = Leaf::new(&[(constants::family::INIT_TEARDOWN, 1 << 18)], 2)
         .unwrap_or_else(|e| panic!("a leaf of one pair: {e}"));
-    let t = table::table(&leaf).unwrap_or_else(|e| panic!("N20's leaf table: {e}"));
+    let t = table::table(&leaf).unwrap_or_else(|e| panic!("the leaf's table: {e}"));
     let phases: Vec<(String, usize)> = vec![
         (names::batch_begin(2), 33 + 114),
         (names::shard_end(6), 33 + 146 + 16),
@@ -105,15 +104,15 @@ fn a_nodes_executor_gets_its_payload_in_exactly_its_windows() {
     ];
     let plan = lay(&t, synthetic(&phases)).expect("a plan");
     let input = leaf_input(&[ProgramIdentity([Fp::from_u64(7); 8])]);
-    let io = prove::io(class, &input, &plan);
+    let io = prove::io(&input, &plan);
     assert_eq!(io.input, input.to_bytes(), "the node's input");
-    assert_eq!(io.advice.len() as u64, class.advice_bytes());
+    assert_eq!(io.advice.len() as u64, class::ADVICE_BYTES);
     assert_eq!(&io.advice[..plan.advice.len()], &plan.advice[..]);
     assert!(
         io.advice[plan.advice.len()..].iter().all(|&b| b == 0),
         "zeros past the plan's payload"
     );
-    let (k, h) = (class.windows(), WINDOW_HEIGHT);
+    let (k, h) = (class::WINDOWS, WINDOW_HEIGHT);
     assert_eq!(
         trace::advice_region_words(&io.advice),
         u64::from(k) * u64::from(h)
@@ -130,7 +129,7 @@ fn a_nodes_executor_gets_its_payload_in_exactly_its_windows() {
             assert_eq!(word(at), x, "slot {}'s word {w}", j + 1);
         }
     }
-    assert_eq!(word(finish_data(class)), 7, "FINISH's data");
+    assert_eq!(word(FINISH_DATA), 7, "FINISH's data");
     for j in 0..phases.len() {
         let frame = &plan.frames[2 * j];
         assert_eq!(word(frame.data), (1000 * j + 1) as u32, "call {j}'s data");
@@ -138,19 +137,19 @@ fn a_nodes_executor_gets_its_payload_in_exactly_its_windows() {
 
     // The most lanes one call's data can have in the class's payload, and
     // one more.
-    let fixed = FRAME_BYTES as usize * (class.slots() as usize - 2) + 8 * FINISH_LANES;
-    let most = (class.advice_bytes() as usize - fixed) / 8;
+    let fixed = FRAME_BYTES as usize * (class::SLOTS as usize - 2) + 8 * FINISH_LANES;
+    let most = (class::ADVICE_BYTES as usize - fixed) / 8;
     let call = |lanes: usize| synthetic(&[(names::batch_begin(2), lanes)]);
     let full = lay(&t, call(most)).expect("the most lanes the windows hold");
     assert_eq!(full.advice.len(), fixed + 8 * most);
-    let io = prove::io(class, &input, &full);
+    let io = prove::io(&input, &full);
     assert_eq!(trace::advice_window_count(&io.advice, h), k);
     assert_eq!(
         lay(&t, call(most + 1)).map(|_| ()),
         Err(PlanError::Capacity {
             what: "advice bytes",
             needs: (fixed + 8 * (most + 1)) as u64,
-            has: class.advice_bytes(),
+            has: class::ADVICE_BYTES,
         })
     );
 }
@@ -270,8 +269,7 @@ fn a_public_io_batchs_leaf_proves_and_verifies() {
     verifier::verify_block(vk, &block, block.statement(), 0).expect("the block verifies");
 
     let pairs: Vec<(u32, u32)> = vk.config.families.clone();
-    let leaf_params =
-        Leaf::new(Class::N22, &pairs, K as usize).unwrap_or_else(|e| panic!("the leaf: {e}"));
+    let leaf_params = Leaf::new(&pairs, K as usize).unwrap_or_else(|e| panic!("the leaf: {e}"));
     let t = table::table(&leaf_params).unwrap_or_else(|e| panic!("N22's leaf table: {e}"));
     let node = NodeSetup::new(t).unwrap_or_else(|e| panic!("N22's image: {e}"));
     let admitted = vec![node.identity()];

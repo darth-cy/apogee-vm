@@ -33,28 +33,25 @@ use verifier_core::ClosingInputs;
 
 /// The join's table over the application `pairs` (`docs/spec/recursion.md`
 /// §6.4), as `prove_final` builds it over the standard pairs: the batch
-/// programs over the node statement's pairs at `N22` at its shard count, the
+/// programs over the node statement's pairs at the class's shard count, the
 /// closing programs over `pairs`, and a header for a base block at every
 /// family count a config of `pairs` can have, from the five window families
 /// to all of them, and for the node config.
 fn join_of(pairs: &[(u32, u32)]) -> Table {
-    let class = Class::N22;
-    let node_k = class.shape().expect("N22's node shape").len();
+    let node_k = class::shape().expect("the node shape").len();
     let nodes =
-        Leaf::new(class, &class.config(), node_k).unwrap_or_else(|e| panic!("the node leaf: {e}"));
+        Leaf::new(&class::config(), node_k).unwrap_or_else(|e| panic!("the node leaf: {e}"));
     let mut configs: Vec<(u64, usize)> = (5..=pairs.len()).map(|m| (BASE, m)).collect();
-    configs.push((NODE, class.config().len()));
+    configs.push((NODE, class::config().len()));
     join_table(&nodes, pairs, &configs).unwrap_or_else(|e| panic!("the join's table: {e}"))
 }
 
-/// **The join's image loads and derives at its class's heights**: `N22`'s
-/// join over the standard pairs, its table emitted, its image loaded and
-/// decoded as the tracer takes it, its fixed programs, `KEY` and both
-/// `CLOSE`s in it.
+/// **The join's image loads and derives at the class's heights**: the join
+/// over the standard pairs, its table emitted, its image loaded and decoded
+/// as the tracer takes it, its fixed programs, `KEY` and both `CLOSE`s in it.
 #[test]
 fn the_joins_image_loads_and_derives_at_its_class() {
     let vm = Vm::of(join_of(&standard_pairs()));
-    assert_eq!(vm.table.class, Class::N22);
     for name in [
         names::START,
         names::FINISH,
@@ -95,10 +92,9 @@ fn a_joins_rx_run_is_its_native_run() {
     let pairs: Vec<(u32, u32)> = vk.config.families.clone();
 
     // The leaf, set up; the join's image and identity.
-    let leaf =
-        Leaf::new(Class::N22, &pairs, K as usize).unwrap_or_else(|e| panic!("the leaf: {e}"));
+    let leaf = Leaf::new(&pairs, K as usize).unwrap_or_else(|e| panic!("the leaf: {e}"));
     let leaf_node = NodeSetup::new(table::table(&leaf).unwrap_or_else(|e| panic!("{e}")))
-        .unwrap_or_else(|e| panic!("N22's leaf image: {e}"));
+        .unwrap_or_else(|e| panic!("the leaf's image: {e}"));
     let vm = Vm::of(join_of(&pairs));
     let join_identity = program::program_identity(&vm.loaded, &vm.tables, &vm.config)
         .unwrap_or_else(|e| panic!("the join's identity: {e}"));
@@ -174,20 +170,17 @@ fn a_joins_rx_run_is_its_native_run() {
     assert!(refused > 0, "a lie in the advice refused somewhere");
 
     // The circuit check over the honest execution.
-    let class = vm.table.class;
-    let node = NodeSetup::new(vm.table)
-        .unwrap_or_else(|e| panic!("{}'s image registers: {e:?}", class.name()));
+    let node = NodeSetup::new(vm.table).unwrap_or_else(|e| panic!("the image registers: {e:?}"));
     let report = host::check(
         &node.setup,
         &io(&input, &plan.advice),
         host::DEFAULT_MAX_IN_FLIGHT,
-        4 * u64::from(class.slots()),
+        4 * u64::from(class::SLOTS),
     )
     .unwrap_or_else(|e| panic!("the join's execution: {e}"));
     assert_eq!(report.journal, plan.run.journal.to_bytes(), "the journal");
     println!(
-        "{}: {} leaves, {} cycles, {} shards checked",
-        class.name(),
+        "{} leaves, {} cycles, {} shards checked",
         leaves.len(),
         report.cycles,
         report.shards

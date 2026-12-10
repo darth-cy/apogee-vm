@@ -3,7 +3,6 @@
 
 use pcs_verify::params::{Schedule, GROUPING};
 use pcs_verify::relation::Layout;
-use recursion::class::Class;
 use recursion::classes::{class_of, kind_of, sampled, standard_pairs, superset, Bounds, Parts};
 use recursion::table::Leaf;
 use verifier_core::Kind;
@@ -40,8 +39,8 @@ fn every_legal_batch_finds_its_class_in_the_leaf() {
         .map(|kd| Parts::of(kd).expect("a root"))
         .collect();
     for (k, random) in [(8usize, 1500usize), (32, 300)] {
-        let leaf = Leaf::new(Class::N22, &standard_pairs(), k)
-            .unwrap_or_else(|e| panic!("K {k}: the leaf: {e}"));
+        let leaf =
+            Leaf::new(&standard_pairs(), k).unwrap_or_else(|e| panic!("K {k}: the leaf: {e}"));
         let bounds = Bounds::new(&kinds, k);
         let check = |batch: &[Kind], what: &str| {
             assert!(
@@ -176,7 +175,7 @@ fn probe() {
 #[ignore = "a probe: prints the tails' and roots' rows"]
 fn probe_costs() {
     use pcs_verify::params::{Schedule, GROUPING};
-    use recursion::class::{Class, Rows};
+    use recursion::class::{self, Rows};
     use recursion::emit::{self, Spec};
     use recursion::node::batch;
     use recursion::node::specs;
@@ -184,11 +183,10 @@ fn probe_costs() {
     use recursion::programs::terminal::Term;
 
     let kinds = kinds();
-    let class = Class::N22;
-    let layout = class.layout();
+    let layout = recursion::image::layout();
     let ledger = layout.ledger;
     let spec = Spec {
-        limits: class.limits(),
+        limits: class::LIMITS,
         ..specs::phase(&ledger)
     };
     let rows = |name: &str, body: &dyn Fn(&mut recursion::Emit)| -> Rows {

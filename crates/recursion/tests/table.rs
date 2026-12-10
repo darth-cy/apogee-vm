@@ -1,8 +1,8 @@
 //! The leaf's table, its image and its plan (`docs/spec/recursion.md` §2,
-//! §6.4, §6.5): each class's node shape; the walks' positions and pieces;
-//! every program of the leaf's table admitted under its spec within its
+//! §6.4, §6.5): the class's node shape; the walks' positions and pieces;
+//! every program of the leaf's table admitted under its spec within the
 //! class's heights, each named once, the fixed programs and one a pair, a
-//! kind and a successor size among them; the image loads and derives its
+//! kind and a successor size among them; the image loads and derives the
 //! class's R-profile, slots 0 and `K − 1` holding `START` and `FINISH`; a
 //! plan's frames flip after every phase call and run nothing past the last,
 //! and a plan refuses what the table and the slots do not hold.
@@ -16,10 +16,10 @@ use constants::guest_memory::ADVICE_ORIGIN;
 use field::{Fp, Fp2};
 use loader::{load_elf, Slot as Code};
 use pcs_verify::SetupClaim;
-use recursion::class::{Class, Rows};
+use recursion::class::{self, Rows};
 use recursion::classes::standard_pairs;
 use recursion::emit;
-use recursion::image::{self, driver_len, finish_data, FRAME_BYTES, START_DATA};
+use recursion::image::{self, driver_len, FINISH_DATA, FRAME_BYTES, START_DATA};
 use recursion::native::{Call, Run};
 use recursion::node::{Sink, CLAIM_LANES};
 use recursion::plan::{lay, PlanError};
@@ -32,58 +32,42 @@ use verifier_core::{NodeJournal, NodeLists, ZERO_DIGEST};
 /// The leaf's `K` here.
 const K: usize = 8;
 
-/// `N22`'s leaf over the standard pairs at `K = 8`, and its table.
+/// The leaf over the standard pairs at `K = 8`, and its table.
 fn leaf() -> (Leaf, Table) {
-    let leaf =
-        Leaf::new(Class::N22, &standard_pairs(), K).unwrap_or_else(|e| panic!("the leaf: {e}"));
+    let leaf = Leaf::new(&standard_pairs(), K).unwrap_or_else(|e| panic!("the leaf: {e}"));
     let t = table::table(&leaf).unwrap_or_else(|e| panic!("the leaf's table: {e}"));
     (leaf, t)
 }
 
-// -- the classes -------------------------------------------------------------------
+// -- the class ---------------------------------------------------------------------
 
-/// orchestration.md §1.1: each class's node shape has `G` positions, `k`
-/// advice windows among them, `N20`'s payload `4(k·h − 1)` bytes; §1's
-/// heights, `K` and `k`, every height of its R-profile on the trace-height
-/// menu, or no image of it derives (`HeightNotOnMenu`).
+/// orchestration.md §1.1: the class's node shape has `G` positions, `k`
+/// advice windows among them; §1's heights, every height of its R-profile
+/// on the trace-height menu, or no image of it derives (`HeightNotOnMenu`).
 #[test]
-fn each_class_has_its_node_shape() {
-    for (class, g) in [(Class::N20, 14), (Class::N22, 24)] {
-        let shape = class
-            .shape()
-            .expect("the registry holds every R-profile circuit");
-        assert_eq!(shape.len(), g, "{}", class.name());
-        let config = class.config();
-        assert_eq!(config.len(), 10, "{}'s R-profile", class.name());
-        assert!(config.windows(2).all(|p| p[0].0 < p[1].0), "ascending");
-        assert!(class.heights().chal <= 1 << 20, "RX_CHAL at most 2^20");
-        let params = class.params();
-        for (f, h) in config {
-            assert_eq!(params.heights[f as usize], h);
-            assert!(
-                family::HEIGHT_MENU.contains(&h),
-                "{}: family {f} at {h}, off the menu",
-                class.name()
-            );
-        }
+fn the_class_has_its_node_shape() {
+    let shape = class::shape().expect("the registry holds every R-profile circuit");
+    assert_eq!(shape.len(), 24);
+    let config = class::config();
+    assert_eq!(config.len(), 10, "the R-profile");
+    assert!(config.windows(2).all(|p| p[0].0 < p[1].0), "ascending");
+    let params = class::params();
+    for (f, h) in config {
+        assert_eq!(params.heights[f as usize], h);
+        assert!(
+            family::HEIGHT_MENU.contains(&h),
+            "family {f} at {h}, off the menu"
+        );
     }
-    let rows = |[io, arith, chal, rounds]: [u64; 4]| Rows {
-        io,
-        arith,
-        chal,
-        rounds,
-    };
     assert_eq!(
-        Class::N20.heights(),
-        rows([1 << 18, 1 << 22, 1 << 18, 1 << 22])
+        class::HEIGHTS,
+        Rows {
+            io: 1 << 20,
+            arith: 1 << 22,
+            chal: 1 << 20,
+            rounds: 1 << 22,
+        }
     );
-    assert_eq!(
-        Class::N22.heights(),
-        rows([1 << 20, 1 << 22, 1 << 20, 1 << 22])
-    );
-    assert_eq!(Class::N20.slots(), 1 << 11);
-    assert_eq!(Class::N20.windows(), 6);
-    assert_eq!(Class::N20.advice_bytes(), 6_291_452, "4(k·h − 1)");
 }
 
 /// The positions the walks' programs are emitted at: a fresh sponge's
@@ -143,7 +127,7 @@ fn the_outputs_pieces_are_64_and_8_lanes() {
 #[test]
 fn every_program_in_the_leafs_table_is_admitted_and_fits_its_class() {
     let (leaf, t) = leaf();
-    let heights = t.class.heights();
+    let heights = class::HEIGHTS;
     let mut rpc = 0;
     for e in &t.entries {
         let name = &e.program.name;
@@ -210,7 +194,6 @@ fn every_program_in_the_leafs_table_is_admitted_and_fits_its_class() {
 #[test]
 fn the_image_loads_and_derives_the_r_profile() {
     let (_, t) = leaf();
-    let class = t.class;
     let elf = image::image(&t);
     assert_eq!(elf, image::image(&leaf().1), "one image");
     let img = load_elf(&elf).unwrap_or_else(|e| panic!("{e:?}"));
@@ -218,8 +201,8 @@ fn the_image_loads_and_derives_the_r_profile() {
     let records: Vec<_> = t.programs().map(|p| p.records.clone()).collect();
     assert_eq!(img.rx, records, "the table's programs, in order");
     let (_, config) =
-        program::decode_program(&img, &class.params()).unwrap_or_else(|e| panic!("{e:?}"));
-    assert_eq!(config.families, class.config());
+        program::decode_program(&img, &class::params()).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(config.families, class::config());
 }
 
 /// **The driver is two instructions a slot**, and slots 0 and `K − 1` hold
@@ -229,9 +212,8 @@ fn the_image_loads_and_derives_the_r_profile() {
 #[test]
 fn slots_0_and_k_minus_1_hold_start_and_finish() {
     let (_, t) = leaf();
-    let class = t.class;
     let img = load_elf(&image::image(&t)).expect("the image loads");
-    let k = class.slots();
+    let k = class::SLOTS;
     let code: Vec<u32> = img
         .slots
         .iter()
@@ -246,7 +228,7 @@ fn slots_0_and_k_minus_1_hold_start_and_finish() {
     }
     assert_eq!(code[3], 0x0000_0073, "slot 0's ecall");
 
-    let layout = class.layout();
+    let layout = image::layout();
     let word =
         |slot: u32, w: usize| img.initial_word(layout.frames + FRAME_BYTES * slot + 4 * w as u32);
     let start = t.get(names::START).expect("START");
@@ -256,8 +238,8 @@ fn slots_0_and_k_minus_1_hold_start_and_finish() {
     assert_eq!(word(0, DATA), START_DATA);
     assert_eq!(word(k - 1, PROG), finish.rpc as u32);
     assert_eq!(word(k - 1, COUNT), finish.ops());
-    assert_eq!(word(k - 1, DATA), finish_data(class));
-    assert_eq!(finish_data(class), ADVICE_ORIGIN + 4 + 16 * (k - 2));
+    assert_eq!(word(k - 1, DATA), FINISH_DATA);
+    assert_eq!(FINISH_DATA, ADVICE_ORIGIN + 4 + 16 * (k - 2));
     for slot in [1, k / 2, k - 2] {
         for w in 0..4 {
             assert_eq!(word(slot, w), 0, "slot {slot} is START's to write");
@@ -329,7 +311,6 @@ fn word(advice: &[u8], at: u32) -> u32 {
 #[test]
 fn a_plan_flips_after_every_phase_call_and_runs_nothing_past_the_last() {
     let (_, t) = leaf();
-    let class = t.class;
     let phases: Vec<(String, usize)> = vec![
         (names::batch_begin(K), 63),
         (names::shard_end(6), 144),
@@ -337,7 +318,7 @@ fn a_plan_flips_after_every_phase_call_and_runs_nothing_past_the_last() {
         (names::batch_end(Sink::Segs), 151),
     ];
     let p = lay(&t, synthetic(&phases)).expect("a plan");
-    let slots = class.slots() as usize - 2;
+    let slots = class::SLOTS as usize - 2;
     assert_eq!(p.frames.len(), slots);
     for (j, (name, lanes)) in phases.iter().enumerate() {
         let (call, flip) = (&p.frames[2 * j], &p.frames[2 * j + 1]);
@@ -371,8 +352,8 @@ fn a_plan_flips_after_every_phase_call_and_runs_nothing_past_the_last() {
             assert_eq!(word(&p.advice, at), x, "slot {}'s word {w}", j + 1);
         }
     }
-    assert_eq!(word(&p.advice, finish_data(class)), 7);
-    assert!(p.rows.io >= u64::from(class.slots()), "a frame row a slot");
+    assert_eq!(word(&p.advice, FINISH_DATA), 7);
+    assert!(p.rows.io >= u64::from(class::SLOTS), "a frame row a slot");
 }
 
 /// The plan refuses what the leaf does not hold: a call whose program its
@@ -385,7 +366,7 @@ fn a_plan_refuses_beyond_the_table_and_the_slots() {
         off,
         Err(PlanError::NoProgram(names::close(false).to_string()))
     );
-    let slots = t.class.slots() as usize - 2;
+    let slots = class::SLOTS as usize - 2;
     let many = vec![(names::batch_begin(K), 33); slots / 2 + 1];
     match lay(&t, synthetic(&many)) {
         Err(PlanError::Capacity { what, needs, has }) => {
@@ -405,7 +386,7 @@ fn a_plan_refuses_beyond_the_table_and_the_slots() {
 fn the_leafs_table_rows_by_kind() {
     let (leaf, t) = leaf();
     let rows = t.rows();
-    let h = t.class.heights();
+    let h = class::HEIGHTS;
     println!(
         "the leaf at K = {K}: {} programs, {} successor sizes",
         t.entries.len(),

@@ -12,7 +12,7 @@
 //! payload  START_DATA = ADVICE_ORIGIN + 4
 //!                                        the frame list: slots 1 … K − 2, PROG COUNT DATA 0;
 //!                                        START's data (slot 0's frame in the image)
-//!          image::finish_data(class)     FINISH's: R, the node blob, the running claim
+//!          image::FINISH_DATA            FINISH's: R, the node blob, the running claim
 //!          then                          each phase call's data, in call order
 //! ```
 //!
@@ -25,8 +25,8 @@
 use field::Fp;
 use verifier_core::NodeInput;
 
-use crate::class::{Class, Rows};
-use crate::image::{finish_data, FRAME_BYTES, START_DATA};
+use crate::class::{Rows, ADVICE_BYTES, HEIGHTS, SLOTS};
+use crate::image::{FINISH_DATA, FRAME_BYTES, START_DATA};
 use crate::node::run::{run_in, run_join_in, Closing, Item, Refusal, Run};
 use crate::table::{names, Table};
 
@@ -118,7 +118,6 @@ fn bytes_of(lanes: &[Fp]) -> Vec<u8> {
 /// last, against `table`; the class's capacity held: its prover slots, its
 /// advice windows, and one shard of each RX family.
 pub fn lay(table: &Table, run: Run) -> Result<Plan, PlanError> {
-    let class: Class = table.class;
     let calls = &run.calls;
     assert!(
         calls.len() >= 2
@@ -127,7 +126,7 @@ pub fn lay(table: &Table, run: Run) -> Result<Plan, PlanError> {
         "a run is START, its calls, FINISH"
     );
     let prover = &calls[1..calls.len() - 1];
-    let slots = class.slots() as usize - 2;
+    let slots = SLOTS as usize - 2;
     if prover.len() > slots {
         return Err(PlanError::Capacity {
             what: "prover slots",
@@ -145,10 +144,7 @@ pub fn lay(table: &Table, run: Run) -> Result<Plan, PlanError> {
     // pointer, then each call's.
     let list = FRAME_BYTES as usize * slots;
     let mut advice = vec![0u8; list];
-    debug_assert_eq!(
-        START_DATA as usize + advice.len(),
-        finish_data(class) as usize
-    );
+    debug_assert_eq!(START_DATA as usize + advice.len(), FINISH_DATA as usize);
     let finish = entry(names::FINISH)?;
     let start = entry(names::START)?;
     advice.extend(bytes_of(&calls[calls.len() - 1].data));
@@ -165,7 +161,7 @@ pub fn lay(table: &Table, run: Run) -> Result<Plan, PlanError> {
                 u32::try_from(at).map_err(|_| PlanError::Capacity {
                     what: "advice bytes",
                     needs: at,
-                    has: class.advice_bytes(),
+                    has: ADVICE_BYTES,
                 })?
             }
         };
@@ -189,16 +185,15 @@ pub fn lay(table: &Table, run: Run) -> Result<Plan, PlanError> {
     // The capacity: the payload and its length word in the k windows, and
     // every slot's call, a frame row of RX_IO's whether it runs or not,
     // within one shard of each RX family.
-    if len > class.advice_bytes() {
+    if len > ADVICE_BYTES {
         return Err(PlanError::Capacity {
             what: "advice bytes",
             needs: len,
-            has: class.advice_bytes(),
+            has: ADVICE_BYTES,
         });
     }
-    rows.io += u64::from(class.slots());
-    let heights = class.heights();
-    for ((what, needs), (_, has)) in rows.named().into_iter().zip(heights.named()) {
+    rows.io += u64::from(SLOTS);
+    for ((what, needs), (_, has)) in rows.named().into_iter().zip(HEIGHTS.named()) {
         if needs > has {
             return Err(PlanError::Capacity { what, needs, has });
         }

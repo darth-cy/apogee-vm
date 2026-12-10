@@ -550,19 +550,18 @@ fn public_io_advice() -> Vec<u8> {
 
 /// The join's table over the application `pairs` (`docs/spec/recursion.md`
 /// §6.4), as `recursion::prove_final` builds it over the standard pairs:
-/// the batch programs over `N22`'s node statement at its shard count, the
+/// the batch programs over the node statement at its shard count, the
 /// closing programs over `pairs`, and a header at every family count a config
 /// of `pairs` can have, from the five window families to all of them, and for
 /// the node config.
 fn join_table_of(pairs: &[(u32, u32)]) -> recursion::Table {
-    use recursion::class::Class;
+    use recursion::class;
     use recursion::programs::frame::{BASE, NODE};
-    let class = Class::N22;
-    let node_k = class.shape().expect("N22's node shape").len();
-    let nodes = recursion::table::Leaf::new(class, &class.config(), node_k)
+    let node_k = class::shape().expect("the node shape").len();
+    let nodes = recursion::table::Leaf::new(&class::config(), node_k)
         .unwrap_or_else(|e| panic!("the node leaf: {e}"));
     let mut configs: Vec<(u64, usize)> = (5..=pairs.len()).map(|m| (BASE, m)).collect();
-    configs.push((NODE, class.config().len()));
+    configs.push((NODE, class::config().len()));
     recursion::table::join_table(&nodes, pairs, &configs)
         .unwrap_or_else(|e| panic!("the join's table: {e}"))
 }
@@ -584,7 +583,6 @@ fn join_table_of(pairs: &[(u32, u32)]) -> recursion::Table {
 #[test]
 #[ignore = "proves guests/public-io's block, sets up N22's leaf and join, proves a leaf a batch and the join closing them: the dev server, --release --test-threads=1"]
 fn a_final_proof_is_accepted_from_its_files_and_refused_altered() {
-    use recursion::class::Class;
     use recursion::node::run::{Child, Closing, Item, LeafBatch};
     use recursion::{prove_join, prove_leaf, NodeSetup};
     use verifier_core::ClosingInputs;
@@ -603,7 +601,7 @@ fn a_final_proof_is_accepted_from_its_files_and_refused_altered() {
     // The leaf's class and the join's, set up; the deployment's list.
     let pairs: Vec<(u32, u32)> = vk.config.families.clone();
     let leaf_table = recursion::table::table(
-        &recursion::table::Leaf::new(Class::N22, &pairs, K as usize)
+        &recursion::table::Leaf::new(&pairs, K as usize)
             .unwrap_or_else(|e| panic!("the leaf: {e}")),
     )
     .unwrap_or_else(|e| panic!("the leaf's table: {e}"));

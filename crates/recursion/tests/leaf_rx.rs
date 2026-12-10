@@ -28,39 +28,35 @@ mod rx;
 
 use rx::*;
 
-/// **Each slot's call is the `ecall` at its own pc**, in every class's
+/// **Each slot's call is the `ecall` at its own pc**, in the class's
 /// driver, and the driver's exit is no slot's.
 #[test]
 fn each_slots_call_is_the_ecall_at_its_own_pc() {
     const ECALL: u32 = 0x0000_0073;
-    for class in Class::ALL {
-        let k = class.slots();
-        let code = image::driver(class.layout().frames, k);
-        let ecalls: Vec<u32> = code
-            .iter()
-            .enumerate()
-            .filter(|&(_, &w)| w == ECALL)
-            .map(|(i, _)| RAM_ORIGIN + 4 * i as u32)
-            .collect();
-        assert_eq!(ecalls.len() as u32, k + 1, "a call a slot, then the exit");
-        for (s, &pc) in ecalls[..k as usize].iter().enumerate() {
-            assert_eq!(slot_of(pc), Some(s as u32), "{}: slot {s}", class.name());
-        }
-        assert_eq!(slot_of(ecalls[k as usize]), None, "the exit");
+    let k = class::SLOTS;
+    let code = image::driver(image::layout().frames, k);
+    let ecalls: Vec<u32> = code
+        .iter()
+        .enumerate()
+        .filter(|&(_, &w)| w == ECALL)
+        .map(|(i, _)| RAM_ORIGIN + 4 * i as u32)
+        .collect();
+    assert_eq!(ecalls.len() as u32, k + 1, "a call a slot, then the exit");
+    for (s, &pc) in ecalls[..k as usize].iter().enumerate() {
+        assert_eq!(slot_of(pc), Some(s as u32), "slot {s}");
     }
+    assert_eq!(slot_of(ecalls[k as usize]), None, "the exit");
 }
 
-/// **The leaf's image loads and derives at its class's heights**: `N22`'s
-/// leaf over the standard pairs at `K = 8`, its table emitted, its image
-/// loaded and decoded as the tracer takes it, `START` and `FINISH` in the
-/// first and last slots' reach.
+/// **The leaf's image loads and derives at the class's heights**: the leaf
+/// over the standard pairs at `K = 8`, its table emitted, its image loaded
+/// and decoded as the tracer takes it, `START` and `FINISH` in the first and
+/// last slots' reach.
 #[test]
 fn the_leafs_image_loads_and_derives_at_its_class() {
-    let leaf =
-        Leaf::new(Class::N22, &standard_pairs(), 8).unwrap_or_else(|e| panic!("the leaf: {e}"));
+    let leaf = Leaf::new(&standard_pairs(), 8).unwrap_or_else(|e| panic!("the leaf: {e}"));
     let t = table::table(&leaf).unwrap_or_else(|e| panic!("the leaf's table: {e}"));
     let vm = Vm::of(t);
-    assert_eq!(vm.table.class, Class::N22);
     for name in [names::START, names::FINISH, names::FLIP] {
         assert!(vm.table.get(name).is_some(), "{name}");
     }
@@ -97,8 +93,7 @@ fn a_leafs_rx_run_is_its_native_run() {
     let block = common::streamed_k(&setup, &common::public_io_io(&public_io_advice()), K);
     let vk = &setup.vk;
     let pairs: Vec<(u32, u32)> = vk.config.families.clone();
-    let leaf =
-        Leaf::new(Class::N22, &pairs, K as usize).unwrap_or_else(|e| panic!("the leaf: {e}"));
+    let leaf = Leaf::new(&pairs, K as usize).unwrap_or_else(|e| panic!("the leaf: {e}"));
     let vm = Vm::of(table::table(&leaf).unwrap_or_else(|e| panic!("the leaf's table: {e}")));
     let input = leaf_input();
     let items = [Item::Batch(
@@ -138,21 +133,15 @@ fn a_leafs_rx_run_is_its_native_run() {
     assert!(refused > 0, "a lie in the advice refused somewhere");
 
     // The circuit check over the honest execution.
-    let class = vm.table.class;
     let node = recursion::NodeSetup::new(vm.table)
-        .unwrap_or_else(|e| panic!("{}'s image registers: {e:?}", class.name()));
+        .unwrap_or_else(|e| panic!("the image registers: {e:?}"));
     let report = host::check(
         &node.setup,
         &io(&input, &plan.advice),
         host::DEFAULT_MAX_IN_FLIGHT,
-        4 * u64::from(class.slots()),
+        4 * u64::from(class::SLOTS),
     )
     .unwrap_or_else(|e| panic!("the leaf's execution: {e}"));
     assert_eq!(report.journal, plan.run.journal.to_bytes(), "the journal");
-    println!(
-        "{}: {} cycles, {} shards checked",
-        class.name(),
-        report.cycles,
-        report.shards
-    );
+    println!("{} cycles, {} shards checked", report.cycles, report.shards);
 }

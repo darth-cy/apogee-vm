@@ -1,4 +1,4 @@
-//! A class's image, `docs/spec/recursion.md` §2.2: the ELF [`image`] emits
+//! A node's image, `docs/spec/recursion.md` §2.2: the ELF [`image`] emits
 //! by hand, which `loader::load_elf` reads as any image, so the identity is
 //! a function of the compiler's output alone.
 //!
@@ -18,7 +18,7 @@ use constants::delegation::rx::{COUNT, DATA, PROG, ZERO};
 use constants::ecall;
 use constants::guest_memory::{ADVICE_ORIGIN, RAM_ORIGIN};
 
-use crate::class::Class;
+use crate::class::SLOTS;
 use crate::node::Layout;
 use crate::table::{names, Table};
 
@@ -34,12 +34,12 @@ pub fn driver_len(slots: u32) -> u32 {
     2 * slots + 5
 }
 
-/// Where `class`'s image puts things (`docs/spec/recursion.md` §2.2):
-/// `FRAMES` on the page after the driver, `K` frames, then `LEDGER_IN` and
-/// `LEDGER_OUT` ([`Layout::after`]).
-pub fn layout(class: Class) -> Layout {
-    let text = 4 * driver_len(class.slots());
-    Layout::after(RAM_ORIGIN + text.next_multiple_of(PAGE), class.slots())
+/// Where the image puts things (`docs/spec/recursion.md` §2.2): `FRAMES` on
+/// the page after the driver, `K` frames, then `LEDGER_IN` and `LEDGER_OUT`
+/// ([`Layout::after`]).
+pub fn layout() -> Layout {
+    let text = 4 * driver_len(SLOTS);
+    Layout::after(RAM_ORIGIN + text.next_multiple_of(PAGE), SLOTS)
 }
 
 /// Slot 0's data pointer: `START` reads the frame list from the advice's
@@ -48,15 +48,13 @@ pub const START_DATA: u32 = ADVICE_ORIGIN + 4;
 
 /// Slot `K − 1`'s data pointer, fixed in the image: `FINISH` reads `R`, the
 /// node blob and the running claim right after the frame list.
-pub fn finish_data(class: Class) -> u32 {
-    START_DATA + FRAME_BYTES * (class.slots() - 2)
-}
+pub const FINISH_DATA: u32 = START_DATA + FRAME_BYTES * (SLOTS - 2);
 
 /// The image's frames, `K` of 4 words: slot 0's `START` and slot `K − 1`'s
 /// `FINISH`, each its program's rpc, its ops and its data pointer; every
 /// other word 0, for `START` to write.
 pub fn frames(table: &Table) -> Vec<[u32; 4]> {
-    let k = table.class.slots() as usize;
+    let k = SLOTS as usize;
     let mut out = vec![[0u32; 4]; k];
     let frame = |name: &str, data: u32| {
         let e = table.get(name).expect("a table holds START and FINISH");
@@ -68,7 +66,7 @@ pub fn frames(table: &Table) -> Vec<[u32; 4]> {
         f
     };
     out[0] = frame(names::START, START_DATA);
-    out[k - 1] = frame(names::FINISH, finish_data(table.class));
+    out[k - 1] = frame(names::FINISH, FINISH_DATA);
     out
 }
 
@@ -174,19 +172,14 @@ fn pad(out: &mut Vec<u8>, to: usize) {
     out.resize(len, 0);
 }
 
-/// The node image of `table`'s class (`docs/spec/recursion.md` §2.2): a
-/// static, executable, little-endian RV64 ELF of two loaded segments, the
-/// driver and the frames with the ledger's `.bss` behind them, and the two
-/// sections the loader reads by name. A function of the table alone.
+/// The node image of `table` (`docs/spec/recursion.md` §2.2): a static,
+/// executable, little-endian RV64 ELF of two loaded segments, the driver and
+/// the frames with the ledger's `.bss` behind them, and the two sections the
+/// loader reads by name. A function of the table alone.
 pub fn image(table: &Table) -> Vec<u8> {
-    let class = table.class;
     let layout = table.layout;
-    assert_eq!(
-        layout,
-        self::layout(class),
-        "the table is emitted at its class's layout"
-    );
-    let text: Vec<u8> = driver(layout.frames, class.slots())
+    assert_eq!(layout, self::layout(), "the table is emitted at the layout");
+    let text: Vec<u8> = driver(layout.frames, SLOTS)
         .into_iter()
         .flat_map(u32::to_le_bytes)
         .collect();

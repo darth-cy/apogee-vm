@@ -1,5 +1,5 @@
 //! The fixed tree (`docs/spec/orchestration.md` §3.1): a function of the
-//! blocks' batch counts and the join's fan-in `F` alone.
+//! blocks' batch counts alone, at the join's fan-in [`F`].
 //!
 //! The leaves are the workload's batches in submission order, one leaf a
 //! batch. While a level has more than one proof, the next is made from it
@@ -9,6 +9,10 @@
 //! in the lowest join whose run covers every leaf of it, never in a leaf.
 
 use std::fmt;
+
+/// `F`, a join's fan-in: 3, the most children a join holds
+/// (`docs/spec/orchestration.md` §1.4).
+pub const F: u32 = 3;
 
 /// A proof of the tree: a leaf, by its place among the workload's leaves,
 /// or a join, by its place in [`FixedTree::joins`].
@@ -41,8 +45,6 @@ pub struct Join {
 pub enum FixedError {
     /// No leaf: a workload of no block, or a block of no batch.
     NoLeaf,
-    /// A fan-in below 2.
-    FanIn(u32),
     /// The top's layer would pass `constants::MAX_LAYER`'s 255 node layers.
     Layers(u32),
 }
@@ -51,7 +53,6 @@ impl fmt::Display for FixedError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             FixedError::NoLeaf => write!(f, "a tree of no leaf, or a block of no batch"),
-            FixedError::FanIn(n) => write!(f, "a join's fan-in is at least 2, not {n}"),
             FixedError::Layers(l) => write!(f, "the top would be at layer {l}, past 255"),
         }
     }
@@ -69,17 +70,13 @@ pub struct FixedTree {
     /// Block `b`'s leaves are `first[b] … first[b + 1] − 1`; the last entry
     /// is the leaf count.
     first: Vec<u64>,
-    f: u32,
     joins: Vec<Join>,
 }
 
 impl FixedTree {
     /// The tree over blocks of `batches[b]` batches each, in submission
-    /// order, at fan-in `f`.
-    pub fn new(batches: &[u64], f: u32) -> Result<FixedTree, FixedError> {
-        if f < 2 {
-            return Err(FixedError::FanIn(f));
-        }
+    /// order, at fan-in [`F`].
+    pub fn new(batches: &[u64]) -> Result<FixedTree, FixedError> {
         if batches.is_empty() || batches.contains(&0) {
             return Err(FixedError::NoLeaf);
         }
@@ -91,7 +88,7 @@ impl FixedTree {
         }
         first.push(at);
         let leaves = at;
-        let fan = f as usize;
+        let fan = F as usize;
 
         // A proof of a level: what it is, its layer and its run.
         let mut level: Vec<(Proof, u32, [u64; 2])> = (0..leaves)
@@ -127,7 +124,7 @@ impl FixedTree {
             }
             level = next;
         }
-        let mut tree = FixedTree { first, f, joins };
+        let mut tree = FixedTree { first, joins };
         tree.place_closings();
         Ok(tree)
     }
@@ -185,11 +182,6 @@ impl FixedTree {
         (self.first.len() - 1) as u64
     }
 
-    /// The fan-in it was built at.
-    pub fn fan_in(&self) -> u32 {
-        self.f
-    }
-
     /// Its joins, by level and then in order: every join after its join
     /// children.
     pub fn joins(&self) -> &[Join] {
@@ -215,25 +207,25 @@ impl FixedTree {
     }
 }
 
-/// The joins a level of `n > 1` proofs makes at fan-in `f`, and the proofs it
-/// passes up (`docs/spec/orchestration.md` §3.1): `n = qF + r`, `q + [r ≥ 2]`
-/// joins and `q + [r > 0]` proofs up. The count `docs/spec/proof.md` §11.2's
-/// error takes, and [`FixedTree::new`]'s.
-pub fn level_counts(n: u64, f: u32) -> (u64, u64) {
-    let f = u64::from(f);
+/// The joins a level of `n > 1` proofs makes at fan-in [`F`], and the proofs
+/// it passes up (`docs/spec/orchestration.md` §3.1): `n = qF + r`,
+/// `q + [r ≥ 2]` joins and `q + [r > 0]` proofs up. The count
+/// `docs/spec/proof.md` §11.2's error takes, and [`FixedTree::new`]'s.
+pub fn level_counts(n: u64) -> (u64, u64) {
+    let f = u64::from(F);
     let (q, r) = (n / f, n % f);
     (q + u64::from(r >= 2), q + u64::from(r > 0))
 }
 
-/// The joins a tree of `leaves` leaves makes at fan-in `f`, counted level by
-/// level ([`level_counts`]); a tree of one leaf makes one.
-pub fn join_count(leaves: u64, f: u32) -> u64 {
+/// The joins a tree of `leaves` leaves makes at fan-in [`F`], counted level
+/// by level ([`level_counts`]); a tree of one leaf makes one.
+pub fn join_count(leaves: u64) -> u64 {
     if leaves == 1 {
         return 1;
     }
     let (mut n, mut joins) = (leaves, 0u64);
     while n > 1 {
-        let (j, up) = level_counts(n, f);
+        let (j, up) = level_counts(n);
         joins += j;
         n = up;
     }

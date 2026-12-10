@@ -5,7 +5,7 @@
 //! calls to is the native run's names (`node::run`), which the plan finds
 //! here (`recursion::plan`).
 
-use recursion::class::Class;
+use recursion::class;
 use recursion::classes::standard_pairs;
 use recursion::table::{self, names, Leaf};
 
@@ -17,7 +17,7 @@ use recursion::table::{self, names, Leaf};
 #[test]
 fn the_leaf_table_over_the_standard_pairs_fits_n22() {
     let pairs = standard_pairs();
-    let leaf = Leaf::new(Class::N22, &pairs, 8).unwrap_or_else(|e| panic!("the leaf: {e}"));
+    let leaf = Leaf::new(&pairs, 8).unwrap_or_else(|e| panic!("the leaf: {e}"));
     let t = table::table(&leaf).unwrap_or_else(|e| panic!("the leaf's table: {e}"));
     let names: std::collections::BTreeSet<&str> = t.programs().map(|p| p.name.as_str()).collect();
     assert_eq!(names.len(), t.entries.len(), "every program named once");
@@ -37,7 +37,7 @@ fn the_leaf_table_over_the_standard_pairs_fits_n22() {
         assert!(names.contains(end.as_str()), "{end}");
     }
     let rows = t.rows();
-    let heights = Class::N22.heights();
+    let heights = class::HEIGHTS;
     println!(
         "the leaf's table at K = 8: {} programs, {} successor sizes; rows {rows:?} of {heights:?}",
         t.entries.len(),

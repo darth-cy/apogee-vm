@@ -27,7 +27,7 @@ use verifier_core::{
 };
 use verifier_core::{NodeJournal, NodeLists};
 
-use crate::class::{Class, Rows};
+use crate::class::{self, Rows};
 use crate::classes::standard_pairs;
 use crate::fixed::{FixedTree, Proof};
 use crate::node::run::{Child, Closing, Item, LeafBatch};
@@ -41,8 +41,8 @@ use crate::table::{join_table, Leaf, Table};
 /// whose key's identity is the class's in an admitted list.
 pub struct NodeSetup {
     pub table: Table,
-    /// `𝔫(c)`, the class's node shape, which every node of it is proved
-    /// under (`docs/spec/orchestration.md` §1.1).
+    /// `𝔫`, the class's node shape ([`class::shape`]), which every node of it
+    /// is proved under (`docs/spec/orchestration.md` §1.1).
     pub shape: Vec<Kind>,
     pub setup: ProverSetup,
 }
@@ -53,14 +53,13 @@ impl NodeSetup {
     /// (`docs/spec/recursion.md` §2.1), and set up for proving. Heavy: the key
     /// commits every setup column of the image.
     pub fn new(table: Table) -> Result<NodeSetup, ProveError> {
-        let class = table.class;
         let image = loader::load_elf(&crate::image::image(&table)).map_err(ProveError::Load)?;
         let (tables, config) =
-            program::decode_program(&image, &class.params()).map_err(ProveError::Derive)?;
-        if config.families != class.config() {
+            program::decode_program(&image, &class::params()).map_err(ProveError::Derive)?;
+        if config.families != class::config() {
             return Err(ProveError::Config);
         }
-        let shape = class.shape().ok_or(ProveError::Config)?;
+        let shape = class::shape().ok_or(ProveError::Config)?;
         let setup = ProverSetup::new(Program {
             image,
             tables,
@@ -72,11 +71,6 @@ impl NodeSetup {
             shape,
             setup,
         })
-    }
-
-    /// Its class.
-    pub fn class(&self) -> Class {
-        self.table.class
     }
 
     /// Its key, which a parent verifies its proofs under.
@@ -175,17 +169,17 @@ impl fmt::Display for ProveError {
 
 impl std::error::Error for ProveError {}
 
-/// What the host hands the executor for a node of `class` over `plan`
+/// What the host hands the executor for a node over `plan`
 /// (`docs/spec/orchestration.md` §1.1, `docs/spec/recursion.md` §2.4): the
 /// bytes of its public input, `input`, and the plan's payload padded with
-/// zeros to exactly the class's `k` windows, [`Class::advice_bytes`], so that
+/// zeros to exactly the class's `k` windows, [`class::ADVICE_BYTES`], so that
 /// its statement counts `k` `ADVICE_WINDOWS` shards whatever the node reads.
 /// The executor writes word 0, the payload's length, itself.
-pub fn io(class: Class, input: &NodeInput, plan: &Plan) -> GuestIo {
-    let full = usize::try_from(class.advice_bytes()).expect("a class's advice fits memory");
+pub fn io(input: &NodeInput, plan: &Plan) -> GuestIo {
+    let full = usize::try_from(class::ADVICE_BYTES).expect("the advice fits memory");
     assert!(
         plan.advice.len() <= full,
-        "a plan's advice is within its class's windows"
+        "a plan's advice is within the class's windows"
     );
     let mut advice = Vec::with_capacity(full);
     advice.extend_from_slice(&plan.advice);
@@ -200,7 +194,7 @@ pub fn io(class: Class, input: &NodeInput, plan: &Plan) -> GuestIo {
 /// (`docs/spec/orchestration.md` §2.1): the plan, `crate::plan`, refused
 /// before any VM runs as the plan refuses; the class's image over [`io`],
 /// proved by `prove_block_streaming` at `max_in_flight` in one batch, `K`
-/// its node shape's length `𝔫(c)`, at `input.layer`; and the journal read
+/// its node shape's length `𝔫`, at `input.layer`; and the journal read
 /// back from the proved statement, held to the native run's.
 ///
 /// The proof is not verified here: a caller that hands it on unverified
@@ -245,7 +239,7 @@ fn prove_planned(
     plan: crate::plan::Plan,
     max_in_flight: usize,
 ) -> Result<NodeProof, ProveError> {
-    let io = io(node.class(), input, &plan);
+    let io = io(input, &plan);
     // One batch of the node's statement, as long as its class's shape.
     let k = u32::try_from(node.shape.len())
         .unwrap_or(u32::MAX)
@@ -302,9 +296,6 @@ pub fn prove_leaf(
 /// `K`, the most shards a batch holds; stage 4 replaces it with the core's constant.
 const K: u32 = 32;
 
-/// `F`, a join's fan-in; stage 3b replaces it with the core's constant.
-const F: u32 = 3;
-
 /// A final proof (`docs/spec/proof.md` §10.4): the top node's key and block,
 /// and the one block claim it covers. It carries no admitted list: whoever
 /// accepts it verifies it under its own (`verifier::verify_final`).
@@ -319,10 +310,10 @@ pub struct FinalProof {
 /// step: the leaf's and the join's setups built, heavy; `setup`'s guest run
 /// over `io` and its block proved at layer 0 in batches of `K` shards; a
 /// leaf over each batch ([`prove_leaf`]); the joins of the fixed tree over
-/// the leaves at fan-in `F` ([`FixedTree`]), level by level, the block
-/// closed in the lowest join covering its leaves ([`prove_join`]); and the
-/// top held to `verifier::verify_final` under the two setups' identities,
-/// the leaf's then the join's.
+/// the leaves at fan-in 3 ([`FixedTree`], [`crate::fixed::F`]), level by
+/// level, the block closed in the lowest join covering its leaves
+/// ([`prove_join`]); and the top held to `verifier::verify_final` under the
+/// two setups' identities, the leaf's then the join's.
 ///
 /// Refused, [`ProveError`]: a node setup's refusal, the block's prover's
 /// ([`ProveError::Prover`]), a leaf's or a join's, or the final check's
@@ -341,8 +332,8 @@ pub fn prove_final(setup: &ProverSetup, io: &GuestIo) -> Result<FinalProof, Prov
     }
     drop(batches);
 
-    let tree = FixedTree::new(&[leaves.len() as u64], F)
-        .expect("a block of at least one batch forms a tree at F = 3");
+    let tree =
+        FixedTree::new(&[leaves.len() as u64]).expect("a block of at least one batch forms a tree");
     let mut joins: Vec<Option<NodeProof>> = Vec::with_capacity(tree.joins().len());
     for node in tree.joins() {
         let children: Vec<NodeProof> = node
@@ -394,23 +385,22 @@ pub fn prove_final(setup: &ProverSetup, io: &GuestIo) -> Result<FinalProof, Prov
     })
 }
 
-/// The leaf's and the join's setups, both of class `N22`
-/// (`docs/spec/recursion.md` §6.4): the leaf's table over the standard pairs
-/// at `K`; the join's, the batch programs over the node statement's pairs at
-/// its shard count, then the closing programs over the standard pairs with
-/// the headers they open, a base block's at every family count from the five
-/// window families to every pair, and the node config's. Heavy: each setup
-/// commits its image's setup columns.
+/// The leaf's and the join's setups (`docs/spec/recursion.md` §6.4): the
+/// leaf's table over the standard pairs at `K`; the join's, the batch
+/// programs over the node statement's pairs at its shard count, then the
+/// closing programs over the standard pairs with the headers they open, a
+/// base block's at every family count from the five window families to every
+/// pair, and the node config's. Heavy: each setup commits its image's setup
+/// columns.
 fn node_setups() -> Result<(NodeSetup, NodeSetup), ProveError> {
-    let class = Class::N22;
     let pairs = standard_pairs();
-    let leaf = Leaf::new(class, &pairs, K as usize)
+    let leaf = Leaf::new(&pairs, K as usize)
         .and_then(|leaf| crate::table::table(&leaf))
         .expect("the standard pairs' leaf table at K");
-    let shape = class.shape().expect("N22's node shape");
-    let nodes = Leaf::new(class, &class.config(), shape.len()).expect("the node statement's leaf");
+    let shape = class::shape().expect("the node shape");
+    let nodes = Leaf::new(&class::config(), shape.len()).expect("the node statement's leaf");
     let mut configs: Vec<(u64, usize)> = (5..=pairs.len()).map(|m| (BASE, m)).collect();
-    configs.push((NODE, class.config().len()));
+    configs.push((NODE, class::config().len()));
     let join = join_table(&nodes, &pairs, &configs).expect("the standard pairs' join table");
     Ok((NodeSetup::new(leaf)?, NodeSetup::new(join)?))
 }

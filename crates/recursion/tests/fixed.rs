@@ -2,7 +2,7 @@
 //! counts level by level, its layers and its closings, over hand-made and
 //! random workloads.
 
-use recursion::fixed::{join_count, level_counts, FixedError, FixedTree, Proof};
+use recursion::fixed::{join_count, level_counts, FixedError, FixedTree, Proof, F};
 
 /// A tiny deterministic generator: the tests' randomness, seeded.
 struct Rng(u64);
@@ -26,10 +26,10 @@ impl Rng {
 /// those two. The count `⌈(L − 1)/(F − 1)⌉` gives two and bounds nothing.
 #[test]
 fn five_leaves_at_fan_in_three_make_three_joins() {
-    let tree = FixedTree::new(&[1, 1, 1, 1, 1], 3).unwrap();
+    let tree = FixedTree::new(&[1, 1, 1, 1, 1]).unwrap();
     assert_eq!(tree.joins().len(), 3);
     assert_eq!(tree.joins_by_level(), vec![2, 1]);
-    assert_eq!(join_count(5, 3), 3);
+    assert_eq!(join_count(5), 3);
     let j = tree.joins();
     assert_eq!(
         j[0].children,
@@ -50,50 +50,47 @@ fn five_leaves_at_fan_in_three_make_three_joins() {
 /// every block closes in a join (§3.1).
 #[test]
 fn one_leaf_makes_one_join_of_it_alone() {
-    let tree = FixedTree::new(&[1], 4).unwrap();
+    let tree = FixedTree::new(&[1]).unwrap();
     assert_eq!(tree.joins().len(), 1);
     let top = &tree.joins()[tree.top()];
     assert_eq!(top.children, vec![Proof::Leaf(0)]);
     assert_eq!(top.closes, vec![0]);
     assert_eq!(top.layer, 2);
-    assert_eq!(join_count(1, 4), 1);
+    assert_eq!(join_count(1), 1);
 }
 
 /// **A lone last proof is passed up unjoined** (§3.1): four leaves at fan-in
 /// three make a join of three, pass the fourth up, and join the two above.
 #[test]
 fn a_lone_last_proof_is_passed_up_unjoined() {
-    let tree = FixedTree::new(&[4], 3).unwrap();
+    let tree = FixedTree::new(&[4]).unwrap();
     let j = tree.joins();
     assert_eq!(j.len(), 2);
     assert_eq!(j[1].children, vec![Proof::Join(0), Proof::Leaf(3)]);
     // The block of four batches closes in the top, the lowest covering it.
     assert!(j[0].closes.is_empty());
     assert_eq!(j[1].closes, vec![0]);
-    assert_eq!(level_counts(4, 3), (1, 2));
+    assert_eq!(level_counts(4), (1, 2));
 }
 
 /// **The count, level by level** (§3.1): `n = qF + r` makes `q + [r ≥ 2]`
 /// joins and passes `q + [r > 0]` up.
 #[test]
 fn level_counts_follow_the_rule() {
-    assert_eq!(level_counts(9, 3), (3, 3));
-    assert_eq!(level_counts(10, 3), (3, 4));
-    assert_eq!(level_counts(11, 3), (4, 4));
-    assert_eq!(level_counts(2, 6), (1, 1));
-    assert_eq!(level_counts(7, 6), (1, 2));
+    assert_eq!(level_counts(9), (3, 3));
+    assert_eq!(level_counts(10), (3, 4));
+    assert_eq!(level_counts(11), (4, 4));
+    assert_eq!(level_counts(2), (1, 1));
 }
 
-/// **Refusals**: no block, a block of no batch, a fan-in below 2.
+/// **Refusals**: no block, a block of no batch.
 #[test]
 fn a_tree_that_cannot_form_is_refused() {
-    assert_eq!(FixedTree::new(&[], 2), Err(FixedError::NoLeaf));
-    assert_eq!(FixedTree::new(&[2, 0, 1], 2), Err(FixedError::NoLeaf));
-    assert_eq!(FixedTree::new(&[3], 1), Err(FixedError::FanIn(1)));
+    assert_eq!(FixedTree::new(&[]), Err(FixedError::NoLeaf));
+    assert_eq!(FixedTree::new(&[2, 0, 1]), Err(FixedError::NoLeaf));
 }
 
-/// **Random workloads**: for blocks of random batch counts at random fan-ins
-/// the tree's joins match the count level by level and stay within `L − 1`;
+/// **Random workloads**: for blocks of random batch counts the tree's joins match the count level by level and stay within `L − 1`;
 /// every join but the one-leaf tree's has two children or more, consecutive,
 /// its run their union and its layer one above its highest child's; the top
 /// covers every leaf; every block is closed exactly once, in the lowest join
@@ -104,18 +101,17 @@ fn random_trees_hold_every_rule() {
     let mut rng = Rng(7);
     for _ in 0..400 {
         let blocks = 1 + rng.below(40) as usize;
-        let f = 2 + rng.below(7) as u32;
         let batches: Vec<u64> = (0..blocks)
             .map(|_| match rng.below(4) {
                 0 => 1 + rng.below(20),
                 _ => 1 + rng.below(3),
             })
             .collect();
-        let tree = FixedTree::new(&batches, f).unwrap();
+        let tree = FixedTree::new(&batches).unwrap();
         let leaves: u64 = batches.iter().sum();
         assert_eq!(tree.leaves(), leaves);
         let joins = tree.joins();
-        assert_eq!(joins.len() as u64, join_count(leaves, f));
+        assert_eq!(joins.len() as u64, join_count(leaves));
         if leaves >= 2 {
             assert!((joins.len() as u64) < leaves, "at most L − 1 joins");
         }
@@ -127,7 +123,7 @@ fn random_trees_hold_every_rule() {
             if leaves > 1 {
                 assert!(j.children.len() >= 2, "join {i} has one child");
             }
-            assert!(j.children.len() <= f as usize);
+            assert!(j.children.len() <= F as usize);
             let mut at = j.covers[0];
             let mut top = 0;
             for &c in &j.children {
@@ -141,7 +137,7 @@ fn random_trees_hold_every_rule() {
             }
             assert_eq!(at, j.covers[1]);
             assert_eq!(j.layer, top + 1);
-            assert!(j.closes.len() <= f as usize);
+            assert!(j.closes.len() <= F as usize);
         }
         assert_eq!(joins[tree.top()].covers, [0, leaves]);
         // Every block closed exactly once, in the lowest join covering it.
@@ -183,13 +179,13 @@ fn random_trees_hold_every_rule() {
     }
 }
 
-/// **The tree is a function of the batch counts and `F` alone** (§3.1, §6):
+/// **The tree is a function of the batch counts alone** (§3.1, §6):
 /// built twice, it is the same.
 #[test]
 fn the_tree_is_a_function_of_its_counts() {
     let batches = [3, 1, 7, 2, 2, 9, 1];
     assert_eq!(
-        FixedTree::new(&batches, 4).unwrap(),
-        FixedTree::new(&batches, 4).unwrap()
+        FixedTree::new(&batches).unwrap(),
+        FixedTree::new(&batches).unwrap()
     );
 }

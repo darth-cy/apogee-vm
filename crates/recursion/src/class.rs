@@ -1,12 +1,13 @@
-//! The node's classes, `docs/spec/orchestration.md` §1 and
-//! `docs/spec/recursion.md` §2.1, §5.1.
+//! The node's one class (`docs/spec/orchestration.md` §1,
+//! `docs/spec/recursion.md` §2.1, §5.1), once named `N22`: its numbers are
+//! constants.
 //!
-//! A [`Class`] fixes a node's R-profile heights, its slot count `K`, its
-//! advice windows `k` and its window height, and so its statement's one
-//! shape, `𝔫(c)` ([`Class::shape`]). A class's table ([`crate::table`]) is
-//! a function of the deployment's supported pairs and `K` (the leaf's) or of
-//! the node statements and the pairs (the join's), its image
-//! ([`crate::image`]) of its table.
+//! It fixes a node's R-profile heights ([`HEIGHTS`]), its slot count `K`
+//! ([`SLOTS`]), its advice windows `k` ([`WINDOWS`]) and its window height,
+//! and so its statement's one shape, `𝔫` ([`shape`]). Its table
+//! ([`crate::table`]) is a function of the deployment's supported pairs and
+//! `K` (the leaf's) or of the node statement and the pairs (the join's), its
+//! image ([`crate::image`]) of its table.
 
 use constants::delegation::rx::MAX_OPS;
 use constants::family;
@@ -14,21 +15,12 @@ use program::ProgramParams;
 use verifier_core::{Kind, Profile};
 
 use crate::emit::Limits;
-use crate::node::Layout;
 
-/// Every class's window families' height (`docs/spec/orchestration.md` §1):
+/// The window families' height (`docs/spec/orchestration.md` §1):
 /// `INIT_TEARDOWN`, `ZERO_WINDOWS` and `ADVICE_WINDOWS`.
 pub const WINDOW_HEIGHT: u32 = 1 << 18;
 
-/// A node class (`docs/spec/orchestration.md` §1's table), each fixed as it
-/// is built here: its four RX families' heights, `K` and `k`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Class {
-    N20,
-    N22,
-}
-
-/// A class's rows of each RX family, or what a table or a run takes of them:
+/// Rows of each RX family, or what a table or a run takes of them:
 /// `RX_IO`, `RX_ARITH`, `RX_CHAL` ops, and `RX_ROUNDS`' sixteen rows a
 /// permutation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -71,143 +63,98 @@ impl Rows {
     }
 }
 
-impl Class {
-    /// The two classes, the smaller first.
-    pub const ALL: [Class; 2] = [Class::N20, Class::N22];
+/// The heights of `RX_IO`, `RX_ARITH`, `RX_CHAL` and `RX_ROUNDS`, as
+/// measured (`docs/spec/orchestration.md` §1): each on the trace-height
+/// menu (`constants::family::HEIGHT_MENU`), the reference deployment's
+/// tables keep a `−1` row below each, and the reference leaf's run lies
+/// within them (`tests/capacity.rs`). A height off the menu derives no
+/// image (`HeightNotOnMenu`).
+pub const HEIGHTS: Rows = Rows {
+    io: 1 << 20,
+    arith: 1 << 22,
+    chal: 1 << 20,
+    rounds: 1 << 22,
+};
 
-    /// Its name, as orchestration.md writes it.
-    pub fn name(self) -> &'static str {
-        match self {
-            Class::N20 => "N20",
-            Class::N22 => "N22",
-        }
-    }
+/// `K`, the slots: frames of the driver's calls.
+pub const SLOTS: u32 = 1 << 12;
 
-    /// The heights of `RX_IO`, `RX_ARITH`, `RX_CHAL` and `RX_ROUNDS`, as
-    /// measured (`docs/spec/orchestration.md` §1): each on the trace-height
-    /// menu (`constants::family::HEIGHT_MENU`), the reference deployment's
-    /// tables keep a `−1` row below each, and the reference leaf's run and a
-    /// join's of its fan-in lie within them (`tests/capacity.rs`). A height
-    /// off the menu derives no image (`HeightNotOnMenu`): `N20`'s `RX_ARITH`
-    /// and `RX_ROUNDS` are `2^22`, where `2^21` would hold them.
-    pub fn heights(self) -> Rows {
-        let [io, arith, chal, rounds]: [u32; 4] = match self {
-            Class::N20 => [1 << 18, 1 << 22, 1 << 18, 1 << 22],
-            Class::N22 => [1 << 20, 1 << 22, 1 << 20, 1 << 22],
-        };
-        Rows {
-            io: io.into(),
-            arith: arith.into(),
-            chal: chal.into(),
-            rounds: rounds.into(),
-        }
-    }
+/// `k`, the advice windows: the host pads a node's advice to exactly these
+/// (`docs/spec/orchestration.md` §1.1).
+pub const WINDOWS: u32 = 16;
 
-    /// `K`, its slots: frames of the driver's calls.
-    pub fn slots(self) -> u32 {
-        match self {
-            Class::N20 => 1 << 11,
-            Class::N22 => 1 << 12,
-        }
-    }
+/// The advice's bytes at most, its payload as the host hands it to the
+/// executor (`docs/spec/recursion.md` §2.4): `k` windows of
+/// `WINDOW_HEIGHT` words less word 0, the payload's length, which the
+/// executor writes before it. A payload of exactly this many bytes fills
+/// the `k` windows, as the host pads a node's (`crate::prove::io`).
+pub const ADVICE_BYTES: u64 = 4 * (WINDOWS as u64 * WINDOW_HEIGHT as u64 - 1);
 
-    /// `k`, its advice windows: the host pads a node's advice to exactly
-    /// these (`docs/spec/orchestration.md` §1.1). `N20`'s are the owner's 6
-    /// (§1 there): at 4 they bound its joins, at five children, and at 6 its
-    /// `RX_ARITH` does, at six (`tests/capacity.rs`).
-    pub fn windows(self) -> u32 {
-        match self {
-            Class::N20 => 6,
-            Class::N22 => 16,
-        }
-    }
+/// The most ops a program has (`docs/spec/recursion.md` §5): fewer than
+/// `2^20` in all; `RX_ARITH`'s and `RX_CHAL`'s, whose calls fill one shard
+/// each, and `RX_IO`'s and the permutations', a run's one shard of each,
+/// within the heights.
+pub const LIMITS: Limits = Limits {
+    ops: MAX_OPS as u64 - 1,
+    io: HEIGHTS.io,
+    arith: HEIGHTS.arith,
+    chal: HEIGHTS.chal,
+    perms: HEIGHTS.rounds / 16,
+};
 
-    /// The advice's bytes at most, its payload as the host hands it to the
-    /// executor (`docs/spec/recursion.md` §2.4): `k` windows of
-    /// `WINDOW_HEIGHT` words less word 0, the payload's length, which the
-    /// executor writes before it. A payload of exactly this many bytes fills
-    /// the `k` windows, as the host pads a node's (`crate::prove::io`).
-    pub fn advice_bytes(self) -> u64 {
-        4 * (u64::from(self.windows()) * u64::from(WINDOW_HEIGHT) - 1)
-    }
+/// The R-profile at its heights, the config a node image derives
+/// (`docs/spec/recursion.md` §2.1): the window families, the compact
+/// `ADD_SUB_LUI_AUIPC`, the public pair and the four RX families,
+/// ascending.
+pub fn config() -> Vec<(u32, u32)> {
+    let mut families = vec![
+        (family::INIT_TEARDOWN, WINDOW_HEIGHT),
+        (family::ZERO_WINDOWS, WINDOW_HEIGHT),
+        (family::PUBLIC_INPUT, family::PUBLIC_WINDOW_HEIGHT),
+        (family::PUBLIC_OUTPUT, family::PUBLIC_WINDOW_HEIGHT),
+        (family::ADVICE_WINDOWS, WINDOW_HEIGHT),
+        (family::ADD_SUB_LUI_AUIPC, family::ADD_SUB_COMPACT_HEIGHT),
+        (family::RX_IO, HEIGHTS.io as u32),
+        (family::RX_ARITH, HEIGHTS.arith as u32),
+        (family::RX_CHAL, HEIGHTS.chal as u32),
+        (family::RX_ROUNDS, HEIGHTS.rounds as u32),
+    ];
+    families.sort_unstable();
+    families
+}
 
-    /// The R-profile at its heights, the config a node image derives
-    /// (`docs/spec/recursion.md` §2.1): the window families, the compact
-    /// `ADD_SUB_LUI_AUIPC`, the public pair and the four RX families,
-    /// ascending.
-    pub fn config(self) -> Vec<(u32, u32)> {
-        let h = self.heights();
-        let mut families = vec![
-            (family::INIT_TEARDOWN, WINDOW_HEIGHT),
-            (family::ZERO_WINDOWS, WINDOW_HEIGHT),
-            (family::PUBLIC_INPUT, family::PUBLIC_WINDOW_HEIGHT),
-            (family::PUBLIC_OUTPUT, family::PUBLIC_WINDOW_HEIGHT),
-            (family::ADVICE_WINDOWS, WINDOW_HEIGHT),
-            (family::ADD_SUB_LUI_AUIPC, family::ADD_SUB_COMPACT_HEIGHT),
-            (family::RX_IO, h.io as u32),
-            (family::RX_ARITH, h.arith as u32),
-            (family::RX_CHAL, h.chal as u32),
-            (family::RX_ROUNDS, h.rounds as u32),
-        ];
-        families.sort_unstable();
-        families
-    }
+/// The node's statement as a profile (`docs/spec/orchestration.md` §1.1,
+/// §1.2): one shard of every family but `ADVICE_WINDOWS`, `k` of it, and
+/// `ZERO_WINDOWS`, at 0, as a profile names a family of no shard: the
+/// config at a node's shard counts.
+pub fn profile() -> Profile {
+    let families = config()
+        .into_iter()
+        .map(|(f, h)| {
+            let count = match f {
+                family::ADVICE_WINDOWS => WINDOWS,
+                family::ZERO_WINDOWS => 0,
+                _ => 1,
+            };
+            (f, h, count)
+        })
+        .collect();
+    Profile { families }
+}
 
-    /// Its node's statement as a profile (`docs/spec/orchestration.md`
-    /// §1.1, §1.2): one shard of every family but `ADVICE_WINDOWS`, `k` of
-    /// it, and `ZERO_WINDOWS`, at 0, as a profile names a family of no shard:
-    /// its config at a node's shard counts.
-    pub fn profile(self) -> Profile {
-        let families = self
-            .config()
-            .into_iter()
-            .map(|(f, h)| {
-                let count = match f {
-                    family::ADVICE_WINDOWS => self.windows(),
-                    family::ZERO_WINDOWS => 0,
-                    _ => 1,
-                };
-                (f, h, count)
-            })
-            .collect();
-        Profile { families }
-    }
+/// `𝔫`, the node shape: the profile's statement order, each position its
+/// family's kind. The R-profile's families have circuits at its heights, so
+/// this is never `None` once the registry holds them.
+pub fn shape() -> Option<Vec<Kind>> {
+    profile().shape()
+}
 
-    /// `𝔫(c)`, its node shape: its profile's statement order, each position
-    /// its family's kind. Every class's families have circuits at its
-    /// heights, so this is never `None` once the registry holds them.
-    pub fn shape(self) -> Option<Vec<Kind>> {
-        self.profile().shape()
+/// What derivation takes besides the image (`program::decode_program`):
+/// the defaults, each R-profile family at its height.
+pub fn params() -> ProgramParams {
+    let mut params = ProgramParams::defaults();
+    for (f, h) in config() {
+        params.heights[f as usize] = h;
     }
-
-    /// What derivation takes besides the image (`program::decode_program`):
-    /// the defaults, each R-profile family at the class's height.
-    pub fn params(self) -> ProgramParams {
-        let mut params = ProgramParams::defaults();
-        for (f, h) in self.config() {
-            params.heights[f as usize] = h;
-        }
-        params
-    }
-
-    /// The most ops a program of the class has (`docs/spec/recursion.md`
-    /// §5): fewer than `2^20` in all; `RX_ARITH`'s and `RX_CHAL`'s, whose
-    /// calls fill one shard each, and `RX_IO`'s and the permutations', its
-    /// run's one shard of each, within the heights.
-    pub fn limits(self) -> Limits {
-        let h = self.heights();
-        Limits {
-            ops: u64::from(MAX_OPS) - 1,
-            io: h.io,
-            arith: h.arith,
-            chal: h.chal,
-            perms: h.rounds / 16,
-        }
-    }
-
-    /// Where its image puts the frames and the ledger
-    /// (`docs/spec/recursion.md` §2.2): [`crate::image::layout`].
-    pub fn layout(self) -> Layout {
-        crate::image::layout(self)
-    }
+    params
 }
