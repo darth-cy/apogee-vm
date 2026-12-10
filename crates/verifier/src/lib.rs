@@ -12,8 +12,8 @@
 //! block leaves on disk, and the four a final proof does, which are exactly
 //! what `verifier final <admitted> <dir> <stem>` reads back, beside the
 //! admitted list's file. It sits in this crate rather than in the host SDK
-//! because the **reader** is here — one definition of the format, beside the
-//! thing that consumes it — and `host::proof_archive` is a re-export of it.
+//! because the **reader** is here: one definition of the format, beside the
+//! thing that consumes it.
 
 pub mod proof_archive;
 

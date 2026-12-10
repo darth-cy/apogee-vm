@@ -507,12 +507,9 @@ dependencies = [
  "loader",
  "program",
  "prover",
- "rayon",
- "recursion",
  "test-support",
  "trace",
  "transcript",
- "tree",
  "verifier",
  "verifier-core",
 ]

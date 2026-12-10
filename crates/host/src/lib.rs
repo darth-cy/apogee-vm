@@ -50,36 +50,12 @@
 //! proving starts (`docs/spec/streaming.md` §7). [`CheckFailure`] names what
 //! failed: the executor's error, the exit status, or the family, shard, row
 //! and relation or channel.
-//!
-//! # Many blocks, one final proof
-//!
-//! [`prove_final`] proves a list of blocks and joins them to one final proof
-//! on a `tree::Server` (`docs/spec/orchestration.md` §4): stage 1's block and
-//! leaf slots around the handover queue, the barrier, stage 2's joins over
-//! the fixed tree, and `Final`, under a new job's record of the deployment's
-//! admitted list, `K` and `F`. [`prove_final_as`] is a retry's, under the
-//! record the job began with. Each refuses with a [`FinalError`], a value a
-//! caller acts on.
-//!
-//! # The proof archive
-//!
-//! [`proof_archive`] is the files a proof leaves on disk: a block's four
-//! (`write_proof`), and a final proof's four (`write_final`,
-//! [`FinalProof::write`]), which are exactly what the `verifier` CLI's one
-//! form, `verifier final <admitted> <dir> <stem>`, reads back
-//! (`docs/tools.md` §6). **The proof is the only thing a proving run
-//! archives.** It is `verifier::proof_archive`, re-exported: the format's
-//! reader is the CLI, so its writer lives beside the reader and there is one
-//! definition of it.
 
 pub use check::{check, CheckFailure, CheckReport};
 pub use prover::DEFAULT_MAX_IN_FLIGHT;
-pub use tree::FinalProof;
-pub use verifier::proof_archive;
 
 mod check;
 
-use std::fmt;
 use std::time::Instant;
 
 use emulator::GuestIo;
@@ -223,114 +199,9 @@ pub fn verify(vk: &VerifyingKey, block: &BlockProof) -> Result<(), VerifyError> 
     verifier::verify_block(vk, block, block.statement(), 0).map(|_| ())
 }
 
-/// Prove every block and join them to one final proof, a new job of
-/// `server`'s deployment (`docs/spec/orchestration.md` §4.6, "Entry
-/// points"): block `i` is `ios[i]` under the program setup `setups[i]`, which
-/// the block slot that takes the block loads, and the blocks are submitted in
-/// that order, which the final proof's claims keep. It is
-/// `tree::Server::prove` under the deployment's record
-/// (`tree::Deployment::record`: its admitted list, `K` and `F`).
-///
-/// The answer carries the job's record and a report of each job — its wall
-/// clock and layer, and for a block the claims the pause rule held back and
-/// its time waiting to hand over — and no admitted list to verify under:
-/// whoever accepts the proof verifies it under its own trusted identities,
-/// [`FinalProof::verify`]`(admitted)`, as the `verifier` CLI takes
-/// `<admitted>` (`docs/tools.md` §6).
-///
-/// Refused, [`FinalError`], where the lengths differ, or with the tree's
-/// error: a record, a workload's length or an unsupported block before any
-/// job, then the earliest failing job in submission order. No partial final
-/// proof is returned.
-pub fn prove_final(
-    server: &tree::Server,
-    setups: &[&ProverSetup],
-    ios: &[GuestIo],
-) -> Result<FinalProof, FinalError> {
-    prove_final_as(server, setups, ios, &server.deployment().record())
-}
-
-/// [`prove_final`] under `record`, the record a job began with
-/// (`docs/spec/orchestration.md` §4.6, "The job's record"): a retry's. A
-/// record whose list, `K` or `F` is not the server's deployment's is refused
-/// before any job, `tree::TreeError::Record`: a job is retried only in the
-/// deployment it began in.
-pub fn prove_final_as(
-    server: &tree::Server,
-    setups: &[&ProverSetup],
-    ios: &[GuestIo],
-    record: &tree::JobRecord,
-) -> Result<FinalProof, FinalError> {
-    lengths(setups.len(), ios.len())?;
-    let blocks: Vec<(&ProverSetup, &GuestIo)> = setups.iter().copied().zip(ios).collect();
-    server.prove(&blocks, record).map_err(FinalError::Tree)
-}
-
-/// `setups` setups for `ios` inputs: one a block, or [`FinalError::Lengths`].
-fn lengths(setups: usize, ios: usize) -> Result<(), FinalError> {
-    if setups != ios {
-        return Err(FinalError::Lengths { setups, ios });
-    }
-    Ok(())
-}
-
-/// Why [`prove_final`] or [`prove_final_as`] returns no final proof
-/// (`docs/spec/orchestration.md` §4.6): a value a caller acts on, never text
-/// it parses.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum FinalError {
-    /// `setups` setups for `ios` inputs: not one a block.
-    Lengths { setups: usize, ios: usize },
-    /// The tree's refusal (`tree::TreeError`): a record's, an unsupported
-    /// block's and a workload's length among them. None depends on the
-    /// machine or the server's parameters: there is no capacity error.
-    Tree(tree::TreeError),
-}
-
-impl fmt::Display for FinalError {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match self {
-            FinalError::Lengths { setups, ios } => {
-                write!(f, "{setups} setups for {ios} inputs: one a block")
-            }
-            FinalError::Tree(e) => write!(f, "{e}"),
-        }
-    }
-}
-
-impl std::error::Error for FinalError {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// **The lengths are held first, and each refusal reads as the tree's**
-    /// (`docs/spec/orchestration.md` §4.6): setups and inputs not one a block
-    /// are refused before the server is asked; the tree's errors pass through
-    /// with their own words.
-    #[test]
-    fn the_lengths_are_held_and_the_trees_errors_pass_through() {
-        assert_eq!(
-            lengths(0, 1),
-            Err(FinalError::Lengths { setups: 0, ios: 1 })
-        );
-        assert_eq!(lengths(2, 2), Ok(()));
-        assert_eq!(
-            FinalError::Lengths { setups: 0, ios: 1 }.to_string(),
-            "0 setups for 1 inputs: one a block"
-        );
-        for e in [
-            tree::TreeError::Empty,
-            tree::TreeError::Record(tree::RecordError::Batch),
-            tree::TreeError::Unsupported {
-                block: 3,
-                family: 12,
-                height: 1 << 18,
-            },
-        ] {
-            assert_eq!(FinalError::Tree(e.clone()).to_string(), e.to_string());
-        }
-    }
 
     #[test]
     fn two_setups_of_one_guest_are_one_identity() {
