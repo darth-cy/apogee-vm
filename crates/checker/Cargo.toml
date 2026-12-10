@@ -5,9 +5,9 @@ edition.workspace = true
 publish.workspace = true
 
 # The standalone validators of `docs/spec/gkr.md` §4.2 and §4.3, the circuit
-# dump, the witness-row evaluator and the artifact cross-check, plus the
-# `checker` CLI over the first three. None of it calls `constraints`' own law
-# checks: the laws are enforced twice, by independent code.
+# dump, the witness-row evaluator and the artifact cross-check. None of it
+# calls `constraints`' own law checks: the laws are enforced twice, by
+# independent code.
 [dependencies]
 # `challenge_slot::NAMES`, for rendering a challenge coefficient.
 constants.workspace = true

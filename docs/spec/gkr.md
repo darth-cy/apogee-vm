@@ -26,7 +26,7 @@ reading layer-`k` columns at both **children** — child 0 is rows `[0, h)`, chi
 `h = 2^{n_k−1}`, the child bit being the highest variable. An entry may read any column, as a
 fraction tree's numerator reads its denominator ([lookup.md](lookup.md) §6), but every column is
 read (§4.2). Only halving lists hold halving shapes; a halving list is never list 0, has no cached
-or enforcing entries and needs `n_k ≥ 1`. Every relation has the one template `checker dump` prints:
+or enforcing entries and needs `n_k ≥ 1`. Every relation has the one template `checker::dump` prints:
 
 ```text
 producing, row-wise   L{k+1}[j](x) = Σ_y eq(x, y)·G(layer k at y)

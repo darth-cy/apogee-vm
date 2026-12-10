@@ -216,7 +216,7 @@ and runs on the archived path ([streaming.md](streaming.md) §6). `checker::tamp
 cell writer, the tamper and the recount on one shard's columns, which `host::check`'s twins write
 into the streamed witness ([streaming.md](streaming.md) §7).
 
-**A dump** (`checker::dump`, CLI in [tools.md](../tools.md) §4) prints the columns by address and
+**A dump** (`checker::dump`, [tools.md](../tools.md) §4) prints the columns by address and
 name, each list's gates in [gkr.md](gkr.md) §1's template with their relations, the flat relations
 over `scratch[i]`, the scratch bijection, outputs, lookups and padding row. Relations are numbered
 list by list, producing before enforcing; a producing one is `define_<column>`, an enforcing one

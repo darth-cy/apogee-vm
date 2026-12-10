@@ -67,28 +67,18 @@ which no symbol table can misattribute, are the checks on attribution.
 
 ## 4. checker
 
-```text
-cargo run -p checker -- laws <artifact>       Laws 1–4, then the lookup rules (check_laws)
-cargo run -p checker -- padding <artifact>    the padding contract (check_padding)
-cargo run -p checker -- dump <artifact>       the circuit, readably (checker::dump)
-cargo run -p checker -- tape <verifying-key> <public-inputs>
-```
+A library, no binary. Over a `CircuitArtifact`: `check_laws`, Laws 1–4 and then the lookup rules;
+`check_padding`, the padding contract; and `dump`, the circuit, readably. The validators are
+[circuits.md](spec/circuits.md) §3's, independent of `constraints`; `check_padding` omits the
+product-tree clause; `dump` renders any artifact, a lawless one included.
 
-An artifact is a `CircuitArtifact` file, the bytes of `to_bytes`, decoded for encoding only so that
-a lawless one reaches the checks. No artifact is committed. The validators are
-[circuits.md](spec/circuits.md) §3's, independent of `constraints`; `padding` omits the
-product-tree clause; `dump` prints any decodable artifact.
-
-`tape` loads a key (`verifier::load_verifying_key`) and a `PublicInputs` file, an archive's `.vk`
-and `.public`, refuses a statement the key does not describe
-(`verifier_core::derive_global_phase`), and runs `checker::check_global_tape`, both at layer 0, an
-app's block's: G1 is two lanes at every layer ([proof.md](spec/proof.md) §2), so the tape is every
-layer's. That renders the global commit phase's event log a line a message, `absorb <TAG> <n>` (`n`
-scalars, or a bytes message's chunks, [transcript.md](spec/transcript.md) §3) or `squeeze <TAG>`,
-and holds it to `expected_global_tape`: G1–G9 ([proof.md](spec/proof.md) §2) written from the
-statement's shape, sharing nothing with `verifier_core::global_commit`. It prints the tape or the
-first line out of order, and checks the script, not the values, which the log does not carry.
-`checker` exits 0 when a check holds or a listing prints, 1 naming the failure, 2 on a usage error.
+`check_global_tape` takes a key and a statement the key describes, at a layer: G1 is two lanes at
+every layer ([proof.md](spec/proof.md) §2), so the tape is every layer's. It renders the global
+commit phase's event log a line a message, `absorb <TAG> <n>` (`n` scalars, or a bytes message's
+chunks, [transcript.md](spec/transcript.md) §3) or `squeeze <TAG>`, and holds it to
+`expected_global_tape`: G1–G9 ([proof.md](spec/proof.md) §2) written from the statement's shape,
+sharing nothing with `verifier_core::global_commit`. It returns the tape or the first line out of
+order, and checks the script, not the values, which the log does not carry.
 
 ## 5. artifact-dump
 

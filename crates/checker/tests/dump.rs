@@ -1,12 +1,9 @@
 //! The dump: the page names the header, every committed column
 //! and virtual table, every layer, every relation, every address the toy uses
 //! and the gate catalogue, and prints exactly one line per gate shape, the
-//! cached entry, a scratch-bijection line and an output-map line. And the
-//! `checker` CLI, run as a binary.
+//! cached entry, a scratch-bijection line and an output-map line.
 
 mod common;
-
-use std::process::{Command, Output};
 
 use checker::dump;
 use common::*;
@@ -204,57 +201,4 @@ fn a_lawless_artifact_still_dumps() {
     assert!(text.contains("[relation 99 ?]"));
     assert!(text.contains("  2  L{9}[9]  ?"));
     assert!(text.contains("?[6] = 1"));
-}
-
-fn checker(args: &[&str]) -> Output {
-    let binary = env!("CARGO_BIN_EXE_checker");
-    Command::new(binary)
-        .args(args)
-        .output()
-        .expect("running checker")
-}
-
-#[test]
-fn the_cli_passes_both_compilations_and_prints_the_dump() {
-    let dir = env!("CARGO_TARGET_TMPDIR");
-    for (label, a) in toys() {
-        let path = format!("{dir}/checker-{label}.bin");
-        std::fs::write(&path, a.to_bytes()).unwrap();
-        for command in ["laws", "padding"] {
-            let out = checker(&[command, &path]);
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            assert!(out.status.success(), "{command} {path}: {stderr}");
-        }
-        let out = checker(&["dump", &path]);
-        assert!(out.status.success());
-        assert_eq!(String::from_utf8(out.stdout).unwrap(), dump(&a));
-    }
-}
-
-#[test]
-fn the_cli_fails_on_a_corrupted_or_lawless_file() {
-    let dir = env!("CARGO_TARGET_TMPDIR");
-    let mut bytes = toy().to_bytes();
-    // The last byte is `zero_row_valid`, written as 1; 0xfe is no boolean.
-    *bytes.last_mut().unwrap() ^= 0xff;
-    let corrupted = format!("{dir}/checker-corrupted.bin");
-    std::fs::write(&corrupted, &bytes).unwrap();
-    for command in ["laws", "padding", "dump"] {
-        assert_eq!(
-            checker(&[command, &corrupted]).status.code(),
-            Some(1),
-            "{command}"
-        );
-    }
-
-    let mut a = toy();
-    a.layers[0].width = 4;
-    let lawless = format!("{dir}/checker-lawless.bin");
-    std::fs::write(&lawless, a.to_bytes()).unwrap();
-    let out = checker(&["laws", &lawless]);
-    assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("Law 2 (derived width)"));
-
-    assert_eq!(checker(&["laws"]).status.code(), Some(2));
-    assert_eq!(checker(&["prove", &corrupted]).status.code(), Some(2));
 }

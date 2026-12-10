@@ -416,7 +416,7 @@ pub fn self_check(
 /// value it read to get there.
 ///
 /// [`SelfCheckError`] names the gate list, the row and the relation, which is
-/// enough to find the constraint in `checker dump` and not enough to see *why*
+/// enough to find the constraint in `checker::dump` and not enough to see *why*
 /// it failed. This returns the rest: the gate's operands, each by address, by
 /// the name the artifact gives that column, and by its value at that row; and
 /// the two sides of the disagreement — what the gate computes against what the
@@ -520,7 +520,7 @@ pub fn explain_self_check(
     });
 
     // Every operand, in the kernel's own value order, so the line numbers line
-    // up with the formula `checker dump` prints for the same relation.
+    // up with the formula `checker::dump` prints for the same relation.
     let halving = list.halving;
     for op in gate.operands() {
         let label = operand_name(artifact, k, &op);

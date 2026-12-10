@@ -71,7 +71,7 @@ the literature fixes (GKR, LogUp, RISC-V) are not listed.
 | statement | `PublicInputs`: input, journal, exit status and the execution's record; at most `2^32` rows, each shard at its family's height | [proof.md §1](spec/proof.md) |
 | statement shard, shard-set exactness | a `(family, index)` below its count; a block proves each once, in order | [proof.md §1](spec/proof.md) |
 | tamper twin | a forgery proved as an honest prover would, refused in its class | [circuits.md §3](spec/circuits.md) |
-| tape | `checker tape`'s listing of the global transcript's messages | [tools.md §4](tools.md) |
+| tape | `checker::tape`'s listing of the global transcript's messages | [tools.md §4](tools.md) |
 | trie, table, crit bit | a table's keys, one length, and their leaves as its canonical crit-bit trie, each branch at the least bit where its keys differ; the root is the table's digest | [precompiles.md §6.1](spec/precompiles.md) |
 | tuple | `T(AS, ADDR, TS, VAL)`: a memory access as one `Fp2` element | [memory.md §1](spec/memory.md) |
 | `VmConfig` | a program's families, their heights, `bytecode_size_words` | [program.md §7](spec/program.md) |
