@@ -9,7 +9,7 @@
 //!   the plan laid; and the journal the executor returns is the native run's.
 //!   Every program kind the native run calls is compared.
 //! - **Refusal for refusal.** The advice altered at one call, as a prover
-//!   lying in it would alter it (`native::run_join_watched`), the RX run
+//!   lying in it would alter it (the harness's `watched`), the RX run
 //!   refuses at the slot of the call the native run refuses at, or both
 //!   accept with the same values: the first and last lane of each program
 //!   variant's first call.
@@ -20,13 +20,9 @@
 //! application block's execution families are `2^20` at the least: so the
 //! leaf's run is the heavy suite's, `#[ignore]`d for the dev server. The
 //! light suite holds the driver's slots and the leaf's image at its class.
-//! The harness is `tests/rx/mod.rs`, which `tests/join_rx.rs` shares.
+//! The harness is [`super`], which [`super::join`] shares.
 
-#[path = "../../prover/tests/common/mod.rs"]
-mod common;
-mod rx;
-
-use rx::*;
+use super::*;
 
 /// **Each slot's call is the `ecall` at its own pc**, in the class's
 /// driver, and the driver's exit is no slot's.
@@ -134,8 +130,8 @@ fn a_leafs_rx_run_is_its_native_run() {
     assert!(refused > 0, "a lie in the advice refused somewhere");
 
     // The circuit check over the honest execution.
-    let node = recursion::NodeSetup::new(vm.table)
-        .unwrap_or_else(|e| panic!("the image registers: {e:?}"));
+    let node =
+        crate::NodeSetup::new(vm.table).unwrap_or_else(|e| panic!("the image registers: {e:?}"));
     let report = host::check(
         &node.setup,
         &io(&input, &plan.advice),

@@ -19,6 +19,8 @@ mod drivers;
 use std::sync::OnceLock;
 
 use batches::{batch, open, shards, Batch, FIVE};
+use drivers::open::class;
+use drivers::shard::claim_link as claim_link_native;
 use drivers::{fresh, generic_run, kinds_of, Fixed, Folded};
 use field::{Fp, Fp2};
 use pcs_verify::proof::Proof;
@@ -28,7 +30,6 @@ use pcs_verify::{verify, Commitment, Schedule, Shape, Shard};
 use recursion::programs::open::run::Refusal;
 use recursion::programs::opening::terms::profile_len;
 use recursion::programs::opening::{Kind, Plan, COMMITMENT_TAGS};
-use recursion::programs::shard::run::claim_link as claim_link_native;
 use transcript::{Transcript, RATE};
 use verifier_core::{commitment_digest, VerifyError};
 
@@ -298,7 +299,7 @@ fn every_fold_message_altered_is_refused_as_natively() {
             alter(&mut p);
             let want = native(&sh, &p).unwrap_or_else(|| panic!("{name}: verify accepts it"));
             let got = node(o, &sh, &p).err();
-            assert_eq!(got.as_ref().map(Refusal::class), Some(&want), "{name}");
+            assert_eq!(got.as_ref().map(class), Some(want), "{name}");
         }
     }
 }
@@ -334,11 +335,7 @@ fn every_input_of_a_shard_altered_is_refused_as_natively() {
                 let want = native(&sh, &o.proof)
                     .unwrap_or_else(|| panic!("{what} of shard {i}: verify accepts it"));
                 let got = node(o, &sh, &o.proof).err();
-                assert_eq!(
-                    got.as_ref().map(Refusal::class),
-                    Some(&want),
-                    "shard {i}, {what}"
-                );
+                assert_eq!(got.as_ref().map(class), Some(want), "shard {i}, {what}");
             }
         }
     }

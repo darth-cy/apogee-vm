@@ -8,6 +8,7 @@
 //! digest `SHARD` sealed and leaves the walk's seal, in its order; a public
 //! string's walk is step 10c and the string's digest.
 
+mod drivers;
 #[path = "../../verifier-core/tests/common/mod.rs"]
 mod vc;
 
@@ -15,14 +16,13 @@ use constants::family;
 use constants::guest_memory::ADVICE_ORIGIN;
 use constants::transcript_tags as tags;
 use constraints::{family_circuit, CircuitArtifact, Coeff, PolyAddress, VirtualKind};
+use drivers::shard::{begin, claim_link, shards, Runner};
 use field::{Fp, Fp2};
 use gkr::{BaseLayer, ExternalChallenges};
 use poly::{eq_eval, MultilinearPoly, PolyBacking};
 use recursion::node::take::Seg;
 use recursion::programs::frame;
-use recursion::programs::shard::run::{
-    begin, claim_link, plan, positions, shards, sponge_lanes, words_steps, Position, Runner, Step,
-};
+use recursion::programs::shard::run::{plan, positions, sponge_lanes, words_steps, Position, Step};
 use recursion::programs::shard::{
     self as sh, last_words, piece_words, Batch, Challenges, Literals, INPUT, INPUT_STRING, OUTPUT,
     OUTPUT_STRING, PUBLIC_VARS,

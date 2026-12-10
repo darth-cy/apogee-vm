@@ -1,6 +1,5 @@
 //! The K-shard join in RX against its native run (`docs/spec/recursion.md`
-//! §6.6 item 2), over the harness `tests/rx/mod.rs` shares with
-//! `tests/leaf_rx.rs`.
+//! §6.6 item 2), over the harness [`super`] shares with [`super::leaf`].
 //!
 //! - **Value for value.** In every slot the RX call stores what its program
 //!   stores natively, and nothing else, and the journal the executor returns
@@ -21,14 +20,10 @@
 //! its class. A join's closing natively, held to `verifier_core`'s, is
 //! `tests/join.rs`'s.
 
-#[path = "../../prover/tests/common/mod.rs"]
-mod common;
-mod rx;
-
-use recursion::programs::frame::{BASE, NODE};
-use recursion::table::join_table;
-use recursion::{prove_leaf, NodeSetup};
-use rx::*;
+use super::*;
+use crate::programs::frame::{BASE, NODE};
+use crate::table::join_table;
+use crate::{prove_leaf, NodeSetup};
 use verifier_core::ClosingInputs;
 
 /// The join's table over the application `pairs` (`docs/spec/recursion.md`

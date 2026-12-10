@@ -12,18 +12,20 @@
 
 #[path = "../../verifier-core/tests/common/mod.rs"]
 mod common;
+mod drivers;
 
 use common::{memory_zeros, vk, ADD, INIT, PIN, POUT, PUB_VARS, ZERO};
-use constants::guest_memory::ADVICE_ORIGIN;
+use constants::guest_memory::{ADVICE_ORIGIN, RAM_ORIGIN};
 use constants::recursion::seal;
 use constants::transcript_tags as tags;
+use drivers::open::Runner;
 use field::{Fp, Fp2};
 use gkr_verify::boundary_factors;
 use recursion::builder::LANE_BYTES;
 use recursion::node::take::{self, Into, Link, Seg, Take};
 use recursion::node::{self, Blob, Layout, Node};
 use recursion::programs::frame::{initial_node, native_lanes, Context, Record, BASE};
-use recursion::programs::open::run::{plan, Blobs, Runner};
+use recursion::programs::open::run::{plan, Blobs};
 use recursion::programs::open::Frame;
 use recursion::{Fail, Native};
 use transcript::{io_digest, Digest, RATE};
@@ -125,7 +127,7 @@ fn merged(vk: &VerifyingKey, public: &PublicInputs, k: u32) -> Segment {
 // ---------------------------------------------------------------------------
 
 fn ledger() -> recursion::builder::Ledger {
-    Layout::native().ledger
+    Layout::after(RAM_ORIGIN, 64).ledger
 }
 
 fn digest(k: u64) -> Digest {

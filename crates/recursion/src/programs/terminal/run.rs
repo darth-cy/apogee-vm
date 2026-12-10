@@ -53,6 +53,9 @@ pub fn fields(term: &Term, packed: &[Fp]) -> Vec<Fp> {
 /// The response's walk's data, a call's each: its lanes, then, for a field
 /// below 16 bits, their fields, the bulk pieces' then the end's
 /// (`programs::response`).
+///
+/// Internal; public only for recursion's own tests.
+#[doc(hidden)]
 pub fn lay_walk(term: &Term, p: &Terminal) -> Result<Vec<Vec<Fp>>, Refusal> {
     let packed = lanes_of(term, &p.response)?;
     let (bits, k, _) = term.lanes();
@@ -77,6 +80,9 @@ pub fn lay_walk(term: &Term, p: &Terminal) -> Result<Vec<Vec<Fp>>, Refusal> {
 /// its messages — each count and length held to the terminal's as
 /// `verify::terminal` holds them, in its order; the response's lanes, but not
 /// their fields, which the walk reads ([`lay_walk`]).
+///
+/// Internal; public only for recursion's own tests.
+#[doc(hidden)]
 pub fn lay_split(
     term: &Term,
     images: &[Vec<Fp>],
@@ -136,6 +142,9 @@ pub fn lay_split(
 
 /// A merge's data, its `n` rounds and `s*`, held as `setup::merge` holds
 /// them.
+///
+/// Internal; public only for recursion's own tests.
+#[doc(hidden)]
 pub fn lay_merge(n: usize, p: &Merge, w: &mut Lay) -> Result<(), Refusal> {
     check(p.rounds.len() == n, "the merge has the wrong rounds")?;
     degrees(&p.rounds, 2)?;

@@ -3,9 +3,13 @@
 //! lays it (`programs::opening::run`, `programs::terminal::run`) — the
 //! generic root and the folds ([`generic_run`]), the terminal with its
 //! merge and its response's walk ([`terminal_run`], [`terminal`]), and
-//! `MERGE` ([`merge_pair`]) — so that each is held to `pcs_verify` alone.
-//! The node runs the same programs as its calls (`node::run`).
+//! `MERGE` ([`merge_pair`]) — so that each is held to `pcs_verify` alone;
+//! and `OPEN`'s steps ([`open`]) and a batch's shards ([`shard`]), each over
+//! one ledger. The node runs the same programs as its calls (`node::run`).
 #![allow(dead_code)]
+
+pub mod open;
+pub mod shard;
 
 use constants::guest_memory::ADVICE_ORIGIN;
 use field::{Fp, Fp2};

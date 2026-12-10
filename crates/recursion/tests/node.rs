@@ -3,9 +3,13 @@
 //! `MERGE` on synthetic ledgers, natively, each refusal with its class.
 //! The closing's programs are `tests/join.rs`'s, the leaf's walk and opening
 //! `tests/leaf.rs`'s and `tests/opening.rs`'s, and a node's RX run against
-//! its native one `tests/leaf_rx.rs`'s and `tests/join_rx.rs`'s.
+//! its native one the crate's own RX tests' (`node::run::rx`).
 
-use constants::guest_memory::{ADVICE_ORIGIN, PUBLIC_INPUT_ORIGIN, PUBLIC_OUTPUT_ORIGIN};
+mod drivers;
+
+use constants::guest_memory::{
+    ADVICE_ORIGIN, PUBLIC_INPUT_ORIGIN, PUBLIC_OUTPUT_ORIGIN, RAM_ORIGIN,
+};
 use constants::recursion::{phase, seal};
 use field::{Fp, Fp2};
 use pcs_verify::SetupClaim;
@@ -22,7 +26,7 @@ use verifier_core::{
 };
 
 fn layout() -> Layout {
-    Layout::native()
+    Layout::after(RAM_ORIGIN, 64)
 }
 
 fn digest(k: u64) -> Digest {
@@ -300,7 +304,7 @@ fn begin_data(r: &Record<Fp>, a: u32, end: u32, start: &BoundaryState) -> Vec<Fp
 }
 
 /// §4.3: `BATCH_BEGIN(K)` opens the shards' stage at `s = a` from the
-/// boundary state, as `shard::run::begin` lays the batch blob, and refuses a
+/// boundary state, as `drivers::shard::begin` lays the batch blob, and refuses a
 /// batch of no shard or of more than `K`, a batch still open, and another
 /// phase.
 #[test]
@@ -321,7 +325,7 @@ fn batch_begin_opens_the_shards_stage() {
         .iter()
         .find(|(b, _)| *b == node::Blob::Batch)
         .expect("the batch blob");
-    let want = shard::run::begin(&digest(1), &digest(2), &glob(), [2, 5], &start_at(2));
+    let want = drivers::shard::begin(&digest(1), &digest(2), &glob(), [2, 5], &start_at(2));
     assert_eq!(native_lanes(lanes), want);
     assert!(begin(&idle, 2, 2 + K as u32).is_ok(), "K shards");
     assert_eq!(class(begin(&idle, 5, 5)), steps::BATCH_LEN);
@@ -338,7 +342,7 @@ fn batch_begin_opens_the_shards_stage() {
 fn merge_refuses_a_first_claim_twice_and_a_running_claim_not_the_nodes() {
     let c = claim();
     let n = node_blob(1, &c);
-    let mut batch = Batch::from_lanes(&shard::run::begin(
+    let mut batch = Batch::from_lanes(&drivers::shard::begin(
         &digest(1),
         &digest(2),
         &glob(),

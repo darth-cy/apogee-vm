@@ -26,11 +26,10 @@ use recursion::classes::{standard_pairs, Parts};
 use recursion::image::FRAME_BYTES;
 use recursion::node::Sink;
 use recursion::programs::response::pieces;
+use recursion::programs::shard::run::{words_steps, Step};
 use recursion::programs::shard::{Shape, INPUT_STRING, OUTPUT_STRING};
 use recursion::programs::terminal::Term;
-use recursion::table::{
-    names, string_pieces, Leaf, Table, BATCH_POSITIONS, OPENINGS_PIECES, TAIL_AT,
-};
+use recursion::table::{names, Leaf, Table, BATCH_POSITIONS, OPENINGS_PIECES, TAIL_AT};
 use recursion::PlanError;
 
 /// What a node takes to verify its items (`docs/spec/orchestration.md`
@@ -188,10 +187,13 @@ fn worst_calls(leaf: &Leaf, t: &Table) -> Vec<String> {
     }
 
     // Both public strings at their longest.
-    let lanes = (PUBLIC_PAYLOAD_BYTES as usize).div_ceil(7);
+    let bytes = vec![0; PUBLIC_PAYLOAD_BYTES as usize];
     for s in [INPUT_STRING, OUTPUT_STRING] {
-        for (n, last) in string_pieces(lanes) {
-            calls.push(names::words(s, n, last));
+        for step in words_steps(s, &bytes) {
+            let Step::Words { lanes, last, .. } = step else {
+                unreachable!("a string's walk is WORDS calls")
+            };
+            calls.push(names::words(s, lanes, last));
         }
     }
 

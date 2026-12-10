@@ -7,12 +7,14 @@
 
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;
+mod drivers;
 
 use constants::guest_memory::ADVICE_ORIGIN;
 use constants::transcript_tags as tags;
+use drivers::shard::{claim_link, shards};
 use field::{Fp, Fp2};
 use recursion::programs::frame;
-use recursion::programs::shard::run::{claim_link, positions, shards, sponge_lanes};
+use recursion::programs::shard::run::{positions, sponge_lanes};
 use recursion::programs::shard::{INPUT_STRING, OUTPUT_STRING};
 use verifier_core::{
     commitment_digest, derive_global_phase, global_commit_bounded, statement_shards, string_digest,

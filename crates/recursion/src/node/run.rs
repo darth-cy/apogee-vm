@@ -29,8 +29,9 @@
 //! the calls, each named by `crate::table::names` as the leaf's table names
 //! its program.
 //!
-//! [`run_join_watched`] shows a test each call's lanes before the call runs
-//! on them, to alter as a prover lying in the advice would (§6.6 item 2).
+//! In the RX tests alone (`rx`, `#[cfg(test)]`), a watcher is shown each
+//! call's lanes before the call runs on them, to alter as a prover lying in
+//! the advice would (§6.6 item 2).
 
 use std::sync::Arc;
 
@@ -239,30 +240,7 @@ pub fn run_in(
     leaf: &Leaf,
     items: &[Item],
 ) -> Result<Run, Refusal> {
-    run_items(layout, input, leaf, items, &[], None)
-}
-
-/// What [`run_join_watched`] shows of each call before it runs: the call's
-/// index in [`Run::calls`], its program, and the lanes laid out at its data
-/// pointer, which the watcher may change in place, as a prover lying in the
-/// advice would.
-pub type Watch = Box<dyn FnMut(usize, &str, &mut [Fp])>;
-
-/// [`run_join_in`], every call but `START` shown to `watch` before it runs
-/// and run on the lanes `watch` leaves (`docs/spec/recursion.md` §6.6 item
-/// 2): a test lays out the advice of a run that refuses from the calls
-/// `watch` saw, the refused one last, and holds the RX run of an altered
-/// advice to the native one. [`Run::calls`] holds the lanes each call ran
-/// on. A leaf's run is a join's of no closing.
-pub fn run_join_watched(
-    layout: Layout,
-    input: &NodeInput,
-    leaf: &Leaf,
-    children: &[Item],
-    closings: &[Closing],
-    watch: Watch,
-) -> Result<Run, Refusal> {
-    run_items(layout, input, leaf, children, closings, Some(watch))
+    Runner::new(layout, input, items).run(input, leaf, items, &[])
 }
 
 /// The node of `input` over `items`, a join's closing the blocks of
@@ -275,62 +253,7 @@ pub fn run_join_in(
     children: &[Item],
     closings: &[Closing],
 ) -> Result<Run, Refusal> {
-    run_items(layout, input, leaf, children, closings, None)
-}
-
-fn run_items(
-    layout: Layout,
-    input: &NodeInput,
-    leaf: &Leaf,
-    items: &[Item],
-    closings: &[Closing],
-    watch: Option<Watch>,
-) -> Result<Run, Refusal> {
-    let setup = items
-        .iter()
-        .map(|item| match item {
-            Item::Batch(b) => b.vk.pcs.0.clone(),
-            Item::Child(c) => c.batch.vk.pcs.0.clone(),
-        })
-        .next()
-        .unwrap_or_else(|| Arc::from(Vec::new()));
-    let node = initial_node(input.layer, &input.fam());
-    let mut r = Runner {
-        native: Native::new(Tape::default()),
-        layout,
-        record: initial_record(&node),
-        node,
-        batch: Vec::new(),
-        pending: Vec::new(),
-        side: Vec::new(),
-        cursor: Vec::new(),
-        walk: Vec::new(),
-        claim: None,
-        setup,
-        calls: Vec::new(),
-        segments: Vec::new(),
-        watch,
-        laid: None,
-        ctx: [Vec::new(), Vec::new()],
-        held: None,
-        closed: 0,
-    };
-    r.start(input)?;
-    for item in items {
-        match item {
-            Item::Batch(batch) => r.batch(leaf, batch, Sink::Segs)?,
-            Item::Child(child) => r.child(leaf, input, child, closings)?,
-        }
-    }
-    r.pass()?;
-    let journal = r.finish()?;
-    Ok(Run {
-        journal,
-        lists: NodeLists {
-            segments: r.segments,
-        },
-        calls: r.calls,
-    })
+    Runner::new(layout, input, children).run(input, leaf, children, closings)
 }
 
 fn bytes_of(lanes: &[Fp]) -> Vec<u8> {
@@ -352,6 +275,15 @@ fn u(x: u64) -> Fp {
     Fp::from_u64(x)
 }
 
+/// What a test's watcher is shown of each call but `START` before it runs
+/// (`docs/spec/recursion.md` §6.6 item 2): the call's index in
+/// [`Run::calls`], its program, and the lanes laid out at its data pointer,
+/// which the watcher may change in place, as a prover lying in the advice
+/// would. The call runs on the lanes the watcher leaves, and [`Run::calls`]
+/// holds them.
+#[cfg(test)]
+type Watch = Box<dyn FnMut(usize, &str, &mut [Fp])>;
+
 /// The node's state between calls, as the advice re-supplies it: `R` and
 /// each blob it seals, the running claim, and what the run has done.
 struct Runner {
@@ -372,10 +304,12 @@ struct Runner {
     setup: Arc<[Fp]>,
     calls: Vec<Call>,
     segments: Vec<verifier_core::Segment>,
-    /// [`run_join_watched`]'s watcher, shown each call before it runs.
+    /// A test's watcher, shown each call before it runs ([`Watch`]).
+    #[cfg(test)]
     watch: Option<Watch>,
     /// The lanes the call in progress runs on, where the watcher saw them:
     /// what its [`Call`] keeps.
+    #[cfg(test)]
     laid: Option<Vec<Fp>>,
     /// The two block contexts' blobs, `ctx0` a child's context or its
     /// takeover form.
@@ -387,42 +321,118 @@ struct Runner {
 }
 
 impl Runner {
-    /// One call of `program` over `data` at `ADVICE_ORIGIN`, or over what
-    /// the watcher made of it where there is one.
+    /// The node of `input` over `items` in `layout`, before `START`.
+    fn new(layout: Layout, input: &NodeInput, items: &[Item]) -> Runner {
+        let setup = items
+            .iter()
+            .map(|item| match item {
+                Item::Batch(b) => b.vk.pcs.0.clone(),
+                Item::Child(c) => c.batch.vk.pcs.0.clone(),
+            })
+            .next()
+            .unwrap_or_else(|| Arc::from(Vec::new()));
+        let node = initial_node(input.layer, &input.fam());
+        Runner {
+            native: Native::new(Tape::default()),
+            layout,
+            record: initial_record(&node),
+            node,
+            batch: Vec::new(),
+            pending: Vec::new(),
+            side: Vec::new(),
+            cursor: Vec::new(),
+            walk: Vec::new(),
+            claim: None,
+            setup,
+            calls: Vec::new(),
+            segments: Vec::new(),
+            #[cfg(test)]
+            watch: None,
+            #[cfg(test)]
+            laid: None,
+            ctx: [Vec::new(), Vec::new()],
+            held: None,
+            closed: 0,
+        }
+    }
+
+    /// `START`, the calls of `items`, a join's closing the blocks of
+    /// `closings`, `PASS` and `FINISH`: the run, or its first refusal.
+    fn run(
+        mut self,
+        input: &NodeInput,
+        leaf: &Leaf,
+        items: &[Item],
+        closings: &[Closing],
+    ) -> Result<Run, Refusal> {
+        self.start(input)?;
+        for item in items {
+            match item {
+                Item::Batch(batch) => self.batch(leaf, batch, Sink::Segs)?,
+                Item::Child(child) => self.child(leaf, input, child, closings)?,
+            }
+        }
+        self.pass()?;
+        let journal = self.finish()?;
+        Ok(Run {
+            journal,
+            lists: NodeLists {
+                segments: self.segments,
+            },
+            calls: self.calls,
+        })
+    }
+
+    /// One call of `program` over `data` at `ADVICE_ORIGIN`, or, in a test,
+    /// over what the watcher made of it.
     fn exec<T>(
         &mut self,
         program: &str,
         data: &[Fp],
         body: impl FnOnce(&mut Native) -> T,
     ) -> Result<T, Refusal> {
-        let advice = match self.watch.as_mut() {
-            None => bytes_of(data),
-            Some(watch) => {
-                let mut laid = data.to_vec();
-                watch(self.calls.len(), program, &mut laid);
-                let advice = bytes_of(&laid);
-                self.laid = Some(laid);
-                advice
-            }
-        };
-        self.native.tape_mut().advice = advice;
+        #[cfg(test)]
+        let laid = self.watch.as_mut().map(|watch| {
+            let mut laid = data.to_vec();
+            watch(self.calls.len(), program, &mut laid);
+            laid
+        });
+        #[cfg(test)]
+        let data = laid.as_deref().unwrap_or(data);
+        self.native.tape_mut().advice = bytes_of(data);
+        #[cfg(test)]
+        {
+            self.laid = laid;
+        }
         self.native
             .call(program, ADVICE_ORIGIN, body)
             .map_err(Refusal::Call)
     }
 
+    /// The lanes the last call ran on: `data`, or, in a test, what the
+    /// watcher made of it.
+    fn ran_on(&mut self, data: Vec<Fp>) -> Vec<Fp> {
+        #[cfg(test)]
+        if let Some(laid) = self.laid.take() {
+            return laid;
+        }
+        data
+    }
+
     /// A phase call done: it is recorded, then `FLIP` runs.
     fn done(&mut self, program: String, data: Vec<Fp>) -> Result<(), Refusal> {
+        let data = self.ran_on(data);
         self.calls.push(Call {
             program,
-            data: self.laid.take().unwrap_or(data),
+            data,
             record: self.record,
         });
         let ledger = self.layout.ledger;
         self.exec(names::FLIP, &[], |b| flip(b, &ledger))?;
+        let data = self.ran_on(Vec::new());
         self.calls.push(Call {
             program: names::FLIP.into(),
-            data: self.laid.take().unwrap_or_default(),
+            data,
             record: self.record,
         });
         Ok(())
@@ -512,9 +522,10 @@ impl Runner {
         }
         let ledger = self.layout.ledger;
         self.exec(names::FINISH, &data, |b| finish(b, &ledger))?;
+        let data = self.ran_on(data);
         self.calls.push(Call {
             program: names::FINISH.into(),
-            data: self.laid.take().unwrap_or(data),
+            data,
             record: self.record,
         });
         let bytes: Vec<u8> = (0..JOURNAL_LANES as u32)
@@ -1053,3 +1064,6 @@ fn public_words(bytes: &[u8]) -> Vec<Fp> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod rx;

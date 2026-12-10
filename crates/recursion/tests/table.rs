@@ -24,9 +24,7 @@ use recursion::native::{Call, Run};
 use recursion::node::{Sink, CLAIM_LANES};
 use recursion::plan::{lay, PlanError};
 use recursion::programs::frame::{Record, NODE_LANES};
-use recursion::table::{
-    self, names, position, string_pieces, Leaf, Table, BATCH_POSITIONS, TAIL_AT,
-};
+use recursion::table::{self, names, Leaf, Table, BATCH_POSITIONS, TAIL_AT};
 use verifier_core::{NodeJournal, NodeLists, ZERO_DIGEST};
 
 /// The leaf's `K` here.
@@ -68,51 +66,6 @@ fn the_class_has_its_node_shape() {
             rounds: 1 << 22,
         }
     );
-}
-
-/// The positions the walks' programs are emitted at: a fresh sponge's
-/// `t`-th lane leaves `(t − 1) mod 8 + 1` in the open block, and a string's
-/// pieces keep the position until the last.
-#[test]
-fn positions_and_pieces() {
-    assert_eq!(
-        (1..=17).map(position).collect::<Vec<_>>(),
-        [1, 2, 3, 4, 5, 6, 7, 8, 1, 2, 3, 4, 5, 6, 7, 8, 1]
-    );
-    assert_eq!(string_pieces(82), [(64, false), (16, false), (2, true)]);
-    assert_eq!(string_pieces(0), [(0, true)]);
-    assert_eq!(string_pieces(2340).iter().filter(|p| p.0 == 256).count(), 9);
-    for lanes in 0..600 {
-        let pieces = string_pieces(lanes);
-        assert_eq!(pieces.iter().map(|p| p.0).sum::<usize>(), lanes);
-        assert!(pieces.last().is_some_and(|&(n, last)| last && n < 8));
-    }
-}
-
-/// The output's pieces (`docs/spec/recursion.md` §4.2 item 4): bulk pieces
-/// of 64 and 8 lanes alone, largest first, then the last, below 8.
-#[test]
-fn the_outputs_pieces_are_64_and_8_lanes() {
-    use recursion::table::{output_pieces, OUTPUT_BULK};
-
-    assert_eq!(OUTPUT_BULK, [64, 8]);
-    assert_eq!(
-        output_pieces(82),
-        [(64, false), (8, false), (8, false), (2, true)]
-    );
-    assert_eq!(output_pieces(0), [(0, true)]);
-    assert_eq!(output_pieces(2340).len(), 36 + 4 + 1);
-    for lanes in 0..3000 {
-        let pieces = output_pieces(lanes);
-        assert_eq!(pieces.iter().map(|p| p.0).sum::<usize>(), lanes);
-        let (last, bulk) = pieces.split_last().expect("a last piece");
-        assert!(last.1 && last.0 < 8);
-        assert!(bulk
-            .iter()
-            .all(|&(n, last)| !last && OUTPUT_BULK.contains(&n)));
-        assert!(bulk.iter().filter(|p| p.0 == 8).count() < 8, "{lanes}");
-        assert!(bulk.windows(2).all(|w| w[0].0 >= w[1].0), "largest first");
-    }
 }
 
 // -- the table ---------------------------------------------------------------------

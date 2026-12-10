@@ -8,14 +8,17 @@
 
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;
+mod drivers;
 
+use constants::guest_memory::RAM_ORIGIN;
 use constants::recursion::{phase, seal};
 use constants::transcript_tags as tags;
+use drivers::open::Runner;
 use field::{Fp, Fp2};
 use recursion::node::take::Seg;
 use recursion::node::Layout;
 use recursion::programs::frame::{initial_node, native_lanes, Context, Record, BASE};
-use recursion::programs::open::run::{plan, Blobs, Runner};
+use recursion::programs::open::run::{plan, Blobs};
 use recursion::programs::open::Frame;
 use transcript::io_digest;
 use verifier_core::{
@@ -83,7 +86,7 @@ fn a_proved_block_opens_to_its_derivation() {
             batch: ZERO_DIGEST,
         };
         let frame = Frame {
-            ledger: Layout::native().ledger,
+            ledger: Layout::after(RAM_ORIGIN, 64).ledger,
             ctx: 1,
         };
         let steps = plan(vk, &inputs, admitted, BASE, 0).expect("the header lays out");

@@ -19,7 +19,6 @@ use std::sync::OnceLock;
 use field::Fp;
 use pcs_verify::{Schedule, Shape};
 use program::rx::{IoMask, RxOp};
-use transcript::RATE;
 use verifier_core::Kind;
 
 use crate::builder::LANE_BYTES;
@@ -232,43 +231,6 @@ pub const TAIL_AT: u8 = 4;
 /// the bulk pieces `8·2^j` up to 256, which keep a sponge's position, and
 /// the last piece's, below 8.
 pub const BULK: [usize; 6] = [256, 128, 64, 32, 16, 8];
-
-/// The position after `t ≥ 1` lanes absorbed from a fresh sponge: the lanes
-/// in its open rate block, 1 to 8 (`builder::Saved::absorbed`).
-pub fn position(t: usize) -> u8 {
-    assert!(t > 0, "a carried sponge has absorbed");
-    ((t - 1) % RATE + 1) as u8
-}
-
-/// The output's bulk pieces in `OPEN` (`docs/spec/recursion.md` §4.2 item
-/// 4, §6.4 item 4): 64 and 8 lanes alone, since its programs are at eight
-/// positions; a long output takes more calls.
-pub const OUTPUT_BULK: [usize; 2] = [64, 8];
-
-/// A string of `lanes` lanes as `OPEN`'s input and `WORDS` cut it: bulk
-/// pieces, largest first, then the last, below 8.
-pub fn string_pieces(lanes: usize) -> Vec<(usize, bool)> {
-    pieces_of(lanes, &BULK)
-}
-
-/// The output of `lanes` lanes as `OPEN` cuts it: bulk pieces of
-/// [`OUTPUT_BULK`], largest first, then the last, below 8.
-pub fn output_pieces(lanes: usize) -> Vec<(usize, bool)> {
-    pieces_of(lanes, &OUTPUT_BULK)
-}
-
-/// `lanes` cut into the largest of `bulk` that fit, the last 8, then the
-/// last piece, below 8.
-fn pieces_of(mut lanes: usize, bulk: &[usize]) -> Vec<(usize, bool)> {
-    let mut out = Vec::new();
-    while lanes >= 8 {
-        let n = *bulk.iter().find(|&&n| n <= lanes).expect("8 fits");
-        out.push((n, false));
-        lanes -= n;
-    }
-    out.push((lanes, true));
-    out
-}
 
 /// One program of a table: its name, its first op's rpc, its records and
 /// counts, and the spec it was emitted under; and, once asked, the data a

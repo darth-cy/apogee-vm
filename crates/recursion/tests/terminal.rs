@@ -27,6 +27,7 @@ use std::sync::OnceLock;
 
 use batches::{batch, open, shards, Batch, FIVE};
 use constants::transcript_tags::{PCS_CHALLENGE, PCS_MESSAGE};
+use drivers::open::class;
 use drivers::{
     fresh, generic_run, kinds_of, merge_pair, merge_pair_native, terminal, terminal_run, Ended,
     Fixed, Folded,
@@ -343,7 +344,7 @@ fn every_terminal_message_altered_is_refused_as_natively() {
                 .err()
                 .unwrap_or_else(|| panic!("{name}: verify accepts it"));
             let got = after_folds(&s, &folded, &p).err();
-            assert_eq!(got.as_ref().map(Refusal::class), Some(&want), "{name}");
+            assert_eq!(got.as_ref().map(class), Some(want), "{name}");
         }
     }
 }
@@ -607,11 +608,7 @@ fn every_synthetic_terminal_message_altered_is_refused_as_natively() {
             .native(p)
             .err()
             .unwrap_or_else(|| panic!("{name}: accepted"));
-        assert_eq!(
-            c.node(p).err().as_ref().map(Refusal::class),
-            Some(&want),
-            "{name}"
-        );
+        assert_eq!(c.node(p).err().as_ref().map(class), Some(want), "{name}");
     }
 }
 
@@ -678,7 +675,7 @@ fn both<const N: usize>(
     Result<SetupClaim<N>, VerifyError>,
 ) {
     (
-        merge_pair(running, next, p).map_err(|r| *r.class()),
+        merge_pair(running, next, p).map_err(|r| class(&r)),
         merge_pair_native(running, next, p).map_err(VerifyError::Opening),
     )
 }

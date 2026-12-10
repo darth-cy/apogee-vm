@@ -20,11 +20,17 @@ use super::Plan;
 use crate::programs::open::run::Refusal;
 
 /// A refusal of the plan's, `pcs_verify::verify`'s message.
+///
+/// Internal; public only for recursion's own tests.
+#[doc(hidden)]
 pub fn refused(why: &'static str) -> Refusal {
     Refusal::Plan(VerifyError::Opening(why))
 }
 
 /// A call's lanes as the plan lays them.
+///
+/// Internal; public only for recursion's own tests.
+#[doc(hidden)]
 #[derive(Default)]
 pub struct Lay(pub Vec<Fp>);
 
@@ -55,6 +61,9 @@ pub(crate) fn degrees(rounds: &[Round], deg: usize) -> Result<(), Refusal> {
 }
 
 /// `check` of `pcs_verify::verify`: `why` unless `ok`.
+///
+/// Internal; public only for recursion's own tests.
+#[doc(hidden)]
 pub fn check(ok: bool, why: &'static str) -> Result<(), Refusal> {
     match ok {
         true => Ok(()),
@@ -64,6 +73,9 @@ pub fn check(ok: bool, why: &'static str) -> Result<(), Refusal> {
 
 /// Fold `plan`'s messages `f` in its program's order, each count and
 /// length held to the schedule's as `verify`'s `fold` holds them.
+///
+/// Internal; public only for recursion's own tests.
+#[doc(hidden)]
 pub fn lay_fold(plan: &Plan, f: &Fold, w: &mut Lay) -> Result<(), Refusal> {
     let l = plan.level();
     check(

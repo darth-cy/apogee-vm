@@ -36,7 +36,7 @@ pub mod batch;
 pub mod run;
 pub mod take;
 
-use constants::guest_memory::{PUBLIC_INPUT_ORIGIN, PUBLIC_OUTPUT_ORIGIN, RAM_ORIGIN};
+use constants::guest_memory::{PUBLIC_INPUT_ORIGIN, PUBLIC_OUTPUT_ORIGIN};
 use constants::recursion::NODE_JOURNAL_BYTES;
 use constants::recursion::{phase, seal, FAM_MAX, NODE_INPUT_BYTES};
 use constants::transcript_tags as tags;
@@ -71,18 +71,13 @@ pub const BLOCKS: Class = VerifyError::Statement("a node's block claims are not 
 
 /// Where a node's image puts what its programs address
 /// (`docs/spec/recursion.md` §2.2): `K` frames of 16 bytes from `frames`,
-/// and the ledger's two slots. The image (D8) fixes them for a class; the
-/// native run takes [`Layout::native`].
+/// and the ledger's two slots. The image (D8) fixes them for a class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Layout {
     pub frames: u32,
     pub slots: u32,
     pub ledger: Ledger,
 }
-
-/// The native run's slots: frames nothing reads natively, which `START`
-/// copies all the same.
-pub const NATIVE_SLOTS: u32 = 64;
 
 impl Layout {
     /// `slots` frames from `frames`, then `LEDGER_IN` and `LEDGER_OUT`, eight
@@ -95,11 +90,6 @@ impl Layout {
             slots,
             ledger: frame::ledger(input, input + LANE_BYTES * RATE as u32),
         }
-    }
-
-    /// The native run's layout: [`NATIVE_SLOTS`] frames at `RAM_ORIGIN`.
-    pub fn native() -> Layout {
-        Layout::after(RAM_ORIGIN, NATIVE_SLOTS)
     }
 
     /// The prover's slots' frames, `1 … K − 2`, as lanes: two a slot.

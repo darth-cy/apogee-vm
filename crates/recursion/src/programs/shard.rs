@@ -342,26 +342,6 @@ impl<V: Copy> Pending<V> {
     }
 }
 
-impl Pending<Fp2> {
-    pub fn from_lanes(lanes: &[Fp]) -> Pending<Fp2> {
-        assert_eq!(
-            lanes.len(),
-            Self::LANES,
-            "a pending blob is {} lanes",
-            Self::LANES
-        );
-        let e: Vec<Fp2> = lanes[1..1 + 2 * (PUBLIC_VARS + 2)]
-            .chunks(2)
-            .map(|c| Fp2 { c0: c[0], c1: c[1] })
-            .collect();
-        let tail: Vec<Fp2> = lanes[1 + 2 * (PUBLIC_VARS + 2)..]
-            .iter()
-            .map(|&x| Fp2::from(x))
-            .collect();
-        Pending::assemble(Fp2::from(lanes[0]), &e, &tail)
-    }
-}
-
 fn base<V: Copy>(xs: &[V]) -> Vec<Lane<V>> {
     xs.iter().map(|&x| Lane::Base(x)).collect()
 }

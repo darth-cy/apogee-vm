@@ -1,15 +1,31 @@
 //! The harness that holds a node's RX run to its native run
-//! (`docs/spec/recursion.md` §6.6 item 2), shared by `tests/leaf_rx.rs` and
-//! `tests/join_rx.rs`: a node's image as the tracer takes it, each slot's
-//! pc, an RX run's calls and stores, the native run watched — a leaf's over
-//! its batches, a join's over its children and closings — and the
-//! differential between them.
+//! (`docs/spec/recursion.md` §6.6 item 2), shared by [`leaf`] and [`join`]:
+//! a node's image as the tracer takes it, each slot's pc, an RX run's calls
+//! and stores, the native run watched — a leaf's over its batches, a join's
+//! over its children and closings — and the differential between them. It
+//! is the crate's own, `#[cfg(test)]`: a watched run is [`Runner`]'s, which
+//! nothing outside the crate reaches.
 #![allow(dead_code, unused_imports)]
+
+#[path = "../../../../prover/tests/common/mod.rs"]
+mod common;
+mod join;
+mod leaf;
 
 pub use std::cell::RefCell;
 pub use std::collections::{BTreeMap, BTreeSet};
 pub use std::rc::Rc;
 
+use super::{Runner, Watch};
+pub use crate::class;
+pub use crate::classes::standard_pairs;
+pub use crate::image::{self, FINISH_DATA, FRAME_BYTES, START_DATA};
+pub use crate::native::{self, Call, Item, LeafBatch, Refusal, Run};
+pub use crate::node::run::{Child, Closing};
+pub use crate::node::{CLAIM_LANES, JOURNAL_LANES};
+pub use crate::plan::{lay, Plan};
+pub use crate::programs::frame::{initial_node, initial_record, Record, NODE_LANES};
+pub use crate::table::{self, names, Leaf, Table};
 pub use constants::delegation::rx::COUNT;
 pub use constants::family;
 pub use constants::guest_memory::{PUBLIC_OUTPUT_ORIGIN, RAM_ORIGIN};
@@ -19,15 +35,6 @@ pub use field::{Fp, Fp2};
 pub use loader::{load_elf, ProgramImage};
 pub use pcs_verify::SetupClaim;
 pub use program::{decode_program, DecodedTables};
-pub use recursion::class;
-pub use recursion::classes::standard_pairs;
-pub use recursion::image::{self, FINISH_DATA, FRAME_BYTES, START_DATA};
-pub use recursion::native::{self, Call, Item, LeafBatch, Refusal, Run, Watch};
-pub use recursion::node::run::{Child, Closing};
-pub use recursion::node::{CLAIM_LANES, JOURNAL_LANES};
-pub use recursion::plan::{lay, Plan};
-pub use recursion::programs::frame::{initial_node, initial_record, Record, NODE_LANES};
-pub use recursion::table::{self, names, Leaf, Table};
 pub use trace::FamilyTraces;
 pub use verifier_core::{
     public_io_words, seal as seal_of, NodeInput, NodeJournal, NodeLists, ProgramIdentity, VmConfig,
@@ -350,7 +357,7 @@ pub fn blank() -> Record<Fp> {
     Record::from_lanes(&[Fp::ZERO; Record::<Fp>::LANES])
 }
 
-/// A native run watched: every call `run_join_watched` showed, `seen[j]` the
+/// A native run watched: every call the watcher was shown, `seen[j]` the
 /// run's call `j + 1` (`START`, call 0, is the plan's), with the lanes it
 /// ran on; and the run's verdict.
 pub struct Watched {
@@ -385,7 +392,9 @@ pub fn watched(
         });
     });
     let t = &vm.table;
-    let result = native::run_join_watched(t.layout, input, &t.leaf, items, closings, watch);
+    let mut runner = Runner::new(t.layout, input, items);
+    runner.watch = Some(watch);
+    let result = runner.run(input, &t.leaf, items, closings);
     let seen = seen.take();
     Watched { seen, result }
 }

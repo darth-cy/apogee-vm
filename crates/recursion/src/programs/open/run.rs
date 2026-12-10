@@ -1,6 +1,6 @@
 //! `OPEN`, run natively: the plan of its calls from a key and a block's
-//! closing inputs, and the calls run through [`Native`] over the ledger
-//! (`docs/spec/recursion.md` §6.2, §6.5).
+//! closing inputs, and the calls run through [`Native`](crate::Native) over
+//! the ledger (`docs/spec/recursion.md` §6.2, §6.5).
 //!
 //! [`plan`] lays out what each call reads past `R` and its blobs: the
 //! header's and the key's lanes, in each program's order, and the hints. It
@@ -9,11 +9,9 @@
 //! circuits are not its config's: the node reads a header only as its steps
 //! lay it out. Everything else the header says is the programs' to check.
 //!
-//! [`Step::advice`] lays out a call: `R`, the blobs it reads, its data.
-//! [`Runner`] runs steps over one ledger, as a node's run does, keeping a
-//! call's stores only if it accepts and then flipping `LEDGER_OUT` into
-//! `LEDGER_IN` as `FLIP` does; its steps are a list a test may reorder, drop
-//! or edit.
+//! [`Step::advice`] lays out a call: `R`, the blobs it reads, its data; and
+//! [`Step::run`] is the call's program, which the node's run calls over its
+//! ledger (`crate::node::run`).
 
 use constants::family;
 use constants::recursion::FAM_MAX;
@@ -25,10 +23,8 @@ use verifier_core::{
 };
 
 use super::{position, walk, Circuit, Frame, Left, KEY_LANES, SLOT_LANES, WALK_LANES};
-use crate::builder::LANE_BYTES;
-use crate::native::{Fail, Native, Tape};
-use crate::programs::frame::{native_lanes, Context, Record, BASE, NODE};
-use constants::guest_memory::ADVICE_ORIGIN;
+use crate::native::Fail;
+use crate::programs::frame::{native_lanes, Record, BASE, NODE};
 
 /// One call of `OPEN`: its program and parameters but the sponges'
 /// positions, which the run reads from the walk blob, and its data.
@@ -66,21 +62,6 @@ pub enum Step {
 pub type At = [u8; 3];
 
 impl Step {
-    /// The program's name, as a [`Fail`] reports it.
-    pub fn name(&self) -> String {
-        match self {
-            Step::Header { families, kind, .. } => format!("HEADER({families}{})", kind_of(*kind)),
-            Step::Identity { circuit, .. } => {
-                format!("IDENTITY({}, {})", circuit.family, circuit.height)
-            }
-            Step::Admit { families, kind, .. } => format!("ADMIT({families}{})", kind_of(*kind)),
-            Step::Key { .. } => "KEY".into(),
-            Step::Global => "GLOBAL".into(),
-            Step::Boundary { .. } => "BOUNDARY".into(),
-            Step::End => "OPEN_END".into(),
-        }
-    }
-
     /// The table's name of this step's program opening `ctx_k`, its sponges
     /// at `[a, g, gb]` (`crate::table::names`): the name a node's run gives
     /// the call and its plan finds the program by. Only `HEADER`'s and
@@ -148,13 +129,6 @@ impl Step {
             Step::Boundary { .. } => super::boundary(b, l, gb),
             Step::End => super::open_end(b, fr),
         }
-    }
-}
-
-fn kind_of(kind: u64) -> &'static str {
-    match kind {
-        BASE => "",
-        _ => ", NODE",
     }
 }
 
@@ -332,95 +306,10 @@ pub fn plan(
     Ok(steps)
 }
 
-/// A ledger and the blobs a run of `OPEN`'s steps reads, over one
-/// [`Native`]: what a test opens a context with, as a node's run does.
-pub struct Runner {
-    pub native: Native,
-    pub frame: Frame,
-    /// `R`, as the last call left it.
-    pub record: Record<Fp>,
-    pub blobs: Blobs,
-    /// The calls run.
-    pub calls: usize,
-}
-
-impl Runner {
-    /// A ledger at `record`, `Σ` at `LEDGER_IN` sealing it, with `blobs`.
-    pub fn new(frame: Frame, record: Record<Fp>, blobs: Blobs) -> Runner {
-        let mut native = Native::new(Tape::new(Vec::new()));
-        let sigma = verifier_core::seal(constants::recursion::seal::LEDGER, &record.lanes());
-        for (j, &x) in sigma.iter().enumerate() {
-            native.poke_lane(frame.ledger.input + LANE_BYTES * j as u32, x);
-        }
-        Runner {
-            native,
-            frame,
-            record,
-            blobs,
-            calls: 0,
-        }
-    }
-
-    /// One call: `step`'s program over `R`, the blobs it reads and its data,
-    /// each sponge resumed at the position the walk blob carries, or at `at`
-    /// where given: what a prover who picks another variant runs.
-    pub fn step_at(&mut self, step: &Step, at: Option<At>) -> Result<(), Fail> {
-        let advice = step.advice(&self.record, &self.blobs);
-        let tape = self.native.tape_mut();
-        tape.advice = advice
-            .iter()
-            .flat_map(|x| x.to_u64().to_le_bytes())
-            .collect();
-        tape.dp = ADVICE_ORIGIN;
-        let fr = self.frame;
-        let at = at.unwrap_or(positions(&self.blobs.walk));
-        let out: Left<Fp2> = self
-            .native
-            .call(step.name(), ADVICE_ORIGIN, |b| step.run(b, &fr, at))?;
-        self.calls += 1;
-        // FLIP: LEDGER_OUT to LEDGER_IN.
-        let ledger = self.frame.ledger;
-        for j in 0..RATE as u32 {
-            let x = self.native.peek_lane(ledger.output + LANE_BYTES * j);
-            self.native.poke_lane(ledger.input + LANE_BYTES * j, u(x));
-        }
-        self.record = out.record.map(|v| {
-            assert_eq!(v.c1, Fp::ZERO, "a record's lanes are base values");
-            v.c0
-        });
-        self.blobs.apply(&out);
-        Ok(())
-    }
-
-    /// [`Runner::step_at`] at the walk blob's positions.
-    pub fn step(&mut self, step: &Step) -> Result<(), Fail> {
-        self.step_at(step, None)
-    }
-
-    /// Every step in order; the context `OPEN` opened.
-    pub fn run(&mut self, steps: &[Step]) -> Result<Context<Fp2>, Fail> {
-        for step in steps {
-            self.step(step)?;
-        }
-        Ok(Context::from_lanes(&self.blobs.ctx))
-    }
-}
-
 /// Why `OPEN` did not open a statement, or the node did not run: the plan
 /// could not lay it out, or a call refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
     Plan(VerifyError),
     Call(Fail),
-}
-
-impl Refusal {
-    /// The class: `derive_global_phase`'s, which the plan and the programs
-    /// both name.
-    pub fn class(&self) -> &VerifyError {
-        match self {
-            Refusal::Plan(class) => class,
-            Refusal::Call(fail) => &fail.class,
-        }
-    }
 }

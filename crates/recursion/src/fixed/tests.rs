@@ -2,7 +2,65 @@
 //! counts level by level, its layers and its closings, over hand-made and
 //! random workloads.
 
-use recursion::fixed::{join_count, level_counts, FixedError, FixedTree, Proof, F};
+use super::{FixedError, FixedTree, Proof, F};
+
+impl FixedTree {
+    /// Leaf `j` of block `b`: its place among the workload's leaves.
+    fn leaf(&self, block: u64, batch: u64) -> Option<u64> {
+        let b = usize::try_from(block).ok()?;
+        let first = *self.first.get(b)?;
+        let end = *self.first.get(b + 1)?;
+        (first + batch < end).then_some(first + batch)
+    }
+
+    /// The workload's leaves.
+    fn leaves(&self) -> u64 {
+        *self.first.last().expect("a tree has a block")
+    }
+
+    /// The top: the last join, which covers every leaf.
+    fn top(&self) -> usize {
+        self.joins.len() - 1
+    }
+
+    /// The joins each level makes, from level 1.
+    fn joins_by_level(&self) -> Vec<u64> {
+        let mut out: Vec<u64> = Vec::new();
+        for j in &self.joins {
+            let l = j.level as usize;
+            if out.len() < l {
+                out.resize(l, 0);
+            }
+            out[l - 1] += 1;
+        }
+        out
+    }
+}
+
+/// The joins a level of `n > 1` proofs makes at fan-in [`F`], and the proofs
+/// it passes up (`docs/spec/orchestration.md` §3.1): `n = qF + r`,
+/// `q + [r ≥ 2]` joins and `q + [r > 0]` proofs up. The count
+/// `docs/spec/proof.md` §11.2's error takes, and `FixedTree::new`'s.
+fn level_counts(n: u64) -> (u64, u64) {
+    let f = u64::from(F);
+    let (q, r) = (n / f, n % f);
+    (q + u64::from(r >= 2), q + u64::from(r > 0))
+}
+
+/// The joins a tree of `leaves` leaves makes at fan-in [`F`], counted level
+/// by level ([`level_counts`]); a tree of one leaf makes one.
+fn join_count(leaves: u64) -> u64 {
+    if leaves == 1 {
+        return 1;
+    }
+    let (mut n, mut joins) = (leaves, 0u64);
+    while n > 1 {
+        let (j, up) = level_counts(n);
+        joins += j;
+        n = up;
+    }
+    joins
+}
 
 /// A tiny deterministic generator: the tests' randomness, seeded.
 struct Rng(u64);

@@ -847,11 +847,11 @@ fn sum_into<B: Builder, K>(b: &mut B, acc: B::V, parts: &[(K, B::V)]) -> B::V {
 /// `s` the shard's position, `κ` its kind's four lanes `[v, |M|, |W|, |S|]`,
 /// constants of the program, the digests by group — a group of no column's
 /// the empty commitment's — and `u` and the values two lanes each. `SHARD`
-/// makes the producer's link of the same lanes, `κ` its `(f, h)`'s
-/// (`shard::run::claim_link` natively); `GROUP(κ)` extends the consumer's
-/// with what it read and its `κ` (`node::batch`). Without `κ`, two kinds
-/// alike in variables, column total and every commitment's payload count
-/// could trade columns between commitments.
+/// makes the producer's link of the same lanes, `κ` its `(f, h)`'s;
+/// `GROUP(κ)` extends the consumer's with what it read and its `κ`
+/// (`node::batch`). Without `κ`, two kinds alike in variables, column total
+/// and every commitment's payload count could trade columns between
+/// commitments.
 pub fn claim_link<B: Builder>(
     b: &mut B,
     chi: &Digest<B::V>,
