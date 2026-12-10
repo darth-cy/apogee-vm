@@ -549,10 +549,11 @@ fn public_io_advice() -> Vec<u8> {
 }
 
 /// The join's table over the application `pairs` (`docs/spec/recursion.md`
-/// §6.4), as `tree::tables` builds it: the batch programs over `N22`'s node
-/// statement at its shard count, the closing programs over `pairs`, and a
-/// header at every family count a config of `pairs` can have, from the five
-/// window families to all of them, and for the node config.
+/// §6.4), as `recursion::prove_final` builds it over the standard pairs:
+/// the batch programs over `N22`'s node statement at its shard count, the
+/// closing programs over `pairs`, and a header at every family count a config
+/// of `pairs` can have, from the five window families to all of them, and for
+/// the node config.
 fn join_table_of(pairs: &[(u32, u32)]) -> recursion::Table {
     use recursion::class::Class;
     use recursion::programs::frame::{BASE, NODE};

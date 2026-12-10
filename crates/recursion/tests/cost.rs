@@ -305,7 +305,7 @@ fn the_cost_grows_with_a_batchs_shards() {
 /// deployment's join — the batch programs over the node statement's pairs
 /// at its shard count, the closing programs over the standard pairs, a
 /// header at every base family count and at the node config's, as
-/// `tree::tables` makes it — holds `fan_in` children at their most, two or
+/// `prove_final` makes it — holds `fan_in` children at their most, two or
 /// more, every program a child calls in its table; and one child more
 /// passes a limit of the class.
 #[test]

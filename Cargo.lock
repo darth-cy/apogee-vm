@@ -1071,30 +1071,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tree"
-version = "0.1.0"
-dependencies = [
- "constants",
- "constraints",
- "emulator",
- "field",
- "gkr-verify",
- "loader",
- "pcs",
- "pcs-verify",
- "poly",
- "program",
- "prover",
- "rayon",
- "recursion",
- "sumcheck",
- "test-support",
- "transcript",
- "verifier",
- "verifier-core",
-]
-
-[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -32,11 +32,11 @@ use rx::*;
 use verifier_core::ClosingInputs;
 
 /// The join's table over the application `pairs` (`docs/spec/recursion.md`
-/// §6.4), as `tree::tables` builds it: the batch programs over the node
-/// statement's pairs at `N22` at its shard count, the closing programs over
-/// `pairs`, and a header for a base block at every family count a config of
-/// `pairs` can have, from the five window families to all of them, and for
-/// the node config.
+/// §6.4), as `prove_final` builds it over the standard pairs: the batch
+/// programs over the node statement's pairs at `N22` at its shard count, the
+/// closing programs over `pairs`, and a header for a base block at every
+/// family count a config of `pairs` can have, from the five window families
+/// to all of them, and for the node config.
 fn join_of(pairs: &[(u32, u32)]) -> Table {
     let class = Class::N22;
     let node_k = class.shape().expect("N22's node shape").len();
