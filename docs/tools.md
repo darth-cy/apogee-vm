@@ -1,7 +1,7 @@
 # Tools
 
 The binaries around the prover and verifier, none on a proof path: `bench` measures components
-(§1), `profiler` counts a guest's cycles (§2), a `debug-info` build logs a proving run (§3),
+(§1), `profiler` counts a guest's cycles (§2),
 `checker` validates circuits and the global transcript (§4), `artifact-dump` exports a guest's
 `ProgramImage` (§5), `verifier` checks a final proof from files (§6), `kat-gen` writes the
 committed reference vectors (§7), a generator outside the workspace is a reference oracle (§8), and
@@ -64,77 +64,6 @@ meaning: `compiler_builtins::mem::memcpy` is memory copy because its rule comes 
 
 A function's cycles include what was inlined into it. The unattributed share and the mnemonic mix,
 which no symbol table can misattribute, are the checks on attribution.
-
-## 3. The proving debug log
-
-`crates/prover/src/debug.rs` and the prover's log lines exist only with its `debug-info` feature,
-the workspace's one cargo feature: off by default, enabling no dependency, changing no proof byte
-(`crates/prover/tests/debug_info.rs` proves one statement with the log off and at `deep` and
-compares the blocks). Without it `dlog!` and `debug_only!` expand to nothing, so no scan is
-compiled into a proving run. `gkr::explain_self_check` is compiled always.
-
-```text
-cargo test --release -p prover --features debug-info --test <suite> -- --include-ignored
-APOGEE_DEBUG=off | phase | detail | deep [:FAMILY,FAMILY]
-```
-
-`APOGEE_DEBUG`, read at each log site, picks the level, case ignored: unset or empty is `phase`,
-`none` and `0` also mean `off`, `1` to `3` the other levels. `:FAMILY,…` (names as the log prints
-them, or ids) keeps those families at the level and lowers the others one step; lines naming no
-family stay. A bad level falls back to `phase`, an unknown family is dropped, and either is
-reported once as `apogee ERROR`. Lines go to the raw `io::stderr()` handle, one locked write
-each: libtest shows captured `eprintln!` output only for a failed test, and an OOM kill, a hang
-or a `SIGINT` loses it.
-
-| level | adds |
-| --- | --- |
-| `phase` | the identity in full, in `to_bytes` order as the `verifier` CLI takes it; each shard's `take`, and in pass 2 its `proved`; the global digest and memory challenges, on the `apogee commit` line; each shard's `begin h=` … `gkr done`; each opening batch's `apogee open` lines, `[a, b) begin` … `done` |
-| `detail` | each family's circuit inventory; each shard's `g`, `β` and roots; `gkr::self_check` |
-| `deep` | each GKR layer's shape and bytes; the top layer's all-zero columns |
-
-**Where a run died.** A shard's `begin` without its `done` names the shard that died
-(`FAMILY#index`, `[k/N]` its statement position); a pass-2 `take` without its `proved`, one in
-flight; an `apogee open` `[a, b) begin` without its `done`, the batch being opened. `fill#`
-is fill order, which picks the failure returned, and `in_flight=` below the bound mid-pass means
-the workers wait on the executor or, in pass 2, a claim on the pause rule
-([streaming.md](spec/streaming.md) §2). `fill_ms` is the one-thread fill, `ms` a wall
-clock shared with the shards in flight. Every shard forks from the `apogee commit` line's values,
-so two runs that should agree diverge there or inside a shard.
-
-**The openings.** `apogee stream batches`, after pass 1, gives the block's batches
-([streaming.md](spec/streaming.md) §2): `k=`, a batch's most shards, `K`, `batches=`, and
-`in_flight=`, the shards pass 2 works at once. Pass 2 opens each batch once it is complete, in batch
-order and one at a time, between two `apogee open` lines, `[a, b) begin shards=` and `[a, b) done
-bytes= ms=`: `bytes=` is its `Opening`'s encoding, without the 12 bytes of range and length the
-block adds, and `ms=` its wall clock. `pass 2 done` gives `batches=`, `held_bytes=`, the most
-columns and openers held at once, `waits=`, the claims the pause rule held back, `open_ms=`, every
-opening's wall clock summed, and `tail_ms=`, the openings' wall clock after the last shard was
-proved, both parts of its `ms=`. A shard's `done bytes=` is its proof alone, which carries no
-opening.
-
-**`self_check`** recomputes every gate on every row before the backward pass, a second forward
-pass ([gkr.md](spec/gkr.md) §5). `gkr::explain_self_check` turns a failure into the row's first
-disagreeing gate and every operand's value, a committed column by its artifact name and an inner
-one by the relation that wrote it, where a verifier says only `LayerInconsistency { layer }`.
-
-The log's verdicts:
-
-| marker | |
-| --- | --- |
-| `self_check FAILED` | a gate fails on the prover's own values |
-| `OUTPUT-LAYOUT-BREAK` | outputs other than 2 + 2·channels: `reduce_shard` and `channel_cones` index channel roots from opposite ends |
-| `ALL ZERO` | a top-layer column all zero: a root of 0 |
-
-```console
-$ APOGEE_DEBUG=detail <a debug-info run> 2>&1 | tee run.log
-$ grep -c 'begin h=' run.log; grep -c 'gkr done' run.log    # unequal: a shard died
-$ grep 'begin h=' run.log | tail -1
-$ grep FAIL run.log
-$ grep -E 'LAYOUT-BREAK|ALL ZERO' run.log
-```
-
-At `detail` the self-check doubles each shard's forward work; `deep` reads no layer's cells but
-the top's.
 
 ## 4. checker
 

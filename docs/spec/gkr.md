@@ -231,7 +231,7 @@ values as they stand, one `sumcheck::SumcheckProof` per transition; `gkr_verify:
 the schedule, checking, from the outputs, one value each, to `BaseClaim`s or a `GkrError`.
 `gkr::self_check`, naming the first failing gate, row and relation, and
 `gkr::explain_self_check`, listing that row's operands, are a debugging hook costing a second
-forward pass ([tools.md](../tools.md) §3). Rayon splits rows and row pairs, never lists or rounds:
+forward pass. Rayon splits rows and row pairs, never lists or rounds:
 proofs do not depend on the thread count.
 
 ### 5.1 What the caller owes

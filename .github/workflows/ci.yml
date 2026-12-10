@@ -34,21 +34,9 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
           (cd crates/guest-sdk && cargo clippy --target riscv64imac-unknown-none-elf -- -D warnings)
           (cd guests && cargo clippy --bins -- -D warnings)
-          # `debug-info` is the workspace's one cargo feature. A configuration
-          # nobody builds is broken and undiscovered, so this one is built,
-          # linted and tested here like the default.
-          cargo clippy -p prover --all-targets --features debug-info -- -D warnings
 
       - name: test
         run: cargo test --workspace
-
-      # The debug log's own suite, plus its unit tests -- which live in
-      # `src/debug.rs` and so are compiled by no other job in this file.
-      # `docs/tools.md` §3.
-      - name: test the debug-info configuration
-        run: |
-          cargo test -p prover --features debug-info --test debug_info
-          cargo test -p prover --features debug-info --lib
 
       # Not run here: the suites that prove real shards. Each is `#[ignore]`d,
       # needs up to 22 GB, and runs by hand, one file at a time; what needs no

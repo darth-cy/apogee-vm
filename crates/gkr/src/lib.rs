@@ -436,9 +436,8 @@ pub fn self_check(
 /// an empty vector means the row no longer disagrees, which can only happen if
 /// `values` is not the `values` the failure came from.
 ///
-/// Compiled unconditionally, and called from `prover`'s `debug-info` build.
-/// `crates/gkr/tests/explain.rs` is what keeps it honest in the default build,
-/// which every run exercises.
+/// A debugging aid: no proving path calls it. `crates/gkr/tests/explain.rs`
+/// exercises it.
 pub fn explain_self_check(
     artifact: &CircuitArtifact,
     values: &LayerValues,
@@ -563,8 +562,7 @@ pub fn explain_self_check(
 /// Decimal for a small value because most of what a failing gate reads is a
 /// bit, a limb, a row index or a count, and `1` reads better than 31 zeros and
 /// a digit. `to_bytes` order for the rest because that is the one encoding this
-/// repository puts on a wire, and `prover`'s debug log prints field elements
-/// the same way, so a value here greps against a value there.
+/// repository puts on a wire.
 fn show(x: Fp2) -> String {
     let le = x.to_bytes();
     // A base value below 2^32: every canonical byte above the low four is 0.

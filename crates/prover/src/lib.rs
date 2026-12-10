@@ -26,60 +26,6 @@
 //! execution whose exit status is not 0, which no verifier accepts
 //! ([`ProverError::NonzeroExit`]), before any shard is proven.
 
-/// Emit one debug-log line, in a build with the `debug-info` feature.
-///
-/// Crate-private and deliberately not `#[macro_export]`ed: a `macro_rules!` at
-/// the crate root is textually in scope for every module declared after it,
-/// which is all this needs, and exporting it would put it in the public API
-/// for nothing.
-///
-/// Two arms. `dlog!(Level, "…", args)` is a line that belongs to no one family
-/// — the block's spine — and `dlog!(Level, family = f, "…", args)` is a line
-/// that belongs to family `f`, which `APOGEE_DEBUG=deep:FAMILY` filters on. The
-/// second arm spells `family =` rather than taking a bare expression because a
-/// string literal is itself an expression, so the two arms would otherwise be
-/// ambiguous and every spine line would be read as a family's.
-///
-/// **The whole expansion is inside the `cfg`**, so with the feature off the
-/// format arguments are never evaluated and a scan written as an argument costs
-/// nothing.
-macro_rules! dlog {
-    ($level:ident, family = $family:expr, $($t:tt)*) => {
-        #[cfg(feature = "debug-info")]
-        {
-            if $crate::debug::enabled_for($crate::debug::Level::$level, $family) {
-                $crate::debug::line(&format!($($t)*));
-            }
-        }
-    };
-    ($level:ident, $($t:tt)*) => {
-        #[cfg(feature = "debug-info")]
-        {
-            if $crate::debug::enabled($crate::debug::Level::$level) {
-                $crate::debug::line(&format!($($t)*));
-            }
-        }
-    };
-}
-
-/// Run the enclosed statements only in a build with the `debug-info` feature.
-///
-/// [`dlog!`]'s counterpart, for the same reason: a scan that walks a shard's
-/// rows costs something, and a loop that emits one line per family should not
-/// run at all in a build that emits none. A single line goes through `dlog!`,
-/// which is itself inside the `cfg`; this is for the scans that compute what
-/// such a line says.
-macro_rules! debug_only {
-    ($($t:tt)*) => {
-        #[cfg(feature = "debug-info")]
-        {
-            $($t)*
-        }
-    };
-}
-
-#[cfg(feature = "debug-info")]
-pub mod debug;
 mod eager;
 mod fill;
 mod streaming;
@@ -264,40 +210,6 @@ impl ProverSetup {
     /// (`docs/spec/proof.md` §7.2) before it is returned.
     pub fn new(program: Program) -> Result<ProverSetup, ProverError> {
         let families = register(&program.config)?;
-        debug_only!(for f in &families {
-            dlog!(
-                Detail,
-                family = f.family,
-                "apogee setup    {:<18} {}",
-                debug::family_name(f.family),
-                debug::circuit(&f.circuit, f.height)
-            );
-            // **The output layout, which two conventions read two ways.**
-            // `verifier_core::reduce_shard` step 9 takes channel `j`'s root pair
-            // at `outputs[2 + 2j]`, counting UP past the two memory roots;
-            // `constraints::lookup::channel_cones` takes it at
-            // `outputs[len - 2·channels + 2j]`, counting DOWN. They name the
-            // same pair exactly when `outputs.len() == 2 + 2·channels`, and
-            // nothing central asserts it — `reduce.rs` only checks the length
-            // against the artifact's and `check_discharge` only needs `>=`. Every
-            // registered circuit satisfies it, and each family's own suite is
-            // what pins it. A family whose top layer grew one more output
-            // would have the discharge validating one pair and the verifier
-            // reading another, and it would surface as `Lookup { channel }` on a
-            // channel that is innocent. One integer, printed every run.
-            let want = 2 + 2 * f.circuit.channels.len();
-            if f.circuit.artifact.outputs.len() != want {
-                dlog!(
-                    Phase,
-                    "apogee setup    {} OUTPUT-LAYOUT-BREAK outputs={} want={want} \
-                     (2 memory roots + 2 per channel): reduce_shard step 9 and \
-                     constraints::lookup::channel_cones index from opposite ends and \
-                     disagree",
-                    debug::family_name(f.family),
-                    f.circuit.artifact.outputs.len()
-                );
-            }
-        });
         let code_version = program.tables.code_version;
         let circuits: Vec<FamilyCircuit> = families.iter().map(|f| f.circuit.clone()).collect();
         let pcs = pcs::shared_setup();
@@ -322,15 +234,6 @@ impl ProverSetup {
             pcs,
         };
         vk.check().map_err(ProverError::Key)?;
-        // Identity in full, not truncated: it is the value the `verifier` CLI
-        // is handed (`docs/tools.md` §6).
-        dlog!(
-            Phase,
-            "apogee setup    key ok families={} entry_pc={:#x} identity={}",
-            families.len(),
-            program.image.entry,
-            debug::hex(&vk.identity.to_bytes())
-        );
         Ok(ProverSetup {
             program,
             families,
@@ -518,17 +421,6 @@ pub fn statement_inputs(
         h,
     );
     let boundary = build_boundary_finals(log.state());
-    dlog!(
-        Phase,
-        "apogee stmt     shards={} counts={} windows={:?} input={}B output={}B exit={} cycles={}",
-        counts.iter().map(|c| u64::from(*c)).sum::<u64>(),
-        debug::counts(&config.families, &counts),
-        windows,
-        archive.io_streams().input.len(),
-        archive.io_streams().output.len(),
-        (boundary.reg_values[9] as u32),
-        archive.cycle_profile().total()
-    );
     // **Only an execution that exits 0 is provable** (`docs/spec/proof.md`
     // §6, step 0). A guest that panicked exits 101 having left whatever it had
     // committed in its journal, and no verifier accepts a statement of it, so
@@ -670,16 +562,6 @@ fn global_state(
     statement: PublicInputs,
     global: verifier_core::GlobalTranscript,
 ) -> GlobalCommitState {
-    // The five values every shard's transcript is forked from. Two runs that
-    // should have produced one block and did not diverge here or nowhere, which
-    // is the first question to ask of any non-determinism: everything
-    // downstream is a function of these.
-    dlog!(
-        Phase,
-        "apogee commit   done digest={} memory-challenges={}",
-        debug::hex(&global.digest.to_bytes()),
-        debug::fp2s(&global.memory, verifier_core::MEMORY_CHALLENGES)
-    );
     GlobalCommitState {
         statement,
         transcript: global.transcript.snapshot(),
@@ -769,15 +651,6 @@ pub(crate) struct ShardGkr {
 }
 
 impl ProvingContext<'_> {
-    /// Shard `(family, index)`'s position in statement order, for the debug log.
-    #[cfg(feature = "debug-info")]
-    fn position(&self, family: FamilyId, index: u32) -> usize {
-        verifier_core::statement_shards(&self.setup.vk.config, &self.global.statement)
-            .iter()
-            .position(|s| *s == (family, index))
-            .unwrap_or_else(|| panic!("the statement has no shard ({family}, {index})"))
-    }
-
     /// The shard's steps, `docs/spec/proof.md` §4: seed the transcript with
     /// the shard's `witness` commitment, draw the lookup challenges, run the
     /// forward pass and the GKR proof. The base claims' one point is read back
@@ -792,24 +665,6 @@ impl ProvingContext<'_> {
     ) -> ShardGkr {
         let reg = self.setup.registration(family);
         let artifact = &reg.circuit.artifact;
-        // The begin line, before any work, and **the one line the whole log is
-        // built around**: shards are proved concurrently, so a run that is
-        // killed, OOMs or hangs leaves its last `begin` without a `done`, and
-        // that pair names the shard that died. `docs/tools.md` §3.
-        dlog!(
-            Phase,
-            family = family,
-            "apogee shard    {:<22} [{}/{}] begin h={} witness-cols={}",
-            debug::shard(family, index),
-            self.position(family, index) + 1,
-            self.global.statement.order.len(),
-            debug::height(reg.height),
-            artifact.witness.len()
-        );
-        // Declared under the `cfg` and read only inside one, so the default
-        // build has neither the binding nor the `Instant::now` behind it.
-        #[cfg(feature = "debug-info")]
-        let clock = debug::Clock::start();
         let (mut t, g, beta) = shard_transcript(self.global.digest, family, index, witness);
         let challenges = shard_challenges(
             &reg.circuit,
@@ -819,98 +674,8 @@ impl ProvingContext<'_> {
             g,
             beta,
         );
-        dlog!(
-            Detail,
-            family = family,
-            "apogee shard    {:<22} g={} beta={}",
-            debug::shard(family, index),
-            debug::fp2(&g),
-            debug::fp2(&beta)
-        );
         let (outputs, gkr, replay_from) = {
             let values = forward(artifact, base, &challenges);
-            // **`self_check` before the backward pass, and only here.** A
-            // fill or a circuit the forward pass cannot satisfy is otherwise a
-            // proof that fails `verify` with `LayerInconsistency { layer }` —
-            // one number, from a verifier that cannot say whose shard it was or
-            // what the gate meant. Running it here costs another pass over the
-            // shard, which is why it is behind the feature and behind `Detail`,
-            // and buys the gate list, the row, the relation's name and every
-            // value that relation read (`gkr::explain_self_check`).
-            debug_only!(if debug::enabled_for(debug::Level::Detail, family) {
-                let who = debug::shard(family, index);
-                let checked = debug::Clock::start();
-                match gkr::self_check(artifact, &values, &challenges) {
-                    Ok(()) => debug::line(&format!(
-                        "apogee gkr      {who:<22} self_check ok layers={} ms={}",
-                        artifact.depth(),
-                        checked.ms()
-                    )),
-                    Err(failure) => {
-                        // At `Phase`, not `Detail`: a reader who asked for the
-                        // skeleton and got a failed self-check wants the whole
-                        // explanation, not a hint that one exists.
-                        debug::line(&format!(
-                            "apogee gkr      {who:<22} self_check FAILED layer={} row={} relation={}",
-                            failure.layer, failure.row, failure.relation
-                        ));
-                        for text in
-                            gkr::explain_self_check(artifact, &values, &challenges, &failure)
-                        {
-                            debug::line(&format!("apogee gkr      {who:<22}   {text}"));
-                        }
-                    }
-                }
-            });
-            // Per layer: the width the forward pass wrote, and whether the
-            // layer is row-wise or halving. A layer whose columns are all zero
-            // is a fill that wrote nothing into the cone below it, and a
-            // reader who has the failing layer's number from `self_check`
-            // reads its shape off this.
-            debug_only!(if debug::enabled_for(debug::Level::Deep, family) {
-                let who = debug::shard(family, index);
-                // Per layer: the shape the forward pass wrote, and the bytes it
-                // is holding. **No per-cell scan here.** Sweeping every column
-                // of every layer for an all-zero test is ~90M `MultilinearPoly::get` calls on
-                // one shard — it would make `deep` change what it is measuring,
-                // which is the one thing a debugging aid may not do. The top
-                // layer alone gets that test, below, where it is a handful of
-                // columns and where an all-zero column is a root of 0.
-                let mut cumulative = 0u64;
-                for (k, columns) in values.layers.iter().enumerate() {
-                    let list = &artifact.layers[k];
-                    let bytes = columns.len() as u64 * (1u64 << list.num_vars) * 32;
-                    cumulative += bytes;
-                    debug::line(&format!(
-                        "apogee gkr      {who:<22} layer {}/{} vars={} width={} {} {:.2} GiB \
-                         cumulative {:.2} GiB",
-                        k + 1,
-                        artifact.depth(),
-                        list.num_vars,
-                        columns.len(),
-                        if list.halving { "halving" } else { "row-wise" },
-                        bytes as f64 / (1u64 << 30) as f64,
-                        cumulative as f64 / (1u64 << 30) as f64,
-                    ));
-                }
-                // The top layer, cell by cell: its columns are the outputs, so
-                // an all-zero one is a root of 0 — a channel or a memory side
-                // that proved nothing — and there are a handful of them.
-                if let Some(top) = values.layers.last() {
-                    let zero: Vec<usize> = top
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, c)| debug::all_zero(c))
-                        .map(|(i, _)| i)
-                        .collect();
-                    if !zero.is_empty() {
-                        debug::line(&format!(
-                            "apogee gkr      {who:<22} top layer columns {zero:?} are ALL ZERO \
-                             -- a root of 0 proves nothing"
-                        ));
-                    }
-                }
-            });
             let top = &values.layers[artifact.depth() - 1];
             let outputs: Vec<Fp2> = artifact
                 .outputs
@@ -929,28 +694,6 @@ impl ProvingContext<'_> {
             replayed,
             t.snapshot(),
             "the replayed schedule ends where the prover's transcript does"
-        );
-        // The GKR output roots, which are what `verify_shard_local` step 10a
-        // holds against the statement and what the block's cross-shard product
-        // multiplies. A root of 0 or 1 where the circuit computes a fraction
-        // tree is the visible end of a channel that proved nothing.
-        dlog!(
-            Detail,
-            family = family,
-            "apogee shard    {:<22} outputs={} read_root={} write_root={}",
-            debug::shard(family, index),
-            outputs.len(),
-            debug::fp2(&outputs[constants::memory::READ_ROOT]),
-            debug::fp2(&outputs[constants::memory::WRITE_ROOT])
-        );
-        dlog!(
-            Phase,
-            family = family,
-            "apogee shard    {:<22} gkr done layers={} rounds={} ms={}",
-            debug::shard(family, index),
-            gkr.layers.len(),
-            gkr.layers.iter().map(|l| l.rounds.len()).sum::<usize>(),
-            clock.ms()
         );
         ShardGkr {
             family,
@@ -997,13 +740,6 @@ impl ProvingContext<'_> {
             outputs,
             gkr,
         };
-        dlog!(
-            Phase,
-            family = family,
-            "apogee shard    {:<22} done bytes={}",
-            debug::shard(proof.family, proof.shard_index),
-            proof.to_bytes().len()
-        );
         let held = HeldShard {
             family,
             index,
@@ -1120,13 +856,6 @@ pub fn open_batch(
             .is_some_and(|range| range.iter().zip(&shards).all(|(at, s)| *at == s.shard())),
         "open_batch: the shards are not the statement's at [{start}, {end})"
     );
-    dlog!(
-        Phase,
-        "apogee open     [{start}, {end}) begin shards={}",
-        shards.len()
-    );
-    #[cfg(feature = "debug-info")]
-    let clock = debug::Clock::start();
     let digests: Vec<Digest> = shards.iter().map(|s| s.digest).collect();
     let mut t = batch_transcript(ctx.global.digest, start, end, &digests);
     let columns: Vec<[Vec<&MultilinearPoly>; 3]> = shards
@@ -1166,16 +895,6 @@ pub fn open_batch(
         end,
         opening,
     };
-    dlog!(
-        Phase,
-        "apogee open     [{start}, {end}) done bytes={} ms={}",
-        {
-            let mut w = verifier_core::wire::Writer::new();
-            verifier_core::write_opening(&mut w, &batch.opening);
-            w.bytes.len()
-        },
-        clock.ms()
-    );
     (batch, t.event_log().to_vec())
 }
 

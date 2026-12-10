@@ -80,8 +80,6 @@ use poly::MultilinearPoly;
 
 use program::FamilyId;
 
-#[cfg(feature = "debug-info")]
-use crate::debug;
 use crate::eager::Eager;
 use crate::{
     check_rows, global_commit_bounded_of, memory_commitment, open_batch, shard_counts, window_of,
@@ -399,14 +397,6 @@ pub fn prove_block_streaming<H: Handover>(
 ) -> Result<BlockSummary, ProverError> {
     crate::check_layer(layer)?;
     check_batch(max_in_flight)?;
-    debug_only!(debug::banner("prove_block_streaming"));
-    dlog!(
-        Phase,
-        "apogee stream   begin k={} max_in_flight={} families={}",
-        K,
-        max_in_flight,
-        setup.families.len()
-    );
     let mut report = StreamingReport {
         pass1_max_in_flight: max_in_flight,
         pass2_max_in_flight: max_in_flight,
@@ -416,13 +406,6 @@ pub fn prove_block_streaming<H: Handover>(
     let n = u32::try_from(global.statement.order.len())
         .expect("a statement of at most 2^32 rows has fewer than 2^32 positions");
     let batches = runs_of(n, K);
-    dlog!(
-        Phase,
-        "apogee stream   batches k={} batches={} in_flight={}",
-        K,
-        batches.len(),
-        max_in_flight
-    );
     let hook = Mutex::new(handover);
     pass2(
         setup,
@@ -577,15 +560,6 @@ fn pass1(
     };
     let (global, boundaries) = global_commit_bounded_of(&setup.vk, statement, layer);
     report.pass1_ns = started.elapsed().as_nanos() as u64;
-    dlog!(
-        Phase,
-        "apogee stream   pass 1 done shards={} ms={:.1} execute_ms={:.1} peak_in_flight={}/{}",
-        report.shards,
-        report.pass1_ns as f64 / 1e6,
-        report.pass1_execute_ns as f64 / 1e6,
-        peak,
-        max_in_flight
-    );
     Ok((global, done, boundaries))
 }
 
@@ -940,22 +914,6 @@ fn pass2<H: Handover>(
     report.open_ns = measured.open_ns;
     report.open_tail_ns = measured.tail_ns;
     report.pass2_ns = started.elapsed().as_nanos() as u64;
-    dlog!(
-        Phase,
-        "apogee stream   pass 2 done shards={} batches={} held_bytes={} held_shards={} \
-         paused={} open_ms={:.1} tail_ms={:.1} ms={:.1} execute_ms={:.1} peak_in_flight={}/{}",
-        order.len(),
-        report.batches,
-        report.held_bytes,
-        report.held_shards,
-        report.paused,
-        report.open_ns as f64 / 1e6,
-        report.open_tail_ns as f64 / 1e6,
-        report.pass2_ns as f64 / 1e6,
-        report.pass2_execute_ns as f64 / 1e6,
-        peak,
-        max_in_flight
-    );
     Ok(())
 }
 
@@ -1097,19 +1055,8 @@ fn prove_filled(
     index: u32,
     fill: impl FnOnce() -> Result<Vec<(PolyAddress, MultilinearPoly)>, ProverError>,
 ) -> Result<(ShardProof, HeldShard), ProverError> {
-    #[cfg(feature = "debug-info")]
-    let clock = debug::Clock::start();
     let columns = fill()?;
-    #[cfg(feature = "debug-info")]
-    let fill_ms = clock.ms();
     let (proof, held, _events) = crate::prove_shard_columns(ctx, family, index, columns);
-    dlog!(
-        Phase,
-        family = family,
-        "apogee stream   pass 2 proved {:<22} fill_ms={fill_ms} ms={}",
-        debug::shard(family, index),
-        clock.ms()
-    );
     Ok((proof, held))
 }
 
@@ -1637,17 +1584,6 @@ impl<'a, E> Source<'a, E> {
             self.workers
         );
         self.peak = self.peak.max(self.working);
-        dlog!(
-            Phase,
-            family = chunk.family,
-            "apogee stream   pass {} take {:<22} fill#{} in_flight={}/{} waiting={}",
-            self.pass,
-            debug::shard(chunk.family, chunk.index),
-            seq,
-            self.working,
-            self.workers,
-            self.waiting.len()
-        );
         Some((seq, chunk))
     }
 

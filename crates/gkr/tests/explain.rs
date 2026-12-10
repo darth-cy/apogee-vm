@@ -1,12 +1,5 @@
 //! `gkr::explain_self_check`, the failure-time post-mortem of a `self_check`
-//! failure. `docs/tools.md` §3.
-//!
-//! **This file is why the explainer is compiled unconditionally.** It is called
-//! only from `prover`'s `debug-info` build, and `gkr` has no feature of its own
-//! — the workspace's one `[features]` table is `prover`'s — so the function
-//! sits in the default build with no caller in it. A configuration nobody
-//! builds is broken and undiscovered; this is the file that makes it built and
-//! exercised by `cargo test --workspace`.
+//! failure.
 //!
 //! The two circuits here are the ones `edges.rs` already fails on, so the
 //! failures are real `self_check` failures rather than a fixture invented for
