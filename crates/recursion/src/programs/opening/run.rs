@@ -1,12 +1,7 @@
-//! An opening batch's folds run natively, call by call
-//! (`docs/spec/recursion.md` §6.2, §6.5): `ROOT` in the batch transcript,
-//! `PROFILE`, a `GROUP` a group, `ROOT_END`, then a `FOLD` a later level,
-//! each a [`Native`] call whose advice is the state the call before it left
-//! — where the node's batch blob holds it — then the call's data, laid out
-//! here from a `pcs_verify::Proof`. [`run`] is the node's, the `B` view's
-//! run profile `PROFILE`'s, which every `GROUP` reads (§6.4 item 3);
-//! [`run_whole`] is each `GROUP` its own, the reference the shared profile is
-//! held to.
+//! An opening batch's folds laid out for the node's native run
+//! (`docs/spec/recursion.md` §6.2, §6.5): each call's data, laid out here
+//! from a `pcs_verify::Proof` — the generic root's and a `FOLD`'s a later
+//! level (`node::run`).
 //!
 //! The plan refuses, before the call that would read it and with
 //! `pcs_verify::verify`'s class and message, a batch or a proof the
@@ -18,17 +13,15 @@
 use constants::guest_memory::ADVICE_ORIGIN;
 use field::{Fp, Fp2};
 use pcs_verify::params::{Method, SETUP_VARS};
-use pcs_verify::proof::{Fold, Proof, Round};
+use pcs_verify::proof::{Fold, Round};
 use pcs_verify::{SetupClaim, Shape, Shard};
-use transcript::{Digest as LaneDigest, RATE, WIDTH};
+use transcript::Digest as LaneDigest;
 use verifier_core::VerifyError;
 
-use super::{
-    claim_link, fold, group_with, profile, root, root_end, Claim, Kind, Passed, Pending, Plan, Root,
-};
+use super::{Claim, Kind, Passed, Plan};
 use crate::builder::{Builder, Saved};
 use crate::native::{Native, Tape};
-use crate::programs::frame::{native_lanes, Cursor};
+use crate::programs::frame::Cursor;
 use crate::programs::open::run::Refusal;
 
 /// A refusal of the plan's, `pcs_verify::verify`'s message.
@@ -284,167 +277,4 @@ pub(crate) fn setup_claim(c: &Claim<Fp2>) -> SetupClaim {
         rho: core::array::from_fn(|j| c.rho[j]),
         s: c.s,
     }
-}
-
-/// The folds of the opening `proof` of `shards`, natively as the node runs
-/// them: `ROOT` resumed in the batch transcript `sponge`, `PROFILE`, a
-/// `GROUP` a group, each reading `PROFILE`'s `B` profile, `ROOT_END`, a
-/// `FOLD` a later level. `kinds` are the shards' (their shapes `shards`'),
-/// `first` the first shard's statement position, which the claim chain's
-/// links carry with each shard's kind. Returns what the terminal and the
-/// merge take, or the first refusal, the plan's or a call's.
-///
-/// The bodies alone, over a batch of no shape as `pcs_verify::verify` takes
-/// one: no O2a and every group a shard. The node's phase programs add O2a
-/// and the mask around them (`node::batch`, `docs/spec/recursion.md` §5.1).
-pub fn run(
-    kinds: &[Kind],
-    shards: &[Shard],
-    proof: &Proof,
-    first: u32,
-    sponge: Saved<Fp2>,
-) -> Result<Folded, Refusal> {
-    run_with(kinds, shards, proof, first, sponge, true)
-}
-
-/// [`run`] with no `PROFILE`, each `GROUP` computing its own `B` profile:
-/// the reference the shared profile is held to.
-pub fn run_whole(
-    kinds: &[Kind],
-    shards: &[Shard],
-    proof: &Proof,
-    first: u32,
-    sponge: Saved<Fp2>,
-) -> Result<Folded, Refusal> {
-    run_with(kinds, shards, proof, first, sponge, false)
-}
-
-fn run_with(
-    kinds: &[Kind],
-    shards: &[Shard],
-    proof: &Proof,
-    first: u32,
-    sponge: Saved<Fp2>,
-    shared: bool,
-) -> Result<Folded, Refusal> {
-    let shapes = shapes(shards)?;
-    assert_eq!(
-        kinds.iter().map(Kind::shape).collect::<Vec<_>>(),
-        shapes,
-        "the kinds are the shards'"
-    );
-    let r = Root::new(kinds).ok_or(refused("no table plans the batch"))?;
-    let schedule = r.plan.schedule.clone();
-    check(
-        proof.folds.len() == schedule.folds(),
-        "the proof has the wrong folds",
-    )?;
-    let mut native = Native::new(Tape::default());
-    let mut calls = Vec::new();
-
-    // ROOT, in the batch transcript.
-    let mut w = Lay(sponge_lanes(&sponge));
-    lay_fold(&r.plan, &proof.folds[0], &mut w)?;
-    let (pos_a, pos_s) = (sponge.absorbed, sponge.squeezed);
-    let (mut pending, mut sponge) = call(&mut native, "ROOT".into(), &w.0, |b, cur| {
-        let (mut sp, _) = b.restore_load(cur.take(WIDTH), pos_a, pos_s);
-        let p = root(b, &r, &mut sp, cur);
-        (p, b.save(sp))
-    })?;
-    calls.push("ROOT".to_string());
-
-    // PROFILE: the `B` profile every GROUP reads, at the root's `ρ` and `r₂`.
-    let profiled = match shared {
-        true => {
-            let w = Lay(native_lanes(&pending.lanes()));
-            let plan = &r.plan;
-            let f = call(&mut native, "PROFILE".into(), &w.0, |b, cur| {
-                let p = Pending::load(b, plan, cur);
-                profile(b, &r, &p)
-            })?;
-            calls.push("PROFILE".to_string());
-            Some(f)
-        }
-        false => None,
-    };
-
-    // A GROUP a group, each extending the consumer claim chain.
-    let mut chain = [Fp::ZERO; RATE];
-    for g in 0..r.groups() {
-        let group_of = &schedule.groups[g];
-        let sh = &shards[group_of.shard];
-        let columns = |c: &[(&pcs_verify::Commitment, usize)]| c.iter().map(|c| c.1).sum::<usize>();
-        let from = columns(&sh.commitments[..group_of.commitments.start]);
-        let to = from + columns(&sh.commitments[group_of.commitments.clone()]);
-        let mut w = Lay(native_lanes(&pending.lanes()));
-        let s = first + u32::try_from(group_of.shard).expect("a batch's shards are below 2^32");
-        w.lanes(&[Fp::from_u64(s.into())]);
-        w.lanes(&chain);
-        if let Some(f) = &profiled {
-            w.exts(f);
-        }
-        w.exts(sh.point);
-        w.exts(&sh.values[from..to]);
-        for (c, _) in &sh.commitments[group_of.commitments.clone()] {
-            w.lanes(&c.0.concat());
-        }
-        let name = format!("GROUP({g})");
-        let plan = &r.plan;
-        let n = profiled.as_ref().map(Vec::len);
-        let (p, link) = call(&mut native, name.clone(), &w.0, |b, cur| {
-            let mut p = Pending::load(b, plan, cur);
-            let s = b.load(cur.take(1), 1)[0];
-            let chi = b.load(cur.take(RATE), RATE);
-            let chi: [Fp2; RATE] = core::array::from_fn(|j| chi[j]);
-            let f = n.map(|n| b.load_ext(cur.take(2 * n), n));
-            let read = group_with(b, &r, g, &mut p, f.as_deref(), cur);
-            let next = claim_link(b, &chi, s, &r.kinds[group_of.shard], &read);
-            (p, next)
-        })?;
-        pending = p;
-        chain = link.map(|x| x.c0);
-        calls.push(name);
-    }
-
-    // ROOT_END.
-    let w = Lay(native_lanes(&pending.lanes()));
-    let plan = &r.plan;
-    let (mut passed, claim) = call(&mut native, "ROOT_END".into(), &w.0, |b, cur| {
-        let p = Pending::load(b, plan, cur);
-        root_end(b, &r, &p)
-    })?;
-    calls.push("ROOT_END".to_string());
-    let mut claims = vec![setup_claim(&claim)];
-
-    // A FOLD a later level, its input the successor before it.
-    let mut vars = r.plan.mu();
-    for h in 1..schedule.folds() {
-        let plan = Plan::new(schedule.clone(), h);
-        let mut w = Lay(sponge_lanes(&sponge));
-        w.lanes(&native_lanes(&passed.lanes()));
-        for p in &proof.folds[h - 1].successor {
-            w.lanes(p);
-        }
-        lay_fold(&plan, &proof.folds[h], &mut w)?;
-        let (pos_a, pos_s) = (sponge.absorbed, sponge.squeezed);
-        let name = format!("FOLD({h})");
-        let (out, saved) = call(&mut native, name.clone(), &w.0, |b, cur| {
-            let (mut sp, _) = b.restore_load(cur.take(WIDTH), pos_a, pos_s);
-            let prev = Passed::load(b, vars, false, cur);
-            let out = fold(b, &plan, &mut sp, &prev, cur);
-            (out, b.save(sp))
-        })?;
-        passed = out.0;
-        claims.push(setup_claim(&out.1));
-        sponge = saved;
-        vars = plan.mu();
-        calls.push(name);
-    }
-    Ok(Folded {
-        claims,
-        last: passed,
-        sponge,
-        chain,
-        calls,
-    })
 }

@@ -338,7 +338,7 @@ pub fn sponge_lanes(g: &GlobalSponge) -> Vec<Fp> {
 
 /// A claim chain's link, natively: `seal(LINK, χ ++ [s, κ, d_M, d_W, d_S, u,
 /// values])`, `κ` the shard's kind's four lanes (`Kind::lanes`), `u` and the
-/// values two lanes each. `GROUP(𝔰, g)`'s consumer chain is held to the chain
+/// values two lanes each. `GROUP(κ)`'s consumer chain is held to the chain
 /// these make (§3.5, §5.1 item 4).
 pub fn claim_link(
     chain: &LaneDigest,

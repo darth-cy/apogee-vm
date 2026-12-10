@@ -36,6 +36,7 @@ use std::fmt;
 use std::sync::OnceLock;
 
 use field::Fp;
+use pcs_verify::{Schedule, Shape};
 use program::rx::{IoMask, RxOp};
 use transcript::RATE;
 use verifier_core::Kind;
@@ -50,7 +51,7 @@ use crate::programs::open::Circuit;
 use crate::programs::opening::data::rank_steps;
 use crate::programs::opening::generic::KindAt;
 use crate::programs::opening::terms::profile_len;
-use crate::programs::opening::{Plan, Root};
+use crate::programs::opening::Plan;
 use crate::programs::response::pieces;
 use crate::programs::shard::{self, INPUT_STRING, OUTPUT_STRING};
 use crate::programs::terminal::Term;
@@ -507,7 +508,11 @@ impl Leaf {
             .iter()
             .map(|kd| KindAt::of(kd).ok_or_else(|| TableError::NoPlan(vec![*kd])))
             .collect::<Result<Vec<_>, _>>()?;
-        let plan_of = |ks: &[Kind]| Root::new(ks).map(|r| r.plan);
+        // A batch's root fold, where a table plans it.
+        let plan_of = |ks: &[Kind]| {
+            let shapes: Vec<Shape> = ks.iter().map(Kind::shape).collect();
+            Schedule::new(&shapes).map(|s| Plan::new(s, 0))
+        };
         let longest = kinds
             .iter()
             .filter_map(|kd| plan_of(std::slice::from_ref(kd)))

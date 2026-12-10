@@ -14,13 +14,10 @@
 //!   at the real 22 variables and the small analogue's 6; of a false claim
 //!   and a true one, refused at its close, or with `s*` fitted a false claim;
 //!   every message, both claims and their order are bound;
-//! - (160)'s embedded sum, the trace weights and `ω̃_T` are
-//!   `ring::embed_eval`'s, `ring::trace_weights`' and
-//!   `verify::terminal_weight_at`'s at random inputs;
-//! - `TERMINAL` as the node runs it, its response a walk of its own
-//!   (`docs/spec/recursion.md` §6.4 item 2), gives the whole terminal's
-//!   claims and refuses what it refuses with its class, on every batch, every
-//!   alteration and every synthetic terminal.
+//! - the trace weights are `ring::trace_weights`' at random inputs.
+//!
+//! `TERMINAL` runs as the node runs it, its response a walk of its own
+//! (`docs/spec/recursion.md` §6.4 item 2), after the generic folds.
 
 #[path = "../../pcs/tests/common/mod.rs"]
 mod batches;
@@ -32,20 +29,22 @@ use constants::transcript_tags::{PCS_CHALLENGE, PCS_MESSAGE};
 use field::{Fp, Fp2};
 use pcs_verify::params::{euclid_cap, Terminal as Params, FAMILY_64};
 use pcs_verify::proof::{Merge, Proof, Terminal};
-use pcs_verify::ring::{embed_eval, fp, powers};
+use pcs_verify::relation::Layout;
+use pcs_verify::ring::fp;
 use pcs_verify::setup::{merge_target, merged_weight};
-use pcs_verify::verify::{absorb_round, interpolate, round_values, terminal_weight_at};
+use pcs_verify::verify::{absorb_round, interpolate, log2_ceil, round_values};
 use pcs_verify::SETUP_VARS;
 use pcs_verify::{check_claim, setup_eval, verify, Schedule, SetupClaim, Shape, Shard};
 use poly::eq_table;
 use recursion::programs::open::run::Refusal;
+use recursion::programs::opening::generic::{run as generic_run, Fixed};
 use recursion::programs::opening::run::{fresh, kinds_of, Folded};
-use recursion::programs::opening::{Kind, Passed, Successor, CARRY};
+use recursion::programs::opening::terms::profile_len;
+use recursion::programs::opening::{Kind, Passed, Plan, Successor, CARRY};
 use recursion::programs::terminal::run::{
-    merge_pair, merge_pair_native, merge_transcript, opening, opening_whole, run, run_whole,
-    terminal, terminal_whole, Ended,
+    merge_pair, merge_pair_native, merge_transcript, run, terminal, Ended,
 };
-use recursion::programs::terminal::{embedded, trace_weights, weight_at, Term, MERGE};
+use recursion::programs::terminal::{trace_weights, Term, MERGE};
 use recursion::{Builder, Native, Saved, Tape};
 use transcript::Transcript;
 use verifier_core::VerifyError;
@@ -133,11 +132,36 @@ fn schedule(b: &Batch) -> Schedule {
     Schedule::new(&shapes).expect("a table plans it")
 }
 
+/// The tables a batch's generic folds are fixed at: its own `μ` and `ρ`, the
+/// bounds past them, as a leaf's table is past every batch's.
+fn fixed_of(o: &Opened) -> Fixed {
+    let s = schedule(&o.batch);
+    let plan = Plan::new(s.clone(), 0);
+    let parts = s.parts(0);
+    let lay = Layout::new(&parts);
+    let rho = log2_ceil(lay.rows());
+    Fixed {
+        mu_max: lay.vars() + 4,
+        rho_max: rho + 3,
+        band: (rho.saturating_sub(1).max(1), rho + 1),
+        fold_digits: parts.iter().map(|(g, _)| g.fold_digits).max().unwrap_or(0),
+        profile: profile_len(&plan),
+    }
+}
+
 /// The node's opening of `proof` over `b`'s shards, from a fresh transcript:
-/// the folds, then `TERMINAL`.
+/// the generic folds, then `TERMINAL`.
 fn node(o: &Opened, proof: &Proof) -> Result<(Folded, Ended), Refusal> {
     let sh = shards(&o.batch);
-    opening(&o.kinds(&sh), &sh, proof, 0, fresh())
+    let folded = generic_run(&o.kinds(&sh), &sh, proof, 0, fresh(), fixed_of(o))?;
+    let last = proof.folds.last().expect("a proof has its folds");
+    let ended = run(
+        &schedule(&o.batch),
+        &folded,
+        &last.successor,
+        &proof.terminal,
+    )?;
+    Ok((folded, ended))
 }
 
 /// `verify`'s answer, in a fresh transcript.
@@ -501,17 +525,6 @@ impl Case {
         )
     }
 
-    /// The whole terminal on `p`, its response with it.
-    fn whole(&self, p: &Terminal) -> Result<SetupClaim, Refusal> {
-        terminal_whole(
-            &self.term,
-            &sponge(&self.images),
-            &self.last(),
-            &self.images,
-            p,
-        )
-    }
-
     fn last(&self) -> Passed<Fp2> {
         Passed {
             point: self.point.clone(),
@@ -780,49 +793,16 @@ fn every_merge_message_and_both_claims_are_bound() {
 
 // -- the arithmetic ---------------------------------------------------------------------
 
-/// (160)'s `Σ_x ψ̃(a_x)·z_x` from the conjugate is `ring::embed_eval`'s from
-/// the coordinates; the trace weights are `ring::trace_weights`; and
-/// `ω̃_T(ρ)` is `verify::terminal_weight_at`'s — at random inputs.
+/// The trace weights are `ring::trace_weights`, at random inputs.
 #[test]
-fn the_terminals_arithmetic_is_pcs_verifys() {
+fn the_terminals_trace_weights_are_pcs_verifys() {
     let mut rng = test_support::Rng::new(31);
     let mut b = Native::new(Tape::default());
-    for m in [1usize, 2, 8, 64] {
-        let rho_pos: Vec<Fp2> = (0..m.trailing_zeros()).map(|_| fp2(&mut rng)).collect();
-        let za: Vec<Fp2> = (0..m).map(|_| fp2(&mut rng)).collect();
-        let alpha = fp2(&mut rng);
-        let pows = powers(alpha, 65);
-        let want = eq_table(&rho_pos)
-            .iter()
-            .zip(&za)
-            .fold(Fp2::ZERO, |a, (&ax, &zx)| {
-                a + embed_eval(ax, pows[16], pows[48]) * zx
-            });
-        assert_eq!(embedded(&mut b, &rho_pos, &za, alpha, 64), want, "m {m}");
-    }
     let chi: Vec<Fp2> = (0..32).map(|_| fp2(&mut rng)).collect();
     assert_eq!(
         trace_weights(&mut b, &chi),
         pcs_verify::ring::trace_weights(&chi)
     );
-    for (m, n_a) in [(1, 1), (2, 3), (4, 5), (8, 2)] {
-        let tm = Params {
-            d_a: 64,
-            family: FAMILY_64,
-            m,
-            n_a,
-            s_max: 1 << 20,
-        };
-        let alpha = fp2(&mut rng);
-        let w: Vec<Fp2> = (0..n_a).map(|_| fp2(&mut rng)).collect();
-        let za: Vec<Fp2> = (0..m).map(|_| fp2(&mut rng)).collect();
-        let rho: Vec<Fp2> = (0..SETUP_VARS).map(|_| fp2(&mut rng)).collect();
-        assert_eq!(
-            weight_at(&mut b, &tm, alpha, &w, &za, &rho),
-            terminal_weight_at(&tm, alpha, &w, &za, &rho),
-            "m {m}, n_A {n_a}"
-        );
-    }
 }
 
 /// A batch's terminal class: its schedule's terminal, the last fold's
@@ -840,88 +820,5 @@ fn a_batchs_terminal_class_is_its_schedules() {
         assert!(images.iter().all(|x| x.len() == term.tm.n_a * term.tm.d_a));
         assert_eq!(o.proof.terminal.partials.len(), term.blocks());
         assert_eq!(o.proof.terminal.tensor.rounds.len() + 1, term.vars());
-    }
-}
-
-// -- the shared walk against the whole terminal ----------------------------------------
-
-/// **The walk gives the whole terminal's values** (`docs/spec/recursion.md`
-/// §6.4 items 2 and 3): on every honest batch, the node's opening —
-/// `PROFILE`'s shared `B` profile and the response's walk — leaves the folds
-/// and the claims the whole programs leave.
-#[test]
-fn the_shared_parts_give_the_whole_programs_claims_on_every_honest_batch() {
-    for o in [one(), five(), three()] {
-        let proof = &o.proof;
-        let sh = shards(&o.batch);
-        let kinds = o.kinds(&sh);
-        let (wf, we) = opening_whole(&kinds, &sh, proof, 0, fresh())
-            .unwrap_or_else(|r| panic!("the whole refuses: {r:?}"));
-        let (sf, se) = node(o, proof).unwrap_or_else(|r| panic!("the shared refuse: {r:?}"));
-        assert_eq!(se, we, "the terminal's and the merge's claims");
-        assert_eq!(sf.claims, wf.claims, "the folds' claims");
-        assert_eq!(sf.last, wf.last, "the last fold's pass");
-        assert_eq!(sf.sponge, wf.sponge, "the transcript");
-        assert_eq!(sf.chain, wf.chain, "the consumer chain");
-    }
-}
-
-/// **The walk refuses what the whole terminal refuses**, with its class:
-/// every terminal and merge message altered, after honest folds.
-#[test]
-fn every_terminal_message_altered_is_refused_alike_by_the_walk_and_the_whole() {
-    for o in [one(), three()] {
-        let proof = &o.proof;
-        let s = schedule(&o.batch);
-        let term = Term::new(&s);
-        let (folded, _) = node(o, proof).expect("accepted");
-        let images = &proof.folds.last().expect("a fold").successor;
-        for (name, alter) in alterations(&term, proof) {
-            let mut p = proof.clone();
-            alter(&mut p);
-            let whole = run_whole(&s, &folded, images, &p.terminal).err();
-            let shared = run(&s, &folded, images, &p.terminal).err();
-            assert!(whole.is_some(), "{name}: the whole refuses");
-            assert_eq!(
-                shared.as_ref().map(Refusal::class),
-                whole.as_ref().map(Refusal::class),
-                "{name}"
-            );
-        }
-    }
-}
-
-/// On B7's synthetic terminals, the walk returns the whole terminal's claim,
-/// and refuses each message the whole refuses with its class.
-#[test]
-fn on_synthetic_terminals_the_walk_is_the_whole_terminal() {
-    for (seed, m, n_a, blocks) in [
-        (1, 1, 1, 2),
-        (2, 2, 2, 2),
-        (3, 4, 3, 4),
-        (4, 1, 5, 4),
-        (5, 8, 5, 2),
-    ] {
-        let c = case(seed, m, n_a, blocks);
-        assert_eq!(c.node(&c.proof), c.whole(&c.proof), "m {m}, n_A {n_a}");
-        let mut bad: Vec<(&str, Terminal)> = Vec::new();
-        let mut p = c.proof.clone();
-        bump(&mut p.setup.s);
-        bad.push(("s_T", p));
-        let mut p = c.proof.clone();
-        bump_lane(&mut p.quotients[0][1]);
-        bad.push(("a quotient", p));
-        for (name, p) in &bad {
-            let whole = c.whole(p).err();
-            assert!(
-                whole.is_some(),
-                "m {m}, n_A {n_a}: {name}: the whole refuses"
-            );
-            assert_eq!(
-                c.node(p).err().as_ref().map(Refusal::class),
-                whole.as_ref().map(Refusal::class),
-                "m {m}, n_A {n_a}: {name}"
-            );
-        }
     }
 }

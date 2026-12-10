@@ -5,10 +5,10 @@
 //!
 //! ```text
 //! TERMINAL   from the last fold's claim, in the batch transcript: its images held to the
-//!            successor's chain; the tensor reduction, every partial, the nonce, the
-//!            response's lanes, the quotients, α_T, τ_T, σ_T; (159)–(161) at α_T; σ_T's
-//!            scan to (ρ_T, s_T); then the merge of the proof's claims, each fold's and
-//!            the terminal's, to (ρ*, s*)
+//!            successor's states; the tensor reduction, every partial, the nonce, the
+//!            response's lanes, the quotients, α_T, τ_T, σ_T; σ_T's scan to (ρ_T, s_T);
+//!            then the merge of the proof's claims, each fold's and the terminal's, to
+//!            (ρ*, s*); (159)–(161) and the merge's close left to the response's walk
 //! MERGE      a setup claim (ρ_b, s_b) into the node's running claim (ρ_a, s_a): a fresh
 //!            sponge, CLAIM_MERGE [ρ_a, s_a, ρ_b, s_b], then the same merge of the two
 //! ```
@@ -23,8 +23,7 @@
 //! none, hands the transcript's state before and after them to the walk
 //! that checks them (`programs::response`), and computes every check after
 //! the response, and with [`merge_split`] the proof's merge's, to a value
-//! the walk's end holds, in `verify`'s order. [`terminal`] is the whole
-//! terminal in one body, the reference the walk is held to.
+//! the walk's end holds, in `verify`'s order.
 //!
 //! **What fixes a program.** `TERMINAL` is a function of its [`Term`]: the
 //! schedule's terminal, the last fold's successor class and the number of
@@ -33,13 +32,9 @@
 //! drawn at the terminal's own root and nonce. `MERGE` is one program.
 //!
 //! **The response.** The node reads the lanes encoding (R7) and absorbs the
-//! lanes it reads. A lane's `k` fields of `w` bits are hints, each held to
-//! `[0, 2Z]`, or to 0 past the last coefficient, and the lane to their
-//! recomposition `Σ_i f_i·2^{w·i}`: fields below `2^w` recompose below
-//! `2^{k·w} ≤ 2^63 < p`, so the fields that pass are the lane's one
-//! decomposition, the `z` weighed is the one the lanes encode, and each lane
-//! `unpack_lanes` refuses is refused with its message. `‖z‖²` is summed in
-//! the field, where the terminal's parameters keep it below `2^62`.
+//! lanes it reads; the walk holds each lane to its `k` fields of `w` bits,
+//! each in `[0, 2Z]` or 0 past the last coefficient, and sums `‖z‖²` in the
+//! field, where the terminal's parameters keep it below `2^62`.
 
 pub mod run;
 
@@ -56,8 +51,8 @@ use super::opening::arith::{
     conj, eq_at, eq_eval, eq_table, geometric, horner, konst, log2, pow, replay, HALF, IOTA,
 };
 use super::opening::{
-    absorb_rounds, at_most, block_challenges, challenges, payload, tensor, Claim, Passed,
-    Successor, Traced, CARRY, SUCCESSOR_AT,
+    absorb_rounds, block_challenges, challenges, payload, tensor, Claim, Passed, Successor, Traced,
+    CARRY, SUCCESSOR_AT,
 };
 use super::response::{self, Deferred, Walk};
 use crate::builder::{Builder, Class, Lane, Saved};
@@ -295,61 +290,6 @@ fn evaluation<B: Builder>(b: &mut B, pre: &Before<B::V>) -> B::V {
     b.mul(tr.theta, sum)
 }
 
-/// `TERMINAL`'s terminal (`docs/spec/pcs.md` §7.2 items 1–7; paper §8.2):
-/// the claim `w̃(point) = value` that `last` passes on, in the batch
-/// transcript `sp` after the last fold. It reads the inner images again,
-/// held to `last`'s chain of the successor the final fold absorbed and not
-/// absorbed twice; then the tensor reduction, every partial, the nonce and
-/// the root, the response's lanes, the quotients, `α_T`, `τ_T` and `σ_T`;
-/// holds (159) and (160) at `α_T`, then (161), with every block's challenge
-/// evaluated at `α_T` once it is drawn (a coordinate that refuses the nonce
-/// refuses the call there, after the response, where natively it refuses
-/// before); and runs `σ_T`'s scan, its last value held to
-/// `s_T·ω̃_T(ρ_T)`. Returns the scan's setup claim `(ρ_T, s_T)`.
-///
-/// The whole terminal in one body, the response with it: the node's
-/// `TERMINAL` is [`split`], its response a walk of its own.
-///
-/// Its data: the images, `B_term` of `n_A·d` lanes; the tensor reduction's
-/// four lanes and its rounds; every partial, `d` lanes; the nonce; the
-/// response's lanes, then their fields ([`response`]); the `n_A + 1`
-/// quotients of `d − 1` lanes; `σ_T`, the scan's rounds and `s_T`.
-pub fn terminal<B: Builder>(
-    b: &mut B,
-    term: &Term,
-    sp: &mut B::Sponge,
-    last: &Passed<B::V>,
-    cur: &mut Cursor,
-) -> Claim<B::V> {
-    let tm = &term.tm;
-    let d = tm.d_a;
-    let pre = before(b, term, sp, last, cur);
-    // 4. The response within its bound, absorbed as its lanes (R7).
-    let z = response(b, term, sp, cur);
-    let a = after(b, term, sp, cur, pre.root, pre.nonce);
-    let za: Vec<B::V> = z.chunks(d).map(|zj| horner(b, zj, a.alpha)).collect();
-    // (159): `σ_T = Σ_k w_k·(Σ_i c̃_i·t̃_{i,k} + (α_T^d + 1)·r̃_k)`.
-    let rows = rows(b, term, &pre.images, &a);
-    b.assert_eq(a.sigma, rows, IMAGES);
-    // (160): `Σ_i c̃_i·ẽ_i = Σ_x ψ̃(a_x)·z̃_x + (α_T^d + 1)·r̃_e`.
-    let (sum, re) = partial_sums(b, &pre, &a);
-    let psi = embedded(b, &pre.traced.rho_pos, &za, a.alpha, d);
-    let rhs = b.muladd(a.wrap, re, psi);
-    b.assert_eq(sum, rhs, PARTIALS);
-    // (161): `θ·Σ_i eq(ρ_blk, i)·T(e_i)` is the tensor reduction's value.
-    let lhs = evaluation(b, &pre);
-    b.assert_eq(lhs, pre.traced.value, EVALUATION);
-    // 8. The scan: `σ_T = Σ_p S[p]·ω_T(p)` to the setup claim
-    // `S̃(ρ_T) = s_T`, `ω̃_T(ρ_T)` from its three axes.
-    let (rounds, rho) = absorb_rounds(b, sp, cur, SETUP_VARS, 2);
-    let s = b.append_load_ext(sp, tags::PCS_MESSAGE, cur.take(2), 1)[0];
-    let fin = replay(b, &rounds, &rho, a.sigma);
-    let weight = weight_at(b, tm, a.alpha, &a.w, &za, &rho);
-    let expect = b.mul(s, weight);
-    b.assert_eq(fin, expect, SCAN);
-    Claim { rho, s }
-}
-
 /// What the node's `TERMINAL` hands the response's walk
 /// (`docs/spec/recursion.md` §6.4 item 2): the terminal's setup claim, the
 /// walk's state at its start, and the checks it defers to the walk's end,
@@ -362,13 +302,19 @@ pub struct Split<V> {
     pub deferred: Deferred<V>,
 }
 
-/// The node's `TERMINAL` (`docs/spec/recursion.md` §6.4 item 2): the
-/// terminal's messages as [`terminal`] reads them, its response's lanes
-/// absorbed where they lie and none read, so that a walk of fixed programs
-/// that every tail of `k` fields a lane shares checks them
-/// (`programs::response`). The transcript's state before the lanes, after
-/// their message's frame, starts the walk, and its state after them is the
-/// one the walk's end holds its own to.
+/// The node's `TERMINAL` (`docs/spec/recursion.md` §6.4 item 2;
+/// `docs/spec/pcs.md` §7.2 items 1–7, paper §8.2), on the claim
+/// `w̃(point) = value` that `last` passes on, in the batch transcript `sp`
+/// after the last fold. It reads the inner images again, held to `last`'s
+/// states around the successor the final fold absorbed and not absorbed
+/// twice; then the tensor reduction, every partial, the nonce and the root;
+/// the response's lanes, absorbed where they lie and none read, so that a
+/// walk of fixed programs that every tail of `k` fields a lane shares checks
+/// them (`programs::response`); then the quotients, `α_T`, `τ_T` and `σ_T`,
+/// with every block's challenge evaluated at `α_T`; and `σ_T`'s scan to
+/// `(ρ_T, s_T)`. The transcript's state before the lanes, after their
+/// message's frame, starts the walk, and its state after them is the one the
+/// walk's end holds its own to.
 ///
 /// Every check `verify::terminal` makes after the response — (159), (160),
 /// (161), the scan — is computed to a value and deferred to the walk's end,
@@ -377,7 +323,10 @@ pub struct Split<V> {
 /// before the response, as natively. `sp` is taken and the transcript after
 /// the scan returned, for the proof's merge.
 ///
-/// Its data: [`terminal`]'s, but the response's fields.
+/// Its data: the images, `B_term` of `n_A·d` lanes; the tensor reduction's
+/// four lanes and its rounds; every partial, `d` lanes; the nonce; the
+/// response's `⌈N_z/k⌉` lanes; the `n_A + 1` quotients of `d − 1` lanes;
+/// `σ_T`, the scan's rounds and `s_T`.
 pub fn split<B: Builder>(
     b: &mut B,
     term: &Term,
@@ -480,89 +429,15 @@ pub fn split<B: Builder>(
     )
 }
 
-/// The response (R7), its lanes absorbed as one message: `z`, coefficient
-/// `j` the field `f_j − Z` of its lane, `Z = ⌊√S_max⌋`, held to
-/// `‖z‖² ≤ S_max` on the integers. Each lane's `k` fields are hints, after
-/// every lane, held as `unpack_lanes` holds them, lane by lane: the lane
-/// their recomposition, then each field at most `2Z`, or 0 past the last
-/// coefficient; and after every lane, the norm (`verify::response`).
-///
-/// Its data: the `⌈N_z/k⌉` lanes, then their `k` fields each.
-pub fn response<B: Builder>(
-    b: &mut B,
-    term: &Term,
-    sp: &mut B::Sponge,
-    cur: &mut Cursor,
-) -> Vec<B::V> {
-    let n = term.coefficients();
-    let (w, k, count) = term.lanes();
-    let top = isqrt(term.tm.s_max);
-    assert!(
-        w as usize * k <= 63 && (n as u128) * top * top < 1 << 62,
-        "a lane below 2^63 and a norm below 2^62, which the field sums exactly"
-    );
-    let packed = b.append_load(sp, tags::PCS_MESSAGE, cur.take(count), count);
-    let fields = b.hint(cur.take(count * k), count * k);
-    let places: Vec<B::V> = (0..k)
-        .map(|i| konst(b, Fp::from_u64(1 << (w as usize * i))))
-        .collect();
-    let centre = konst(b, Fp::from_u64(top as u64));
-    let mut z = Vec::with_capacity(n);
-    for (&lane, f) in packed.iter().zip(fields.chunks(k)) {
-        let mut acc = f[0];
-        for (&fi, &place) in f.iter().zip(&places).skip(1) {
-            acc = b.muladd(fi, place, acc);
-        }
-        b.assert_eq(acc, lane, LANE);
-        for &fi in f {
-            if z.len() < n {
-                at_most(b, fi, 2 * top, FIELD);
-                z.push(b.sub(fi, centre));
-            } else {
-                b.assert_zero(fi, TAIL);
-            }
-        }
-    }
-    let mut norm = b.zero();
-    for &x in &z {
-        norm = b.muladd(x, x, norm);
-    }
-    at_most(b, norm, term.tm.s_max, BOUND);
-    z
-}
-
-/// `Σ_x ψ̃(a_x)(α)·z_x`, `a_x = eq(ρ_pos, x)` entering (160) as the ring
-/// element `ψ(a_x)`, never the scalar: `ψ̃(a)(α) = a₀ + a₁·(α^{d/4} −
-/// α^{3d/4})` for `a = a₀ + a₁·ι` (`ring::embed_eval`). A program has no op
-/// that takes a value's coordinates; the conjugate gives them,
-/// `a₀ = (a + ā)/2` and `a₁ = (a − ā)·ι/4`, so
-/// `ψ̃(a)(α) = (1/2 + K)·a + (1/2 − K)·ā`, `K = ι·(α^{d/4} − α^{3d/4})/4`,
-/// and the sum is `(1/2 + K)·Σ_x a_x·z_x + (1/2 − K)·Σ_x ā_x·z_x` with
-/// `ā_x = eq(ρ̄_pos, x)`, the Frobenius fixing every bit: one conjugate a
-/// coordinate of `ρ_pos`, none an entry.
-pub fn embedded<B: Builder>(
-    b: &mut B,
-    rho_pos: &[B::V],
-    z: &[B::V],
-    alpha: B::V,
-    d: usize,
-) -> B::V {
-    let (plus, minus) = embed_factors(b, alpha, d);
-    let a = eq_table(b, rho_pos);
-    let bars: Vec<B::V> = rho_pos.iter().map(|&r| conj(b, r)).collect();
-    let abar = eq_table(b, &bars);
-    let (mut sa, mut sb) = (b.zero(), b.zero());
-    for ((&x, &y), &zx) in a.iter().zip(&abar).zip(z) {
-        sa = b.muladd(x, zx, sa);
-        sb = b.muladd(y, zx, sb);
-    }
-    let t = b.mul(plus, sa);
-    b.muladd(minus, sb, t)
-}
-
-/// [`embedded`]'s two factors, `1/2 + K` and `1/2 − K`,
-/// `K = ι·(α^{d/4} − α^{3d/4})/4`: the sum is `(1/2 + K)·Σ_x a_x·z_x +
-/// (1/2 − K)·Σ_x ā_x·z_x`.
+/// The two factors of (160)'s `Σ_x ψ̃(a_x)(α)·z_x`, `a_x = eq(ρ_pos, x)`
+/// entering as the ring element `ψ(a_x)`, never the scalar: `ψ̃(a)(α) = a₀ +
+/// a₁·(α^{d/4} − α^{3d/4})` for `a = a₀ + a₁·ι` (`ring::embed_eval`). A
+/// program has no op that takes a value's coordinates; the conjugate gives
+/// them, `a₀ = (a + ā)/2` and `a₁ = (a − ā)·ι/4`, so `ψ̃(a)(α) = (1/2 +
+/// K)·a + (1/2 − K)·ā`, `K = ι·(α^{d/4} − α^{3d/4})/4`, and the sum is
+/// `(1/2 + K)·Σ_x a_x·z_x + (1/2 − K)·Σ_x ā_x·z_x` with `ā_x = eq(ρ̄_pos,
+/// x)`, the Frobenius fixing every bit. Returns `1/2 + K` and `1/2 − K`;
+/// the response's walk sums both sides (`programs::response`).
 pub fn embed_factors<B: Builder>(b: &mut B, alpha: B::V, d: usize) -> (B::V, B::V) {
     let quarter = pow(b, alpha, (d / 4) as u64);
     let half = b.mul(quarter, quarter);
@@ -599,30 +474,6 @@ pub fn trace_weights<B: Builder>(b: &mut B, chi: &[B::V]) -> Vec<B::V> {
     out
 }
 
-/// `ω̃_T(ρ)`, `verify::terminal_weight_at`: the product of its three axes'
-/// sums — `Π_b (1 − ρ_b + ρ_b·α^{2^b})` over the low `log₂ d` bits,
-/// `Σ_j z̃_j(α)·eq(ρ, j)` over the next `log₂ m` and `Σ_k w_k·eq(ρ, k)` over
-/// the rest.
-pub fn weight_at<B: Builder>(
-    b: &mut B,
-    tm: &Terminal,
-    alpha: B::V,
-    w: &[B::V],
-    za: &[B::V],
-    rho: &[B::V],
-) -> B::V {
-    let lo = log2(tm.d_a);
-    let mid = lo + log2(tm.m);
-    let (coef, rows) = weight_parts(b, tm, alpha, w, rho);
-    let eq_cols = eq_table(b, &rho[lo..mid]);
-    let mut cols = b.zero();
-    for (&e, &zj) in eq_cols.iter().zip(za) {
-        cols = b.muladd(e, zj, cols);
-    }
-    let t = b.mul(coef, cols);
-    b.mul(t, rows)
-}
-
 /// `ω̃_T(ρ)`'s two axes that read no response: the coefficients',
 /// `Π_b (1 − ρ_b + ρ_b·α^{2^b})` over the low `log₂ d` bits, and the rows',
 /// `Σ_k w_k·eq(ρ, k)` over the bits past the columns'.
@@ -652,8 +503,9 @@ pub fn weight_parts<B: Builder>(
 /// last round's value, from `T* = Σ_j ζ^j·s_j`, held to `s*·W̃_ζ(ρ*)`,
 /// `W̃_ζ(ρ*) = Σ_j ζ^j·eq(ρ_j, ρ*)`, both by Horner from the last claim as
 /// `setup::merge_target` and `setup::merged_weight` sum them. Returns the
-/// merged claim `(ρ*, s*)`. `TERMINAL` ends with it over the proof's claims,
-/// each fold's then the terminal's; `MERGE` runs it over two.
+/// merged claim `(ρ*, s*)`. `MERGE` runs it over two; `TERMINAL` runs it
+/// over the proof's claims, each fold's then the terminal's, its last check
+/// deferred ([`merge_split`]).
 ///
 /// Its data: the rounds, then `s*`.
 pub fn merge<B: Builder>(

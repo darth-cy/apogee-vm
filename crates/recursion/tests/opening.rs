@@ -10,8 +10,7 @@
 //!   class, and so is every input of a shard: a point coordinate, a value
 //!   and a payload lane.
 //!
-//! The layout, the terms and the generic programs against the compiled
-//! reference are `tests/generic.rs`'s.
+//! The layout and the terms against `pcs_verify`'s are `tests/generic.rs`'s.
 
 #[path = "../../pcs/tests/common/mod.rs"]
 mod batches;

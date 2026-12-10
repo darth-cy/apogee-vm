@@ -166,12 +166,10 @@ fn probe() {
     }
 }
 
-/// A probe of what the class-dependent programs cost, from today's compiled
-/// programs: each `μ`'s tail (every `FOLD`, the `TERMINAL`, the response's
-/// walk) exactly, and a representative batch's compiled `ROOT` and
-/// `ROOT_END` for each sampled class.
+/// A probe of what the class-dependent programs cost: each `μ`'s tail (every
+/// `FOLD`, the `TERMINAL`, the response's walk) exactly.
 #[test]
-#[ignore = "a probe: prints the tails' and roots' rows"]
+#[ignore = "a probe: prints the tails' rows"]
 fn probe_costs() {
     use pcs_verify::params::Schedule;
     use recursion::class::{self, Rows};

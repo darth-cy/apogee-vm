@@ -1,16 +1,11 @@
 //! An opening batch's folds, `docs/spec/recursion.md` §4.3 item 3: step 11's
-//! batch transcript and the root fold and the tail of `pcs_verify::verify`
-//! (`docs/spec/pcs.md` §4, §7), as fixed programs over the builder.
+//! batch transcript and the folds of `pcs_verify::verify` (`docs/spec/pcs.md`
+//! §4, §7), as fixed programs over the builder.
 //!
 //! ```text
 //! O1                at BATCH_BEGIN: the batch transcript's first message
-//! ROOT              O2a, the batch shape and its mask (the node's ROOT(𝔰)); the root
-//!                   fold's messages, to the fused and setup sumchecks' ends
-//! PROFILE           the B view's run profile at the root's ρ and r₂, once a root (§6.4)
-//! GROUP(g)*         one a group: its point, values and payloads, zero at a padding
-//!                   position; its blocks' challenges; its terms of m_local(r₂), the
-//!                   targets and ω̃(ρ); the claim chain, κ_g in its link
-//! ROOT_END          the shared terms; the fused and setup sumchecks' last checks
+//! OPENINGS, ROOT(μ), PROFILE, GROUP(κ)*, OPENSLICE*, ROOT_END(μ)
+//!                   the root fold, its layout's places values read from data ([`generic`])
 //! FOLD(h)*          one a later level, whole: a fixed program of the root's class (R10)
 //! ```
 //!
@@ -22,17 +17,15 @@
 //! the proof's messages and a group's data at the call's data (a
 //! [`Cursor`]); the node's phase programs hold that state in the batch blob,
 //! enter and leave the ledger around the body and restore and carry the
-//! transcript (`programs::frame`). [`run`] runs the bodies natively, call by
-//! call, carrying the state through each call's advice.
+//! transcript (`programs::frame`). [`run`] lays out a fold's data from a
+//! `pcs_verify` proof, as the node's native run reads it.
 //!
-//! **What fixes a program.** Every offset of a fold's layout (R10) is a
-//! constant of the program that reads it, and so is a challenge's coordinate
-//! (`docs/spec/rx.md` §5.4: a `CHECK`'s `i` is decoded). At the root both
-//! are functions of the batch's shapes in order — a group's first block and
-//! its runs' places are prefix sums over the groups before it — so `ROOT`,
-//! `GROUP(g)` and `ROOT_END` are compiled for a batch shape ([`Root`]); a
-//! later fold is a function of the root's class alone ([`Plan`] of a
-//! schedule's tail).
+//! **What fixes a program.** Every offset of a later fold's layout (R10) is
+//! a constant of the program that reads it, and so is a challenge's
+//! coordinate (`docs/spec/rx.md` §5.4: a `CHECK`'s `i` is decoded): a later
+//! fold is a function of the root's class alone ([`Plan`] of a schedule's
+//! tail). The root's places are prefix sums over the shards before each, so
+//! the generic root computes them from data.
 
 pub mod arith;
 pub mod data;
@@ -43,16 +36,15 @@ pub mod terms;
 use constants::recursion::seal;
 use constants::transcript_tags as tags;
 use field::{Fp, Fp2};
-use pcs_verify::params::{Level, Method, Schedule, Shape, D_C, D_F2, SETUP_VARS};
+use pcs_verify::params::{Level, Method, Schedule, D_C, D_F2, SETUP_VARS};
 use pcs_verify::relation::Layout;
 use pcs_verify::verify::{levels, log2_ceil, successor_shape, tree};
 use transcript::{RATE, WIDTH};
 use verifier_core::VerifyError;
 
 use self::arith::{affine, bit, conj, eq_eval, konst, log2, node_sum, pow, replay, HALF, IOTA};
-use self::terms::{kappa, profile_len, Open, Weigh};
-use super::frame::{assert_is, seal_lanes, zeros, Cursor, Digest, ORDER};
-use super::shard::{self, Batch};
+use self::terms::{kappa, Open, Weigh};
+use super::frame::{seal_lanes, Cursor, Digest};
 use crate::builder::{At, Builder, Class, Lane};
 
 // -- classes ------------------------------------------------------------------
@@ -72,11 +64,6 @@ const SCAN: Class = VerifyError::Opening("the setup sumcheck does not close");
 /// natively verified proof has them once, so no native step refuses this.
 pub const CARRY: Class =
     VerifyError::Malformed("a fold's input is not the successor the fold before it absorbed");
-
-/// A padding position's data is not the padding shard's (`docs/spec/proof.md`
-/// §5.3): a native verifier forms that shard itself, so no native step
-/// refuses this.
-pub const PADDING: Class = VerifyError::Malformed("a padding position's data is not zero");
 
 /// The commitment tags of a shard's column groups `M`, `W` and `S`
 /// (`docs/spec/proof.md` §10.1), which their digests are under.
@@ -261,48 +248,6 @@ impl Plan {
     }
 }
 
-/// The root fold of a batch shape `𝔰` (`docs/spec/recursion.md` §5.1): its
-/// positions' kinds in order, which fix its schedule
-/// (`pcs_verify::Schedule::new`), and so `ROOT(𝔰)`, `PROFILE(𝔰)`, every
-/// `GROUP(𝔰, g)` and `ROOT_END(𝔰)`. A position is a shard of the batch or a
-/// padding shard of its kind alike: the mask is data, never a constant.
-#[derive(Clone, Debug)]
-pub struct Root {
-    pub plan: Plan,
-    pub kinds: Vec<Kind>,
-}
-
-impl Root {
-    /// The root of a batch of shards of `kinds`, in order; `None` where no
-    /// table plans it.
-    pub fn new(kinds: &[Kind]) -> Option<Root> {
-        let shapes: Vec<Shape> = kinds.iter().map(Kind::shape).collect();
-        let schedule = Schedule::new(&shapes)?;
-        Some(Root {
-            plan: Plan::new(schedule, 0),
-            kinds: kinds.to_vec(),
-        })
-    }
-
-    /// The groups: a `GROUP` call each.
-    pub fn groups(&self) -> usize {
-        self.plan.schedule.groups.len()
-    }
-
-    /// Group `g`'s shard, and its commitments as `(kind, columns)`, `kind`
-    /// 0, 1 or 2 for `M`, `W`, `S`.
-    pub fn commitments(&self, g: usize) -> (usize, Vec<(usize, usize)>) {
-        let group = &self.plan.schedule.groups[g];
-        let kind = &self.kinds[group.shard];
-        let present = kind.present();
-        let at = present[group.commitments.clone()]
-            .iter()
-            .map(|&k| (k, kind.columns[k]))
-            .collect();
-        (group.shard, at)
-    }
-}
-
 // -- the state the calls carry ------------------------------------------------
 
 /// A setup claim `S̃(ρ) = s` (`docs/spec/pcs.md` §7.3) as values: a fold's,
@@ -329,102 +274,6 @@ impl<V: Copy> Claim<V> {
         Claim {
             rho: xs[..SETUP_VARS].to_vec(),
             s: xs[SETUP_VARS],
-        }
-    }
-}
-
-/// The root fold between `ROOT` and `ROOT_END`: what `ROOT` drew and read,
-/// which every `GROUP` weighs with, and the sums the groups add to.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Pending<V> {
-    pub alpha: V,
-    /// `r₂`, the fused sumcheck's point: the claim passed on.
-    pub r2: Vec<V>,
-    /// `τ₁`, the rows' weights' point.
-    pub tau1: Vec<V>,
-    /// The batching weight `ζ_batch`, 1 for a fold of one claim.
-    pub zeta: V,
-    /// The fold's root challenge and the nonce, which every block's
-    /// challenge is drawn at.
-    pub root: V,
-    pub nonce: V,
-    /// The scan's claim `(ρ, s)`, and its sumcheck's last value, held to
-    /// `s·ω̃(ρ)` at `ROOT_END`.
-    pub claim: Claim<V>,
-    pub scan: V,
-    /// The fused sumcheck as a map of its claim, `[A, B]`
-    /// ([`arith::affine`]), and the claim so far: `γ·s̃(r_virt)` and every
-    /// row's target times its weight, the groups' added as they run.
-    pub fused: [V; 2],
-    pub target: V,
-    /// `κ̃(r₂)`, `w̃(r₂)` and `σ_S`.
-    pub kappa: V,
-    pub value: V,
-    pub sigma: V,
-    /// `m_local(r₂)` and `ω̃(ρ)` so far.
-    pub local: V,
-    pub omega: V,
-    /// The successor, as level 1 or the terminal reads it.
-    pub successor: Successor<V>,
-}
-
-impl<V: Copy> Pending<V> {
-    /// Its lanes: every value two lanes but the nonce and the successor's
-    /// lanes, base lanes.
-    pub fn lanes(&self) -> Vec<Lane<V>> {
-        let mut out: Vec<Lane<V>> = [self.alpha]
-            .iter()
-            .chain(&self.r2)
-            .chain(&self.tau1)
-            .chain([&self.zeta, &self.root])
-            .map(|&x| Lane::Ext(x))
-            .collect();
-        out.push(Lane::Base(self.nonce));
-        out.extend(self.claim.lanes());
-        out.extend(
-            [
-                self.scan,
-                self.fused[0],
-                self.fused[1],
-                self.target,
-                self.kappa,
-                self.value,
-                self.sigma,
-                self.local,
-                self.omega,
-            ]
-            .map(Lane::Ext),
-        );
-        out.extend(self.successor.lanes());
-        out
-    }
-
-    /// The state of `plan`'s root whose lanes lie at the cursor, each read
-    /// once. Its seal is the caller's to check, over [`Pending::lanes`].
-    pub fn load<B: Builder<V = V>>(b: &mut B, plan: &Plan, cur: &mut Cursor) -> Pending<V> {
-        let (mu, t) = (plan.mu(), plan.tau1());
-        let head = b.load_ext(cur.take(2 * (3 + mu + t)), 3 + mu + t);
-        let nonce = b.load(cur.take(1), 1)[0];
-        let claim = Claim::load(b, cur);
-        let tail = b.load_ext(cur.take(18), 9);
-        let successor = Successor::load(b, plan.terminal_next(), cur);
-        Pending {
-            alpha: head[0],
-            r2: head[1..1 + mu].to_vec(),
-            tau1: head[1 + mu..1 + mu + t].to_vec(),
-            zeta: head[1 + mu + t],
-            root: head[2 + mu + t],
-            nonce,
-            claim,
-            scan: tail[0],
-            fused: [tail[1], tail[2]],
-            target: tail[3],
-            kappa: tail[4],
-            value: tail[5],
-            sigma: tail[6],
-            local: tail[7],
-            omega: tail[8],
-            successor,
         }
     }
 }
@@ -533,7 +382,7 @@ pub struct Read<V> {
     pub digests: Vec<(usize, Digest<V>)>,
 }
 
-// -- O1, O2a --------------------------------------------------------------------
+// -- O1 -------------------------------------------------------------------------
 
 /// O1 (`docs/spec/proof.md` §5.2), `BATCH_BEGIN`'s: the batch transcript's
 /// first message, `OPENING_BATCH` `[digest.c0, digest.c1, a, b]`, into the
@@ -542,37 +391,6 @@ pub struct Read<V> {
 pub fn o1<B: Builder>(b: &mut B, sp: &mut B::Sponge, digest: B::V, a: B::V, end: B::V) {
     b.begin(sp, tags::OPENING_BATCH, Lane::Const(Fp::from_u64(4)));
     b.absorb(sp, &[Lane::Ext(digest), Lane::Base(a), Lane::Base(end)]);
-}
-
-/// The mask's lanes in O2a of a shape of `positions` positions, `⌈G/32⌉`.
-pub fn mask_lanes(positions: usize) -> usize {
-    positions.div_ceil(32)
-}
-
-/// O2a (`docs/spec/proof.md` §5.2), `ROOT(𝔰)`'s first message: `BATCH_SHAPE`
-/// `[G, ⌈G/32⌉ mask lanes, 4 lanes a kind]` (the retired batch shape's lanes) of the
-/// shape `root` is compiled for, into the batch transcript `sp` after O1 and
-/// every O2. `G` and the kinds are constants of the program; the mask's
-/// lanes are the call's data at the cursor, absorbed where they lie and
-/// returned, for `ROOT_END(𝔰)` to hold the bits the `GROUP`s take to.
-pub fn o2a<B: Builder>(b: &mut B, root: &Root, sp: &mut B::Sponge, cur: &mut Cursor) -> Vec<B::V> {
-    let g = root.kinds.len();
-    let n = mask_lanes(g);
-    b.begin(
-        sp,
-        tags::BATCH_SHAPE,
-        Lane::Const(Fp::from_u64((1 + n + 4 * g) as u64)),
-    );
-    b.absorb(sp, &[Lane::Const(Fp::from_u64(g as u64))]);
-    let mask = b.absorb_load(sp, cur.take(n), n);
-    let kinds: Vec<Lane<B::V>> = root
-        .kinds
-        .iter()
-        .flat_map(Kind::lanes)
-        .map(Lane::Const)
-        .collect();
-    b.absorb(sp, &kinds);
-    mask
 }
 
 // -- the messages a fold reads --------------------------------------------------
@@ -705,17 +523,17 @@ fn tensor_factor<B: Builder>(b: &mut B, r: &[B::V], rho: &[B::V], eta: B::V) -> 
     bit(b, eta, e0, e1)
 }
 
-/// A fold's messages to its root challenge.
+/// A fold's messages to its root challenge, `(point, value)` its incoming
+/// claim.
 fn head<B: Builder>(
     b: &mut B,
     plan: &Plan,
     sp: &mut B::Sponge,
     cur: &mut Cursor,
-    incoming: Option<(&[B::V], B::V)>,
+    (point, value): (&[B::V], B::V),
 ) -> Head<B::V> {
     // 0. The tensor reduction of an evaluation-trace level's one claim.
     let traced = plan.traced().map(|_| {
-        let (point, value) = incoming.expect("a traced fold's incoming claim");
         let l = plan.level();
         tensor(b, (l.d_a, l.m), sp, cur, point, value)
     });
@@ -983,79 +801,7 @@ pub fn block_challenges<B: Builder>(
         .collect()
 }
 
-// -- ROOT -----------------------------------------------------------------------
-
-/// `ROOT`'s entry into the batch (`docs/spec/recursion.md` §4.3, §4.7): the
-/// batch blob in its shard form at `s = b`, every shard verified and no
-/// walk pending; the batch transcript, after O1 and every O2, resumed at
-/// `at`, a parameter of the program held to the position the blob carries
-/// (`shard::resume`). The phase program around it enters the ledger and
-/// holds the blob to `R.batch`, as `SHARD` does.
-pub fn root_entry<B: Builder>(b: &mut B, batch: &Batch<B::V>, at: u8) -> B::Sponge {
-    assert_is(b, batch.stage, shard::stage::SHARDS, ORDER);
-    b.assert_eq(batch.s, batch.b, ORDER);
-    let none = zeros(b);
-    b.assert_all_eq(&batch.pending, &none, ORDER);
-    shard::resume(b, &batch.sponge, at)
-}
-
-/// `ROOT`: the root fold's messages (`docs/spec/pcs.md` §4 items 2–7) in the
-/// batch transcript `sp`, after O1 and every O2: the opening payloads,
-/// `ζ_batch`, the nonce and the root, the successor, `α`, `τ₀`, `τ₁`, the
-/// range tree, held to its last value here, the fused sumcheck to `r₂`, and
-/// `σ_S` and the scan to `(ρ, s)`. It forms the opening slices' targets and
-/// `κ̃(r₂)`, which read no group; every group's part and both sumchecks'
-/// last checks are the `GROUP` calls' and `ROOT_END`'s.
-///
-/// Its data, in transcript order: the opening payloads; the nonce; the
-/// successor's payloads; each range stage's rounds and claims; the fused
-/// rounds and `w̃(r₂)`; `σ_S`, the scan's rounds and `s`.
-pub fn root<B: Builder>(
-    b: &mut B,
-    root: &Root,
-    sp: &mut B::Sponge,
-    cur: &mut Cursor,
-) -> Pending<B::V> {
-    let plan = &root.plan;
-    let h = head(b, plan, sp, cur, None);
-    let t = tail(b, plan, sp, cur);
-    let mut w = Weigh::new(b, plan, t.alpha, &t.r2, &t.tau1, &t.claim.rho);
-    let opened = w.targets_opening(b, &h.openings);
-    let target = b.muladd(t.gamma, t.range.s, opened);
-    let kappa = kappa(b, &plan.layout, &t.range.point, &t.r2, t.gamma, t.zeta_bin);
-    let zero = b.zero();
-    Pending {
-        alpha: t.alpha,
-        r2: t.r2,
-        tau1: t.tau1,
-        zeta: h.zeta,
-        root: h.root,
-        nonce: h.nonce,
-        claim: t.claim,
-        scan: t.scan,
-        fused: t.fused,
-        target,
-        kappa,
-        value: t.value,
-        sigma: t.sigma,
-        local: zero,
-        omega: zero,
-        successor: t.successor,
-    }
-}
-
-// -- PROFILE --------------------------------------------------------------------
-
-/// `PROFILE`: the `B` view's run profile of the root `root` at its scan's
-/// `ρ` and its fused point `r₂` (`docs/spec/recursion.md` §6.4 item 3), the
-/// runs' sums every `GROUP` call of the root reads, as long as its longest
-/// group's view (`terms::profile`). It reads no data.
-pub fn profile<B: Builder>(b: &mut B, root: &Root, p: &Pending<B::V>) -> Vec<B::V> {
-    let plan = &root.plan;
-    terms::profile(b, plan, &p.claim.rho, &p.r2, profile_len(plan))
-}
-
-// -- GROUP ----------------------------------------------------------------------
+// -- a group's claims and link, the fused close ----------------------------------
 
 /// The claims of group `g` at its point: `pack_claims`' segments of the
 /// point and each column's weight `ζ^a` and value.
@@ -1098,112 +844,6 @@ fn empty_digest<B: Builder>(b: &mut B, kind: usize) -> Digest<B::V> {
     d.map(|x| konst(b, x))
 }
 
-/// `GROUP(g)`: group `g` of the root (`docs/spec/recursion.md` §4.3 item 3).
-/// It reads the group's point, values and commitments' payloads, digests
-/// each commitment's payloads (`commitment_digest`), draws its blocks'
-/// challenges from `ROOT`'s root and nonce, and adds to `p` its terms of
-/// `m_local(r₂)`, of the fused claim's targets — its slices' payloads and
-/// its claims' values — and of `ω̃(ρ)`, its `A` and its slices' `B`. Returns
-/// what the claim chain's link carries.
-///
-/// Its data: the point (its shard's variables, two lanes each), the values
-/// (one a column of the group, two lanes each), then each commitment's
-/// payloads in layout order.
-pub fn group<B: Builder>(
-    b: &mut B,
-    root: &Root,
-    g: usize,
-    p: &mut Pending<B::V>,
-    cur: &mut Cursor,
-) -> Read<B::V> {
-    group_with(b, root, g, p, None, cur)
-}
-
-/// [`group`], its `B` view's run profile read from `profile`, the root's
-/// ([`profile`]), where given: the node's `GROUP(𝔰, g)`, which shares it
-/// (`docs/spec/recursion.md` §6.4 item 3).
-pub fn group_with<B: Builder>(
-    b: &mut B,
-    root: &Root,
-    g: usize,
-    p: &mut Pending<B::V>,
-    profile: Option<&[B::V]>,
-    cur: &mut Cursor,
-) -> Read<B::V> {
-    let plan = &root.plan;
-    let (shard, commitments) = root.commitments(g);
-    let vars = root.kinds[shard].num_vars as usize;
-    let columns: usize = commitments.iter().map(|c| c.1).sum();
-    let point = b.load_ext(cur.take(2 * vars), vars);
-    let values = b.load_ext(cur.take(2 * columns), columns);
-    // Each commitment's payloads, digested as `absorb_commitment` absorbs
-    // them: one message of every slice's lanes.
-    let mut digests = Vec::with_capacity(commitments.len());
-    let mut slices: Vec<Vec<B::V>> = Vec::new();
-    for (&(kind, _), &(count, len)) in commitments.iter().zip(&plan.inputs(g)) {
-        let mut sp = b.fresh();
-        let lanes = b.append_load(
-            &mut sp,
-            COMMITMENT_TAGS[kind],
-            cur.take(count * len),
-            count * len,
-        );
-        digests.push((kind, b.digest(sp)));
-        slices.extend(lanes.chunks(len).map(<[B::V]>::to_vec));
-    }
-    let ga = &plan.layout.groups[g];
-    let l = plan.level();
-    let chal = block_challenges(
-        b,
-        (l.family, l.method, l.stride()),
-        p.alpha,
-        p.root,
-        p.nonce,
-        ga.first,
-        ga.blocks,
-    );
-    let open = pack(b, plan, g, p.zeta, &point, &values);
-    let mut w = Weigh::new(b, plan, p.alpha, &p.r2, &p.tau1, &p.claim.rho);
-    let local = w.local_group(b, g, &chal, &open);
-    p.local = sum_into(b, p.local, &local);
-    let target = w.targets_group(b, g, &slices, &open);
-    p.target = b.add(p.target, target);
-    let omega = w.weights_group_with(b, g, profile);
-    p.omega = sum_into(b, p.omega, &omega);
-    Read {
-        point,
-        values,
-        digests,
-    }
-}
-
-/// A padding position's data held to the padding shard's
-/// (`docs/spec/proof.md` §5.3, `docs/spec/recursion.md` §4.3 item 3): where
-/// `m`, position `g`'s mask bit, is 0, the point and the values [`group`]
-/// read are 0, and each commitment's digest is its zero commitment's —
-/// `plan.inputs(g)`'s payloads, every lane 0 — the digest binding the
-/// payloads it read. Where `m` is 1 it holds nothing. `m` is boolean.
-pub fn hold_padding<B: Builder>(b: &mut B, root: &Root, g: usize, m: B::V, read: &Read<B::V>) {
-    let one = b.one();
-    let pad = b.sub(one, m);
-    for &x in read.point.iter().chain(&read.values) {
-        let y = b.mul(pad, x);
-        b.assert_zero(y, PADDING);
-    }
-    for (&(kind, d), &(count, len)) in read.digests.iter().zip(&root.plan.inputs(g)) {
-        let zero = verifier_core::commitment_digest(
-            COMMITMENT_TAGS[kind],
-            &pcs_verify::Commitment(vec![vec![Fp::ZERO; len]; count]),
-        );
-        for (&x, z) in d.iter().zip(zero) {
-            let z = konst(b, z);
-            let diff = b.sub(x, z);
-            let y = b.mul(pad, diff);
-            b.assert_zero(y, PADDING);
-        }
-    }
-}
-
 /// `acc` plus every part of `parts`.
 fn sum_into<B: Builder, K>(b: &mut B, acc: B::V, parts: &[(K, B::V)]) -> B::V {
     parts.iter().fold(acc, |a, &(_, x)| b.add(a, x))
@@ -1215,8 +855,8 @@ fn sum_into<B: Builder, K>(b: &mut B, acc: B::V, parts: &[(K, B::V)]) -> B::V {
 /// constants of the program, the digests by group — a group of no column's
 /// the empty commitment's — and `u` and the values two lanes each. `SHARD`
 /// makes the producer's link of the same lanes, `κ` its `(f, h)`'s
-/// (`shard::run::claim_link` natively); `GROUP(𝔰, g)`'s caller extends the
-/// consumer's with what [`group`] read and `κ_g`. Without `κ`, two kinds
+/// (`shard::run::claim_link` natively); `GROUP(κ)` extends the consumer's
+/// with what it read and its `κ` (`node::batch`). Without `κ`, two kinds
 /// alike in variables, column total and every commitment's payload count
 /// could trade columns between commitments.
 pub fn claim_link<B: Builder>(
@@ -1238,39 +878,6 @@ pub fn claim_link<B: Builder>(
     }
     lanes.extend(read.point.iter().chain(&read.values).map(|&x| Lane::Ext(x)));
     seal_lanes(b, seal::LINK, &lanes)
-}
-
-// -- ROOT_END -------------------------------------------------------------------
-
-/// `ROOT_END`: the root fold's last checks, once every group has run. It
-/// adds the terms no group holds — the outer and opening rows' quotients,
-/// the chains' with compression, and `ω̃`'s `D`, `F₁` and `F₂` uses — then
-/// holds the fused sumcheck's last value, `A + B·claim`, to
-/// `v·(m_local + σ_S) + κ̃·v·(v + 1)`, and the scan's to `s·ω̃(ρ)`, in
-/// `pcs_verify::verify`'s order. Passes on `(r₂, w̃(r₂))` and the
-/// successor's chain, and returns the root's setup claim.
-pub fn root_end<B: Builder>(
-    b: &mut B,
-    root: &Root,
-    p: &Pending<B::V>,
-) -> (Passed<B::V>, Claim<B::V>) {
-    let plan = &root.plan;
-    let mut w = Weigh::new(b, plan, p.alpha, &p.r2, &p.tau1, &p.claim.rho);
-    let local = w.local_shared(b, None, None);
-    let local = sum_into(b, p.local, &local);
-    let omega = w.weights_shared(b);
-    let omega = sum_into(b, p.omega, &omega);
-    close(b, p.fused, p.target, p.value, local, p.sigma, p.kappa);
-    let expect = b.mul(p.claim.s, omega);
-    b.assert_eq(p.scan, expect, SCAN);
-    (
-        Passed {
-            point: p.r2.clone(),
-            value: p.value,
-            successor: p.successor.clone(),
-        },
-        p.claim.clone(),
-    )
 }
 
 /// The fused sumcheck's last check: `A + B·claim = v·(m_local + σ_S) +
@@ -1306,9 +913,11 @@ fn close<B: Builder>(
 /// Passes on its claim and its successor's chain, and returns its setup
 /// claim.
 ///
-/// Its data: the input payloads, then its messages as [`root`]'s, the
-/// tensor reduction's partials and rounds first at a trace level, and the
-/// norm before the last range stage on the Euclidean route.
+/// Its data: the input payloads, then its messages in transcript order — at
+/// a trace level the tensor reduction's partials and rounds; the opening
+/// payloads; the nonce; the successor's payloads; each range stage's rounds
+/// and claims, the norm before the last on the Euclidean route; the fused
+/// rounds and `w̃(r₂)`; `σ_S`, the scan's rounds and `s`.
 pub fn fold<B: Builder>(
     b: &mut B,
     plan: &Plan,
@@ -1323,7 +932,7 @@ pub fn fold<B: Builder>(
     let (input, carried) = chain_at(b, cur.take(count * len), count * len, true);
     b.assert_all_eq(&carried, prev.successor.chain(), CARRY);
     let slices: Vec<Vec<B::V>> = input.chunks(len).map(<[B::V]>::to_vec).collect();
-    let h = head(b, plan, sp, cur, Some((&prev.point, prev.value)));
+    let h = head(b, plan, sp, cur, (&prev.point, prev.value));
     let t = tail(b, plan, sp, cur);
     let chal = block_challenges(
         b,

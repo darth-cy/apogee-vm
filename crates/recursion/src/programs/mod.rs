@@ -9,8 +9,9 @@
 //!   its native run;
 //! - [`shard`]: `SHARD` and `WORDS`, a batch's shards verified, their GKR
 //!   passes driven by the circuits' artifacts (§4.3), and their native run;
-//! - [`opening`]: an opening batch's folds, `ROOT`, `GROUP`, `ROOT_END` and
-//!   `FOLD` (§4.3 item 3), and their native run;
+//! - [`opening`]: an opening batch's generic root, `OPENINGS`, `ROOT(μ)`,
+//!   `PROFILE`, `GROUP(κ)`, `OPENSLICE` and `ROOT_END(μ)`, and its folds,
+//!   `FOLD` (§4.3 item 3), and their data's layout;
 //! - [`terminal`]: its terminal and the merge of its claims, `TERMINAL`
 //!   (§4.3 item 3), the node's `MERGE` of a claim into its running one
 //!   (§4.5), and their native run;

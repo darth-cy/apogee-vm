@@ -143,6 +143,11 @@ fn schedule(kinds: &[Kind]) -> Option<Schedule> {
     Schedule::new(&shapes)
 }
 
+/// The root fold of a batch of one shard of `kind`.
+fn root_plan(kind: &Kind) -> Plan {
+    Plan::new(schedule(std::slice::from_ref(kind)).expect("it plans"), 0)
+}
+
 /// Every group's kind and place.
 type Places = Vec<(KindAt, Placed<Fp2>)>;
 
@@ -421,14 +426,14 @@ fn the_data_terms_are_local_contract_and_weights() {
     assert!(checked >= 20, "{checked} batches checked");
 }
 
-// -- the generic programs against the compiled ones on real proofs -------------------
+// -- the generic programs on real proofs -------------------------------------------
 
 #[path = "../../pcs/tests/common/mod.rs"]
 mod batches;
 
 use batches::{batch, open, shards, FIVE};
 use recursion::programs::opening::generic::{run as generic_run, Fixed};
-use recursion::programs::opening::run::{fresh, kinds_of, run as compiled_run};
+use recursion::programs::opening::run::{fresh, kinds_of};
 
 const ONE: [(u32, &[usize]); 1] = [(12, &[3, 2])];
 const THREE: [(u32, &[usize]); 3] = [(12, &[150, 100]), (13, &[3, 1, 2]), (13, &[3, 1, 2])];
@@ -464,32 +469,6 @@ fn fixed_of(kinds: &[Kind], band: Option<(usize, usize)>) -> Fixed {
         band: band.unwrap_or((rho, rho)),
         fold_digits: parts.iter().map(|(g, _)| g.fold_digits).max().unwrap_or(0),
         profile: profile_len(&plan),
-    }
-}
-
-#[test]
-fn the_generic_programs_fold_as_the_compiled_ones() {
-    for (seed, shapes, groups, keys) in cases() {
-        let b = batch(seed, shapes, keys);
-        let proof = open(&b);
-        let sh = shards(&b);
-        let kinds = kinds_of(&sh, groups);
-        let old = compiled_run(&kinds, &sh, &proof, 0, fresh())
-            .unwrap_or_else(|r| panic!("seed {seed}: the compiled programs refuse: {r:?}"));
-        let rho = fixed_of(&kinds, None).band.0;
-        for band in [None, Some((rho.saturating_sub(2).max(1), rho + 2))] {
-            let fixed = fixed_of(&kinds, band);
-            let new = generic_run(&kinds, &sh, &proof, 0, fresh(), fixed).unwrap_or_else(|r| {
-                panic!("seed {seed}, band {band:?}: the generic programs refuse: {r:?}")
-            });
-            assert_eq!(new.claims, old.claims, "seed {seed}: the setup claims");
-            assert_eq!(new.last, old.last, "seed {seed}: the last fold's claim");
-            assert_eq!(new.sponge, old.sponge, "seed {seed}: the batch transcript");
-            assert_eq!(
-                new.chain, old.chain,
-                "seed {seed}: the consumer claim chain"
-            );
-        }
     }
 }
 
@@ -588,7 +567,6 @@ fn the_generic_phase_programs_emit() {
     use recursion::node::batch::{self as nb, Generic};
     use recursion::node::specs;
     use recursion::programs::opening::data::rank_steps;
-    use recursion::programs::opening::Root;
 
     let ledger = recursion::image::layout().ledger;
     let phase = Spec {
@@ -603,9 +581,9 @@ fn the_generic_phase_programs_emit() {
     let (first, steps) = rank_steps(&root);
     let longest = kinds
         .iter()
-        .max_by_key(|k| profile_len(&Root::new(std::slice::from_ref(*k)).unwrap().plan))
+        .max_by_key(|k| profile_len(&root_plan(k)))
         .unwrap();
-    let plan_longest = Root::new(std::slice::from_ref(longest)).unwrap().plan;
+    let plan_longest = root_plan(longest);
     let g = Generic {
         root: root.clone(),
         mu_max: 36,
@@ -686,7 +664,6 @@ fn the_generic_leaf_table_builds() {
     use recursion::classes::{kind_of, sampled, standard_pairs, Bounds};
     use recursion::node::batch::Generic;
     use recursion::programs::opening::data::rank_steps;
-    use recursion::programs::opening::Root;
     use recursion::table::generic_leaf;
 
     let kinds: Vec<Kind> = standard_pairs()
@@ -698,9 +675,9 @@ fn the_generic_leaf_table_builds() {
     let (first, steps) = rank_steps(&root);
     let longest = kinds
         .iter()
-        .max_by_key(|k| profile_len(&Root::new(std::slice::from_ref(*k)).unwrap().plan))
+        .max_by_key(|k| profile_len(&root_plan(k)))
         .unwrap();
-    let plan_longest = Root::new(std::slice::from_ref(longest)).unwrap().plan;
+    let plan_longest = root_plan(longest);
     let g = Generic {
         root,
         mu_max: 36,

@@ -5,16 +5,17 @@
 //! (`pcs_verify::contract::kappa`).
 //!
 //! Each native function sums over a fold's groups; here a group's terms and
-//! the terms no group holds are apart, because at the root each group is a
-//! call of its own: [`Weigh::local_group`] and [`Weigh::local_shared`] are
-//! `local`'s families split by what they read, [`Weigh::weights_group`]
-//! (`A`, `B`) and [`Weigh::weights_shared`] (`D`, `F₁`, `F₂`) `weights`'
-//! uses. Every term is the native one, summed in another order in a field;
-//! every index is a constant of the program.
+//! the terms no group holds are apart: [`Weigh::local_group`] and
+//! [`Weigh::local_shared`] are `local`'s families split by what they read,
+//! [`Weigh::weights_group`] (`A`, `B`) and [`Weigh::weights_shared`] (`D`,
+//! `F₁`, `F₂`) `weights`' uses. `FOLD` sums its one group's and the shared;
+//! the generic root weighs at data offsets (`generic::Gen`). Every term is
+//! the native one, summed in another order in a field; every index is a
+//! constant of the program.
 //!
 //! The `B` view's run profile is a root's, not a group's
 //! (`docs/spec/recursion.md` §6.4 item 3): [`profile`] computes it once, and
-//! [`Weigh::weights_group_with`] reads a group's rows from it.
+//! each `GROUP(κ)` of the generic root reads its group's rows from it.
 
 use field::{Fp, Fp2};
 use pcs_verify::local::Run;
@@ -546,18 +547,6 @@ impl<'p, V: Copy> Weigh<'p, V> {
     /// response, and each of its outer slices' `B` on its blocks' images,
     /// the `B` view's run profile its own.
     pub fn weights_group<B: Builder<V = V>>(&mut self, b: &mut B, g: usize) -> Uses<V> {
-        self.weights_group_with(b, g, None)
-    }
-
-    /// [`Weigh::weights_group`], the `B` view's run profile read from
-    /// `profile`, the root's ([`profile`]), where given: group `g`'s row
-    /// `i`, run `k` at `i·W_g + k`.
-    pub fn weights_group_with<B: Builder<V = V>>(
-        &mut self,
-        b: &mut B,
-        g: usize,
-        profile: Option<&[V]>,
-    ) -> Uses<V> {
         let plan = self.plan;
         let parts = plan.parts();
         let gl = parts[g].0.clone();
@@ -594,19 +583,9 @@ impl<'p, V: Copy> Weigh<'p, V> {
         let image = l.d_a * places;
         let j_t = log2(image);
         let mut ht = High::new(b, &r2[j_t..]);
-        let x: Vec<Vec<V>> = match profile {
-            Some(f) => {
-                let row = b_row(&l, &gl);
-                (0..gl.n_b)
-                    .map(|i| f[i * row..(i + 1) * row].to_vec())
-                    .collect()
-            }
-            None => {
-                let mut runs = DigitRuns::new(b, &rho, &r2, self.delta, places);
-                let ys = eq_table(b, &r2[CH + lp..j_t]);
-                runs.profile(b, gl.n_b, slice_width(&gl), &ys)
-            }
-        };
+        let mut runs = DigitRuns::new(b, &rho, &r2, self.delta, places);
+        let ys = eq_table(b, &r2[CH + lp..j_t]);
+        let x = runs.profile(b, gl.n_b, slice_width(&gl), &ys);
         let at = index(ga.t, image);
         for sl in ga.slices.clone() {
             let (first, blocks) = plan.layout.slices[sl];
