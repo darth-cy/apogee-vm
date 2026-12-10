@@ -60,11 +60,13 @@ pub use prover::DEFAULT_MAX_IN_FLIGHT;
 
 mod check;
 
+use std::fmt;
 use std::time::Instant;
 
+use constants::{ecall, family};
 use emulator::GuestIo;
-use loader::load_elf;
-use program::{decode_program, ProgramParams};
+use loader::{load_elf, LoaderError};
+use program::{decode_program, ProgramError, ProgramParams};
 use prover::{Program, ProverError, ProverSetup, StreamingReport};
 use verifier_core::{BlockProof, VerifyError, VerifyingKey};
 
@@ -94,18 +96,57 @@ pub struct Proven {
 /// `constants::family::DEFAULT_HEIGHTS` (`docs/spec/circuits.md` §1.1): the
 /// one table, so a guest has one identity.
 ///
+/// **RX and the compact `ADD_SUB_LUI_AUIPC` form are recursion's alone.** An
+/// image declaring `RX_RUN` (`docs/spec/rx.md`) is refused as
+/// [`SetupError::Rx`] before it is decoded; a node's image is set up through
+/// recursion's own path, `recursion::NodeSetup`. The compact form
+/// (`docs/spec/add-sub.md` §6) is chosen by height alone, and the assertion
+/// below holds at compile time that the standard heights never choose it.
+///
 /// This is steps 1 to 4 of the path `crates/prover`'s module documentation
 /// describes.
-pub fn setup(elf: &[u8]) -> Result<ProverSetup, String> {
-    let image = load_elf(elf).map_err(|e| format!("the guest ELF does not load: {e:?}"))?;
-    let (tables, config) = decode_program(&image, &ProgramParams::defaults())
-        .map_err(|e| format!("the guest does not decode: {e}"))?;
+pub fn setup(elf: &[u8]) -> Result<ProverSetup, SetupError> {
+    let image = load_elf(elf).map_err(SetupError::Load)?;
+    if image.delegations.contains(&ecall::RX_RUN) {
+        return Err(SetupError::Rx);
+    }
+    let (tables, config) =
+        decode_program(&image, &ProgramParams::defaults()).map_err(SetupError::Decode)?;
     ProverSetup::new(Program {
         image,
         tables,
         config,
     })
-    .map_err(|e| format!("the program does not register: {e:?}"))
+    .map_err(SetupError::Register)
+}
+
+const _: () = assert!(
+    family::DEFAULT_HEIGHTS[family::ADD_SUB_LUI_AUIPC as usize] != family::ADD_SUB_COMPACT_HEIGHT,
+    "the standard heights choose ADD_SUB_LUI_AUIPC's compact form, which is recursion's alone"
+);
+
+/// Every way [`setup`] refuses a guest.
+#[derive(Debug)]
+pub enum SetupError {
+    /// The ELF does not load.
+    Load(LoaderError),
+    /// The image declares `RX_RUN`, which only a recursion node calls.
+    Rx,
+    /// The image does not decode at the standard heights.
+    Decode(ProgramError),
+    /// The decoded program does not register.
+    Register(ProverError),
+}
+
+impl fmt::Display for SetupError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            SetupError::Load(e) => write!(f, "the guest ELF does not load: {e:?}"),
+            SetupError::Rx => write!(f, "the guest declares RX_RUN, which is recursion's alone"),
+            SetupError::Decode(e) => write!(f, "the guest does not decode: {e}"),
+            SetupError::Register(e) => write!(f, "the program does not register: {e:?}"),
+        }
+    }
 }
 
 /// Execute the guest over `io` and prove the block, streaming, in batches of
