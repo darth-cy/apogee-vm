@@ -135,78 +135,8 @@ pub fn input_of(name: &str) -> Vec<u8> {
             &0u32.to_le_bytes(),
         ]
         .concat(),
-        "rx-chain" => rx_chain_input(),
-        "rx-ops" => rx_ops_input(),
-        "rx-data" => rx_data_input(RX_DATA_X),
         other => panic!("no input chosen for {other}"),
     }
-}
-
-/// `guests/rx-chain`'s links a call: a short call's, its `SHORT`, and a long
-/// call's, its `LONG`.
-pub const RX_CHAIN_SHORT: u32 = 100;
-pub const RX_CHAIN_LONG: u32 = 4_200;
-
-/// `guests/rx-chain`'s calls here, short and long: 4,000 links then 4,200,
-/// 8,200 `RX_ROUNDS` permutations, three shards at `2^16` of 4,096 each.
-/// The long call holds the ends of the first two, so its one step fills two
-/// shards of one family, handed over one at a time (`docs/spec/streaming.md`
-/// §4).
-pub const RX_CHAIN_CALLS: [u32; 2] = [40, 1];
-
-/// `guests/rx-chain`'s public input: [`RX_CHAIN_CALLS`], and a seed of eight
-/// lanes below `p`, `p − 1` and `2^63` among them.
-pub fn rx_chain_input() -> Vec<u8> {
-    let seed: [u64; 8] = [
-        0,
-        1,
-        1 << 32,
-        field::A64_C5 - 1,
-        0x1234_5678_9abc_def0,
-        7,
-        1 << 63,
-        42,
-    ];
-    let mut input: Vec<u8> = RX_CHAIN_CALLS
-        .iter()
-        .flat_map(|c| c.to_le_bytes())
-        .collect();
-    input.extend(seed.iter().flat_map(|l| l.to_le_bytes()));
-    input
-}
-
-/// `guests/rx-ops`' public input, thirteen lanes below `p`: `a`, `b`, `c`,
-/// `x`, `idx`, `α`, the root and the nonce. `a ≠ 0`, `x < 2^48` and
-/// `idx < 4`, as the guest owes its call.
-pub fn rx_ops_input() -> Vec<u8> {
-    let p = field::A64_C5;
-    let lanes: [u64; 13] = [
-        5,
-        7,
-        11,
-        p - 3,
-        1 << 40,
-        9,
-        0xabcd_1234_5678,
-        2,
-        3,
-        1,
-        0x1111,
-        0x2222,
-        77,
-    ];
-    lanes.iter().flat_map(|l| l.to_le_bytes()).collect()
-}
-
-/// `guests/rx-data`'s `x` here: `2^40 + 7`, so `x·x + 5`, a coordinate its
-/// program computes, is a lane far above any constant one.
-pub const RX_DATA_X: u64 = (1 << 40) + 7;
-
-/// `guests/rx-data`'s public input, six lanes below `p`: `α`, the root, the
-/// nonce and `x`, which its program computes its data coordinates from.
-pub fn rx_data_input(x: u64) -> Vec<u8> {
-    let lanes: [u64; 6] = [0xabcd_1234_5678, 2, 0x1111, 0x2222, 77, x];
-    lanes.iter().flat_map(|l| l.to_le_bytes()).collect()
 }
 
 /// The advice each traced guest runs on here: `precompiles`' long program of

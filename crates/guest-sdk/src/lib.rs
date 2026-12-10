@@ -669,7 +669,3 @@ pub mod falcon512;
 extern crate alloc;
 
 pub mod mpt;
-
-// RX, the recursion coprocessor: its call, `RX_RUN`'s declaration record
-// beside it, and the programs' encoders. Last, so that no line above moves.
-pub mod rx;

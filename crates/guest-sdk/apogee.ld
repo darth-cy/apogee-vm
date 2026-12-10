@@ -57,11 +57,4 @@ SECTIONS {
     . = ORIGIN(RAM) + LENGTH(RAM);
   } > RAM
   __stack_top = ORIGIN(RAM) + LENGTH(RAM);
-  /* The RX programs (docs/spec/rx.md §3.1): the one input section
-     guest_sdk::rx_programs! writes, kept whole though nothing references
-     it, and INFO, not allocated: in no segment, so no op word is in RAM, and
-     read by the loader by name. Empty, it is dropped. */
-  .apogee.rx (INFO) : {
-    KEEP(*(.apogee.rx))
-  }
 }

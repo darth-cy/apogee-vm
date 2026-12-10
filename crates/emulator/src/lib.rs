@@ -2543,41 +2543,6 @@ mod tests {
         (image, params, GuestIo { input, advice })
     }
 
-    /// `guests/rx-chain` at `2^16`: 4,000 links then 4,200, whose long call
-    /// fills two `RX_ROUNDS` shards.
-    fn rx_chain() -> (ProgramImage, ProgramParams, GuestIo) {
-        let image = loader::load_elf(&test_support::guest_elf("rx-chain")).expect("loads");
-        let mut params = ProgramParams {
-            heights: [1 << 16; constants::family::COUNT as usize],
-            ..ProgramParams::defaults()
-        };
-        if let Err(program::ProgramError::CompactWordForm { .. }) =
-            program::decode_program(&image, &params)
-        {
-            params.heights[constants::family::ADD_SUB_LUI_AUIPC as usize] = 1 << 18;
-        }
-        let seed: [u64; 8] = [
-            0,
-            1,
-            1 << 32,
-            field::A64_C5 - 1,
-            0x1234_5678_9abc_def0,
-            7,
-            1 << 63,
-            42,
-        ];
-        let mut input: Vec<u8> = [40u32, 1].iter().flat_map(|c| c.to_le_bytes()).collect();
-        input.extend(seed.iter().flat_map(|l| l.to_le_bytes()));
-        (
-            image,
-            params,
-            GuestIo {
-                input,
-                advice: Vec::new(),
-            },
-        )
-    }
-
     /// Every chunk a streaming run of `image` hands over, grouped by the
     /// `next_shards` call that returned it, the tail last; `suspends` false
     /// for a run whose calls never stop at a flush.
@@ -2619,47 +2584,39 @@ mod tests {
 
     /// **A suspended call hands over what a call that never stops does**
     /// (`docs/spec/streaming.md` §4). `precompiles`' long trie call fills
-    /// sixteen `MPT_ROUNDS` shards and `rx-chain`'s long call two
-    /// `RX_ROUNDS` ones, each inside one step: run through, a return holds
-    /// several shards of one family. Suspended at each flush onto a family
-    /// with a shard waiting, no return holds two, and the shards, their order
-    /// and every row and entry are the same — the statement's order and every
-    /// byte with them.
+    /// sixteen `MPT_ROUNDS` shards inside one step: run through, a return
+    /// holds several shards of one family. Suspended at each flush onto a
+    /// family with a shard waiting, no return holds two, and the shards, their
+    /// order and every row and entry are the same — the statement's order and
+    /// every byte with them.
     #[test]
     fn a_suspended_call_hands_over_the_same_shards_in_the_same_order() {
-        for (name, (image, params, io)) in
-            [("precompiles", precompiles()), ("rx-chain", rx_chain())]
-        {
-            let through = drain(&image, &params, &io, false);
-            let stopping = drain(&image, &params, &io, true);
-            assert!(
-                most_of_a_family(&through) >= 2,
-                "{name}: a call that runs through hands several shards of one family over at once"
-            );
-            assert!(
-                most_of_a_family(&stopping[..stopping.len() - 1]) == 1,
-                "{name}: suspended, a return holds at most one shard of a family"
-            );
-            assert!(
-                stopping.len() > through.len(),
-                "{name}: the suspended run stopped more often"
-            );
-            let flat = |returns: Vec<Vec<ShardChunk>>| -> Vec<(FamilyId, u32, FamilyTrace, Option<DelegationTrace>)> {
-                returns
-                    .into_iter()
-                    .flatten()
-                    .map(|c| (c.family, c.index, c.rows, c.calls))
-                    .collect()
-            };
-            let (through, stopping) = (flat(through), flat(stopping));
-            assert_eq!(
-                through.len(),
-                stopping.len(),
-                "{name}: the same shard count"
-            );
-            for (a, b) in through.iter().zip(&stopping) {
-                assert!(a == b, "{name}: shard ({}, {}) differs", a.0, a.1);
-            }
+        let (image, params, io) = precompiles();
+        let through = drain(&image, &params, &io, false);
+        let stopping = drain(&image, &params, &io, true);
+        assert!(
+            most_of_a_family(&through) >= 2,
+            "a call that runs through hands several shards of one family over at once"
+        );
+        assert!(
+            most_of_a_family(&stopping[..stopping.len() - 1]) == 1,
+            "suspended, a return holds at most one shard of a family"
+        );
+        assert!(
+            stopping.len() > through.len(),
+            "the suspended run stopped more often"
+        );
+        let flat = |returns: Vec<Vec<ShardChunk>>| -> Vec<(FamilyId, u32, FamilyTrace, Option<DelegationTrace>)> {
+            returns
+                .into_iter()
+                .flatten()
+                .map(|c| (c.family, c.index, c.rows, c.calls))
+                .collect()
+        };
+        let (through, stopping) = (flat(through), flat(stopping));
+        assert_eq!(through.len(), stopping.len(), "the same shard count");
+        for (a, b) in through.iter().zip(&stopping) {
+            assert!(a == b, "shard ({}, {}) differs", a.0, a.1);
         }
     }
 

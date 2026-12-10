@@ -25,9 +25,6 @@
 //!   with every family at `2^16`, `ADD_SUB_LUI_AUIPC` in its compact form
 //!   (`docs/spec/add-sub.md` §6), so every shard of its statement is `2^16`
 //!   rows or fewer.
-//! - `guests/rx-chain` and `guests/rx-ops`, which call `RX_RUN`
-//!   (`docs/spec/rx.md`), each cycle-owning family at `2^20` and the rest,
-//!   RX's four among them, at `2^16`, each on its one input (`rx_io`).
 //!
 //! Every guest here but the driver is built from `guests/` by
 //! `test_support::guest_elf`. The driver is written here word by word, with
@@ -654,95 +651,4 @@ pub fn driver_setup() -> ProverSetup {
 /// The post-execution archive of the driver's one run.
 pub fn driver_archive(program: &Program) -> TraceArchive {
     trace(program, DRIVER_RESULT)
-}
-
-// ---------------------------------------------------------------------------
-// The RX guests
-// ---------------------------------------------------------------------------
-
-/// The RX guests' heights: every family at `2^16`, RX's four at their
-/// `RANGE16` floor, but each cycle-owning family at `2^20`, where compiled
-/// code's word forms have a circuit (`docs/spec/program.md` §5).
-pub fn rx_params() -> ProgramParams {
-    let executed: Vec<u32> = (0..family::COUNT)
-        .filter(|&f| family::CYCLE_OWNING[f as usize])
-        .collect();
-    heights(&executed)
-}
-
-/// `guests/rx-chain`, `guests/rx-ops` or `guests/rx-data`, which call
-/// `RX_RUN` (`docs/spec/rx.md`), at [`rx_params`].
-pub fn rx_program(name: &str) -> Program {
-    program_of(name, &rx_params())
-}
-
-pub fn rx_setup(name: &str) -> ProverSetup {
-    ProverSetup::new(rx_program(name)).unwrap_or_else(|e| panic!("{name} registers: {e:?}"))
-}
-
-/// The RX guests' runs, their inputs those `crates/emulator/tests/common`
-/// gives them, whose suite holds each journal to its native values:
-/// `rx-chain`'s 40 calls of 100 links and one of 4,200 from a seed of eight
-/// lanes, three `RX_ROUNDS` shards at `2^16`, the long call's one step
-/// handing two of them over; `rx-ops`' thirteen lanes, one shard of each RX
-/// family; `rx-data`'s six, `x = 2^40 + 7`, its data challenges' coordinates
-/// computed from it.
-pub fn rx_io(name: &str) -> GuestIo {
-    let p = field::A64_C5;
-    let lanes: Vec<u64> = match name {
-        "rx-chain" => vec![0, 1, 1 << 32, p - 1, 0x1234_5678_9abc_def0, 7, 1 << 63, 42],
-        "rx-ops" => vec![
-            5,
-            7,
-            11,
-            p - 3,
-            1 << 40,
-            9,
-            0xabcd_1234_5678,
-            2,
-            3,
-            1,
-            0x1111,
-            0x2222,
-            77,
-        ],
-        "rx-data" => vec![0xabcd_1234_5678, 2, 0x1111, 0x2222, 77, (1 << 40) + 7],
-        other => panic!("{other} is not an RX guest"),
-    };
-    let calls: &[u8] = match name {
-        "rx-chain" => &[40, 0, 0, 0, 1, 0, 0, 0],
-        _ => &[],
-    };
-    GuestIo {
-        input: [
-            calls,
-            &lanes
-                .iter()
-                .flat_map(|l| l.to_le_bytes())
-                .collect::<Vec<u8>>(),
-        ]
-        .concat(),
-        advice: Vec::new(),
-    }
-}
-
-/// The post-execution archive of RX guest `name`'s run on [`rx_io`]: what
-/// `checker::TamperHarness` proves the RX families' twins over.
-pub fn rx_archive(program: &Program, name: &str) -> TraceArchive {
-    let io = rx_io(name);
-    let (traces, log, profile, execution) =
-        trace_run(&program.image, &io, &program.tables, &program.config)
-            .unwrap_or_else(|e| panic!("{name} traces: {e:?}"));
-    assert_eq!(execution.exit_code, 0, "{name} exits 0");
-    TraceArchive::from_execution(
-        traces,
-        log,
-        profile,
-        IoStreams {
-            input: execution.io.input,
-            output: execution.io.output,
-        },
-        io.advice,
-        PhaseTiming { wall_nanos: 0 },
-    )
 }
