@@ -8,7 +8,7 @@
 //! under it travel with no node: its journal carries its piece of the
 //! workload's **claims chain**, `h_start` to `h_end`, and their count, and
 //! only the final proof lists the claims, each once, streamed
-//! ([`ClaimsChain`], [`check_claims`]). Their wire forms are §9's encoding
+//! ([`ClaimsChain`], `check_claims`). Their wire forms are §9's encoding
 //! (`docs/spec/proof.md` §10.5), and every decoder is total, as
 //! [`crate::wire`]'s are.
 //!
@@ -23,16 +23,15 @@
 //! recompute (`docs/spec/proof.md` §10.3, §10.4).
 //!
 //! A batch's segment, merging and a block's closing are here natively
-//! (`docs/spec/proof.md` §10.2, §10.3): [`segment_of_batch`] is what
+//! (`docs/spec/proof.md` §10.2, §10.3): a batch's [`Segment`] is what
 //! verifying one opening batch establishes, walked from the batch's boundary
-//! state; [`merge_segments`] joins adjacent ones; and [`close_segments`]
-//! holds a block's merged segment to its [`ClosingInputs`] and key, C1 to
-//! C5, answering with the block's claim and the digest of the record it
-//! reconstructed.
+//! state (`segment_of_batch`, which only this crate's tests build);
+//! `merge_segments` joins adjacent ones; and `close_segments` holds a block's
+//! merged segment to its [`ClosingInputs`] and key, C1 to C5, answering with
+//! the block's claim and the digest of the record it reconstructed.
 
 use alloc::vec::Vec;
 
-use constants::memory::{READ_ROOT, WRITE_ROOT};
 use constants::recursion::{
     seal as kind, FAM_MAX, MAX_WORKLOAD_BLOCKS, NODE_INPUT_BYTES, NODE_JOURNAL_BYTES,
 };
@@ -40,19 +39,18 @@ use constants::{family, guest_memory, transcript_tags as tags, MAX_LAYER};
 use field::{Fp, Fp2};
 use gkr_verify::BoundaryFinals;
 use pcs_verify::{Commitment, SetupClaim, SETUP_VARS};
-use transcript::{io_digest, io_digest_of, string_digest, Digest, Tag, Transcript};
+use transcript::{io_digest, io_digest_of, Digest, Tag, Transcript};
 use transcript::{TranscriptSnapshot, WIDTH};
 
-use crate::block::{roots_of, OpeningBatch};
-use crate::reduce::{memory_half, verify_opening_batch, ColumnClaims, GlobalChallenges};
+use crate::reduce::{memory_half, GlobalChallenges};
 use crate::statement::{
     absorb_commitment, check_statement_rows, check_window_counts, global_head, global_tail,
     identity_digest, position_window, BoundaryState, Cursor, GlobalSponge, ProgramIdentity,
     VmConfig, MEMORY_CHALLENGES,
 };
 use crate::types::{
-    committed_groups, opening_shape, read_finals, write_finals, PublicInputs, ShardProof,
-    VerifyError, VerifyingKey,
+    committed_groups, opening_shape, read_finals, write_finals, PublicInputs, VerifyError,
+    VerifyingKey,
 };
 use crate::wire::{Read, Reader, Writer};
 
@@ -181,8 +179,8 @@ pub struct Segment {
     /// The products of the range's read roots and of its write roots.
     pub read: Fp2,
     pub write: Fp2,
-    /// The input's [`string_digest`], present exactly when the range holds
-    /// the `PUBLIC_INPUT` shard.
+    /// The input's [`string_digest`](crate::string_digest), present exactly
+    /// when the range holds the `PUBLIC_INPUT` shard.
     pub input: Option<Digest>,
     /// The output's, present exactly when it holds the `PUBLIC_OUTPUT` shard.
     pub output: Option<Digest>,
@@ -201,7 +199,7 @@ pub struct NodeLists {
 /// its config the key's — and of its positions one value, `z_n`, its last
 /// `ZERO_WINDOWS` window id, which the final cursor seals beside the counts
 /// (`docs/spec/proof.md` §10.1, §10.3). What a block's storage keeps once its
-/// positions are gone, and all [`close_segments`] reads of the statement.
+/// positions are gone, and all `close_segments` reads of the statement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClosingInputs {
     pub input: Vec<u8>,
@@ -390,6 +388,8 @@ pub fn claims_chain(start: Digest, claims: &[BlockClaim]) -> Result<ClaimsChain,
     Ok(chain)
 }
 
+/// Internal, not an acceptance: `pub` for `verifier`'s `verify_final`.
+///
 /// **F6** (`docs/spec/proof.md` §10.4) over a top node's journal and the
 /// final proof's claims, streamed in block order: the journal's `h_start` is
 /// 0; it claims at least one block, an empty workload having no final
@@ -400,6 +400,7 @@ pub fn claims_chain(start: Digest, claims: &[BlockClaim]) -> Result<ClaimsChain,
 /// memory: a caller that acts on the claims takes each as it streams by,
 /// wrapping `claims`, and acts once the whole final proof is accepted.
 /// Accepted, the answer is the count.
+#[doc(hidden)]
 pub fn check_claims<I>(journal: &NodeJournal, claims: I) -> Result<u32, VerifyError>
 where
     I: IntoIterator<Item = Result<BlockClaim, &'static str>>,
@@ -664,6 +665,8 @@ pub fn walk_positions(
     })
 }
 
+/// Test-only: the native reference the tests hold a batch's segment to.
+///
 /// The segment of opening batch `batch` of statement `public` under `vk`,
 /// natively (`docs/spec/proof.md` §10.2): step 11 over the batch, as
 /// [`verify_opening_batch`] runs it, then the segment of `[a, b)` — the key's
@@ -693,18 +696,19 @@ pub fn walk_positions(
 /// batch the partition does not make, or proofs and claims that are not its
 /// shards', in order, are refused at step 11, and a proof short of its two
 /// roots as `Malformed`.
-pub fn segment_of_batch(
+#[cfg(test)]
+pub(crate) fn segment_of_batch(
     vk: &VerifyingKey,
     global: &GlobalChallenges,
     public: &PublicInputs,
-    shards: &[ShardProof],
-    claims: &[ColumnClaims],
-    batch: &OpeningBatch,
+    shards: &[crate::types::ShardProof],
+    claims: &[crate::reduce::ColumnClaims],
+    batch: &crate::block::OpeningBatch,
     start: &BoundaryState,
 ) -> Result<(Segment, SetupClaim), VerifyError> {
     // 11. Past it, the batch is `[a, b)` with `0 < b − a`, within the
     //     statement, and `shards` are its positions' proofs in order.
-    let claim = verify_opening_batch(vk, global, public, shards, claims, batch)?;
+    let claim = crate::reduce::verify_opening_batch(vk, global, public, shards, claims, batch)?;
 
     let statement = VerifyError::Statement;
     if start.position != batch.start {
@@ -722,9 +726,9 @@ pub fn segment_of_batch(
     let mut read = Fp2::ONE;
     let mut write = Fp2::ONE;
     for proof in shards {
-        let roots = roots_of(proof)?;
-        read *= roots[READ_ROOT];
-        write *= roots[WRITE_ROOT];
+        let roots = crate::block::roots_of(proof)?;
+        read *= roots[constants::memory::READ_ROOT];
+        write *= roots[constants::memory::WRITE_ROOT];
     }
     let range = &public.order[batch.start as usize..batch.end as usize];
     let holds = |f: u32| range.contains(&f);
@@ -741,9 +745,9 @@ pub fn segment_of_batch(
         read,
         write,
         input: holds(family::PUBLIC_INPUT)
-            .then(|| string_digest(tags::PUBLIC_INPUT_STREAM, &public.input)),
+            .then(|| transcript::string_digest(tags::PUBLIC_INPUT_STREAM, &public.input)),
         output: holds(family::PUBLIC_OUTPUT)
-            .then(|| string_digest(tags::PUBLIC_OUTPUT_STREAM, &public.output)),
+            .then(|| transcript::string_digest(tags::PUBLIC_OUTPUT_STREAM, &public.output)),
     };
     Ok((segment, claim))
 }
@@ -752,6 +756,8 @@ pub fn segment_of_batch(
 // Merging and closing, `docs/spec/proof.md` §10.3
 // ---------------------------------------------------------------------------
 
+/// Internal, not an acceptance: `pub` for `recursion`'s join.
+///
 /// Merge `σ` and `τ`, adjacent segments of one block, `σ` first
 /// (`docs/spec/proof.md` §10.3), or refuse them: a segment of no position
 /// as `Statement` ([`closing::EMPTY`]), since every batch holds one or more;
@@ -763,6 +769,7 @@ pub fn segment_of_batch(
 /// `τ`'s end ones, the products multiplied, each string's digest from the
 /// one that carries it. Merging is associative, so a block's segments merged
 /// in order, grouped any way, are one segment.
+#[doc(hidden)]
 pub fn merge_segments(sigma: &Segment, tau: &Segment) -> Result<Segment, VerifyError> {
     if sigma.a >= sigma.b || tau.a >= tau.b {
         return Err(closing::EMPTY);
@@ -852,6 +859,8 @@ impl ClosingInputs {
     }
 }
 
+/// Internal, not an acceptance: `pub` for `recursion`'s join.
+///
 /// Close a block from its `segments`, in order, under `vk`, in a node
 /// admitting `admitted` (`docs/spec/proof.md` §10.3): the segments merged in
 /// order ([`merge_segments`], refusing as it does, none at all as
@@ -888,15 +897,16 @@ impl ClosingInputs {
 /// with `derive_global_phase`'s to know the reconstructed record is its own.
 /// Closing reads no proof and no position: what each segment states, that its
 /// batch's shards and opening passed under its `glob`, is the node's that
-/// listed it ([`segment_of_batch`] natively), and its batch's setup claim is
-/// the caller's to merge or check. So a block cut into batches, each batch's
-/// segment made, the segments closed and every batch's setup claim held, is
-/// accepted exactly when `verify_block` accepts the block of that header
-/// with the reconstructed positions (§10.3), but at the cut, which
-/// `verify_block` alone holds to the runs of `K`.
+/// listed it (natively, the tests' `segment_of_batch`), and its batch's
+/// setup claim is the caller's to merge or check. So a block cut into
+/// batches, each batch's segment made, the segments closed and every batch's
+/// setup claim held, is accepted exactly when `verify_block` accepts the
+/// block of that header with the reconstructed positions (§10.3), but at the
+/// cut, which `verify_block` alone holds to the runs of `K`.
 ///
 /// `vk` has passed its load; nothing `admitted`, `inputs` or `segments`
 /// carries makes this panic.
+#[doc(hidden)]
 pub fn close_segments(
     admitted: &[ProgramIdentity],
     vk: &VerifyingKey,
@@ -1052,7 +1062,7 @@ fn header(
 }
 
 /// Merging's and closing's own refusals (`docs/spec/proof.md` §10.3), which
-/// [`merge_segments`] and [`close_segments`] answer; C1's statement checks
+/// `merge_segments` and `close_segments` answer; C1's statement checks
 /// are `derive_global_phase`'s, and C5's range and exit checks
 /// [`crate::verify_global_memory`]'s. A node's `ADMIT`, its merge sink and
 /// its `CLOSE` make the same checks (`docs/spec/recursion.md` §4.2–§4.4),
@@ -1428,5 +1438,344 @@ impl NodeLists {
             ));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! [`segment_of_batch`] over a real opening of one batch, on the suites'
+    //! synthetic key and statement (`tests/common`): the function is
+    //! test-only, so its test is here.
+
+    use super::*;
+    use alloc::vec;
+
+    use constraints::{family_circuit, FamilyCircuit};
+    use gkr_verify::{boundary_factors, GkrProof};
+    use pcs::sample::setup_prefix;
+    use pcs::{commit, open, setup_need, Schedule, ShardOpener, Source, GROUPING};
+    use pcs_verify::Setup;
+    use poly::{MultilinearPoly, PolyBacking};
+    use transcript::string_digest;
+
+    use crate::block::OpeningBatch;
+    use crate::reduce::{
+        check_setup_claim, derive_global_phase, verify_global_memory_roots, verify_opening_batch,
+        ColumnClaims,
+    };
+    use crate::statement::{batch_transcript, global_commit_bounded, memory_slots};
+    use crate::types::ShardProof;
+
+    const ADD: u32 = family::ADD_SUB_LUI_AUIPC;
+    const INIT: u32 = family::INIT_TEARDOWN;
+    const PIN: u32 = family::PUBLIC_INPUT;
+    const POUT: u32 = family::PUBLIC_OUTPUT;
+    const PUB_VARS: u32 = family::PUBLIC_WINDOW_HEIGHT.trailing_zeros();
+
+    /// A commitment of group `g` — 0, 1, 2 for `M`, `W`, `S` — of `circuit`'s
+    /// columns' shape, every lane zero.
+    fn zeros(circuit: &FamilyCircuit, g: usize) -> Commitment {
+        let columns = committed_groups(&circuit.artifact)[g];
+        let (slices, len) = opening_shape(&circuit.artifact).commitment_shape(columns);
+        Commitment(vec![vec![Fp::ZERO; len]; slices])
+    }
+
+    /// The suites' key, its circuits the registry's at the config's heights,
+    /// with `prefix` as its setup, which its identity does not digest.
+    fn key(prefix: &[Fp]) -> VerifyingKey {
+        let config = VmConfig {
+            families: vec![
+                (ADD, 1 << 20),
+                (INIT, 1 << 16),
+                (family::ZERO_WINDOWS, 1 << 16),
+                (PIN, family::PUBLIC_WINDOW_HEIGHT),
+                (POUT, family::PUBLIC_WINDOW_HEIGHT),
+                (family::ADVICE_WINDOWS, 1 << 16),
+            ],
+            bytecode_size_words: 1 << 20,
+        };
+        let circuits: Vec<_> = config
+            .families
+            .iter()
+            .map(|(f, h)| family_circuit(*f, h.trailing_zeros()).unwrap())
+            .collect();
+        let setup_commitments: Vec<Commitment> = circuits.iter().map(|c| zeros(c, 2)).collect();
+        let entry_pc = 0x1_0000;
+        VerifyingKey {
+            code_version: family::CODE_VERSION,
+            entry_pc,
+            identity: identity_digest(
+                family::CODE_VERSION,
+                &config,
+                entry_pc,
+                &setup_commitments,
+                &circuits,
+            ),
+            config,
+            setup_commitments,
+            circuits,
+            pcs: Setup(prefix.into()),
+        }
+    }
+
+    /// The suites' statement, its output four bytes and its input window's
+    /// memory commitment `input`: an init shard, an add/sub shard and the two
+    /// public windows, in that order, the run exiting 0.
+    fn statement(input: Commitment) -> PublicInputs {
+        let mut boundary = BoundaryFinals {
+            reg_ts: [0; 32],
+            pc_ts: 4 * 30,
+            reg_values: [0; 31],
+        };
+        boundary.reg_ts[10] = 4 * 30 + 3;
+        let memory = |f: u32, vars: u32| zeros(&family_circuit(f, vars).unwrap(), 0);
+        PublicInputs {
+            input: vec![1, 2, 3],
+            output: vec![7, 7, 7, 1],
+            exit_status: 0,
+            shard_counts: vec![1, 1, 0, 1, 1, 0],
+            order: vec![INIT, ADD, PIN, POUT],
+            windows: vec![],
+            boundary,
+            memory_commitments: vec![
+                memory(INIT, 16),
+                memory(ADD, 20),
+                input,
+                memory(POUT, PUB_VARS),
+            ],
+        }
+    }
+
+    /// Roots `[2i + 1, 2i + 2]` at position `i`, the last one's write root set
+    /// so that they reconcile under `vk` (`docs/spec/memory.md` §4.2).
+    fn reconciled(vk: &VerifyingKey, public: &PublicInputs) -> Vec<[Fp2; 2]> {
+        let glob = derive_global_phase(vk, public, 0).expect("the statement is the key's");
+        let n = public.order.len();
+        let mut roots: Vec<[Fp2; 2]> = (0..n as u64)
+            .map(|i| {
+                [
+                    Fp::from_u64(2 * i + 1).into(),
+                    Fp::from_u64(2 * i + 2).into(),
+                ]
+            })
+            .collect();
+        let (w_b, r_b) =
+            boundary_factors(&memory_slots(&glob.memory), vk.entry_pc, &public.boundary);
+        let read = roots.iter().fold(r_b, |p, r| p * r[0]);
+        let write = roots[..n - 1].iter().fold(w_b, |p, r| p * r[1]);
+        roots[n - 1][1] = read * write.inverse().expect("a nonzero product");
+        assert_eq!(
+            verify_global_memory_roots(vk, &glob, public, &roots),
+            Ok(())
+        );
+        roots
+    }
+
+    /// The boundary states at every position and at the end: the prover's one
+    /// pass at `K` = 1.
+    fn states(vk: &VerifyingKey, public: &PublicInputs) -> Vec<BoundaryState> {
+        let (_, b) = global_commit_bounded(vk, public, 0, 1);
+        b.starts.into_iter().chain([b.end]).collect()
+    }
+
+    /// The segment of `[a, b)` as an honest leaf lists it
+    /// (`docs/spec/proof.md` §10.2): walked from the one pass's boundary state
+    /// at `a`, which it meets at `b`.
+    fn walked(
+        vk: &VerifyingKey,
+        public: &PublicInputs,
+        roots: &[[Fp2; 2]],
+        [a, b]: [u32; 2],
+    ) -> Segment {
+        let states = states(vk, public);
+        let start = &states[a as usize];
+        let end = walk_positions(&vk.config, public, start, b).expect("a state in the rate");
+        assert_eq!(end, states[b as usize], "the walk meets the pass at {b}");
+        let range = a as usize..b as usize;
+        let holds = |f: u32| public.order[range.clone()].contains(&f);
+        Segment {
+            identity: vk.identity,
+            kt: key_root(vk),
+            glob: derive_global_phase(vk, public, 0).expect("the statement is the key's"),
+            a,
+            b,
+            g_a: start.global,
+            g_b: end.global,
+            w_a: start.seal,
+            w_b: end.seal,
+            read: roots[range.clone()].iter().fold(Fp2::ONE, |p, r| p * r[0]),
+            write: roots[range.clone()].iter().fold(Fp2::ONE, |p, r| p * r[1]),
+            input: holds(PIN).then(|| string_digest(tags::PUBLIC_INPUT_STREAM, &public.input)),
+            output: holds(POUT).then(|| string_digest(tags::PUBLIC_OUTPUT_STREAM, &public.output)),
+        }
+    }
+
+    /// **`segment_of_batch` is step 11 and then the batch's walked segment**
+    /// (`docs/spec/proof.md` §10.2). The statement's input window, position 2,
+    /// gets three `M` columns of `2^12` random entries, committed over the
+    /// setup prefix its batch reads, and the statement is reconciled; the
+    /// batch `[2, 3)` is opened by `pcs` in the batch transcript. From the one
+    /// pass's boundary state at 2, its segment is the walked one, its products
+    /// its proof's roots, the input's digest and no output's, and its claim the
+    /// one `verify_opening_batch` returns, which step 12 holds. With the
+    /// segments of `[0, 2)` and `[3, 4)` it closes the block.
+    ///
+    /// Its refusals: step 11's — the merge's `s*` moved, the batch moved to
+    /// `[3, 4)` — then a boundary state at another position, a cursor not its
+    /// seal's, and a proof short of its roots, `Malformed`.
+    #[test]
+    fn segment_of_batch_is_step_11_then_the_batch_s_walked_segment() {
+        let mut rng = test_support::Rng::new(0xc105e);
+        let mut fp2 = || Fp2 {
+            c0: Fp::from_u64(rng.next_u64()),
+            c1: Fp::from_u64(rng.next_u64()),
+        };
+        let position = 2;
+        let (start, end) = (position as u32, position as u32 + 1);
+        let artifact = family_circuit(PIN, PUB_VARS)
+            .expect("the public input circuit")
+            .artifact;
+        let shape = opening_shape(&artifact);
+        let root = shape.root().expect("a root level");
+        let schedule =
+            Schedule::new(core::slice::from_ref(&shape), GROUPING).expect("a batch of one plans");
+        let prefix = setup_prefix(setup_need(&schedule));
+        let vk = key(&prefix);
+
+        let n = shape.num_vars;
+        let columns: Vec<MultilinearPoly> = (0..shape.columns[0])
+            .map(|_| {
+                let entries = (0..1usize << n).map(|_| fp2().c0).collect();
+                MultilinearPoly::new(PolyBacking::Fp(entries))
+            })
+            .collect();
+        let refs: Vec<&MultilinearPoly> = columns.iter().collect();
+        let opener = commit(&prefix, &root, &Source::Columns(&refs));
+        let public = &statement(opener.commitment.clone());
+        let roots = reconciled(&vk, public);
+        let global = derive_global_phase(&vk, public, 0).expect("the statement is the key's");
+        let states = states(&vk, public);
+        let state = states[position];
+
+        let point: Vec<Fp2> = (0..n).map(|_| fp2()).collect();
+        let values: Vec<Fp2> = columns.iter().map(|c| c.evaluate(&point)).collect();
+        let digest: Digest = core::array::from_fn(|i| Fp::from_u64(0xc105e + i as u64));
+        let claims = ColumnClaims {
+            position,
+            digest,
+            point: point.clone(),
+            values: values.clone(),
+        };
+        let proof = ShardProof {
+            family: PIN,
+            shard_index: 0,
+            global_digest: global.digest,
+            witness_commitment: Commitment(vec![]),
+            outputs: roots[position].to_vec(),
+            gkr: GkrProof { layers: vec![] },
+        };
+        let mut t = batch_transcript(global.digest, start, end, &[digest]);
+        let opening = open(
+            &mut t,
+            &prefix,
+            &[ShardOpener {
+                commitments: vec![(&opener, Source::Columns(&refs))],
+                point: &point,
+                values: &values,
+            }],
+        );
+        let batch = OpeningBatch {
+            start,
+            end,
+            opening,
+        };
+        let shards = core::slice::from_ref(&proof);
+        let local = core::slice::from_ref(&claims);
+
+        let (segment, setup) =
+            segment_of_batch(&vk, &global, public, shards, local, &batch, &state)
+                .unwrap_or_else(|e| panic!("the batch's segment: {e}"));
+        assert_eq!(
+            verify_opening_batch(&vk, &global, public, shards, local, &batch),
+            Ok(setup),
+            "the claim is step 11's"
+        );
+        assert_eq!(check_setup_claim(&vk, &setup), Ok(()));
+        assert_eq!(segment, walked(&vk, public, &roots, [start, end]));
+        assert_eq!([segment.read, segment.write], roots[position]);
+        assert_eq!(
+            (segment.input, segment.output),
+            (
+                Some(string_digest(tags::PUBLIC_INPUT_STREAM, &public.input)),
+                None
+            )
+        );
+        assert_eq!(
+            (segment.identity, segment.kt, segment.glob),
+            (vk.identity, key_root(&vk), global)
+        );
+
+        let all = [
+            walked(&vk, public, &roots, [0, 2]),
+            segment,
+            walked(&vk, public, &roots, [3, 4]),
+        ];
+        let claim = BlockClaim {
+            identity: vk.identity,
+            io: io_digest(&public.input, &public.output),
+        };
+        assert_eq!(
+            close_segments(&[], &vk, &ClosingInputs::of(public), &all),
+            Ok((claim, global.digest))
+        );
+
+        let mut late = batch.clone();
+        late.opening.terminal.merge.s += Fp2::ONE;
+        assert_eq!(
+            segment_of_batch(&vk, &global, public, shards, local, &late, &state),
+            Err(VerifyError::Opening("the merge does not close"))
+        );
+        let moved = OpeningBatch {
+            start: end,
+            end: end + 1,
+            opening: batch.opening.clone(),
+        };
+        assert_eq!(
+            segment_of_batch(&vk, &global, public, shards, local, &moved, &state),
+            Err(VerifyError::Statement(
+                "an opening batch's claims are not its shards', in statement order"
+            ))
+        );
+        let elsewhere = states[position + 1];
+        assert_eq!(
+            segment_of_batch(&vk, &global, public, shards, local, &batch, &elsewhere),
+            Err(VerifyError::Statement(
+                "the boundary state is not at the batch's first position"
+            ))
+        );
+        let mut unsealed = state;
+        unsealed.cursor.counts[INIT as usize] += 1;
+        assert_eq!(
+            segment_of_batch(&vk, &global, public, shards, local, &batch, &unsealed),
+            Err(VerifyError::Statement(
+                "the boundary state's cursor is not its seal's"
+            ))
+        );
+        let rootless = ShardProof {
+            outputs: vec![],
+            ..proof.clone()
+        };
+        assert!(matches!(
+            segment_of_batch(
+                &vk,
+                &global,
+                public,
+                core::slice::from_ref(&rootless),
+                local,
+                &batch,
+                &state
+            ),
+            Err(VerifyError::Malformed(_))
+        ));
     }
 }

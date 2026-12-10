@@ -1,6 +1,6 @@
 //! Closing a proved block (`docs/spec/proof.md` §10.2, §10.3): the add/sub
 //! statement proved, its four shards one batch, each batch's shards through
-//! steps 4–10c, its segment made by `segment_of_batch` with step 11, the
+//! steps 4–10c, its segment made natively with step 11, the
 //! segments closed by `close_segments` and every batch's setup claim held.
 //! The honest block closes to its claim, with `verify_block`'s setup claims;
 //! it and its tampered copies close exactly when `verify_block` accepts
@@ -14,22 +14,87 @@
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;
 
-use constants::K;
+use constants::memory::{READ_ROOT, WRITE_ROOT};
+use constants::{family, transcript_tags as tags, K};
 use emulator::GuestIo;
 use field::{Fp, Fp2};
 use transcript::io_digest;
 use verifier::{
-    verify_block, BlockClaim, BlockProof, ProgramIdentity, SetupClaim, VerifyError, VerifyingKey,
+    verify_block, BlockClaim, BlockProof, OpeningBatch, ProgramIdentity, PublicInputs, SetupClaim,
+    ShardProof, VerifyError, VerifyingKey,
 };
 use verifier_core::node::closing;
 use verifier_core::{
-    check_setup_claim, close_segments, derive_global_phase, global_commit_bounded,
-    segment_of_batch, string_digest, verify_shard_local, ClosingInputs, Segment, Setup,
+    check_setup_claim, close_segments, derive_global_phase, global_commit_bounded, key_root,
+    string_digest, verify_opening_batch, verify_shard_local, walk_positions, BoundaryState,
+    ClosingInputs, ColumnClaims, GlobalChallenges, Segment, Setup,
 };
 
 /// A closing's answer: the block's claim, its segments in batch order, and
 /// its batches' setup claims.
 type Closed = (BlockClaim, Vec<Segment>, Vec<SetupClaim>);
+
+/// The segment of `batch`, natively (`docs/spec/proof.md` §10.2), as the
+/// core's test-only `segment_of_batch` makes it: step 11 over the batch, its
+/// setup claim kept unchecked; `start`, the batch's boundary state, at its
+/// first position and sealed; the walk from it to the batch's end; the
+/// products of the batch's proofs' read and write roots; and the digest of
+/// each public string whose window shard the range holds.
+fn segment_of_batch(
+    vk: &VerifyingKey,
+    global: &GlobalChallenges,
+    public: &PublicInputs,
+    shards: &[ShardProof],
+    claims: &[ColumnClaims],
+    batch: &OpeningBatch,
+    start: &BoundaryState,
+) -> Result<(Segment, SetupClaim), VerifyError> {
+    let claim = verify_opening_batch(vk, global, public, shards, claims, batch)?;
+    let statement = VerifyError::Statement;
+    if start.position != batch.start || start.seal != start.cursor.seal() {
+        return Err(statement("the boundary state is not the batch's"));
+    }
+    let end = walk_positions(&vk.config, public, start, batch.end).ok_or(statement(
+        "the boundary state's absorb position is past the rate",
+    ))?;
+    let (mut read, mut write) = (Fp2::ONE, Fp2::ONE);
+    for proof in shards {
+        let (Some(r), Some(w)) = (proof.outputs.get(READ_ROOT), proof.outputs.get(WRITE_ROOT))
+        else {
+            return Err(VerifyError::Malformed(
+                "a shard proof has not its two root outputs",
+            ));
+        };
+        read *= *r;
+        write *= *w;
+    }
+    let range = &public.order[batch.start as usize..batch.end as usize];
+    let digest = |f: u32, tag, bytes: &[u8]| range.contains(&f).then(|| string_digest(tag, bytes));
+    let segment = Segment {
+        identity: vk.identity,
+        kt: key_root(vk),
+        glob: *global,
+        a: batch.start,
+        b: batch.end,
+        g_a: start.global,
+        g_b: end.global,
+        w_a: start.seal,
+        w_b: end.seal,
+        read,
+        write,
+        input: digest(
+            family::PUBLIC_INPUT,
+            tags::PUBLIC_INPUT_STREAM,
+            &public.input,
+        ),
+        output: digest(
+            family::PUBLIC_OUTPUT,
+            tags::PUBLIC_OUTPUT_STREAM,
+            &public.output,
+        ),
+    };
+    Ok((segment, claim))
+}
 
 /// The native closing of `block` under `vk`, in a node admitting `admitted`:
 /// the statement's challenges at layer 0; batch by batch, its shards through

@@ -1,8 +1,9 @@
-//! Shard and block verification: `verifier_core`'s checks, each opening
-//! batch's opening and its setup claim among them. `docs/spec/proof.md` §6
-//! specifies it. And the final proof's verification, [`verify_final`]: the
-//! top of a tree of recursion nodes, its one block claim and its setup claim
-//! (`docs/spec/proof.md` §10.4).
+//! The final proof's verification, [`verify_final`], **the one public
+//! acceptance**: the top of a tree of recursion nodes, its one block claim and
+//! its setup claim (`docs/spec/proof.md` §10.4). And the block verification
+//! it runs, [`verify_block`]: `verifier_core`'s checks, each opening batch's
+//! opening and its setup claim among them (`docs/spec/proof.md` §6), which is
+//! `pub` for the workspace's own callers and accepts nothing publicly.
 //!
 //! This crate is the core's thin `std` wrapper and holds nothing else of the
 //! protocol. The `verifier` binary is the CLI, which accepts a final proof and
@@ -27,6 +28,8 @@ pub use verifier_core::{
     ProgramIdentity, PublicInputs, SetupClaim, ShardProof, ShardRecord, VerifyError, VerifyingKey,
 };
 
+/// Internal, not an acceptance: `pub` for `checker`'s tamper harness.
+///
 /// Verify one shard's proof against its statement, with `opening`, the
 /// opening of the batch of that shard alone, `[p, p + 1)` for its statement
 /// position `p` (`docs/spec/proof.md` §5.1): **the one single-shard
@@ -43,6 +46,7 @@ pub use verifier_core::{
 /// of its shards' proofs verifies, every claim they leave is opened, every
 /// setup claim holds, **and** the memory argument reconciles over all their
 /// roots, which is [`verify_block`].
+#[doc(hidden)]
 pub fn verify_shard(
     vk: &VerifyingKey,
     proof: &ShardProof,
@@ -54,7 +58,7 @@ pub fn verify_shard(
 }
 
 /// Verify a whole block: **the one block verification path**, and the same
-/// per-shard path [`verify_shard`] runs, its openings a batch at a time, with
+/// per-shard path `verify_shard` runs, its openings a batch at a time, with
 /// the memory argument once over every shard's proof. `docs/spec/proof.md` §6
 /// specifies it.
 ///
@@ -177,7 +181,7 @@ pub fn verify_block(
 ///   below the top merged into (`docs/spec/recursion.md` §4.5), holds over
 ///   the key's setup prefix ([`verifier_core::check_setup_claim`]). Without it
 ///   no proof below the top is sound;
-/// - **F6**, `Statement`: [`verifier_core::check_claims`] over `claim`
+/// - **F6**, `Statement`: `verifier_core::check_claims` over `claim`
 ///   alone: the journal's `h_start` is 0, it claims exactly one block, and
 ///   the chain from 0 over `claim` ends at its `h_end`.
 ///

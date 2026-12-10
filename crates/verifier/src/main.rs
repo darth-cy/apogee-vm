@@ -19,9 +19,8 @@
 //! **A block's proof alone is not accepted.** The verifier accepts only a
 //! proof compressed through recursion, whose top node verified every block it
 //! claims; a block's or a shard's proof is what a node verifies, and a
-//! block's is what the Prover Host checks internally (`host::verify`). The
-//! `block` form is retired, and it and every other form are usage errors
-//! naming `final`.
+//! block's is what the Prover Host checks internally (`host::verify`). Every
+//! other form is a usage error naming `final`.
 //!
 //! Exit 0 when the final proof verifies; 1 when it is refused, naming the
 //! file that does not decode or the check that fails, its class and reason;
@@ -48,10 +47,6 @@ fn main() {
             }
             _ => usage("`final` takes the admitted list, a directory and a stem"),
         },
-        Some("block") => usage(
-            "`block` is retired: a block's proof alone is not accepted, only a final proof, \
-             compressed through recursion",
-        ),
         _ => usage("expected the verb `final`"),
     }
 }

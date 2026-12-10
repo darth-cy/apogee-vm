@@ -8,12 +8,16 @@
 //! through `gkr-verify`, the LogUp root checks, the memory argument's
 //! reconciliation, the block and its opening batches, and the opening of
 //! every committed column, a batch at a time, through `pcs-verify`, and the
-//! setup claim each opening leaves held to the key's setup;
-//! [`reduce_shard`] runs them in order for one shard. [`node`] holds a
+//! setup claim each opening leaves held to the key's setup. [`node`] holds a
 //! recursion node's formats and the digests its seals and chains are made of
 //! (`docs/spec/recursion.md` §1, `docs/spec/proof.md` §10), the key root and
 //! the claims chain, and a batch's segment, merging and a block's closing,
-//! natively ([`segment_of_batch`], [`merge_segments`], [`close_segments`]).
+//! natively.
+//!
+//! **Nothing here is a public acceptance**: the one proof publicly accepted is
+//! a final proof (`verifier::verify_final`). The checks of one shard, of one
+//! opening batch, merging, closing and F6 are `pub` only for the crates of
+//! this workspace that call them, and hidden from these docs.
 
 extern crate alloc;
 
@@ -32,9 +36,9 @@ pub use block::{
 pub use node::{
     check_claims, claim_link, claims_chain, close_segments, commitment_digest, fam_digest,
     key_entry, key_leaves, key_path, key_root, key_root_of_path, merge_segments, read_claims,
-    read_segment, seal, segment_link, segment_of_batch, segments_chain, walk_positions,
-    write_claims, write_segment, BlockClaim, ClaimsChain, ClosingInputs, NodeInput, NodeJournal,
-    NodeLists, Segment, CLAIM_BYTES, KEY_DEPTH, KEY_SLOTS, MAX_OPEN_SEGMENTS, ZERO_DIGEST,
+    read_segment, seal, segment_link, segments_chain, walk_positions, write_claims, write_segment,
+    BlockClaim, ClaimsChain, ClosingInputs, NodeInput, NodeJournal, NodeLists, Segment,
+    CLAIM_BYTES, KEY_DEPTH, KEY_SLOTS, MAX_OPEN_SEGMENTS, ZERO_DIGEST,
 };
 pub use reduce::{
     check_setup_claim, derive_global_phase, reduce_shard, verify_global_memory,

@@ -9,8 +9,8 @@
 //! not agree or link; each of C1 to C5 refuses what it alone stands for, in
 //! order; a closing agrees with the statement's own checks — the global phase
 //! and step 10b, `verify_block`'s B2 and B5 — on honest and tampered
-//! statements; and `segment_of_batch` is step 11 and then the walked segment,
-//! over a real opening of one batch. Light: no shard is proved. Closing a
+//! statements. `segment_of_batch`, which only tests build, is tested inside
+//! the crate (`src/node.rs`). Light: no shard is proved. Closing a
 //! proved block, against `verify_block` itself, is `crates/verifier/tests/
 //! closing.rs`, on the dev box.
 
@@ -20,17 +20,12 @@ use common::{memory_zeros, vk, ADD, INIT, PIN, POUT, PUB_VARS, ZERO};
 use constants::{guest_memory, transcript_tags as tags};
 use field::{Fp, Fp2};
 use gkr_verify::boundary_factors;
-use pcs::sample::setup_prefix;
-use pcs::{commit, open, setup_need, Schedule, ShardOpener, Source, GROUPING};
-use poly::{MultilinearPoly, PolyBacking};
-use transcript::{io_digest, Digest};
+use transcript::io_digest;
 use verifier_core::node::closing;
 use verifier_core::{
-    batch_transcript, check_setup_claim, close_segments, derive_global_phase,
-    global_commit_bounded, key_root, memory_slots, merge_segments, opening_shape, runs_of,
-    segment_of_batch, string_digest, verify_global_memory_roots, verify_opening_batch,
-    walk_positions, BlockClaim, BoundaryState, ClosingInputs, ColumnClaims, Commitment, GkrProof,
-    OpeningBatch, ProgramIdentity, PublicInputs, Segment, Setup, ShardProof, VerifyError,
+    close_segments, derive_global_phase, global_commit_bounded, key_root, memory_slots,
+    merge_segments, runs_of, string_digest, verify_global_memory_roots, walk_positions, BlockClaim,
+    BoundaryState, ClosingInputs, ProgramIdentity, PublicInputs, Segment, VerifyError,
     VerifyingKey,
 };
 
@@ -684,185 +679,4 @@ fn a_closing_agrees_with_the_statement_s_own_checks() {
             );
         }
     }
-}
-
-// ---------------------------------------------------------------------------
-// segment_of_batch
-// ---------------------------------------------------------------------------
-
-/// The synthetic key with `prefix` as its setup: the same identity, which
-/// digests no setup coefficient.
-fn keyed(prefix: &[Fp]) -> VerifyingKey {
-    VerifyingKey {
-        pcs: Setup(prefix.into()),
-        ..vk()
-    }
-}
-
-fn fp2(rng: &mut test_support::Rng) -> Fp2 {
-    Fp2 {
-        c0: Fp::from_u64(rng.next_u64()),
-        c1: Fp::from_u64(rng.next_u64()),
-    }
-}
-
-/// **`segment_of_batch` is step 11 and then the batch's walked segment**
-/// (`docs/spec/proof.md` §10.2). The synthetic statement's input window,
-/// position 2, gets three `M` columns of `2^12` random entries, committed
-/// over the setup prefix its batch reads, and the statement is reconciled;
-/// the batch `[2, 3)` is opened by `pcs` in the batch transcript. From the
-/// one pass's boundary state at 2, its segment is the walked one, its
-/// products its proof's roots, the input's digest and no output's, and its
-/// claim the one `verify_opening_batch` returns, which step 12 holds. With
-/// the segments of `[0, 2)` and `[3, 4)` it closes the block.
-///
-/// Its refusals: step 11's — the merge's `s*` moved, the batch moved to
-/// `[3, 4)` — then a boundary state at another position, a cursor not its
-/// seal's, and a proof short of its roots, `Malformed`.
-#[test]
-fn segment_of_batch_is_step_11_then_the_batch_s_walked_segment() {
-    let mut rng = test_support::Rng::new(0xc105e);
-    let position = 2;
-    let (start, end) = (position as u32, position as u32 + 1);
-    let artifact = vk()
-        .circuit(PIN)
-        .expect("the public input circuit")
-        .artifact
-        .clone();
-    let shape = opening_shape(&artifact);
-    let root = shape.root().expect("a root level");
-    let schedule =
-        Schedule::new(core::slice::from_ref(&shape), GROUPING).expect("a batch of one plans");
-    let prefix = setup_prefix(setup_need(&schedule));
-    let vk = keyed(&prefix);
-
-    let n = shape.num_vars;
-    let columns: Vec<MultilinearPoly> = (0..shape.columns[0])
-        .map(|_| {
-            let entries = (0..1usize << n)
-                .map(|_| Fp::from_u64(rng.next_u64()))
-                .collect();
-            MultilinearPoly::new(PolyBacking::Fp(entries))
-        })
-        .collect();
-    let refs: Vec<&MultilinearPoly> = columns.iter().collect();
-    let opener = commit(&prefix, &root, &Source::Columns(&refs));
-    let mut public = common::statement();
-    public.output = vec![7, 7, 7, 1];
-    public.memory_commitments[position] = opener.commitment.clone();
-    let block = reconciled(&vk, public);
-    let public = &block.public;
-    let global = derive_global_phase(&vk, public, 0).expect("the statement is the key's");
-    let state = states(&vk, public)[position];
-
-    let point: Vec<Fp2> = (0..n).map(|_| fp2(&mut rng)).collect();
-    let values: Vec<Fp2> = columns.iter().map(|c| c.evaluate(&point)).collect();
-    let digest: Digest = core::array::from_fn(|i| Fp::from_u64(0xc105e + i as u64));
-    let claims = ColumnClaims {
-        position,
-        digest,
-        point: point.clone(),
-        values: values.clone(),
-    };
-    let proof = ShardProof {
-        family: PIN,
-        shard_index: 0,
-        global_digest: global.digest,
-        witness_commitment: Commitment(vec![]),
-        outputs: block.roots[position].to_vec(),
-        gkr: GkrProof { layers: vec![] },
-    };
-    let mut t = batch_transcript(global.digest, start, end, &[digest]);
-    let opening = open(
-        &mut t,
-        &prefix,
-        &[ShardOpener {
-            commitments: vec![(&opener, Source::Columns(&refs))],
-            point: &point,
-            values: &values,
-        }],
-    );
-    let batch = OpeningBatch {
-        start,
-        end,
-        opening,
-    };
-    let shards = core::slice::from_ref(&proof);
-    let local = core::slice::from_ref(&claims);
-
-    let (segment, setup) = segment_of_batch(&vk, &global, public, shards, local, &batch, &state)
-        .unwrap_or_else(|e| panic!("the batch's segment: {e}"));
-    assert_eq!(
-        verify_opening_batch(&vk, &global, public, shards, local, &batch),
-        Ok(setup),
-        "the claim is step 11's"
-    );
-    assert_eq!(check_setup_claim(&vk, &setup), Ok(()));
-    assert_eq!(segment, segments(&vk, &block, &[[start, end]])[0]);
-    assert_eq!([segment.read, segment.write], block.roots[position]);
-    assert_eq!(
-        (segment.input, segment.output),
-        (
-            Some(string_digest(tags::PUBLIC_INPUT_STREAM, &public.input)),
-            None
-        )
-    );
-    assert_eq!(
-        (segment.identity, segment.kt, segment.glob),
-        (vk.identity, key_root(&vk), global)
-    );
-
-    let mut all = segments(&vk, &block, &[[0, 2]]);
-    all.push(segment);
-    all.extend(segments(&vk, &block, &[[3, 4]]));
-    assert_eq!(close(&[], &vk, &block, &all), closed(&vk, public));
-
-    let mut late = batch.clone();
-    late.opening.terminal.merge.s += Fp2::ONE;
-    assert_eq!(
-        segment_of_batch(&vk, &global, public, shards, local, &late, &state),
-        Err(VerifyError::Opening("the merge does not close"))
-    );
-    let moved = OpeningBatch {
-        start: end,
-        end: end + 1,
-        opening: batch.opening.clone(),
-    };
-    assert_eq!(
-        segment_of_batch(&vk, &global, public, shards, local, &moved, &state),
-        Err(VerifyError::Statement(
-            "an opening batch's claims are not its shards', in statement order"
-        ))
-    );
-    let elsewhere = states(&vk, public)[position + 1];
-    assert_eq!(
-        segment_of_batch(&vk, &global, public, shards, local, &batch, &elsewhere),
-        Err(VerifyError::Statement(
-            "the boundary state is not at the batch's first position"
-        ))
-    );
-    let mut unsealed = state;
-    unsealed.cursor.counts[INIT as usize] += 1;
-    assert_eq!(
-        segment_of_batch(&vk, &global, public, shards, local, &batch, &unsealed),
-        Err(VerifyError::Statement(
-            "the boundary state's cursor is not its seal's"
-        ))
-    );
-    let rootless = ShardProof {
-        outputs: vec![],
-        ..proof.clone()
-    };
-    assert!(matches!(
-        segment_of_batch(
-            &vk,
-            &global,
-            public,
-            core::slice::from_ref(&rootless),
-            local,
-            &batch,
-            &state
-        ),
-        Err(VerifyError::Malformed(_))
-    ));
 }

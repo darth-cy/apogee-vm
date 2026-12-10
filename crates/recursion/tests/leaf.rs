@@ -12,6 +12,8 @@ mod common;
 use std::time::Instant;
 
 use constants::guest_memory::ADVICE_ORIGIN;
+use constants::memory::{READ_ROOT, WRITE_ROOT};
+use constants::{family, transcript_tags as tags};
 use field::{Fp, Fp2};
 use pcs_verify::SetupClaim;
 use recursion::class::{self, WINDOW_HEIGHT};
@@ -22,8 +24,9 @@ use recursion::programs::frame::Record;
 use recursion::table::{self, names, Leaf};
 use recursion::{prove, prove_leaf, NodeProof, NodeSetup};
 use verifier_core::{
-    check_setup_claim, derive_global_phase, segment_of_batch, segments_chain, verify_shard_local,
-    BlockProof, NodeInput, NodeJournal, NodeLists, ProgramIdentity, VerifyingKey, ZERO_DIGEST,
+    check_setup_claim, derive_global_phase, key_root, segments_chain, string_digest,
+    verify_opening_batch, verify_shard_local, walk_positions, BlockProof, NodeInput, NodeJournal,
+    NodeLists, ProgramIdentity, Segment, VerifyingKey, ZERO_DIGEST,
 };
 
 /// A leaf's input: layer 1, admitting `admitted`.
@@ -167,9 +170,9 @@ fn a_nodes_executor_gets_its_payload_in_exactly_its_windows() {
 ///   output the journal;
 /// - its block verifies at layer 1 and at no other;
 /// - its journal: layer 1, the input's `fam`, no claim (a leaf closes no
-///   block), one open segment, the batch's as `segment_of_batch` makes it
-///   from the batch's boundary state; its setup claim holds over the base
-///   key's setup, which is the node's.
+///   block), one open segment, the batch's made natively — step 11, then
+///   walked from the batch's boundary state; its setup claim holds over the
+///   base key's setup, which is the node's.
 fn holds_the_leaf(
     node: &NodeSetup,
     admitted: &[ProgramIdentity],
@@ -200,16 +203,40 @@ fn holds_the_leaf(
         .iter()
         .map(|p| verify_shard_local(vk, &glob, p, base).expect("a proved shard"))
         .collect();
-    let (segment, _) = segment_of_batch(
-        vk,
-        &glob,
-        base,
-        batch.shards,
-        &claims,
-        batch.opening,
-        &batch.start,
-    )
-    .expect("the native segment");
+    // The batch's segment, natively (`docs/spec/proof.md` §10.2): step 11,
+    // then the walk from its boundary state, its proofs' roots' products and
+    // the digest of each public string whose window shard it holds.
+    verify_opening_batch(vk, &glob, base, batch.shards, &claims, batch.opening)
+        .expect("the batch opens");
+    let (a, b) = (batch.opening.start, batch.opening.end);
+    let end = walk_positions(&vk.config, base, &batch.start, b).expect("a state in the rate");
+    let range = &base.order[a as usize..b as usize];
+    let digest = |f: u32, tag, bytes: &[u8]| range.contains(&f).then(|| string_digest(tag, bytes));
+    let segment = Segment {
+        identity: vk.identity,
+        kt: key_root(vk),
+        glob,
+        a,
+        b,
+        g_a: batch.start.global,
+        g_b: end.global,
+        w_a: batch.start.seal,
+        w_b: end.seal,
+        read: batch
+            .shards
+            .iter()
+            .fold(Fp2::ONE, |p, s| p * s.outputs[READ_ROOT]),
+        write: batch
+            .shards
+            .iter()
+            .fold(Fp2::ONE, |p, s| p * s.outputs[WRITE_ROOT]),
+        input: digest(family::PUBLIC_INPUT, tags::PUBLIC_INPUT_STREAM, &base.input),
+        output: digest(
+            family::PUBLIC_OUTPUT,
+            tags::PUBLIC_OUTPUT_STREAM,
+            &base.output,
+        ),
+    };
     let j = &leaf.journal;
     assert_eq!((j.layer, j.fam), (1, input.fam()));
     assert_eq!(

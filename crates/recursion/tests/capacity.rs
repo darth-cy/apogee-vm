@@ -195,15 +195,14 @@ fn line(leaf: &Leaf, t: &Table, c: &Cost) -> String {
     )
 }
 
-/// **The leaf at `K` fits `N22`**: its table, the one `prove_final` sets up
-/// beside the join's, which constructs too, keeps a `−1` row below each
-/// program-table height, and its worst run passes none of the class's
-/// limits. A node's statement is one batch: its shape is at most `K`
-/// positions.
+/// **The leaf at `K` fits `N22`**: its table over the standard pairs, the one
+/// `prove_final` sets up, keeps a `−1` row below each program-table height,
+/// and its worst run passes none of the class's limits. A node's statement is
+/// one batch: its shape is at most `K` positions.
 #[test]
 fn the_leaf_at_k_fits_n22() {
     let leaf = Leaf::new(&standard_pairs(), K as usize).unwrap_or_else(|e| panic!("the leaf: {e}"));
-    let (t, _join) = recursion::prove::node_tables();
+    let t = recursion::table(&leaf).unwrap_or_else(|e| panic!("the leaf's table: {e}"));
     let c = estimate(&t, &worst_calls(&leaf, &t)).unwrap_or_else(|e| panic!("{e:?}"));
     println!("{}", line(&leaf, &t, &c));
     assert_eq!(c.over(), None, "the worst run at K");

@@ -7,9 +7,8 @@
 //! before any file of the proof is read.
 //!
 //! **Light**, in every workspace run, proving nothing:
-//! - the retired `block` form, as it was invoked, and the verb-less form
-//!   before it are usage errors naming `final`, as is every other invocation
-//!   but `final` and three operands;
+//! - every invocation but `final` and three operands is a usage error naming
+//!   `final`, the former `block` form among them;
 //! - an `<admitted>` not of its form is a usage error, whatever the proof;
 //! - a final proof with a file missing or cut short is refused, the file
 //!   named;
@@ -163,42 +162,10 @@ fn identity(seed: u64) -> ProgramIdentity {
 // The forms
 // ---------------------------------------------------------------------------
 
-/// **`block` is retired** (`docs/tools.md` §6): invoked as it was, with its
-/// key, identity, statement and block, or with fewer operands, it is a usage
-/// error naming `final`; so is the form before it, a key, an identity and
-/// loose shard proofs with no verb. None of the files named exists, so a form
-/// that read one would be refused, exit 1, not a usage error.
-#[test]
-fn the_block_form_is_retired() {
-    let identity = "0".repeat(128);
-    for args in [
-        vec![
-            "block",
-            "top.vk",
-            identity.as_str(),
-            "top.public",
-            "top.block",
-        ],
-        vec!["block"],
-        vec!["block", "top.block"],
-    ] {
-        let run = cli(&args);
-        run.usage("`block` is retired");
-        assert!(run.stderr.contains("only a final proof"), "{}", run.stderr);
-    }
-    cli(&[
-        "top.vk",
-        identity.as_str(),
-        "top.public",
-        "0.proof",
-        "1.proof",
-    ])
-    .usage("expected the verb `final`");
-}
-
 /// **Every other invocation is a usage error, before any file of the proof
-/// is read**: no argument, another verb, `final` with other than three
-/// operands, and an `<admitted>` that is not there or not of its form — empty,
+/// is read**: no argument, another verb (`block`, the former form, among
+/// them), `final` with other than three operands, and an `<admitted>` that is
+/// not there or not of its form — empty,
 /// its last line unterminated, a blank line, a line a digit short or long,
 /// uppercase, a carriage return, a space, a lane at or above `p`, `FAM_MAX + 1`
 /// lines — each named. The proof named, `<dir>/absent`, does not exist: a
@@ -213,7 +180,7 @@ fn bad_arguments_are_usage_errors_before_any_file_of_the_proof_is_read() {
     let absent = OsStr::new("absent");
 
     cli::<&str>(&[]).usage("expected the verb `final`");
-    for verb in ["verify", "FINAL", "--final"] {
+    for verb in ["block", "verify", "FINAL", "--final"] {
         cli(&[OsStr::new(verb), list, d, absent]).usage("expected the verb `final`");
     }
     let operands = "`final` takes the admitted list, a directory and a stem";

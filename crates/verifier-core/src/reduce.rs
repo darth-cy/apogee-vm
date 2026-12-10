@@ -175,7 +175,7 @@ pub fn derive_global_phase(
 /// every one at one point.
 ///
 /// Only [`verify_shard_local`] makes one, and only for a shard whose steps 4
-/// to 10c pass: the claims are what step 11, [`verify_opening_batch`], opens.
+/// to 10c pass: the claims are what step 11, `verify_opening_batch`, opens.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ColumnClaims {
     /// The shard's place in statement order (`docs/spec/proof.md` §1.2).
@@ -199,7 +199,7 @@ pub struct ColumnClaims {
 /// boundary and the read/write root product over every shard, each its own
 /// proof's outputs — needs every shard's proof, so it is
 /// [`verify_global_memory`], which a block owes **once**; and nothing here
-/// opens a claim, which is [`verify_opening_batch`]'s, once per batch.
+/// opens a claim, which is `verify_opening_batch`'s, once per batch.
 /// `reduce_shard` and `verifier::verify_shard` open their one shard's claims
 /// and run no memory argument; `verifier::verify_block` runs it once for the
 /// block (B5) and opens each batch (B6).
@@ -358,6 +358,8 @@ pub fn verify_shard_local(
     })
 }
 
+/// Internal, not an acceptance: `pub` for `verifier`'s `verify_block`.
+///
 /// Step 11 over one opening batch, `docs/spec/proof.md` §5.2 and §6: every
 /// column claim of the batch's shards, opened by `batch.opening` in the batch
 /// transcript — O1 the global digest and the range, O2 each shard's digest,
@@ -383,6 +385,7 @@ pub fn verify_shard_local(
 /// [`derive_global_phase`]`(vk, public, layer)`. A batch of no shard or of
 /// more than `K`, or a list of proofs or claims not its shards', is refused
 /// as `Statement`; nothing a caller hands this makes it panic.
+#[doc(hidden)]
 pub fn verify_opening_batch(
     vk: &VerifyingKey,
     global: &GlobalChallenges,
@@ -477,12 +480,12 @@ fn open_batch(
 /// (`docs/spec/pcs.md` §7.3), or it is refused as `Opening` — "the setup
 /// claim does not hold".
 ///
-/// `claim` is one [`verify_opening_batch`] returned, the merge of every setup
+/// `claim` is one `verify_opening_batch` returned, the merge of every setup
 /// claim its batch's opening left. Until it holds, that opening proves
 /// nothing: each fold's setup part, and so the rows it carries, is the
 /// prover's to choose (`docs/spec/pcs.md` §4.1). It reads the key's fixed
 /// prefix and the claim alone and draws no challenge, so it runs after every
-/// other step and wherever the claim is: [`reduce_shard`] runs it last,
+/// other step and wherever the claim is: `reduce_shard` runs it last,
 /// `verifier::verify_block` once every batch has opened (B7), and a final
 /// verifier on the claim a recursion node's journal carries
 /// (`docs/spec/proof.md` §10.4, F5). `2^22` multiply-adds; nothing a claim
@@ -582,6 +585,8 @@ pub(crate) fn memory_half(
     Ok(())
 }
 
+/// Internal, not an acceptance: `pub` for `verifier`'s `verify_shard`.
+///
 /// Verify `proof` and `opening`, the opening of the batch of this shard alone,
 /// `[p, p + 1)` for its position `p`, at `layer`, or refuse them with the
 /// class of the first check that fails, `docs/spec/proof.md` §6. Accepted,
@@ -601,6 +606,7 @@ pub(crate) fn memory_half(
 /// [`derive_global_phase`] takes it. `vk` has passed its load
 /// (`VerifyingKey::check`), which attaches its setup; nothing `proof`,
 /// `opening`, `public` or `layer` carries makes this panic.
+#[doc(hidden)]
 pub fn reduce_shard(
     vk: &VerifyingKey,
     proof: &ShardProof,

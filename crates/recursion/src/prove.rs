@@ -379,7 +379,7 @@ pub fn prove_final(setup: &ProverSetup, io: &GuestIo) -> Result<FinalProof, Prov
 /// shard count, then the closing programs over the standard pairs with the
 /// headers they open, a base block's at every family count from the five
 /// window families to every pair, and the node config's. No image is derived.
-pub fn node_tables() -> (Table, Table) {
+fn node_tables() -> (Table, Table) {
     let pairs = standard_pairs();
     let leaf = Leaf::new(&pairs, K as usize)
         .and_then(|leaf| crate::table::table(&leaf))
@@ -421,4 +421,14 @@ fn child<'a>(
         journal: proof.journal.clone(),
         segments: proof.lists.segments.clone(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    /// **`prove_final`'s two tables construct**, from the tables alone: the
+    /// leaf's, which `tests/capacity.rs` holds to `N22`, and the join's.
+    #[test]
+    fn the_node_tables_construct() {
+        super::node_tables();
+    }
 }

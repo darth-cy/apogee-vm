@@ -1048,7 +1048,11 @@ pub fn verify(t: &mut Transcript, shards: &[Shard], proof: &Proof) -> Result<Set
     verify_grouped(t, shards, GROUPING, proof)
 }
 
+/// Internal, not an acceptance: `pub` for the suites of the second grouping,
+/// `Grouping::Commitment`, and it goes with that grouping.
+///
 /// [`verify`] under `grouping` (`docs/spec/pcs.md` §7.1).
+#[doc(hidden)]
 pub fn verify_grouped(
     t: &mut Transcript,
     shards: &[Shard],
