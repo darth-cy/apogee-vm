@@ -1378,25 +1378,6 @@ impl Segment {
     }
 }
 
-/// A list of block claims, `list<(identity Fp[8], io Fp[8])>`: a final
-/// proof's `.claims` (`docs/spec/proof.md` §10.4), its count a `u32` and then
-/// [`CLAIM_BYTES`] a claim. A writer or reader of many claims streams the
-/// same bytes a claim at a time ([`BlockClaim::to_bytes`],
-/// [`BlockClaim::from_bytes`]); these hold the list whole.
-pub fn write_claims(w: &mut Writer, claims: &[BlockClaim]) {
-    w.count(claims.len());
-    for c in claims {
-        write_digest(w, &c.identity.0);
-        write_digest(w, &c.io);
-    }
-}
-
-/// The inverse of [`write_claims`].
-pub fn read_claims(r: &mut Reader) -> Read<Vec<BlockClaim>> {
-    let n = r.count(CLAIM_BYTES)?;
-    (0..n).map(|_| read_claim(r)).collect()
-}
-
 impl NodeLists {
     /// The wire form: `segments`, a list.
     pub fn to_bytes(&self) -> Vec<u8> {

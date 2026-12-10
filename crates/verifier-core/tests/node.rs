@@ -16,13 +16,12 @@ use constants::{family, transcript_tags as tags};
 use field::{Fp, Fp2, A64_C5};
 use transcript::{Digest, Transcript};
 use verifier_core::node::claims;
-use verifier_core::wire::{Reader, Writer};
 use verifier_core::{
     check_claims, claim_link, claims_chain, commitment_digest, fam_digest, key_entry, key_leaves,
-    key_path, key_root, key_root_of_path, read_claims, seal, segment_link, segments_chain,
-    string_digest, write_claims, BlockClaim, ClaimsChain, Commitment, GlobalChallenges,
-    GlobalSponge, NodeInput, NodeJournal, NodeLists, ProgramIdentity, Segment, SetupClaim,
-    VerifyError, VerifyingKey, CLAIM_BYTES, KEY_DEPTH, KEY_SLOTS, ZERO_DIGEST,
+    key_path, key_root, key_root_of_path, seal, segment_link, segments_chain, string_digest,
+    BlockClaim, ClaimsChain, Commitment, GlobalChallenges, GlobalSponge, NodeInput, NodeJournal,
+    NodeLists, ProgramIdentity, Segment, SetupClaim, VerifyError, VerifyingKey, CLAIM_BYTES,
+    KEY_DEPTH, KEY_SLOTS, ZERO_DIGEST,
 };
 
 /// Eight distinct nonzero lanes, apart for every seed.
@@ -230,24 +229,14 @@ fn node_lists_round_trip() {
     }
 }
 
-/// A claim is its identity's lanes then `io`'s, 128 bytes; a list of them is
-/// a count and then the claims, what a claims file holds.
+/// A claim is its identity's lanes then `io`'s, 128 bytes.
 #[test]
-fn a_claim_and_a_list_of_claims_round_trip() {
+fn a_claim_round_trips() {
     let c = claim(1);
     let bytes = c.to_bytes();
     assert_eq!(bytes.len(), CLAIM_BYTES);
     assert_eq!(bytes[..64], c.identity.to_bytes());
     assert_eq!(BlockClaim::from_bytes(&bytes), Ok(c));
-
-    let list = [claim(1), claim(2), claim(3)];
-    let mut w = Writer::new();
-    write_claims(&mut w, &list);
-    assert_eq!(w.bytes.len(), 4 + 3 * CLAIM_BYTES);
-    assert_eq!(w.bytes[4..4 + CLAIM_BYTES], claim(1).to_bytes()[..]);
-    let mut r = Reader::new(&w.bytes);
-    assert_eq!(read_claims(&mut r), Ok(list.to_vec()));
-    assert_eq!(r.finish(), Ok(()));
 }
 
 // ---------------------------------------------------------------------------
@@ -461,11 +450,6 @@ fn a_presence_byte_and_a_list_count_are_held_to_their_bytes() {
     let mut bytes = lists().to_bytes();
     bytes[..4].copy_from_slice(&u32::MAX.to_le_bytes());
     assert_eq!(NodeLists::from_bytes(&bytes), Err(longer));
-
-    let mut w = Writer::new();
-    write_claims(&mut w, &[claim(1), claim(2)]);
-    w.bytes[..4].copy_from_slice(&3u32.to_le_bytes());
-    assert_eq!(read_claims(&mut Reader::new(&w.bytes)), Err(longer));
 }
 
 // ---------------------------------------------------------------------------
