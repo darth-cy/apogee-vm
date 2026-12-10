@@ -78,7 +78,7 @@ bytes to bytes, keep `main.rs` to the regions, and make the SDK a guest-target d
 guest-sdk.workspace = true
 ```
 
-Host code depends on the library by path and compares its output with the guest's journal (§7).
+Host code depends on the library by path and compares its output with the guest's journal (§5).
 `usize` is 64 bits on the guest as on a 64-bit host, but no guest address reaches `2^32`
 ([ecall-abi.md](spec/ecall-abi.md) §5): keep pointer values out of what you commit.
 
@@ -273,7 +273,7 @@ The ELF is `guests/target/riscv64imac-unknown-none-elf/debug/hello`, the guest w
 target directory. `guests/.cargo/config.toml` adds `-T` of `crates/guest-sdk/apogee.ld`, the memory
 map ([ecall-abi.md](spec/ecall-abi.md) §5), and `--no-relax`: relaxation rewrites instruction
 sequences and moves every later address, which identity binds. It names no runner, as nothing
-outside this VM maps the regions: §7 runs a guest.
+outside this VM maps the regions: §5 runs a guest.
 
 `--release` builds `.../release/hello`. `guests/Cargo.toml` pins both profiles to one semantics:
 
@@ -287,85 +287,24 @@ Cargo's default release profile turns overflow checks off, which in a guest chan
 `u32::MAX + 1` would commit `00000000` and exit 0 where the dev build panics.
 
 Prove the release build. Every executed instruction is a proved row, and each family's code must
-fit its decoded table (§8). The identity you publish is the release image's.
+fit its decoded table (§6). The identity you publish is the release image's.
 
-## 5. Export the artifact
+## 5. Check it
 
-```text
-cargo run -p artifact-dump -- guests/target/riscv64imac-unknown-none-elf/debug/hello --out artifacts
-```
-
-This writes `artifacts/hello.img`, `postcard` over `ProgramImage`'s five fields with no header
-([program.md](spec/program.md) §3), and `artifacts/hello.img.txt`, its report, and prints the entry,
-the segment and instruction counts and the artifact's size and SHA-256. The tool first serializes
-the image, reads it back through the validating reader and compares; on a difference, or an ELF the
-loader refuses (§9), it writes nothing. The report is rendered from the value read back.
-
-The `.img` is the program's static description, for keeping and diffing; nothing downstream needs
-it, `host::setup` and the tools taking the ELF. Its SHA-256 pins bytes and is not the program
-identity (§8).
-
-The bytes reproduce on one machine, not across machines: the ELF embeds absolute paths in
-panic-location strings — the toolchain's `core` sources, `crates/guest-sdk`, the cargo registry —
-while the guest's own files appear relative to `guests/`. A build elsewhere is another image with
-another identity, so what you register and hand on is a build's ELF, not a recipe.
-
-## 6. Read the report
-
-`hello.img.txt` opens with the artifact's and the source ELF's names, sizes and SHA-256s. Then:
-
-| section | shows |
-| --- | --- |
-| `entry and memory` | the entry, `_start` at `0x00010000`; the RAM window; `slot_base` and the slot span, a slot a halfword up to the top of the highest executable segment |
-| `segments` | address, end, `mem_len`, file bytes, zero fill and instructions of `.text`, `.rodata` if any, and one writable segment to `0x80000000` for `.data`, `.bss`, heap and stack; no permission bits |
-| `instruction stream` | four- and two-byte instructions, mid-instruction and `not code` slots (§6a), summing to the slots |
-| `symbols` | names by address from the ELF's symbol table, which the artifact does not carry |
-| `listing` | per instruction: `address`, `len`, `in memory` (the file's bytes), `expanded` (the word the artifact carries), symbol |
-
-`len` alone says whether the next pc is `pc + 2` or `pc + 4`: a compressed instruction keeps its
-address and its two bytes ([program.md](spec/program.md) §2). For mnemonics, use §8's `tables` or
-the pinned disassembler:
-
-```text
-"$(rustc --print sysroot)"/lib/rustlib/*/bin/llvm-objdump \
-    --disassemble --no-print-imm-hex -M no-aliases <elf>
-```
-
-## 6a. The `not code` halfwords
-
-From `amm`'s dev image:
-
-```text
-0x00010f94    2       952e  00b50533
-0x00010f96    2       4108  00052503
-0x00010f98    2       8502  00050067
----- not code: 0x00010f9a .. 0x00010f9c, 1 halfword ----
-0x00010f9c    4   18412683  18412683
-```
-
-`c.add`, `c.lw`, `c.jr` jump through a table, and the next halfword is `0x0000`: LLVM proved the
-switch's default unreachable, rustc lowers an unreachable block to the trap `unimp`, and with the C
-extension that is `c.unimp`, the all-zero halfword, RVC's defined-illegal encoding. It abbreviates
-no instruction, so the loader records a `NonInstruction` slot and resumes two bytes on
-([program.md](spec/program.md) §2). No pc reaches it; one that did would stop the run with
-`NotAnInstruction`. It is ordinary compiler output: the committed dev images of `amm` and
-`orderbook` carry 1 and 16.
-
-## 7. Check it
-
-Build into a fresh target directory, export again and compare:
+Build into a fresh target directory and compare:
 
 ```text
 cd guests/hello
 CARGO_TARGET_DIR=/tmp/fresh cargo build --target riscv64imac-unknown-none-elf
 cd ../..
-cargo run -p artifact-dump -- /tmp/fresh/riscv64imac-unknown-none-elf/debug/hello --out /tmp/again
-cmp artifacts/hello.img /tmp/again/hello.img
-diff artifacts/hello.img.txt /tmp/again/hello.img.txt
+cmp guests/target/riscv64imac-unknown-none-elf/debug/hello /tmp/fresh/riscv64imac-unknown-none-elf/debug/hello
 ```
 
-The artifacts are identical, and the reports differ in the one line `source ELF`.
-`tools/artifact-dump/tests/manual.rs` runs §4, §5 and this check over every guest.
+The ELFs are identical; `crates/loader/tests/reproducible.rs` runs this check over the guests.
+The bytes reproduce on one machine, not across machines: the ELF embeds absolute paths in
+panic-location strings — the toolchain's `core` sources, `crates/guest-sdk`, the cargo registry —
+while the guest's own files appear relative to `guests/`. A build elsewhere is another image with
+another identity, so what you register and hand on is a build's ELF, not a recipe.
 
 Then run it. `emulator::run` executes an image over a public input and advice, in host code:
 
@@ -380,16 +319,11 @@ assert_eq!((run.exit_code, run.io.output), (0, b"hi".to_vec()));
 command line, reporting the exit status, the journal's length and where the cycles went
 ([tools.md](tools.md) §2).
 
-## 8. What the VM will prove
+## 6. What the VM will prove
 
-```text
-cargo run --release -p artifact-dump -- tables <elf>
-```
-
-This prints, at `ProgramParams::defaults()`, the `VmConfig` the image derives — each family's
-height, live rows and decoded columns, a window family claiming no pc — then each instruction's
-pc, `next_pc`, family, mnemonic and fields ([program.md](spec/program.md) §4–§7), and the
-**program identity** at those parameters, the value a verifier registers from a channel of its own
+`host::setup(&elf)` derives, at `ProgramParams::defaults()`, the `VmConfig` the image needs, its
+families and their heights ([program.md](spec/program.md) §4–§7), and builds its key, whose
+`identity` is the **program identity**, the value a verifier registers from a channel of its own
 ([program.md](spec/program.md) §8): it moves with the entry, the families the code needs, any
 height and every byte of the code and the image. Derivation refuses, naming the pc or size:
 
@@ -399,7 +333,14 @@ height and every byte of the code and the image. Derivation refuses, naming the 
 - `ProgramTooLarge`, `ImageOutsideWindow`: an image over `bytecode_size_words`, 4 MiB by default,
   or past RAM window 0 ([program.md](spec/program.md) §7).
 
-## 9. When it goes wrong
+For mnemonics, use the pinned disassembler:
+
+```text
+"$(rustc --print sysroot)"/lib/rustlib/*/bin/llvm-objdump \
+    --disassemble --no-print-imm-hex -M no-aliases <elf>
+```
+
+## 7. When it goes wrong
 
 **An exit status the SDK chose** ([ecall-abi.md](spec/ecall-abi.md) §6), which the prover refuses
 by name before proving anything: no status but 0 has a proof.
@@ -418,16 +359,16 @@ call chain.
 (`[0, 0x8000)` is a hole) or advice read past what was supplied; `Misaligned`, a halfword, word or
 doubleword access through an unaligned pointer; `NotAnInstruction`, a jump to a pc holding none.
 
-**A refused export**, a `loader::LoaderError` ([program.md](spec/program.md) §1):
+**A refused ELF**, a `loader::LoaderError` ([program.md](spec/program.md) §1):
 
 | refusal | usual cause |
 | --- | --- |
 | `NotAnElf`, `Truncated` | not the guest's ELF: a `.d` file, a partial write |
 | `NotRiscV`, `UnsupportedElfType`, `RelocatableElf`, `DynamicElf` | a host build, an object file, a PIE or dynamic build |
 | `BadSegment`, `NoExecutableSegment`, `EntryNotAnInstruction` | an edited `apogee.ld`, or no `_start` linked |
-| `RvcIllegal`, `InstructionTooLong`, `TextTruncated` | data in `.text`, such as a table in hand-written assembly; never the zero halfword (§6a) |
+| `RvcIllegal`, `InstructionTooLong`, `TextTruncated` | data in `.text`, such as a table in hand-written assembly; never the zero halfword, `c.unimp`, a `NonInstruction` slot ([program.md](spec/program.md) §2) |
 
-## 10. Prove it
+## 8. Prove it
 
 ```rust
 let setup = host::setup(&elf).expect("registers");
@@ -439,7 +380,7 @@ assert_eq!(fin.claim.identity.to_bytes(), registered); // both from your own cha
 
 The final proof is the one proof accepted ([proof.md](spec/proof.md) §1, §10.4): its claim is your
 program's identity and the digest of its public input and journal, from a run that exited 0, as
-the prover refuses any other before proving anything (§9). `setup` refuses a program that declares
+the prover refuses any other before proving anything (§7). `setup` refuses a program that declares
 `RX_RUN`, which is recursion's alone ([rx.md](spec/rx.md)). A family with rows costs at least a
 whole shard of its standard height ([circuits.md](spec/circuits.md) §1.1); a shard's cost is
 [architecture.md](architecture.md) §7.

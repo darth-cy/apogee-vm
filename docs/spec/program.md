@@ -80,8 +80,7 @@ four-byte `Instruction` followed by its `MidInstruction`; `entry` an `Instructio
 ascending and distinct; each RX record one the section may hold, and `RX_RUN` declared where a
 program is — but not `slots` against the bytes. `rx`, the RX programs, are the ELF section
 `constants::delegation::rx::SECTION`'s, `.apogee.rx`, none where it has none ([rx.md](rx.md) §3.1).
-`artifact-dump` writes this form ([tools.md](../tools.md) §5); no prover or verifier reads it,
-`host::setup` starting from the ELF.
+No prover or verifier reads this form, `host::setup` starting from the ELF.
 
 `ProgramImage::initial_word(addr)` is the little-endian word at `addr` before the first cycle:
 file bytes where a segment has them, zero elsewhere. The image column (§8) and the trace's initial

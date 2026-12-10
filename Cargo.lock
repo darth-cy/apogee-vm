@@ -132,18 +132,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "artifact-dump"
-version = "0.1.0"
-dependencies = [
- "constants",
- "isa",
- "loader",
- "postcard",
- "program",
- "test-support",
-]
-
-[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -25,7 +25,6 @@ members = [
     "tools/kat-gen",
     "tools/bench",
     "tools/profiler",
-    "tools/artifact-dump",
     "tools/test-support",
     "tools/falcon512/rust",
     "tools/mpt",

@@ -1,10 +1,9 @@
 # Tools
 
 The binaries around the prover and verifier, none on a proof path: `bench` measures components
-(§1), `profiler` counts a guest's cycles (§2),
-`checker` validates circuits and the global transcript (§4), `artifact-dump` exports a guest's
-`ProgramImage` (§5), `verifier` checks a final proof from files (§6), `kat-gen` writes the
-committed reference vectors (§7), a generator outside the workspace is a reference oracle (§8), and
+(§1), `profiler` counts a guest's cycles (§2), `checker` validates circuits and the global
+transcript (§4), `verifier` checks a final proof from files (§6), `kat-gen` writes the committed
+reference vectors (§7), a generator outside the workspace is a reference oracle (§8), and
 `tools/mpt` builds tables' tries, roots and proofs on the host (§9); §10 lists the K-shard
 pipeline's dev-box gate.
 
@@ -79,25 +78,6 @@ chunks, [transcript.md](spec/transcript.md) §3) or `squeeze <TAG>`, and holds i
 `expected_global_tape`: G1–G9 ([proof.md](spec/proof.md) §2) written from the statement's shape,
 sharing nothing with `verifier_core::global_commit`. It returns the tape or the first line out of
 order, and checks the script, not the values, which the log does not carry.
-
-## 5. artifact-dump
-
-```text
-cargo run -p artifact-dump -- <guest.elf> [--out <dir>]
-cargo run --release -p artifact-dump -- tables <guest.elf>
-```
-
-The first writes `<name>.img`, the ELF's `ProgramImage` in its `postcard` wire form with nothing
-around it ([program.md](spec/program.md) §3), and `<name>.img.txt`, a report rendered from the
-image read back off those bytes, which must equal the loaded one or nothing is written: segments,
-the listing (address, length, encoding, expanded word), `.symtab` names marked as outside the
-artifact, and the artifact's and the ELF's SHA-256, which pin bytes and are not the program
-identity. `<name>` is the ELF's stem; `--out` defaults to the working directory.
-
-`tables` prints the `VmConfig`, each instruction's pc, `next_pc`, family, mnemonic and decoded
-fields, and the program identity, at `ProgramParams::defaults()` ([program.md](spec/program.md)
-§8), which commits every column it lists, and the image's file-byte span beside window 0's at the
-standard window height, 960 KiB from `RAM_ORIGIN` ([program.md](spec/program.md) §7).
 
 ## 6. The verifier CLI
 
