@@ -42,11 +42,11 @@
 //! 2^{μ−1} − X`, so at least `r⁻·(2^{μ−1} − X)`: its `ρ` lies in a band of
 //! `μ` ([`Bounds::band`]). The **superset** is that band over `μ` from the
 //! least single shard's to `⌈log₂ L_K⌉`, clipped to the least single shard's
-//! `ρ` and `⌈log₂ R_K⌉`. [`sampled`] finds classes batches do reach — every
+//! `ρ` and `⌈log₂ R_K⌉`. The tests sample classes batches do reach — every
 //! single-family batch of each length, and random mixes in random orders —
-//! a lower bound, which the tests hold inside the superset.
+//! a lower bound, and hold them inside the superset.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use constants::family;
 use pcs_verify::params::{Level, Schedule, Shape, D_C, D_F1, D_F2, Q_BITS};
@@ -314,19 +314,6 @@ fn ceil_log2(x: usize) -> u32 {
     x.next_power_of_two().trailing_zeros()
 }
 
-/// The class set's superset: for every `μ` of the bounds, every `ρ` of its
-/// band.
-pub fn superset(bounds: &Bounds) -> BTreeSet<(u32, u32)> {
-    let mut out = BTreeSet::new();
-    for mu in bounds.mu.0..=bounds.mu.1 {
-        let (lo, hi) = bounds.band(mu);
-        for rho in lo..=hi {
-            out.insert((mu, rho));
-        }
-    }
-    out
-}
-
 /// A template batch, as kind indices, for every `μ` of `bounds`' range that
 /// a schedule can plan (`pcs_verify::params::tail_of` gives its tail): `n`
 /// copies of one kind, the kinds walked from the largest single class down,
@@ -369,54 +356,4 @@ pub fn templates(kinds: &[Kind], bounds: &Bounds) -> Result<BTreeMap<u32, Vec<us
         Some(mu) => Err(mu),
         None => Ok(out),
     }
-}
-
-/// What [`sampled`] found: the classes, each with a batch that reaches it,
-/// and the batches the planner refused.
-#[derive(Clone, Debug, Default)]
-pub struct Sampled {
-    pub classes: BTreeMap<(u32, u32), Vec<usize>>,
-    pub refused: Vec<(Vec<usize>, String)>,
-    pub planned: usize,
-}
-
-/// Classes batches of at most `k` shards of `kinds` reach: every
-/// single-family batch of each length from 1 to `k` (the probe of
-/// `docs/spec/recursion.md` §6.4), and `random` mixes of random lengths in
-/// random orders from `seed`. A lower bound on the class set.
-pub fn sampled(kinds: &[Kind], k: usize, random: usize, seed: u64) -> Sampled {
-    let mut out = Sampled::default();
-    let try_batch = |batch: Vec<usize>, out: &mut Sampled| {
-        let ks: Vec<Kind> = batch.iter().map(|&i| kinds[i]).collect();
-        match class_of(&ks) {
-            Ok(c) => {
-                out.planned += 1;
-                // The shortest batch found for each class.
-                let e = out.classes.entry(c).or_insert_with(|| batch.clone());
-                if batch.len() < e.len() {
-                    *e = batch;
-                }
-            }
-            Err(e) => out.refused.push((batch, e.to_string())),
-        }
-    };
-    for i in 0..kinds.len() {
-        for n in 1..=k {
-            try_batch(vec![i; n], &mut out);
-        }
-    }
-    let mut state = seed | 1;
-    let mut next = || {
-        // xorshift64*
-        state ^= state >> 12;
-        state ^= state << 25;
-        state ^= state >> 27;
-        state.wrapping_mul(0x2545_f491_4f6c_dd1d)
-    };
-    for _ in 0..random {
-        let n = 1 + (next() as usize) % k;
-        let batch: Vec<usize> = (0..n).map(|_| (next() as usize) % kinds.len()).collect();
-        try_batch(batch, &mut out);
-    }
-    out
 }

@@ -16,7 +16,7 @@
 //! Each is a body, as `opening`'s are: it takes the state as values and
 //! reads the proof's messages at the call's data (a [`Cursor`]); the phase
 //! programs around it (D6) hold the state in the batch and node blobs.
-//! [`run`] runs them natively.
+//! [`run`] lays out their data for the node's native run.
 //!
 //! **The response shared** (`docs/spec/recursion.md` §6.4 item 2). The
 //! node's `TERMINAL` is [`split`]: it absorbs the response's lanes and reads

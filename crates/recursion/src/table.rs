@@ -824,29 +824,11 @@ const POSITIONS: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
 pub const OPENINGS_PIECES: [usize; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
 
 /// The generic opening's programs of a leaf (`docs/spec/recursion.md` §5.1,
-/// §6.4), emitted under the class's limits: `OPENINGS` at every position and
-/// piece, a `ROOT(μ)` at every position and a `ROOT_END(μ)` for each
-/// successor size `roots` gives — a plan at that `μ` and its `ρ` band —
-/// `PROFILE`, a `GROUP(κ)` a supported kind, and `OPENSLICE`. The tails,
-/// the shards and the fixed programs are [`table`]'s.
-pub fn generic_leaf(
-    g: &batch::Generic,
-    kinds: &[KindAt],
-    roots: &[(Plan, (usize, usize))],
-) -> Result<Vec<Entry>, TableError> {
-    let layout = crate::image::layout();
-    let phase = specs::phase(&layout.ledger);
-    let mut t = Emitted {
-        entries: Vec::new(),
-        index: BTreeMap::new(),
-        circuits: BTreeMap::new(),
-        rpc: 0,
-    };
-    generic_programs(&mut t, &phase, g, kinds, roots)?;
-    Ok(t.entries)
-}
-
-/// [`generic_leaf`]'s programs, added to `t`.
+/// §6.4), added to `t` under the class's limits: `OPENINGS` at every
+/// position and piece, a `ROOT(μ)` at every position and a `ROOT_END(μ)` for
+/// each successor size `roots` gives — a plan at that `μ` and its `ρ` band —
+/// `PROFILE`, a `GROUP(κ)` a supported kind, and `OPENSLICE`. The tails, the
+/// shards and the fixed programs are [`table`]'s.
 fn generic_programs(
     t: &mut Emitted,
     phase: &Spec,

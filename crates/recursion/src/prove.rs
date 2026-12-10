@@ -1,11 +1,11 @@
 //! A node's proof, `docs/spec/orchestration.md` §2.1: a class's node set up
 //! once ([`NodeSetup`]: its table, its image read and derived, the prover's
-//! setup), then each node of it planned and proved ([`prove_node`]): the
-//! native run laid out against the table (`docs/spec/recursion.md` §6.5),
-//! the image run over the plan's advice padded to the class's `k` windows
-//! ([`io`]) and proved as one batch under the class's node shape at the
-//! node's layer, and its journal read back from the proved statement.
-//! [`prove_leaf`] is a leaf's: at layer 1, then verified at its layer.
+//! setup), then each node of it planned and proved: the native run laid out
+//! against the table (`docs/spec/recursion.md` §6.5), the image run over the
+//! plan's advice padded to the class's `k` windows ([`io`]) and proved as
+//! one batch under the class's node shape at the node's layer, its journal
+//! read back from the proved statement, then verified at its layer: a
+//! leaf's at layer 1 ([`prove_leaf`]), a join's above ([`prove_join`]).
 //!
 //! A node proof is what its parent takes over (`docs/spec/proof.md` §10.5):
 //! its block, whose statement's input is the node's `NodeInput` and whose
@@ -201,7 +201,7 @@ pub fn io(input: &NodeInput, plan: &Plan) -> GuestIo {
 /// The proof is not verified here: a caller that hands it on unverified
 /// trusts the RX programs to be the native back end's, which the journal's
 /// equality checks only at the journal. [`prove_leaf`] verifies.
-pub fn prove_node(
+fn prove_node(
     node: &NodeSetup,
     input: &NodeInput,
     items: &[Item],
@@ -264,7 +264,7 @@ fn prove_planned(
 /// A leaf (`docs/spec/orchestration.md` §2.1, §3.1): the node of `node`'s
 /// class at layer 1 admitting `admitted`, over `items` — base blocks whole
 /// and opening batches of them, a closing's `Open` and `Close` — proved by
-/// [`prove_node`], then its block verified at layer 1 (`verify_block`, which
+/// `prove_node`, then its block verified at layer 1 (`verify_block`, which
 /// holds its own opening's setup claims), so that a leaf that does not
 /// verify is [`ProveError::Verify`] and never handed on. Its journal's
 /// claims, segments and setup claim are its items', which a caller holds to
@@ -425,10 +425,11 @@ fn child<'a>(
 
 #[cfg(test)]
 mod tests {
-    /// **`prove_final`'s two tables construct**, from the tables alone: the
-    /// leaf's, which `tests/capacity.rs` holds to `N22`, and the join's.
+    /// **`prove_final`'s two setups build**: the leaf's table, which
+    /// `tests/capacity.rs` holds to `N22`, and the join's, each image read
+    /// and derived and its setup committed. Nothing is proved.
     #[test]
-    fn the_node_tables_construct() {
-        super::node_tables();
+    fn the_node_setups_build() {
+        super::node_setups().expect("the leaf's and the join's setups");
     }
 }

@@ -1,9 +1,10 @@
-//! The node run natively, `docs/spec/recursion.md` §6.2: [`run`] runs §4's
-//! steps over the items in order — `START`, each item's calls, a `FLIP`
-//! after every phase call, `FINISH` — every one a [`Native`] call over one
-//! RAM, the ledger's two slots and the public windows in it. It answers with
-//! the journal `FINISH` wrote, the lists beside it, and every call's data and
-//! record: the node's verifier without the VM, and the plan's source (§6.5).
+//! The node run natively, `docs/spec/recursion.md` §6.2: [`run_in`] runs
+//! §4's steps over the items in order — `START`, each item's calls, a
+//! `FLIP` after every phase call, `FINISH` — every one a [`Native`] call
+//! over one RAM, the ledger's two slots and the public windows in it. It
+//! answers with the journal `FINISH` wrote, the lists beside it, and every
+//! call's data and record: the node's verifier without the VM, and the
+//! plan's source (§6.5).
 //!
 //! Each call's data is laid out here as an honest prover lays it — `R`, the
 //! blobs the program reads, then its own lanes — from the items and the
@@ -28,8 +29,8 @@
 //! the calls, each named by `crate::table::names` as the leaf's table names
 //! its program.
 //!
-//! [`run_watched`] shows a test each call's lanes before the call runs on
-//! them, to alter as a prover lying in the advice would (§6.6 item 2).
+//! [`run_join_watched`] shows a test each call's lanes before the call runs
+//! on them, to alter as a prover lying in the advice would (§6.6 item 2).
 
 use std::sync::Arc;
 
@@ -230,53 +231,22 @@ pub struct Run {
 }
 
 /// The node of `input` over `items` at the leaf's parameters `leaf`,
-/// natively, in [`Layout::native`]: its journal, lists and calls, or the
-/// first refusal.
-pub fn run(input: &NodeInput, leaf: &Leaf, items: &[Item]) -> Result<Run, Refusal> {
-    run_in(Layout::native(), input, leaf, items)
-}
-
-/// [`run`] in `layout`.
+/// natively, in `layout`: its journal, lists and calls, or the first
+/// refusal.
 pub fn run_in(
     layout: Layout,
     input: &NodeInput,
     leaf: &Leaf,
     items: &[Item],
 ) -> Result<Run, Refusal> {
-    run_with(layout, input, leaf, items, None)
+    run_items(layout, input, leaf, items, &[], None)
 }
 
-/// What [`run_watched`] shows of each call before it runs: the call's index
-/// in [`Run::calls`], its program, and the lanes laid out at its data
+/// What [`run_join_watched`] shows of each call before it runs: the call's
+/// index in [`Run::calls`], its program, and the lanes laid out at its data
 /// pointer, which the watcher may change in place, as a prover lying in the
 /// advice would.
 pub type Watch = Box<dyn FnMut(usize, &str, &mut [Fp])>;
-
-/// [`run_in`], every call but `START` shown to `watch` before it runs and
-/// run on the lanes `watch` leaves (`docs/spec/recursion.md` §6.6 item 2):
-/// a test lays out the advice of a run that refuses from the calls `watch`
-/// saw, the refused one last, and holds the RX run of an altered advice to
-/// the native one. [`Run::calls`] holds the lanes each call ran on.
-pub fn run_watched(
-    layout: Layout,
-    input: &NodeInput,
-    leaf: &Leaf,
-    items: &[Item],
-    watch: Watch,
-) -> Result<Run, Refusal> {
-    run_with(layout, input, leaf, items, Some(watch))
-}
-
-/// [`run_in`], each call shown to `watch` where there is one.
-fn run_with(
-    layout: Layout,
-    input: &NodeInput,
-    leaf: &Leaf,
-    items: &[Item],
-    watch: Option<Watch>,
-) -> Result<Run, Refusal> {
-    run_items(layout, input, leaf, items, &[], watch)
-}
 
 /// The node of `input` over `items`, a join's closing the blocks of
 /// `closings` among its children's segments (`docs/spec/recursion.md`
@@ -290,9 +260,12 @@ pub fn run_join(
     run_join_in(Layout::native(), input, leaf, children, closings)
 }
 
-/// [`run_join_in`], each call shown to `watch` before it runs, as
-/// [`run_watched`] shows a leaf's: a test's view of a join's calls, which
-/// it lays out again and holds the RX run to.
+/// [`run_join_in`], every call but `START` shown to `watch` before it runs
+/// and run on the lanes `watch` leaves (`docs/spec/recursion.md` §6.6 item
+/// 2): a test lays out the advice of a run that refuses from the calls
+/// `watch` saw, the refused one last, and holds the RX run of an altered
+/// advice to the native one. [`Run::calls`] holds the lanes each call ran
+/// on. A leaf's run is a join's of no closing.
 pub fn run_join_watched(
     layout: Layout,
     input: &NodeInput,
@@ -409,7 +382,7 @@ struct Runner {
     setup: Arc<[Fp]>,
     calls: Vec<Call>,
     segments: Vec<verifier_core::Segment>,
-    /// [`run_watched`]'s watcher, shown each call before it runs.
+    /// [`run_join_watched`]'s watcher, shown each call before it runs.
     watch: Option<Watch>,
     /// The lanes the call in progress runs on, where the watcher saw them:
     /// what its [`Call`] keeps.

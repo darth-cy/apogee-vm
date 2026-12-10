@@ -21,11 +21,16 @@
 
 #[path = "../../pcs/tests/common/mod.rs"]
 mod batches;
+mod drivers;
 
 use std::sync::OnceLock;
 
 use batches::{batch, open, shards, Batch, FIVE};
 use constants::transcript_tags::{PCS_CHALLENGE, PCS_MESSAGE};
+use drivers::{
+    fresh, generic_run, kinds_of, merge_pair, merge_pair_native, terminal, terminal_run, Ended,
+    Fixed, Folded,
+};
 use field::{Fp, Fp2};
 use pcs_verify::params::{euclid_cap, Terminal as Params, FAMILY_64};
 use pcs_verify::proof::{Merge, Proof, Terminal};
@@ -37,13 +42,9 @@ use pcs_verify::SETUP_VARS;
 use pcs_verify::{check_claim, setup_eval, verify, Schedule, SetupClaim, Shape, Shard};
 use poly::eq_table;
 use recursion::programs::open::run::Refusal;
-use recursion::programs::opening::generic::{run as generic_run, Fixed};
-use recursion::programs::opening::run::{fresh, kinds_of, Folded};
 use recursion::programs::opening::terms::profile_len;
 use recursion::programs::opening::{Kind, Passed, Plan, Successor, CARRY};
-use recursion::programs::terminal::run::{
-    merge_pair, merge_pair_native, merge_transcript, run, terminal, Ended,
-};
+use recursion::programs::terminal::run::merge_transcript;
 use recursion::programs::terminal::{trace_weights, Term, MERGE};
 use recursion::{Builder, Native, Saved, Tape};
 use transcript::Transcript;
@@ -155,7 +156,7 @@ fn node(o: &Opened, proof: &Proof) -> Result<(Folded, Ended), Refusal> {
     let sh = shards(&o.batch);
     let folded = generic_run(&o.kinds(&sh), &sh, proof, 0, fresh(), fixed_of(o))?;
     let last = proof.folds.last().expect("a proof has its folds");
-    let ended = run(
+    let ended = terminal_run(
         &schedule(&o.batch),
         &folded,
         &last.successor,
@@ -325,7 +326,7 @@ fn misshapen() -> Vec<(&'static str, Change)> {
 /// The node's `TERMINAL` of `proof` after the honest folds `folded`.
 fn after_folds(s: &Schedule, folded: &Folded, proof: &Proof) -> Result<Ended, Refusal> {
     let images = &proof.folds.last().expect("a fold").successor;
-    run(s, folded, images, &proof.terminal)
+    terminal_run(s, folded, images, &proof.terminal)
 }
 
 #[test]
@@ -397,11 +398,11 @@ fn images_not_the_last_folds_successor_are_refused() {
     let s = schedule(&o.batch);
     let (folded, _) = node(o, proof).expect("accepted");
     let honest = &proof.folds.last().expect("a fold").successor;
-    assert!(run(&s, &folded, honest, &proof.terminal).is_ok());
+    assert!(terminal_run(&s, &folded, honest, &proof.terminal).is_ok());
     for (i, j) in [(0, 0), (honest.len() - 1, 17)] {
         let mut images = honest.clone();
         bump_lane(&mut images[i][j]);
-        match run(&s, &folded, &images, &proof.terminal) {
+        match terminal_run(&s, &folded, &images, &proof.terminal) {
             Err(Refusal::Call(fail)) => assert_eq!(fail.class, CARRY, "image {i}, lane {j}"),
             other => panic!("image {i}, lane {j}: {other:?}"),
         }
@@ -409,7 +410,7 @@ fn images_not_the_last_folds_successor_are_refused() {
     let mut images = honest.clone();
     images.pop();
     assert_eq!(
-        run(&s, &folded, &images, &proof.terminal),
+        terminal_run(&s, &folded, &images, &proof.terminal),
         Err(Refusal::Plan(VerifyError::Opening(
             "the terminal's inner images have the wrong shape"
         )))

@@ -14,7 +14,7 @@
 //!
 //! [`Native::call`] runs one call: it names the program, points `dp`, and
 //! keeps the call's stores only if every assertion held. The node's run,
-//! [`run`], is §4's steps over such calls (`crate::node::run`).
+//! [`run_in`], is §4's steps over such calls (`crate::node::run`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -30,8 +30,7 @@ use verifier_core::VerifyError;
 use crate::builder::{reachable, At, Builder, Class, Lane, Saved, LANE_BYTES};
 
 pub use crate::node::run::{
-    failure, run, run_in, run_join_watched, run_watched, verdict, Call, Item, LeafBatch, Refusal,
-    Run, Watch,
+    failure, run_in, run_join_watched, verdict, Call, Item, LeafBatch, Refusal, Run, Watch,
 };
 
 /// A lane is at or above `p`: no load reads it (rx.md §4.1).

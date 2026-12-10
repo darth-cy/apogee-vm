@@ -1,11 +1,76 @@
 //! The leaf's class set (`docs/spec/recursion.md` §6.4): the superset holds
 //! every class the native planner gives a sampled batch, at every `K`.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use pcs_verify::params::Schedule;
 use pcs_verify::relation::Layout;
-use recursion::classes::{class_of, kind_of, sampled, standard_pairs, superset, Bounds, Parts};
+use recursion::classes::{class_of, kind_of, standard_pairs, Bounds, Parts};
 use recursion::table::Leaf;
 use verifier_core::Kind;
+
+/// The class set's superset: for every `μ` of the bounds, every `ρ` of its
+/// band.
+fn superset(bounds: &Bounds) -> BTreeSet<(u32, u32)> {
+    let mut out = BTreeSet::new();
+    for mu in bounds.mu.0..=bounds.mu.1 {
+        let (lo, hi) = bounds.band(mu);
+        for rho in lo..=hi {
+            out.insert((mu, rho));
+        }
+    }
+    out
+}
+
+/// What [`sampled`] found: the classes, each with a batch that reaches it,
+/// and the batches the planner refused.
+#[derive(Clone, Debug, Default)]
+struct Sampled {
+    classes: BTreeMap<(u32, u32), Vec<usize>>,
+    refused: Vec<(Vec<usize>, String)>,
+    planned: usize,
+}
+
+/// Classes batches of at most `k` shards of `kinds` reach: every
+/// single-family batch of each length from 1 to `k` (the probe of
+/// `docs/spec/recursion.md` §6.4), and `random` mixes of random lengths in
+/// random orders from `seed`. A lower bound on the class set.
+fn sampled(kinds: &[Kind], k: usize, random: usize, seed: u64) -> Sampled {
+    let mut out = Sampled::default();
+    let try_batch = |batch: Vec<usize>, out: &mut Sampled| {
+        let ks: Vec<Kind> = batch.iter().map(|&i| kinds[i]).collect();
+        match class_of(&ks) {
+            Ok(c) => {
+                out.planned += 1;
+                // The shortest batch found for each class.
+                let e = out.classes.entry(c).or_insert_with(|| batch.clone());
+                if batch.len() < e.len() {
+                    *e = batch;
+                }
+            }
+            Err(e) => out.refused.push((batch, e.to_string())),
+        }
+    };
+    for i in 0..kinds.len() {
+        for n in 1..=k {
+            try_batch(vec![i; n], &mut out);
+        }
+    }
+    let mut state = seed | 1;
+    let mut next = || {
+        // xorshift64*
+        state ^= state >> 12;
+        state ^= state << 25;
+        state ^= state >> 27;
+        state.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    };
+    for _ in 0..random {
+        let n = 1 + (next() as usize) % k;
+        let batch: Vec<usize> = (0..n).map(|_| (next() as usize) % kinds.len()).collect();
+        try_batch(batch, &mut out);
+    }
+    out
+}
 
 fn kinds() -> Vec<Kind> {
     standard_pairs()

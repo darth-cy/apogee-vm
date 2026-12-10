@@ -430,10 +430,10 @@ fn the_data_terms_are_local_contract_and_weights() {
 
 #[path = "../../pcs/tests/common/mod.rs"]
 mod batches;
+mod drivers;
 
 use batches::{batch, open, shards, FIVE};
-use recursion::programs::opening::generic::{run as generic_run, Fixed};
-use recursion::programs::opening::run::{fresh, kinds_of};
+use drivers::{fresh, generic_run, kinds_of, Fixed};
 
 const ONE: [(u32, &[usize]); 1] = [(12, &[3, 2])];
 const THREE: [(u32, &[usize]); 3] = [(12, &[150, 100]), (13, &[3, 1, 2]), (13, &[3, 1, 2])];
@@ -653,64 +653,4 @@ fn the_generic_phase_programs_emit() {
             nb::slice_generic(b, &ledger, &g, first);
         });
     }
-}
-
-/// `table::generic_leaf` at the supported pairs and `K = 8`: a root for each
-/// successor size the sampled classes reach, every program named once, and
-/// the opening's programs below `N22`'s `RX_ARITH` height together.
-#[test]
-fn the_generic_leaf_table_builds() {
-    use recursion::class;
-    use recursion::classes::{kind_of, sampled, standard_pairs, Bounds};
-    use recursion::node::batch::Generic;
-    use recursion::programs::opening::data::rank_steps;
-    use recursion::table::generic_leaf;
-
-    let kinds: Vec<Kind> = standard_pairs()
-        .iter()
-        .filter_map(|&(f, h)| kind_of(f, h))
-        .collect();
-    let ats: Vec<KindAt> = kinds.iter().map(|k| KindAt::of(k).unwrap()).collect();
-    let root = ats[0].level.clone();
-    let (first, steps) = rank_steps(&root);
-    let longest = kinds
-        .iter()
-        .max_by_key(|k| profile_len(&root_plan(k)))
-        .unwrap();
-    let plan_longest = root_plan(longest);
-    let g = Generic {
-        root,
-        mu_max: 36,
-        rho_max: 24,
-        fold_digits: ats.iter().map(|a| a.level.fold_digits).max().unwrap(),
-        profile: profile_len(&plan_longest),
-        fd: (first + steps.iter().map(|s| s.1).sum::<usize>()) * 256,
-        plan: plan_longest,
-    };
-    let k = 8;
-    let bounds = Bounds::new(&kinds, k);
-    let all = sampled(&kinds, k, 60, 3);
-    let mut roots = std::collections::BTreeMap::new();
-    for (c, batch) in &all.classes {
-        roots.entry(c.0).or_insert_with(|| {
-            let ks: Vec<Kind> = batch.iter().map(|&i| kinds[i]).collect();
-            let plan = Plan::new(schedule(&ks).expect("a sampled batch plans"), 0);
-            (plan, bounds.band(c.0))
-        });
-    }
-    let roots: Vec<_> = roots
-        .into_values()
-        .map(|(p, (lo, hi))| (p, (lo as usize, hi as usize)))
-        .collect();
-    let entries = generic_leaf(&g, &ats, &roots).expect("the generic leaf's programs emit");
-    let names: std::collections::BTreeSet<&str> =
-        entries.iter().map(|e| e.program.name.as_str()).collect();
-    assert_eq!(names.len(), entries.len(), "every program named once");
-    let arith: u64 = entries.iter().map(|e| e.rows().arith).sum();
-    let height = class::HEIGHTS.arith;
-    println!(
-        "the generic leaf's opening programs: {} programs, {arith} RX_ARITH of {height}",
-        entries.len()
-    );
-    assert!(arith < height, "the opening's programs fit N22 together");
 }

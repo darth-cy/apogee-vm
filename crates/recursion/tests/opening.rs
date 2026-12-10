@@ -14,18 +14,18 @@
 
 #[path = "../../pcs/tests/common/mod.rs"]
 mod batches;
+mod drivers;
 
 use std::sync::OnceLock;
 
 use batches::{batch, open, shards, Batch, FIVE};
+use drivers::{fresh, generic_run, kinds_of, Fixed, Folded};
 use field::{Fp, Fp2};
 use pcs_verify::proof::Proof;
 use pcs_verify::relation::Layout;
 use pcs_verify::verify::log2_ceil;
 use pcs_verify::{verify, Commitment, Schedule, Shape, Shard};
 use recursion::programs::open::run::Refusal;
-use recursion::programs::opening::generic::{run as generic_run, Fixed};
-use recursion::programs::opening::run::{fresh, kinds_of, Folded};
 use recursion::programs::opening::terms::profile_len;
 use recursion::programs::opening::{Kind, Plan, COMMITMENT_TAGS};
 use recursion::programs::shard::run::claim_link as claim_link_native;

@@ -9,10 +9,10 @@
 //!   the plan laid; and the journal the executor returns is the native run's.
 //!   Every program kind the native run calls is compared.
 //! - **Refusal for refusal.** The advice altered at one call, as a prover
-//!   lying in it would alter it (`native::run_watched`), the RX run refuses
-//!   at the slot of the call the native run refuses at, or both accept with
-//!   the same values: the first and last lane of each program variant's
-//!   first call.
+//!   lying in it would alter it (`native::run_join_watched`), the RX run
+//!   refuses at the slot of the call the native run refuses at, or both
+//!   accept with the same values: the first and last lane of each program
+//!   variant's first call.
 //! - **`host::check`.** The leaf's execution over the plan's advice passes
 //!   the circuit check, every shard held to its circuit, committing nothing.
 //!

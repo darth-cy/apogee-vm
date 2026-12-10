@@ -10,35 +10,30 @@
 //! node reads a proof only as its plan lays it out, so such a proof has no
 //! advice; every value the proof carries is the programs' to check.
 
-use constants::guest_memory::ADVICE_ORIGIN;
 use field::{Fp, Fp2};
 use pcs_verify::params::{Method, SETUP_VARS};
 use pcs_verify::proof::{Fold, Round};
-use pcs_verify::{SetupClaim, Shape, Shard};
-use transcript::Digest as LaneDigest;
+use pcs_verify::{Shape, Shard};
 use verifier_core::VerifyError;
 
-use super::{Claim, Kind, Passed, Plan};
-use crate::builder::{Builder, Saved};
-use crate::native::{Native, Tape};
-use crate::programs::frame::Cursor;
+use super::Plan;
 use crate::programs::open::run::Refusal;
 
 /// A refusal of the plan's, `pcs_verify::verify`'s message.
-pub(crate) fn refused(why: &'static str) -> Refusal {
+pub fn refused(why: &'static str) -> Refusal {
     Refusal::Plan(VerifyError::Opening(why))
 }
 
 /// A call's lanes as the plan lays them.
 #[derive(Default)]
-pub(crate) struct Lay(pub(crate) Vec<Fp>);
+pub struct Lay(pub Vec<Fp>);
 
 impl Lay {
-    pub(crate) fn lanes(&mut self, xs: &[Fp]) {
+    pub fn lanes(&mut self, xs: &[Fp]) {
         self.0.extend_from_slice(xs);
     }
 
-    pub(crate) fn exts(&mut self, xs: &[Fp2]) {
+    pub fn exts(&mut self, xs: &[Fp2]) {
         for x in xs {
             self.0.extend([x.c0, x.c1]);
         }
@@ -60,7 +55,7 @@ pub(crate) fn degrees(rounds: &[Round], deg: usize) -> Result<(), Refusal> {
 }
 
 /// `check` of `pcs_verify::verify`: `why` unless `ok`.
-pub(crate) fn check(ok: bool, why: &'static str) -> Result<(), Refusal> {
+pub fn check(ok: bool, why: &'static str) -> Result<(), Refusal> {
     match ok {
         true => Ok(()),
         false => Err(refused(why)),
@@ -69,7 +64,7 @@ pub(crate) fn check(ok: bool, why: &'static str) -> Result<(), Refusal> {
 
 /// Fold `plan`'s messages `f` in its program's order, each count and
 /// length held to the schedule's as `verify`'s `fold` holds them.
-pub(crate) fn lay_fold(plan: &Plan, f: &Fold, w: &mut Lay) -> Result<(), Refusal> {
+pub fn lay_fold(plan: &Plan, f: &Fold, w: &mut Lay) -> Result<(), Refusal> {
     let l = plan.level();
     check(
         f.tensor.is_some() == (l.method == Method::Trace),
@@ -194,87 +189,4 @@ pub fn shapes(shards: &[Shard]) -> Result<Vec<Shape>, Refusal> {
         )?;
     }
     Ok(shapes)
-}
-
-/// The kinds of a batch of synthetic shards, which name no family: shard
-/// `i`'s commitments are of the groups `groups[i]` names, `0` (`M`), `1`
-/// (`W`) and `2` (`S`), ascending, as a circuit's committed layout orders
-/// them (`verifier_core::committed_groups`). A kind comes from the circuit,
-/// here the caller's, never from a shard's commitments counted in order:
-/// `INIT_TEARDOWN`'s two are `M` and `S`, `[2, 0, 1]`
-/// (`docs/spec/recursion.md` §5.1 item 4).
-pub fn kinds_of(shards: &[Shard], groups: &[&[usize]]) -> Vec<Kind> {
-    assert_eq!(shards.len(), groups.len(), "one group list a shard");
-    shards
-        .iter()
-        .zip(groups)
-        .map(|(sh, at)| {
-            assert_eq!(sh.commitments.len(), at.len(), "a group a commitment");
-            assert!(
-                at.windows(2).all(|w| w[0] < w[1]) && at.iter().all(|&k| k < 3),
-                "groups among M, W, S, ascending"
-            );
-            let mut columns = [0; 3];
-            for (&k, c) in at.iter().zip(&sh.commitments) {
-                columns[k] = c.1;
-            }
-            Kind {
-                num_vars: sh.point.len() as u32,
-                columns,
-            }
-        })
-        .collect()
-}
-
-/// A fresh sponge's state, where a batch transcript starts.
-pub fn fresh() -> Saved<Fp2> {
-    let mut n = Native::new(Tape::default());
-    let sp = n.fresh();
-    n.save(sp)
-}
-
-/// What the folds leave the terminal and the merge (D5b).
-#[derive(Clone, Debug)]
-pub struct Folded {
-    /// Every fold's setup claim, in transcript order.
-    pub claims: Vec<SetupClaim>,
-    /// The last fold's claim on its successor, and the successor's chain:
-    /// the terminal's claim and its images'.
-    pub last: Passed<Fp2>,
-    /// The batch transcript after the last fold's last message.
-    pub sponge: Saved<Fp2>,
-    /// The consumer claim chain, a link a shard from 0.
-    pub chain: LaneDigest,
-    /// Each call's program, in order.
-    pub calls: Vec<String>,
-}
-
-/// One call over the lanes `lanes`, `body` reading them from `dp`.
-pub(crate) fn call<T>(
-    native: &mut Native,
-    name: String,
-    lanes: &[Fp],
-    body: impl FnOnce(&mut Native, &mut Cursor) -> T,
-) -> Result<T, Refusal> {
-    let tape = native.tape_mut();
-    tape.advice = lanes
-        .iter()
-        .flat_map(|x| x.to_u64().to_le_bytes())
-        .collect();
-    native
-        .call(name, ADVICE_ORIGIN, |b| body(b, &mut Cursor(0)))
-        .map_err(Refusal::Call)
-}
-
-/// A carried sponge's lanes.
-pub(crate) fn sponge_lanes(s: &Saved<Fp2>) -> Vec<Fp> {
-    s.lanes.iter().map(|x| x.c0).collect()
-}
-
-/// A claim of values as `pcs_verify` holds one.
-pub(crate) fn setup_claim(c: &Claim<Fp2>) -> SetupClaim {
-    SetupClaim {
-        rho: core::array::from_fn(|j| c.rho[j]),
-        s: c.s,
-    }
 }

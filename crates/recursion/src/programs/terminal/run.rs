@@ -1,8 +1,8 @@
-//! The terminal and the merges run natively (`docs/spec/recursion.md` §6.2,
-//! §6.5): `TERMINAL` after an opening's folds, in the batch transcript they
-//! leave, and `MERGE` of two setup claims, each a [`Native`] call whose
-//! advice is the state the calls before it left — where the node's blobs
-//! hold it — then the call's data, laid out here from a `pcs_verify` proof.
+//! The terminal's and the merges' data for the node's native run
+//! (`docs/spec/recursion.md` §6.2, §6.5): `TERMINAL`'s after an opening's
+//! folds, its response's walk's and `MERGE`'s of two setup claims, each
+//! call's laid out here from a `pcs_verify` proof after the state the calls
+//! before it left, where the node's blobs hold it.
 //!
 //! As `opening::run`'s, the plan refuses, before the call and with
 //! `pcs_verify::verify`'s class and message, a message whose count or length
@@ -11,59 +11,22 @@
 //! what that refuses is refused with `verify`'s message. Every value the proof
 //! carries is the programs' to check.
 //!
-//! [`run`] and [`terminal`] run `TERMINAL` as the node does, its response a
-//! walk of calls of its own (`docs/spec/recursion.md` §6.4 item 2,
-//! `programs::response`).
-//!
 //! No native verifier merges two claims as a node does: [`merge_transcript`]
-//! and [`merge_pair_native`] are `MERGE`'s counterpart, the transcript a
-//! merge of two claims is proved in and `setup::merge` over it.
+//! is the transcript a merge of two claims is proved in, and `setup::merge`
+//! over it is `MERGE`'s counterpart.
 
 use constants::transcript_tags::CLAIM_MERGE;
-use field::{Fp, Fp2};
+use field::Fp;
 use pcs_verify::params::SETUP_VARS;
 use pcs_verify::proof::{Merge, Terminal};
 use pcs_verify::verify::response;
-use pcs_verify::{Error, Schedule, SetupClaim};
-use transcript::{Transcript, WIDTH};
+use pcs_verify::SetupClaim;
+use transcript::Transcript;
 
-use super::{merge_pair as merge_pair_body, merge_split, split as split_body, Term};
-use crate::builder::{Builder, Saved};
-use crate::native::{Native, Tape};
-use crate::programs::frame::{native_lanes, Cursor};
+use super::Term;
 use crate::programs::open::run::Refusal;
-use crate::programs::opening::run::{
-    call, check, degrees, refused, setup_claim, sponge_lanes, Folded, Lay,
-};
-use crate::programs::opening::{Claim, Passed};
-use crate::programs::response::{
-    end, last_lanes, piece, pieces, walk_lanes, Deferred, Walk, SPLIT_BITS,
-};
-use crate::table::names;
-
-/// What `TERMINAL` leaves: the terminal's setup claim `(ρ_T, s_T)`, and the
-/// merge of the proof's claims `(ρ*, s*)`, `pcs_verify::verify`'s answer,
-/// which `MERGE` takes into the node's running claim.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Ended {
-    pub terminal: SetupClaim,
-    pub claim: SetupClaim,
-}
-
-/// A claim's lanes as a blob holds it: `ρ` then `s`, two lanes a value.
-fn lay_claim<const N: usize>(c: &SetupClaim<N>, w: &mut Lay) {
-    w.exts(&c.rho);
-    w.exts(&[c.s]);
-}
-
-/// A claim of `n` variables whose lanes lie at the cursor.
-fn load_claim(b: &mut Native, n: usize, cur: &mut Cursor) -> Claim<Fp2> {
-    let xs = b.load_ext(cur.take(2 * (n + 1)), n + 1);
-    Claim {
-        rho: xs[..n].to_vec(),
-        s: xs[n],
-    }
-}
+use crate::programs::opening::run::{check, degrees, refused, Lay};
+use crate::programs::response::{last_lanes, pieces, walk_lanes, SPLIT_BITS};
 
 /// The response's lanes as the node reads them (R7): the `⌈N_z/k⌉` lanes its
 /// Rice `code` encodes.
@@ -90,7 +53,7 @@ pub fn fields(term: &Term, packed: &[Fp]) -> Vec<Fp> {
 /// The response's walk's data, a call's each: its lanes, then, for a field
 /// below 16 bits, their fields, the bulk pieces' then the end's
 /// (`programs::response`).
-pub(crate) fn lay_walk(term: &Term, p: &Terminal) -> Result<Vec<Vec<Fp>>, Refusal> {
+pub fn lay_walk(term: &Term, p: &Terminal) -> Result<Vec<Vec<Fp>>, Refusal> {
     let packed = lanes_of(term, &p.response)?;
     let (bits, k, _) = term.lanes();
     let (bulk, r) = pieces(term.tm.m, k);
@@ -114,7 +77,7 @@ pub(crate) fn lay_walk(term: &Term, p: &Terminal) -> Result<Vec<Vec<Fp>>, Refusa
 /// its messages — each count and length held to the terminal's as
 /// `verify::terminal` holds them, in its order; the response's lanes, but not
 /// their fields, which the walk reads ([`lay_walk`]).
-pub(crate) fn lay_split(
+pub fn lay_split(
     term: &Term,
     images: &[Vec<Fp>],
     p: &Terminal,
@@ -173,146 +136,12 @@ pub(crate) fn lay_split(
 
 /// A merge's data, its `n` rounds and `s*`, held as `setup::merge` holds
 /// them.
-pub(crate) fn lay_merge(n: usize, p: &Merge, w: &mut Lay) -> Result<(), Refusal> {
+pub fn lay_merge(n: usize, p: &Merge, w: &mut Lay) -> Result<(), Refusal> {
     check(p.rounds.len() == n, "the merge has the wrong rounds")?;
     degrees(&p.rounds, 2)?;
     w.rounds(&p.rounds);
     w.exts(&[p.s]);
     Ok(())
-}
-
-/// `TERMINAL` natively as the node runs it, after `folded`, the folds of an
-/// opening under `schedule`: in the batch transcript they leave, on the last
-/// fold's claim, `images` read as the successor it passed on — the last
-/// fold's — and with every fold's setup claim, which its merge takes before
-/// the terminal's. The terminal and the merge are one call, the response's
-/// walk a call a piece and its end one more, the walk's state and the
-/// deferred checks carried through each call's advice. Returns what the
-/// terminal leaves, or the first refusal, the plan's or a call's.
-pub fn run(
-    schedule: &Schedule,
-    folded: &Folded,
-    images: &[Vec<Fp>],
-    p: &Terminal,
-) -> Result<Ended, Refusal> {
-    let term = Term::new(schedule);
-    assert_eq!(folded.claims.len(), term.folds, "a setup claim a fold");
-    let mut w = Lay(sponge_lanes(&folded.sponge));
-    w.lanes(&native_lanes(&folded.last.lanes()));
-    for c in &folded.claims {
-        lay_claim(c, &mut w);
-    }
-    lay_split(&term, images, p, &mut w)?;
-    lay_merge(SETUP_VARS, &p.merge, &mut w)?;
-    let data = lay_walk(&term, p)?;
-    let (pos_a, pos_s) = (folded.sponge.absorbed, folded.sponge.squeezed);
-    let mut native = Native::new(Tape::default());
-    let (t, walk, deferred) = call(&mut native, "TERMINAL".into(), &w.0, |b, cur| {
-        let (sp, _) = b.restore_load(cur.take(WIDTH), pos_a, pos_s);
-        let last = Passed::load(b, term.vars(), true, cur);
-        let mut claims: Vec<Claim<Fp2>> = (0..term.folds).map(|_| Claim::load(b, cur)).collect();
-        let (split, mut sp) = split_body(b, &term, sp, &last, cur);
-        claims.push(split.claim.clone());
-        let (merged, closes) = merge_split(b, &mut sp, &claims, cur);
-        let mut d = split.deferred;
-        d.merge = closes;
-        d.claim = merged;
-        let mut walk = split.walk;
-        walk.deferred = d.seal(b);
-        (split.claim, walk, d)
-    })?;
-    let m = walk_native(&mut native, &term, walk, &deferred, &data)?;
-    Ok(Ended {
-        terminal: setup_claim(&t),
-        claim: setup_claim(&m),
-    })
-}
-
-/// The response's walk natively: `RESPONSE(w, n)` a bulk piece, then
-/// `RESPONSE_END(w, r)`, each a call over the walk's state, the end's over
-/// the deferred checks too, then its data. The end's answer, or the first
-/// refusal.
-fn walk_native(
-    native: &mut Native,
-    term: &Term,
-    start: Walk<Fp2>,
-    deferred: &Deferred<Fp2>,
-    data: &[Vec<Fp>],
-) -> Result<Claim<Fp2>, Refusal> {
-    let (bits, k, _) = term.lanes();
-    let (bulk, r) = pieces(term.tm.m, k);
-    let mut walk = start;
-    for (&n, d) in bulk.iter().zip(data) {
-        let mut w = Lay(native_lanes(&walk.lanes()));
-        w.lanes(d);
-        walk = call(native, names::response(bits, n), &w.0, |b, cur| {
-            let mut next = Walk::load(b, cur);
-            piece(b, bits, n, &mut next, cur);
-            next
-        })?;
-    }
-    let mut w = Lay(native_lanes(&walk.lanes()));
-    w.lanes(&native_lanes(&deferred.lanes()));
-    w.lanes(data.last().expect("the end's data"));
-    call(native, names::response_end(bits, r), &w.0, |b, cur| {
-        let mut last = Walk::load(b, cur);
-        end(b, bits, r, &mut last, cur)
-    })
-}
-
-/// The terminal alone, natively as the node runs it: `TERMINAL`'s terminal
-/// without its merge, then the response's walk, on the claim `last`, in the
-/// transcript `sponge` after a final fold that absorbed `images` as its
-/// successor. Returns its setup claim, as `pcs_verify::verify::terminal`
-/// does, or the first refusal.
-pub fn terminal(
-    term: &Term,
-    sponge: &Saved<Fp2>,
-    last: &Passed<Fp2>,
-    images: &[Vec<Fp>],
-    p: &Terminal,
-) -> Result<SetupClaim, Refusal> {
-    let mut w = Lay(sponge_lanes(sponge));
-    w.lanes(&native_lanes(&last.lanes()));
-    lay_split(term, images, p, &mut w)?;
-    let data = lay_walk(term, p)?;
-    let (pos_a, pos_s) = (sponge.absorbed, sponge.squeezed);
-    let mut native = Native::new(Tape::default());
-    let (walk, deferred) = call(&mut native, "TERMINAL".into(), &w.0, |b, cur| {
-        let (sp, _) = b.restore_load(cur.take(WIDTH), pos_a, pos_s);
-        let last = Passed::load(b, term.vars(), true, cur);
-        let (split, _) = split_body(b, term, sp, &last, cur);
-        let mut walk = split.walk;
-        walk.deferred = split.deferred.seal(b);
-        (walk, split.deferred)
-    })?;
-    let t = walk_native(&mut native, term, walk, &deferred, &data)?;
-    Ok(setup_claim(&t))
-}
-
-/// `MERGE` natively: `next` merged into the running claim `running` by `p`,
-/// the claims laid out before the merge's rounds and `s*` as the node's
-/// blobs hold them. Over `N` variables: [`SETUP_VARS`] in a node, fewer
-/// under test, as `setup::merge` is.
-pub fn merge_pair<const N: usize>(
-    running: &SetupClaim<N>,
-    next: &SetupClaim<N>,
-    p: &Merge,
-) -> Result<SetupClaim<N>, Refusal> {
-    let mut w = Lay::default();
-    lay_claim(running, &mut w);
-    lay_claim(next, &mut w);
-    lay_merge(N, p, &mut w)?;
-    let mut native = Native::new(Tape::default());
-    let m = call(&mut native, "MERGE".into(), &w.0, |b, cur| {
-        let a = load_claim(b, N, cur);
-        let c = load_claim(b, N, cur);
-        merge_pair_body(b, &a, &c, cur)
-    })?;
-    Ok(SetupClaim {
-        rho: core::array::from_fn(|j| m.rho[j]),
-        s: m.s,
-    })
 }
 
 /// The transcript a merge of `next` into `running` runs in
@@ -331,15 +160,4 @@ pub fn merge_transcript<const N: usize>(
     let mut t = Transcript::new();
     t.append_ext(CLAIM_MERGE, &xs);
     t
-}
-
-/// `MERGE`'s native counterpart: `setup::merge` of `[running, next]` by
-/// `p` in [`merge_transcript`].
-pub fn merge_pair_native<const N: usize>(
-    running: &SetupClaim<N>,
-    next: &SetupClaim<N>,
-    p: &Merge,
-) -> Result<SetupClaim<N>, Error> {
-    let mut t = merge_transcript(running, next);
-    pcs_verify::setup::merge(&mut t, &[*running, *next], p)
 }

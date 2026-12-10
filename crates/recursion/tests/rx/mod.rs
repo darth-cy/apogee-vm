@@ -350,7 +350,7 @@ pub fn blank() -> Record<Fp> {
     Record::from_lanes(&[Fp::ZERO; Record::<Fp>::LANES])
 }
 
-/// A native run watched: every call `run_watched` showed, `seen[j]` the
+/// A native run watched: every call `run_join_watched` showed, `seen[j]` the
 /// run's call `j + 1` (`START`, call 0, is the plan's), with the lanes it
 /// ran on; and the run's verdict.
 pub struct Watched {
