@@ -9,10 +9,7 @@ mod sumcheck;
 
 pub use commit::{commit, Opener, Source};
 pub use pcs_verify::*;
-pub use prove::{
-    open, open_bytes, open_bytes_bound, open_grouped, open_moments, terminal, terminal_images,
-    Moment, RootBound, ShardOpener,
-};
+pub use prove::{open, open_grouped, terminal, terminal_images, ShardOpener};
 
 use rayon::prelude::*;
 

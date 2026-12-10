@@ -69,8 +69,8 @@ use trace::{
 use transcript::Digest;
 use verifier_core::{
     position_window, runs_of, statement_shards, window_height, BlockProof, Boundaries,
-    BoundaryFinals, BoundaryState, Commitment, GlobalChallenges, Kind, OpeningBatch,
-    ProgramIdentity, PublicInputs, ShardProof, VmConfig, MAX_BATCH_SHARDS, MAX_STATEMENT_ROWS,
+    BoundaryFinals, BoundaryState, Commitment, GlobalChallenges, OpeningBatch, ProgramIdentity,
+    PublicInputs, ShardProof, VmConfig, MAX_BATCH_SHARDS, MAX_STATEMENT_ROWS,
 };
 
 use constraints::PolyAddress;
@@ -84,7 +84,6 @@ use crate::eager::Eager;
 use crate::{
     check_rows, global_commit_bounded_of, memory_commitment, open_batch, shard_counts, window_of,
     GlobalCommitState, HeldShard, ProverError, ProverSetup, ProvingContext, ShardRows, ShardSource,
-    SizeOf,
 };
 
 /// What a streaming run measured about itself.
@@ -186,10 +185,8 @@ pub struct Strings {
 /// or another batch: its proofs and its opening, its part of the statement,
 /// its boundary state with the cursor's values, the strings it holds the
 /// windows of, and its key by handle — the key's identity, under which
-/// storage holds the block's key, which a leaf loads into its own slot. Each
-/// buffer is allocated at its final length, so [`BatchReady::bytes`], what it
-/// holds at allocated capacity, is the length a deployment's bound `P`
-/// counts. No closing input or claim rides in it: no leaf reads them.
+/// storage holds the block's key, which a leaf loads into its own slot. No
+/// closing input or claim rides in it: no leaf reads them.
 #[derive(Clone, Debug)]
 pub struct BatchReady {
     /// Its block's place in submission order. The prover proves one block
@@ -223,126 +220,10 @@ pub struct BatchReady {
     pub layer: u32,
 }
 
-impl BatchReady {
-    /// What it holds, in bytes, at allocated capacity: itself, its proofs,
-    /// its opening, its positions, its strings — every buffer at its
-    /// capacity (`docs/spec/orchestration.md` §2, §7.1).
-    pub fn bytes(&self) -> u64 {
-        let positions: u64 = self
-            .positions
-            .iter()
-            .map(|p| held::commitment(&p.memory))
-            .sum();
-        let strings = [&self.strings.input, &self.strings.output]
-            .into_iter()
-            .flatten()
-            .map(held::vec)
-            .sum::<u64>();
-        std::mem::size_of::<BatchReady>() as u64
-            + held::vec(&self.shards)
-            + self.shards.iter().map(held::shard).sum::<u64>()
-            + held::opening(&self.opening.opening)
-            + held::vec(&self.positions)
-            + positions
-            + strings
-    }
-}
-
-/// The allocated bytes of a handed-over batch's parts, each buffer at its
-/// capacity: what [`BatchReady::bytes`] sums.
-mod held {
-    use pcs::proof::{Fold, Response, Scan, Tensor, Terminal};
-    use verifier_core::{Commitment, Opening, ShardProof};
-
-    /// A buffer's heap, at its capacity.
-    pub(super) fn vec<T>(v: &Vec<T>) -> u64 {
-        (v.capacity() * std::mem::size_of::<T>()) as u64
-    }
-
-    /// A buffer of buffers: its own and each one's.
-    fn nested<T>(v: &Vec<Vec<T>>) -> u64 {
-        vec(v) + v.iter().map(vec).sum::<u64>()
-    }
-
-    pub(super) fn commitment(c: &Commitment) -> u64 {
-        nested(&c.0)
-    }
-
-    /// A shard proof's heap: its outputs, its witness commitment and its GKR
-    /// proof's layers, each layer's rounds and final evaluations.
-    pub(super) fn shard(p: &ShardProof) -> u64 {
-        vec(&p.outputs)
-            + commitment(&p.witness_commitment)
-            + vec(&p.gkr.layers)
-            + p.gkr
-                .layers
-                .iter()
-                .map(|l| vec(&l.rounds) + vec(&l.final_evals))
-                .sum::<u64>()
-    }
-
-    fn tensor(t: &Tensor) -> u64 {
-        nested(&t.rounds)
-    }
-
-    fn scan(s: &Scan) -> u64 {
-        nested(&s.rounds)
-    }
-
-    fn fold(f: &Fold) -> u64 {
-        f.tensor.as_ref().map_or(0, tensor)
-            + nested(&f.opening)
-            + nested(&f.successor)
-            + vec(&f.range)
-            + f.range
-                .iter()
-                .map(|s| nested(&s.rounds) + vec(&s.claims))
-                .sum::<u64>()
-            + nested(&f.fused)
-            + scan(&f.setup)
-    }
-
-    fn terminal(t: &Terminal) -> u64 {
-        let response = match &t.response {
-            Response::Rice(bytes) => vec(bytes),
-            Response::Lanes(lanes) => vec(lanes),
-        };
-        tensor(&t.tensor)
-            + nested(&t.partials)
-            + response
-            + nested(&t.quotients)
-            + scan(&t.setup)
-            + nested(&t.merge.rounds)
-    }
-
-    /// An opening's heap: its folds and its terminal.
-    pub(super) fn opening(p: &Opening) -> u64 {
-        vec(&p.folds) + p.folds.iter().map(fold).sum::<u64>() + terminal(&p.terminal)
-    }
-}
-
-/// The sizes a handed-over batch is held to (`docs/spec/orchestration.md`
-/// §4.6, §7.1): its deployment's derived bounds, which a server's hook
-/// carries ([`Handover::limits`]) and a standalone [`Collect`] does not.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Limits {
-    /// `O_K`: the most a batch's opening allowance ([`crate::opening_allowance`])
-    /// may be, held before the batch is opened.
-    pub opening: Option<u64>,
-    /// `P`: the most a [`BatchReady::bytes`] may be, held before the batch is
-    /// handed over.
-    pub batch: Option<u64>,
-}
-
 /// Where a block's opened batches go (`docs/spec/streaming.md` §1, §2): one
 /// call a batch, in batch order, on the thread that opened it, before the
 /// next opening begins.
 pub trait Handover: Send {
-    /// The limits each batch is held to; none unless the hook carries them.
-    fn limits(&self) -> Limits {
-        Limits::default()
-    }
-
     /// Hand `batch` over, returning once it is admitted: a queue bounded in
     /// bytes may block until a leaf takes an older batch, and the block's
     /// next opening waits for it. An error is the block's: the prover stops,
@@ -352,7 +233,7 @@ pub trait Handover: Send {
 
 /// A standalone caller's hook (`docs/spec/streaming.md` §1): it keeps every
 /// batch it is handed and assembles the block from them
-/// ([`Collect::into_block`]). It carries no limits.
+/// ([`Collect::into_block`]).
 #[derive(Debug, Default)]
 pub struct Collect {
     batches: Vec<BatchReady>,
@@ -501,12 +382,6 @@ pub(crate) fn check_batch(k: u32, max_in_flight: usize) -> Result<(), ProverErro
 /// it. **The pause rule** bounds what is held: a claim of a shard in batch `m`
 /// waits until batch `m − 2` has been opened and handed over, so at most `2K`
 /// proved shards' held parts are held at once (`docs/spec/streaming.md` §2).
-///
-/// **The sizing invariants** (`docs/spec/orchestration.md` §4.6): where the
-/// hook carries limits ([`Handover::limits`]), each batch's opening allowance
-/// is held to `O_K` before it is opened, and its bytes to `P` before it is
-/// handed over; a batch past either is [`ProverError::Sizing`], the block
-/// stops, and every wait ends — a defect of the derivation, never a wait.
 ///
 /// `max_in_flight` is the backpressure: the number of workers, each holding at
 /// most one shard at a time; the shards held for the openings, and an
@@ -945,7 +820,6 @@ fn pass2<H: Handover>(
     let k = report.k;
     report.batches = args.batches.len();
     let handoff = Handoff {
-        setup,
         shared: Shared {
             config,
             statement: &global.statement,
@@ -960,11 +834,6 @@ fn pass2<H: Handover>(
             batches: args.batches.len(),
             k,
         },
-        limits: args
-            .hook
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .limits(),
         hook: args.hook,
     };
 
@@ -982,7 +851,6 @@ fn pass2<H: Handover>(
             std::thread::sleep(delay);
         }
         let (proofs, held): (Vec<ShardProof>, Vec<HeldShard>) = shards.into_iter().unzip();
-        handoff.check_opening(start, &held)?;
         let opening = open_batch(&ctx, start, held).0;
         handoff.hand_over(start, proofs, opening)
     };
@@ -1212,63 +1080,15 @@ impl Shared<'_> {
     }
 }
 
-/// Hold a handed-over batch's bytes to the limits' `P`
-/// (`docs/spec/orchestration.md` §4.6, §7.1).
-fn held_to(limits: &Limits, ready: &BatchReady) -> Result<(), ProverError> {
-    let Some(bound) = limits.batch else {
-        return Ok(());
-    };
-    let size = ready.bytes();
-    match size > bound {
-        true => Err(ProverError::Sizing {
-            batch: ready.batch,
-            of: SizeOf::Batch,
-            size,
-            bound,
-        }),
-        false => Ok(()),
-    }
-}
-
-/// [`Shared`], the setup, the hook's limits and the hook a block's batches
-/// are handed to.
+/// [`Shared`] and the hook a block's batches are handed to.
 struct Handoff<'a, 'h, H> {
-    setup: &'a ProverSetup,
     shared: Shared<'a>,
-    limits: Limits,
     hook: &'a Mutex<&'h mut H>,
 }
 
 impl<H: Handover> Handoff<'_, '_, H> {
-    /// Hold the opening allowance of the batch at `start`, of shards `held`,
-    /// to the hook's `O_K`, before it opens (`docs/spec/orchestration.md`
-    /// §4.6, §7.1).
-    fn check_opening(&self, start: u32, held: &[HeldShard]) -> Result<(), ProverError> {
-        let Some(bound) = self.limits.opening else {
-            return Ok(());
-        };
-        let kinds: Vec<Kind> = held
-            .iter()
-            .map(|s| {
-                Kind::of_family(&self.setup.vk, s.family)
-                    .expect("a held shard's family is the key's")
-            })
-            .collect();
-        let size = crate::opening_allowance(&kinds);
-        match size > bound {
-            true => Err(ProverError::Sizing {
-                batch: (start / self.shared.k) as usize,
-                of: SizeOf::Opening,
-                size,
-                bound,
-            }),
-            false => Ok(()),
-        }
-    }
-
     /// Hand over the batch at `start` just opened, `proofs` its proofs and
-    /// `opening` its opening: its [`BatchReady`], its bytes held to the hook's
-    /// `P`, to the hook.
+    /// `opening` its opening: its [`BatchReady`], to the hook.
     fn hand_over(
         &self,
         start: u32,
@@ -1276,7 +1096,6 @@ impl<H: Handover> Handoff<'_, '_, H> {
         opening: OpeningBatch,
     ) -> Result<(), ProverError> {
         let ready = self.shared.ready(start, &proofs, &opening);
-        held_to(&self.limits, &ready)?;
         // The openings run one at a time, so the hook's lock is never
         // contended; a poisoned one is a panic in another opener, which the
         // caller re-raises.
@@ -2614,52 +2433,20 @@ mod tests {
         assert_eq!(ranges, [[0, 3], [3, 6], [6, 8]]);
     }
 
-    /// **A batch past `P` is a sizing error, and its bytes are what it
-    /// holds** (`docs/spec/orchestration.md` §4.6, §7.1): held to a bound one
-    /// byte under its bytes, a batch is refused naming both; at its bytes, or
-    /// with no bound, it passes; and its strings are counted at their
-    /// capacity.
-    #[test]
-    fn a_batch_past_its_bound_is_a_sizing_error() {
-        let (_, _, _, readies) = handed_over();
-        let ready = &readies[1];
-        let bytes = ready.bytes();
-        let limits = |batch| Limits {
-            opening: None,
-            batch,
-        };
-        assert_eq!(
-            held_to(&limits(Some(bytes - 1)), ready),
-            Err(ProverError::Sizing {
-                batch: 1,
-                of: SizeOf::Batch,
-                size: bytes,
-                bound: bytes - 1
-            })
-        );
-        assert_eq!(held_to(&limits(Some(bytes)), ready), Ok(()));
-        assert_eq!(held_to(&limits(None), ready), Ok(()));
-        let mut bare = ready.clone();
-        bare.strings = Strings::default();
-        let input = ready
-            .strings
-            .input
-            .as_ref()
-            .expect("batch 1 holds the input");
-        assert_eq!(bytes - bare.bytes(), input.capacity() as u64);
-    }
-
     /// **The pause rule in the pipeline** (`docs/spec/streaming.md` §2, §5):
     /// `guests/shards`' filled shards, four workers, runs of two, each shard
     /// placed as it is worked and each batch "opened" by a stand-in. Every
     /// batch is handed over, in batch order, with at most `2K` held, the bound
     /// asserted at every placing; whether claims are held back is the
     /// schedule's, which `eager`'s simulation holds to the rule. Then the same
-    /// with batch 2's opening failing with a
-    /// sizing error while claims wait on it: the pipeline returns the error,
-    /// no wait outlasting it.
+    /// with batch 2's hand-over refused while claims wait on it: the pipeline
+    /// returns the error, no wait outlasting it.
     #[test]
-    fn the_pause_rule_holds_the_pipeline_and_a_sizing_error_ends_it() {
+    fn the_pause_rule_holds_the_pipeline_and_an_error_ends_it() {
+        /// The hook's refusal of batch `m`.
+        fn refused(m: u32) -> ProverError {
+            ProverError::Batch(format!("batch {m} is not handed over"))
+        }
         let (measured, error) = within_a_minute(|| {
             let guest = shards();
             let (want, _) = reference(&guest);
@@ -2681,12 +2468,7 @@ mod tests {
                 let open = |start: u32, _: Vec<usize>| -> Result<(), ProverError> {
                     std::thread::sleep(Duration::from_millis(20));
                     match Some(start / k) == fail {
-                        true => Err(ProverError::Sizing {
-                            batch: (start / k) as usize,
-                            of: SizeOf::Batch,
-                            size: 2,
-                            bound: 1,
-                        }),
+                        true => Err(refused(start / k)),
                         false => Ok(()),
                     }
                 };
@@ -2703,14 +2485,6 @@ mod tests {
             (measured, failed.err())
         });
         assert!(measured.held_shards <= 4, "{measured:?}");
-        assert_eq!(
-            error,
-            Some(ProverError::Sizing {
-                batch: 2,
-                of: SizeOf::Batch,
-                size: 2,
-                bound: 1
-            })
-        );
+        assert_eq!(error, Some(refused(2)));
     }
 }
