@@ -439,8 +439,8 @@ shard, then `verify_opening_batch` ([proof.md](proof.md) §6, B6) — and makes 
      `ZERO_WINDOWS` an id above the cursor's last and at most `2^29/h − 1`, which becomes the last
      ([memory.md](memory.md) §3.5), for another window family the one `shard_window` gives its
      index, for any other family 0; and holds its key entry `(f, h, ℓ_M, d_S)`, `d_S` from the
-     advice, to `kt` by its path, the siblings from the advice. Then steps 4–8 over the shard proof
-     in the advice: step 4's window, step 5's digest against `glob`'s, S1–S3 at the index, the GKR
+     advice, to `kt` by its path, the siblings from the advice. Then steps 5–8 over the shard proof
+     in the advice: step 5's digest against `glob`'s, S1–S3 at the index, the GKR
      pass (O1, L1–L4 per transition), the layer-0 point `u` and values; S5's digest; step 9 per
      channel; the roots, which are the outputs, into the products. Last, the claim chain's link
      `seal(LINK, [s, κ, d_M, d_W, d_S, u, values])`, `κ` the kind of `(f, h)` (§5.1), four lanes and
@@ -1227,9 +1227,6 @@ computes RX's own hints (`INV`, `SPLIT`, positions) itself ([rx.md](rx.md) §4.1
 
 ## 7. What a node does not check
 
-- **B4**, the time windows' order ([proof.md](proof.md) §8), which adds nothing to soundness: no
-  segment carries a shard's time window, and a refusal at B4 alone is one place §6.6's first check
-  expects `verify_block` and the node to differ.
 - **The memory argument before the shards.** A node multiplies the roots each shard's proof
   outputs into its segment's products (§4.3) and reconciles them at `CLOSE` (C5), over the same
   roots `verify_block`'s B5 reads from the same proofs, so the two accept the same blocks

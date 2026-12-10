@@ -417,7 +417,6 @@ mod tests {
         let shell = |family: u32| ShardProof {
             family,
             shard_index: 0,
-            ts_window: [0, 0],
             global_digest: field::Fp2::ZERO,
             witness_commitment: verifier_core::Commitment(vec![]),
             // Its two roots, which a block's reader holds every proof to.
@@ -533,7 +532,6 @@ mod tests {
         let shell = |family: u32| ShardProof {
             family,
             shard_index: 0,
-            ts_window: [0, 0],
             global_digest: field::Fp2::ZERO,
             witness_commitment: verifier_core::Commitment(vec![]),
             // Its two roots, which a block's reader holds every proof to.

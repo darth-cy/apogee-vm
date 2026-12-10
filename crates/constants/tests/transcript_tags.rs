@@ -4,7 +4,7 @@
 use constants::transcript_tags as tags;
 
 /// Every tag by its constant, with its name, in number order.
-const TAGS: [(u64, &str); 38] = [
+const TAGS: [(u64, &str); 37] = [
     (tags::PROTOCOL_SUITE, "PROTOCOL_SUITE"),
     (tags::PUBLIC_INPUTS, "PUBLIC_INPUTS"),
     (tags::SUMCHECK_ROUND, "SUMCHECK_ROUND"),
@@ -26,7 +26,6 @@ const TAGS: [(u64, &str); 38] = [
     (tags::MEMORY_CHALLENGE, "MEMORY_CHALLENGE"),
     (tags::GLOBAL_STATE_DIGEST, "GLOBAL_STATE_DIGEST"),
     (tags::SHARD_SEED, "SHARD_SEED"),
-    (tags::SHARD_TS_WINDOW, "SHARD_TS_WINDOW"),
     (tags::SETUP_COMMITMENT, "SETUP_COMMITMENT"),
     (tags::MEMORY_COMMITMENT, "MEMORY_COMMITMENT"),
     (tags::WITNESS_COMMITMENT, "WITNESS_COMMITMENT"),
@@ -46,9 +45,10 @@ const TAGS: [(u64, &str); 38] = [
 ];
 
 /// The retired numbers: no message of the format carries them, and none is
-/// reassigned. 17, 37 and 42 are the fixed statement order's window list, the
-/// shard records' chain and the batch shapes (`docs/spec/transcript.md` §4).
-const RETIRED: [u64; 5] = [13, 17, 30, 37, 42];
+/// reassigned. 17, 24, 37 and 42 are the fixed statement order's window
+/// list, the time windows, the shard records' chain and the batch shapes
+/// (`docs/spec/transcript.md` §4).
+const RETIRED: [u64; 6] = [13, 17, 24, 30, 37, 42];
 
 /// `NAMES` has one entry per number from 1 to 43, G6a's `SHARD_POSITION` the
 /// last: each tag's own name at `tag − 1`, and `"RETIRED"` at the retired

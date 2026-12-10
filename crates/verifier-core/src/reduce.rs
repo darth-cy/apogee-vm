@@ -190,9 +190,9 @@ pub struct ColumnClaims {
 }
 
 /// One shard against a statement whose global phase is already derived,
-/// `docs/spec/proof.md` §6 steps 4 to 9 and 10c: its time window, its
-/// seeding, its shape, its circuit, its channels and, for a public window, its
-/// string. It returns the shard's [`ColumnClaims`], the shard digest (S5)
+/// `docs/spec/proof.md` §6 steps 4 to 9 and 10c: its seeding, its shape,
+/// its circuit, its channels and, for a public window, its string. It
+/// returns the shard's [`ColumnClaims`], the shard digest (S5)
 /// among them, which its opening batch opens.
 ///
 /// **Not a whole verification on its own.** The memory argument — the
@@ -215,17 +215,6 @@ pub fn verify_shard_local(
 ) -> Result<ColumnClaims, VerifyError> {
     let statement = VerifyError::Statement;
     let config = &vk.config;
-
-    // 4. The time window is a window: `[start, end)` inside the clock. Which
-    //    windows a *block* admits — ordered and disjoint within a cycle-owning
-    //    family — is `crate::check_ts_windows`, which needs every shard and so
-    //    is `verify_block`'s (`docs/spec/proof.md` §8).
-    let [start, end] = proof.ts_window;
-    if start > end || end > 1 << TS_BITS {
-        return Err(statement(
-            "the time window is not [start, end) in the clock",
-        ));
-    }
 
     // 5. The global transcript's digest, replayed.
     if global.digest != proof.global_digest {
@@ -261,7 +250,6 @@ pub fn verify_shard_local(
         global.digest,
         proof.family,
         proof.shard_index,
-        proof.ts_window,
         &proof.witness_commitment,
     );
     let challenges: ExternalChallenges = shard_challenges(

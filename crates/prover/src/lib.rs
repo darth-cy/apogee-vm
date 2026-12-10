@@ -105,7 +105,7 @@ use verifier_core::{
     advice_first_window, batch_transcript, committed_groups, global_commit, identity_digest,
     opening_shape, shard_challenges, shard_transcript, statement_shards, window_height,
     BoundaryFinals, FamilyCircuit, GkrProof, OpeningBatch, PublicInputs, ShardProof, VerifyingKey,
-    VmConfig, TRIVIAL_TS_WINDOW,
+    VmConfig,
 };
 
 pub use fill::{family_fill, Fill, ShardRows, ShardSource};
@@ -769,43 +769,12 @@ pub(crate) fn shard_columns_of(
     Ok(columns)
 }
 
-/// The shard's claimed time window, `docs/spec/proof.md` §8.
-///
-/// For a **cycle-owning** family it is read off the shard's own `M[0]` cycle
-/// column: `[4·cycle(row 0), 4·max cycle + 4)`, the timestamps of the row-0 pc
-/// write and one past the last row's last slot (`docs/spec/execution-trace.md`
-/// §1, the clock's four slots, and §3, a query's write at `4·cycle + Δ`). Row 0
-/// is live in every shard a plan cuts, and padding rows carry cycle 0, so the
-/// maximum is the last live row's. The honest prover's window is
-/// therefore the one its rows say; nothing in the circuit holds it there
-/// (`docs/spec/proof.md` §8).
-///
-/// For a family whose rows are words rather than cycles — the window
-/// families — it is [`TRIVIAL_TS_WINDOW`]: such a family owns no part of the
-/// execution's time at all, and there is no column to read one off.
-pub fn ts_window(family: FamilyId, base: &BaseLayer) -> [u64; 2] {
-    if !constants::family::CYCLE_OWNING[family as usize] {
-        return TRIVIAL_TS_WINDOW;
-    }
-    let cycles = base
-        .get(PolyAddress::Memory(0))
-        .expect("a family with a time window has its cycle column at M[0]");
-    // A tampered cycle is read as its canonical value rather than refused: the
-    // prover checks nothing (`docs/spec/gkr.md` §5.1), and a wrong window is a
-    // proof the verifier refuses.
-    let cycle = |i: usize| cycles.get_base(i).to_u64();
-    let top = (0..cycles.len()).map(cycle).max().unwrap_or(0);
-    let ts = |c: u64| c.saturating_mul(constants::memory::TS_STEP);
-    [ts(cycle(0)), ts(top).saturating_add(4)]
-}
-
 /// A shard after its GKR proof: what its proof and its opening need but its
 /// columns, and the live shard transcript, whose digest is the shard digest.
 /// `docs/spec/streaming.md` §6's `PostGkr` entry.
 pub(crate) struct ShardGkr {
     pub(crate) family: FamilyId,
     pub(crate) index: u32,
-    pub(crate) ts_window: [u64; 2],
     pub(crate) witness_commitment: Commitment,
     pub(crate) outputs: Vec<Fp2>,
     pub(crate) gkr: GkrProof,
@@ -856,9 +825,7 @@ impl ProvingContext<'_> {
         // build has neither the binding nor the `Instant::now` behind it.
         #[cfg(feature = "debug-info")]
         let clock = debug::Clock::start();
-        let ts_window = ts_window(family, base);
-        let (mut t, g, beta) =
-            shard_transcript(self.global.digest, family, index, ts_window, witness);
+        let (mut t, g, beta) = shard_transcript(self.global.digest, family, index, witness);
         let challenges = shard_challenges(
             &reg.circuit,
             index,
@@ -870,9 +837,8 @@ impl ProvingContext<'_> {
         dlog!(
             Detail,
             family = family,
-            "apogee shard    {:<22} ts={} g={} beta={}",
+            "apogee shard    {:<22} g={} beta={}",
             debug::shard(family, index),
-            debug::ts_window(ts_window),
             debug::fp2(&g),
             debug::fp2(&beta)
         );
@@ -1004,7 +970,6 @@ impl ProvingContext<'_> {
         ShardGkr {
             family,
             index,
-            ts_window,
             witness_commitment: witness.clone(),
             outputs,
             gkr,
@@ -1029,7 +994,6 @@ impl ProvingContext<'_> {
         let ShardGkr {
             family,
             index,
-            ts_window,
             witness_commitment,
             outputs,
             gkr,
@@ -1043,7 +1007,6 @@ impl ProvingContext<'_> {
         let proof = ShardProof {
             family,
             shard_index: index,
-            ts_window,
             global_digest: self.global.digest,
             witness_commitment,
             outputs,

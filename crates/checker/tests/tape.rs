@@ -14,7 +14,7 @@ use verifier_core::{
     absorb_commitment, absorb_statement_descriptor, boundary_scalars, committed_groups,
     derive_global_phase, global_commit, identity_digest, opening_shape, reduce_shard,
     statement_shards, BoundaryFinals, Commitment, FamilyCircuit, GkrProof, Opening, PublicInputs,
-    Setup, ShardProof, VerifyError, VerifyingKey, VmConfig, TRIVIAL_TS_WINDOW,
+    Setup, ShardProof, VerifyError, VerifyingKey, VmConfig,
 };
 
 /// A commitment of group `g` — 0, 1, 2 for `M`, `W`, `S` — of `circuit`'s
@@ -222,7 +222,6 @@ fn swapping_two_absorptions_is_caught_and_changes_every_challenge() {
     let proof = ShardProof {
         family: family::ADD_SUB_LUI_AUIPC,
         shard_index: 0,
-        ts_window: TRIVIAL_TS_WINDOW,
         global_digest: digest,
         witness_commitment: Commitment(Vec::new()),
         outputs: Vec::new(),

@@ -396,7 +396,7 @@ openings at the end, which `tests/block.rs` holds to the eager ones byte for byt
 | section | content |
 | --- | --- |
 | `PostCommit` | the layer `u32` and the key's identity `Fp[8]` it was begun under, G1's and G5's; the statement's `PublicInputs` bytes, its order and memory commitments in; the global transcript after G9 as its `postcard` snapshot ([transcript.md](transcript.md) §3); the five memory challenges; the digest |
-| `PostGkr` | per shard, in statement order: family `u32`, index `u32`, `ts_start` and `ts_end` `u64`, the witness commitment, the outputs, the GKR proof, the base claims' point, the shard transcript's snapshot after the GKR proof |
+| `PostGkr` | per shard, in statement order: family `u32`, index `u32`, the witness commitment, the outputs, the GKR proof, the base claims' point, the shard transcript's snapshot after the GKR proof |
 | `PostOpening` | the marker `u32::MAX` and the layout's version `u32`, 2; `K` `u32`, 1 to `MAX_BATCH_SHARDS`; each shard's `ShardProof` bytes, then the batches as `BlockProof` encodes its `openings` |
 | `Final` | the `PublicInputs` bytes, then the proofs, then the batches |
 
@@ -423,8 +423,8 @@ reject is a completeness defect of the core.
    the family's flat list on every row through the kernel, padding rows among them, and folds the
    halving lists over the rows into the circuit's outputs ([circuits.md](circuits.md) §3); then
    each channel's root pair must hold, the public windows' value columns must be the statement's
-   words, and the time window must be within the clock.
-4. **The statement**: `check_memory_windows`, `check_ts_windows` over every shard's record, and
+   words.
+4. **The statement**: `check_memory_windows`, and
    `verifier_core::verify_global_memory` over every shard's roots: the boundary in range,
    `v_10 = exit_status`, and the multiset reconciling against the register and pc boundary.
 
@@ -438,7 +438,6 @@ probability about its degree over `|Fp2|`.
 | --- | --- |
 | 0, exit status 0 | the untraced run's status, and the record's |
 | 2, the window rules and the payload ceiling | `check_memory_windows`; the executor refuses an input or journal past its window |
-| 4, the time window | each shard's, and `check_ts_windows` over all (B4) |
 | 7–8, the GKR pass | every relation on every row, exactly, rather than at a random point |
 | 9, each channel's root pair | the same pairs, folded from the rows |
 | 10c, the public windows | every word of the value column, rather than one evaluation |

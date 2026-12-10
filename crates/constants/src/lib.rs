@@ -131,7 +131,7 @@ pub mod transcript_tags {
     pub const PROGRAM_ENTRY: u64 = 19;
 
     /// Challenge. The LogUp channels' two shard-local challenges, `g` then
-    /// `β`, drawn in that order after the shard's seed and timestamp window.
+    /// `β`, drawn in that order after the shard's seed and witness commitment.
     /// One tag, one kind; the two roles are separated by their fixed position
     /// in the shard's script, as [`SUMCHECK_CHALLENGE`]'s are.
     /// `docs/spec/lookup.md` §2.
@@ -152,10 +152,6 @@ pub mod transcript_tags {
     /// `docs/spec/proof.md` §4.
     pub const SHARD_SEED: u64 = 23;
 
-    /// Scalars. `[start, end]`, the shard's timestamp window, immediately after
-    /// the seed. `docs/spec/proof.md` §4.
-    pub const SHARD_TS_WINDOW: u64 = 24;
-
     /// Scalars. One family's setup-column commitment, its slices' payloads in
     /// order: the program-identity sponge's messages after [`PROGRAM_ENTRY`],
     /// one per config family in its order. `docs/spec/program.md` §8.
@@ -167,7 +163,7 @@ pub mod transcript_tags {
     pub const MEMORY_COMMITMENT: u64 = 26;
 
     /// Scalars. The shard's witness-column commitment, multiplicities
-    /// included, between S2 and S3. `docs/spec/proof.md` §4.
+    /// included, at S2a. `docs/spec/proof.md` §4.
     pub const WITNESS_COMMITMENT: u64 = 27;
 
     /// Scalars or extension elements. Every prover message of an opening:
@@ -270,7 +266,7 @@ pub mod transcript_tags {
     /// diffable against the order `docs/spec/proof.md` §2 specifies.
     ///
     /// One entry per number from 1 to the last tag: the tag's name, or
-    /// `"RETIRED"` at the retired 13, 17, 30, 37 and 42. The lookup itself
+    /// `"RETIRED"` at the retired 13, 17, 24, 30, 37 and 42. The lookup itself
     /// lives in `checker::tape`.
     pub const NAMES: [&str; 43] = [
         "PROTOCOL_SUITE",
@@ -296,7 +292,7 @@ pub mod transcript_tags {
         "MEMORY_CHALLENGE",
         "GLOBAL_STATE_DIGEST",
         "SHARD_SEED",
-        "SHARD_TS_WINDOW",
+        "RETIRED",
         "SETUP_COMMITMENT",
         "MEMORY_COMMITMENT",
         "WITNESS_COMMITMENT",
@@ -353,7 +349,7 @@ pub mod challenge_slot {
     pub const MEM_WINDOW_CONSTANT: u32 = 5;
 
     /// `g`, the LogUp channels' additive challenge. Drawn **per shard**, from
-    /// that shard's own transcript, after its seed and timestamp window.
+    /// that shard's own transcript, after its seed and witness commitment.
     /// `docs/spec/lookup.md` §2.
     pub const LOOKUP_G: u32 = 6;
 
@@ -715,9 +711,7 @@ pub mod family {
     ///
     /// The seven instruction families own cycles; the window families own
     /// addresses — a RAM window's rows are words, not cycles
-    /// (`docs/spec/memory.md` §3). A block's time-window rules apply to
-    /// cycle-owning families alone (`docs/spec/proof.md` §8): only their
-    /// shards partition an execution in time.
+    /// (`docs/spec/memory.md` §3).
     pub const CYCLE_OWNING: [bool; COUNT as usize] = [
         true,  // ADD_SUB_LUI_AUIPC
         true,  // JUMP_BRANCH_SLT

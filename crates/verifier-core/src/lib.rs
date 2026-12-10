@@ -26,8 +26,8 @@ mod types;
 pub mod wire;
 
 pub use block::{
-    check_ts_windows, read_openings, runs_of, write_openings, BlockProof, BlockReconciliation,
-    OpeningBatch, ShardRecord,
+    read_openings, runs_of, write_openings, BlockProof, BlockReconciliation, OpeningBatch,
+    ShardRecord,
 };
 pub use node::{
     check_claims, claim_link, claims_chain, close_segments, commitment_digest, fam_digest,
@@ -49,7 +49,7 @@ pub use statement::{
     position_window, public_io_words, shard_challenges, shard_position, shard_transcript,
     shard_window, statement_rows, statement_shards, window_height, Boundaries, BoundaryState,
     Cursor, GlobalSponge, GlobalTranscript, ProgramIdentity, VmConfig, MAX_STATEMENT_ROWS,
-    MEMORY_CHALLENGES, TRIVIAL_TS_WINDOW,
+    MEMORY_CHALLENGES,
 };
 // A public string's digest and the statement's I/O digest of the two
 // (`docs/spec/proof.md` §2), the transcript crate's.

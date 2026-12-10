@@ -31,7 +31,7 @@ use verifier_core::{
     segment_of_batch, string_digest, verify_global_memory_roots, verify_opening_batch,
     walk_positions, BlockClaim, BoundaryState, ClosingInputs, ColumnClaims, Commitment, GkrProof,
     OpeningBatch, ProgramIdentity, PublicInputs, Segment, Setup, ShardProof, VerifyError,
-    VerifyingKey, TRIVIAL_TS_WINDOW,
+    VerifyingKey,
 };
 
 /// A statement and its positions' roots, each its shard proof's two outputs,
@@ -767,7 +767,6 @@ fn segment_of_batch_is_step_11_then_the_batch_s_walked_segment() {
     let proof = ShardProof {
         family: PIN,
         shard_index: 0,
-        ts_window: TRIVIAL_TS_WINDOW,
         global_digest: global.digest,
         witness_commitment: Commitment(vec![]),
         outputs: block.roots[position].to_vec(),

@@ -10,15 +10,14 @@
 //! The openings are the one evidence a block adds to its shard proofs:
 //! `verify_block` is the shard checks of `verify_shard` over every shard,
 //! each batch's opening and its setup claim, and the block's own structural
-//! checks. Its public-data API is what the block verifier's time-window check
-//! and the proving suites' occupancy assertions read.
+//! checks. Its public-data API is what the proving suites' occupancy
+//! assertions read.
 //!
 //! [`BlockReconciliation`] is the cross-shard record set as a named type, with
 //! a wire form of its own (`docs/spec/proof.md` §9).
 
 use alloc::vec::Vec;
 
-use constants::family;
 use constants::memory::{READ_ROOT, WRITE_ROOT};
 use constants::K;
 use field::Fp2;
@@ -97,8 +96,6 @@ pub fn read_openings(r: &mut Reader) -> Read<Vec<OpeningBatch>> {
 pub struct ShardRecord {
     pub family: u32,
     pub shard_index: u32,
-    /// `[ts_start, ts_end)`, the shard's claimed time window.
-    pub ts_window: [u64; 2],
     /// `[read_root, write_root]`.
     pub roots: [Fp2; 2],
 }
@@ -171,9 +168,9 @@ impl BlockProof {
     }
 
     /// The cross-shard record set, in statement order, `docs/spec/proof.md`
-    /// §1.3: each shard's from its proof alone, its window and its two root
-    /// outputs, its first two (§4), a proof without them refused as
-    /// `Malformed` rather than read past its end.
+    /// §1.3: each shard's from its proof alone, its two root outputs, its
+    /// first two (§4), a proof without them refused as `Malformed` rather
+    /// than read past its end.
     ///
     /// Well-shaped by construction for a block [`BlockProof::from_bytes`]
     /// decoded or a prover assembled. A hand-built block whose statement
@@ -192,7 +189,6 @@ impl BlockProof {
                 Ok(ShardRecord {
                     family,
                     shard_index,
-                    ts_window: proof.ts_window,
                     roots: roots_of(proof)?,
                 })
             })
@@ -247,7 +243,7 @@ impl BlockProof {
     /// in `u64` first, also the number of proofs; at most `2^32` rows
     /// ([`check_statement_rows`]); the proof at position `p` naming
     /// `(order[p], i_p)`; every proof with its two root outputs, so every
-    /// record B4 and B5 read has them; and the opening batches the runs of
+    /// record B5 reads has them; and the opening batches the runs of
     /// [`K`] (§5.1). Checked at decode and again by `verify_block`, which
     /// takes blocks built in memory too ([`BlockProof::check`]).
     ///
@@ -308,9 +304,9 @@ impl BlockProof {
     /// B3, `docs/spec/proof.md` §6: [`BlockProof::shape`]'s rules, as
     /// `Statement` or, for a proof short of its two roots, `Malformed`; then
     /// each proof's outputs at its family's circuit's count in `vk`, step 6's
-    /// rule held here first, as `Malformed` — so B4 and B5 read every shard's
-    /// two roots and nothing past a proof's end, whether the block was decoded
-    /// or built in memory.
+    /// rule held here first, as `Malformed` — so B5 reads every shard's two
+    /// roots and nothing past a proof's end, whether the block was decoded or
+    /// built in memory.
     pub fn check(&self, vk: &VerifyingKey) -> Result<(), VerifyError> {
         self.exactness()?;
         for proof in &self.shards {
@@ -340,15 +336,13 @@ pub(crate) fn roots_of(proof: &ShardProof) -> Result<[Fp2; 2], VerifyError> {
 
 impl BlockReconciliation {
     /// The wire form, `docs/spec/proof.md` §9: a list of records,
-    /// each `family, shard index, ts_start, ts_end, read root, write root`.
+    /// each `family, shard index, read root, write root`.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = Writer::new();
         w.count(self.records.len());
         for r in &self.records {
             w.u32(r.family);
             w.u32(r.shard_index);
-            w.u64(r.ts_window[0]);
-            w.u64(r.ts_window[1]);
             w.fp2(r.roots[0]);
             w.fp2(r.roots[1]);
         }
@@ -357,14 +351,13 @@ impl BlockReconciliation {
 
     pub fn from_bytes(bytes: &[u8]) -> Result<BlockReconciliation, &'static str> {
         let mut r = Reader::new(bytes);
-        // A record is two `u32`s, two `u64`s and two field elements.
-        let n = r.count(4 + 4 + 8 + 8 + 16 + 16)?;
+        // A record is two `u32`s and two field elements.
+        let n = r.count(4 + 4 + 16 + 16)?;
         let records = (0..n)
             .map(|_| {
                 Ok(ShardRecord {
                     family: r.u32()?,
                     shard_index: r.u32()?,
-                    ts_window: [r.u64()?, r.u64()?],
                     roots: [r.fp2()?, r.fp2()?],
                 })
             })
@@ -374,136 +367,10 @@ impl BlockReconciliation {
     }
 }
 
-/// The block's time-window rule, `docs/spec/proof.md` §8: **within each
-/// cycle-owning family**, its shards taken in index order, the windows are
-/// non-empty, ordered and pairwise disjoint — `ts_end` of shard `i` is at or
-/// below `ts_start` of shard `i + 1`.
-///
-/// Per family, because cycle numbers are global and two families interleave:
-/// `ADD_SUB_LUI_AUIPC` may own cycles 1 and 3 while `JUMP_BRANCH_SLT` owns 2,
-/// so their windows overlap by construction and a block-wide disjointness
-/// rule could never hold. A family that owns no cycles — a window family, whose
-/// rows are words — is exempt: its window is not a slice of the execution
-/// (`constants::family::CYCLE_OWNING`).
-///
-/// `records` is in statement order, which lists a family's shards in index
-/// order but not together, other families' between them
-/// (`docs/spec/proof.md` §1.2): so the rule follows each family's own
-/// sequence, holding each shard to the last one of its family before it, not
-/// to the statement's neighbours. Each record's window is already
-/// `[start, end)` inside the clock: step 4 of `docs/spec/proof.md` §6 holds
-/// every shard's to that.
-///
-/// **What this does and does not bind.** It is a check on the *plan*: nothing
-/// in a family's circuit ties a claimed window to the rows committed under it,
-/// so `ts_start` is a claim (`docs/spec/proof.md` §8). Cross-shard ordering,
-/// cycle uniqueness and pc continuity are carried by the global memory
-/// multiset alone (`docs/spec/memory.md` §9).
-pub fn check_ts_windows(records: &[ShardRecord]) -> Result<(), &'static str> {
-    let owns_cycles = |r: &ShardRecord| {
-        family::CYCLE_OWNING
-            .get(r.family as usize)
-            .copied()
-            .unwrap_or(false)
-    };
-    for r in records.iter().filter(|r| owns_cycles(r)) {
-        if r.ts_window[0] >= r.ts_window[1] {
-            return Err("a cycle-owning shard's time window is empty");
-        }
-    }
-    // Each cycle-owning family's last window so far, by family id: a record
-    // is held to its family's previous one, wherever that stands.
-    let mut last: [Option<u64>; family::COUNT as usize] = [None; family::COUNT as usize];
-    for r in records.iter().filter(|r| owns_cycles(r)) {
-        let end = &mut last[r.family as usize];
-        if end.is_some_and(|end| end > r.ts_window[0]) {
-            return Err("a family's shard time windows are not ordered and disjoint");
-        }
-        *end = Some(r.ts_window[1]);
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use alloc::vec;
-
-    fn record(family: u32, shard_index: u32, window: [u64; 2]) -> ShardRecord {
-        ShardRecord {
-            family,
-            shard_index,
-            ts_window: window,
-            roots: [
-                Fp2::from(field::Fp::from_u64(3)),
-                Fp2::from(field::Fp::from_u64(5)),
-            ],
-        }
-    }
-
-    /// Two families' windows overlap freely; one family's must be ordered and
-    /// disjoint, and neither an empty window nor an overlap passes.
-    #[test]
-    fn the_window_rule_is_per_cycle_owning_family() {
-        let interleaved = vec![
-            record(family::ADD_SUB_LUI_AUIPC, 0, [4, 100]),
-            record(family::ADD_SUB_LUI_AUIPC, 1, [100, 200]),
-            record(family::JUMP_BRANCH_SLT, 0, [8, 180]),
-        ];
-        assert_eq!(check_ts_windows(&interleaved), Ok(()));
-
-        let mut overlapping = interleaved.clone();
-        overlapping[1].ts_window[0] = 99;
-        assert_eq!(
-            check_ts_windows(&overlapping),
-            Err("a family's shard time windows are not ordered and disjoint")
-        );
-
-        let mut swapped = interleaved.clone();
-        swapped.swap(0, 1);
-        swapped[0].shard_index = 0;
-        swapped[1].shard_index = 1;
-        assert_eq!(
-            check_ts_windows(&swapped),
-            Err("a family's shard time windows are not ordered and disjoint")
-        );
-
-        let mut empty = interleaved.clone();
-        empty[0].ts_window = [4, 4];
-        assert_eq!(
-            check_ts_windows(&empty),
-            Err("a cycle-owning shard's time window is empty")
-        );
-    }
-
-    /// A family's shards need not be neighbours: execution order interleaves
-    /// them, and each is held to its family's last one before it, wherever
-    /// that stands.
-    #[test]
-    fn the_window_rule_follows_each_familys_own_sequence() {
-        let interleaved = vec![
-            record(family::ADD_SUB_LUI_AUIPC, 0, [4, 100]),
-            record(family::JUMP_BRANCH_SLT, 0, [8, 180]),
-            record(family::ADD_SUB_LUI_AUIPC, 1, [100, 200]),
-            record(family::JUMP_BRANCH_SLT, 1, [180, 260]),
-            record(family::ADD_SUB_LUI_AUIPC, 2, [200, 300]),
-        ];
-        assert_eq!(check_ts_windows(&interleaved), Ok(()));
-
-        // An overlap across another family's record is still an overlap.
-        let mut overlapping = interleaved.clone();
-        overlapping[2].ts_window[0] = 99;
-        assert_eq!(
-            check_ts_windows(&overlapping),
-            Err("a family's shard time windows are not ordered and disjoint")
-        );
-        let mut late = interleaved.clone();
-        late[4].ts_window[0] = 150;
-        assert_eq!(
-            check_ts_windows(&late),
-            Err("a family's shard time windows are not ordered and disjoint")
-        );
-    }
 
     /// The runs of `k`: batch `j` is `[jk, min((j + 1)k, n))`, the last one
     /// short, at `n` one less than, equal to and one more than `k`.
@@ -516,17 +383,5 @@ mod tests {
         assert_eq!(runs_of(9, 4), vec![[0, 4], [4, 8], [8, 9]]);
         assert_eq!(runs_of(3, 1), vec![[0, 1], [1, 2], [2, 3]]);
         assert_eq!(runs_of(70, K), vec![[0, 32], [32, 64], [64, 70]]);
-    }
-
-    /// A RAM window family owns no cycles: its shards claim the trivial
-    /// window, all of them the same one, and the rule lets them.
-    #[test]
-    fn a_family_that_owns_no_cycles_is_exempt() {
-        let windows = vec![
-            record(family::INIT_TEARDOWN, 0, crate::TRIVIAL_TS_WINDOW),
-            record(family::ZERO_WINDOWS, 0, crate::TRIVIAL_TS_WINDOW),
-            record(family::ZERO_WINDOWS, 1, crate::TRIVIAL_TS_WINDOW),
-        ];
-        assert_eq!(check_ts_windows(&windows), Ok(()));
     }
 }

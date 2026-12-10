@@ -434,7 +434,7 @@ give:
   through every live row of every execution family, each `m_pc = 1` row one edge, to the exit
   row (§5). That is pc continuity; it orders the rows by their pc writes `4·cycle`, which are
   therefore distinct, so no cycle is proved twice. Nothing else carries it: there is no per-shard
-  pc chaining, and a shard's time window ties to no row ([proof.md](proof.md) §8).
+  pc chaining.
 
 Per address, the order is timestamp order, and it is program order: `pc_step` puts consecutive pc
 writes exactly 4 apart (§2.4), so each cycle's four timestamps precede the next cycle's, and a row

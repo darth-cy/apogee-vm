@@ -37,7 +37,7 @@ of a shard's lookups on it as one identity over the shard's rows `y`:
 | 13 | `LOOKUP_DECODER_NEUTRAL` | `g − Σ_{j<W} β^j`, derived; `W` the decoder tuple's width |
 
 `g` and `β` are **shard-local**: the shard's transcript draws them, in that order under the tag
-`LOOKUP_CHALLENGE` (20), right after the shard's seed and time window ([proof.md](proof.md) §4).
+`LOOKUP_CHALLENGE` (20), right after the shard's seed and its witness commitment ([proof.md](proof.md) §4).
 Every column a channel reads is fixed before either challenge exists: the shard's witness
 commitment, multiplicities included, absorbed just before them, the `M` columns committed in the
 global transcript the shard is seeded from, and the `S` columns bound by identity through the key

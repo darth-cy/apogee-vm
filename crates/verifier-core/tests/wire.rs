@@ -153,16 +153,14 @@ fn the_layouts_are_the_specs() {
     let proof = round_trip_proof();
     let b = proof.to_bytes();
     let u32_at = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
-    let u64_at = |at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
     assert_eq!(u32_at(0), ADD);
     assert_eq!(u32_at(4), 0);
-    assert_eq!((u64_at(8), u64_at(16)), (0, 1 << 38));
-    assert_eq!(&b[24..40], &proof.global_digest.to_bytes());
+    assert_eq!(&b[8..24], &proof.global_digest.to_bytes());
     // The witness commitment: its slice count, then each payload.
     let w = &proof.witness_commitment;
-    assert_eq!(u32_at(40) as usize, w.0.len());
-    assert_eq!(u32_at(44) as usize, w.0[0].len());
-    let outputs = 40 + commitment_bytes(w);
+    assert_eq!(u32_at(24) as usize, w.0.len());
+    assert_eq!(u32_at(28) as usize, w.0[0].len());
+    let outputs = 24 + commitment_bytes(w);
     assert_eq!(u32_at(outputs), 2);
     let gkr = outputs + 4 + 2 * 16;
     assert_eq!(u32_at(gkr), 2, "two transitions");
@@ -653,13 +651,13 @@ fn the_readers_refuse_rather_than_panic() {
 
     // A count far past the bytes: the witness commitment's.
     let mut huge = proof.clone();
-    huge[40..44].copy_from_slice(&u32::MAX.to_le_bytes());
+    huge[24..28].copy_from_slice(&u32::MAX.to_le_bytes());
     assert_eq!(
         ShardProof::from_bytes(&huge),
         Err("a count is longer than the bytes left")
     );
     // The digest at the modulus, in either half.
-    for half in [24, 32] {
+    for half in [8, 16] {
         let mut modulus = proof.clone();
         let mut p = Fp::MINUS_ONE.to_bytes();
         p[0] += 1;

@@ -34,7 +34,7 @@ use verifier_core::{
     identity_digest, key_root, public_io_words, shard_challenges, shard_transcript, string_digest,
     verify_shard_local, walk_positions, BoundaryState, Commitment, Cursor, GlobalChallenges,
     GlobalSponge, Kind, PublicInputs, Segment, Setup, ShardProof, VerifyError, VerifyingKey,
-    VmConfig, TRIVIAL_TS_WINDOW, ZERO_DIGEST,
+    VmConfig, ZERO_DIGEST,
 };
 
 fn fp2(rng: &mut Rng) -> Fp2 {
@@ -233,7 +233,7 @@ fn padded(
             .collect(),
     );
     let witness = vc::zeros(&c, 1);
-    let (mut t, g, beta) = shard_transcript(glob.digest, f, index, TRIVIAL_TS_WINDOW, &witness);
+    let (mut t, g, beta) = shard_transcript(glob.digest, f, index, &witness);
     let challenges = shard_challenges(&c, index, &public.windows, &glob.memory, g, beta);
     let layers = gkr::forward(a, &base, &challenges);
     let gkr = gkr::prove(a, &layers, &challenges, &mut t);
@@ -249,7 +249,6 @@ fn padded(
     ShardProof {
         family: f,
         shard_index: index,
-        ts_window: TRIVIAL_TS_WINDOW,
         global_digest: glob.digest,
         witness_commitment: witness,
         outputs,
@@ -620,7 +619,7 @@ type Edit = fn(&mut Vec<u64>);
 
 /// A tamper `verify_shard_local` refuses is refused by `SHARD` with its
 /// class: a round, a claim and an output (`Constraint` at the transition
-/// that reads it), a time window (step 4), the seed's digest (step 5), and
+/// that reads it), the seed's digest (step 5), and
 /// a proof of another shape (step 6, the plan's).
 #[test]
 fn a_tampered_shard_is_refused_with_the_native_class() {
@@ -646,16 +645,6 @@ fn a_tampered_shard_is_refused_with_the_native_class() {
             "an output",
             Box::new(move |p| p.outputs[0] += one),
             Some(VerifyError::Constraint { layer: depth - 1 }),
-        ),
-        (
-            "an end past the clock",
-            Box::new(|p| p.ts_window = [0, (1 << 38) + 1]),
-            Some(sh::TIME_WINDOW),
-        ),
-        (
-            "a start past the end",
-            Box::new(|p| p.ts_window = [9, 8]),
-            Some(sh::TIME_WINDOW),
         ),
         (
             "the seed's digest",

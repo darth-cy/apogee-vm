@@ -9,9 +9,7 @@ mod common;
 use common::{root, statement, vk, wide_block, ADD, INIT, JBS, PIN, POUT, ZERO};
 use constants::K;
 use field::{Fp, Fp2};
-use verifier_core::{
-    check_ts_windows, BlockProof, BlockReconciliation, ShardRecord, VerifyError, TRIVIAL_TS_WINDOW,
-};
+use verifier_core::{BlockProof, BlockReconciliation, ShardRecord, VerifyError};
 
 /// A block of the synthetic statement — its `INIT_TEARDOWN` shard, its
 /// `ADD_SUB_LUI_AUIPC` shard and the two public windows', in statement order,
@@ -21,7 +19,7 @@ fn block() -> BlockProof {
 }
 
 /// The record list is statement order, and each record is §1.3's layout read
-/// off the shard's own proof: its window and its two root outputs.
+/// off the shard's own proof: its two root outputs.
 #[test]
 fn the_reconciliation_is_the_proofs() {
     let block = block();
@@ -37,7 +35,6 @@ fn the_reconciliation_is_the_proofs() {
     );
     assert_eq!((records[1].family, records[1].shard_index), (ADD, 0));
     for (i, r) in records.iter().enumerate() {
-        assert_eq!(r.ts_window, block.shards[i].ts_window);
         assert_eq!(
             r.roots,
             [block.shards[i].outputs[0], block.shards[i].outputs[1]]
@@ -125,7 +122,7 @@ fn any_interleaving_is_a_statement_and_the_occurrence_rule_holds() {
     );
 }
 
-/// **B3 holds every proof to its two roots before B4 and B5 read them**
+/// **B3 holds every proof to its two roots before B5 reads them**
 /// (`docs/spec/proof.md` §1.3, §6): a proof short of them is refused at
 /// decode, and by `BlockProof::check` as `Malformed`, in memory too; and a
 /// proof with outputs other than its circuit's count is `Malformed` at B3.
@@ -269,8 +266,8 @@ fn the_block_reader_refuses_everything_it_did_not_write() {
     );
 }
 
-/// `BlockReconciliation`'s own wire form: family, shard index, ts_start,
-/// ts_end, read root, write root.
+/// `BlockReconciliation`'s own wire form: family, shard index, read root,
+/// write root.
 #[test]
 fn the_reconciliation_round_trips_in_its_frozen_layout() {
     let records = block().reconciliation().expect("every proof has its roots");
@@ -284,7 +281,6 @@ fn the_reconciliation_round_trips_in_its_frozen_layout() {
         records: vec![ShardRecord {
             family: ADD,
             shard_index: 3,
-            ts_window: [4, 0x1_0000_0000],
             roots: [Fp2::from(Fp::from_u64(11)), Fp2::from(Fp::from_u64(12))],
         }],
     };
@@ -292,11 +288,9 @@ fn the_reconciliation_round_trips_in_its_frozen_layout() {
     assert_eq!(&b[..4], &1u32.to_le_bytes(), "the record count");
     assert_eq!(&b[4..8], &ADD.to_le_bytes());
     assert_eq!(&b[8..12], &3u32.to_le_bytes());
-    assert_eq!(&b[12..20], &4u64.to_le_bytes());
-    assert_eq!(&b[20..28], &0x1_0000_0000u64.to_le_bytes());
-    assert_eq!(&b[28..44], &Fp2::from(Fp::from_u64(11)).to_bytes());
-    assert_eq!(&b[44..60], &Fp2::from(Fp::from_u64(12)).to_bytes());
-    assert_eq!(b.len(), 60);
+    assert_eq!(&b[12..28], &Fp2::from(Fp::from_u64(11)).to_bytes());
+    assert_eq!(&b[28..44], &Fp2::from(Fp::from_u64(12)).to_bytes());
+    assert_eq!(b.len(), 44);
 
     let mut long = b.clone();
     long.push(0);
@@ -307,20 +301,6 @@ fn the_reconciliation_round_trips_in_its_frozen_layout() {
             "a record list truncated to {cut} bytes decoded"
         );
     }
-}
-
-/// The window rule is per cycle-owning family, and a block whose records are
-/// the honest ones keeps it.
-#[test]
-fn the_honest_block_keeps_the_window_rule() {
-    let records = block()
-        .reconciliation()
-        .expect("every proof has its roots")
-        .records;
-    assert_eq!(check_ts_windows(&records), Ok(()));
-    // The init shard's trivial window sits inside add/sub's and is exempt.
-    assert_eq!(records[0].ts_window, TRIVIAL_TS_WINDOW);
-    assert!(records[1].ts_window[1] < TRIVIAL_TS_WINDOW[1]);
 }
 
 /// `docs/spec/proof.md` §5.1: **the opening batches are the runs of `K`**,

@@ -20,7 +20,6 @@ use verifier_core::{
     memory_slots, reduce_shard, shard_challenges, shard_transcript, statement_rows,
     statement_shards, verify_global_memory, verify_opening_batch, BlockProof, ColumnClaims,
     Commitment, Opening, OpeningBatch, VerifyError, VmConfig, MAX_STATEMENT_ROWS,
-    TRIVIAL_TS_WINDOW,
 };
 
 fn refusal(
@@ -272,12 +271,12 @@ fn witness() -> Commitment {
     Commitment(vec![vec![Fp::from_u64(3); 16]])
 }
 
-/// S1 to S3, then `g` and `β`: the seed, the window, the witness commitment,
-/// the two challenges.
+/// S1 to S3, then `g` and `β`: the seed, the witness commitment, the two
+/// challenges.
 #[test]
-fn a_shard_transcript_starts_with_its_seed_and_its_window() {
+fn a_shard_transcript_starts_with_its_seed() {
     let w = witness();
-    let (t, g, beta) = shard_transcript(Fp2::from(Fp::from_u64(7)), ADD, 0, TRIVIAL_TS_WINDOW, &w);
+    let (t, g, beta) = shard_transcript(Fp2::from(Fp::from_u64(7)), ADD, 0, &w);
     assert_ne!(g, beta);
     assert_eq!(
         t.event_log(),
@@ -285,10 +284,6 @@ fn a_shard_transcript_starts_with_its_seed_and_its_window() {
             Absorb {
                 tag: tags::SHARD_SEED,
                 n: 4
-            },
-            Absorb {
-                tag: tags::SHARD_TS_WINDOW,
-                n: 2
             },
             Absorb {
                 tag: tags::WITNESS_COMMITMENT,
@@ -311,31 +306,29 @@ fn a_shard_transcript_starts_with_its_seed_and_its_window() {
         },
         ADD,
         0,
-        TRIVIAL_TS_WINDOW,
         &w,
     );
     let seven = Fp2::from(Fp::from_u64(7));
-    let (_, g2, _) = shard_transcript(Fp2::from(Fp::from_u64(8)), ADD, 0, TRIVIAL_TS_WINDOW, &w);
-    let (_, g3, _) = shard_transcript(seven, INIT, 0, TRIVIAL_TS_WINDOW, &w);
-    let (_, g4, _) = shard_transcript(seven, ADD, 1, TRIVIAL_TS_WINDOW, &w);
-    let (_, g5, _) = shard_transcript(seven, ADD, 0, [0, 4], &w);
+    let (_, g2, _) = shard_transcript(Fp2::from(Fp::from_u64(8)), ADD, 0, &w);
+    let (_, g3, _) = shard_transcript(seven, INIT, 0, &w);
+    let (_, g4, _) = shard_transcript(seven, ADD, 1, &w);
     let mut other_w = witness();
     other_w.0[0][15] += Fp::ONE;
-    let (_, g6, _) = shard_transcript(seven, ADD, 0, TRIVIAL_TS_WINDOW, &other_w);
-    for other in [g1, g2, g3, g4, g5, g6] {
+    let (_, g6, _) = shard_transcript(seven, ADD, 0, &other_w);
+    for other in [g1, g2, g3, g4, g6] {
         assert_ne!(other, g);
     }
 }
 
 /// `g` then `β`: the first and the second `LOOKUP_CHALLENGE` squeeze after
-/// the seed, the window and the witness commitment, replayed by hand.
+/// the seed and the witness commitment, replayed by hand.
 #[test]
 fn g_is_the_first_lookup_squeeze_and_beta_the_second() {
     let digest = Fp2 {
         c0: Fp::from_u64(7),
         c1: Fp::from_u64(70),
     };
-    let (_, g, beta) = shard_transcript(digest, ADD, 3, TRIVIAL_TS_WINDOW, &witness());
+    let (_, g, beta) = shard_transcript(digest, ADD, 3, &witness());
     let mut t = transcript::Transcript::new();
     t.append_scalars(
         tags::SHARD_SEED,
@@ -346,7 +339,6 @@ fn g_is_the_first_lookup_squeeze_and_beta_the_second() {
             Fp::from_u64(3),
         ],
     );
-    t.append_scalars(tags::SHARD_TS_WINDOW, &[Fp::ZERO, Fp::from_u64(1 << 38)]);
     t.append_scalars(tags::WITNESS_COMMITMENT, &[Fp::from_u64(3); 16]);
     assert_eq!(g, t.challenge(tags::LOOKUP_CHALLENGE));
     assert_eq!(beta, t.challenge(tags::LOOKUP_CHALLENGE));
@@ -536,24 +528,6 @@ fn a_statement_the_key_does_not_describe_is_refused_as_statement() {
         key.clone(),
         p,
         proof.clone(),
-    ));
-    // Step 4: a window is `[start, end)` inside the clock. Which
-    // windows a block admits is `check_ts_windows`, which needs every shard.
-    let mut q = proof.clone();
-    q.ts_window = [5, 4];
-    cases.push((
-        "the time window is not [start, end) in the clock",
-        key.clone(),
-        honest.clone(),
-        q,
-    ));
-    let mut q = proof.clone();
-    q.ts_window = [0, (1 << 38) + 1];
-    cases.push((
-        "the time window is not [start, end) in the clock",
-        key.clone(),
-        honest.clone(),
-        q,
     ));
     // Everything the digest binds.
     let mut p = honest.clone();

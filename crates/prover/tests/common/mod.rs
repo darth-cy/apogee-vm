@@ -348,8 +348,8 @@ pub fn statement_kinds(setup: &ProverSetup, io: &GuestIo) -> Vec<Kind> {
         .collect()
 }
 
-/// Each position's memory roots, its proof's first two outputs, as B4 and
-/// B5 read them from the proofs: the statement lists none
+/// Each position's memory roots, its proof's first two outputs, as B5 reads
+/// them from the proofs: the statement lists none
 /// (`docs/spec/proof.md` §1.1).
 pub fn roots_of(block: &BlockProof) -> Vec<[field::Fp2; 2]> {
     block

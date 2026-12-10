@@ -311,11 +311,9 @@ fn a13_the_teardown_binds_the_final_values() {
 /// to 13, or one earlier, to 11, breaks `pc_step` and is refused at the circuit,
 /// before the timestamp channel (13's gap is −1) or the multiset could see it.
 ///
-/// The cycle is not the cell moved: the harness derives a shard's time window
-/// from its cycle column, as an honest prover does, so a fractional cycle puts
-/// the window off the clock, a `Statement` refusal before any lookup is read.
-/// `crates/checker/tests/multiset.rs`' `consecutive_rows_are_a_cycle_apart`
-/// holds a fractional cycle to `gap_lo_pc` in the circuit.
+/// The cycle is not the cell moved: `crates/checker/tests/multiset.rs`'
+/// `consecutive_rows_are_a_cycle_apart` holds a fractional cycle to
+/// `gap_lo_pc` in the circuit.
 #[test]
 #[ignore = "2^20 rows: one statement's proof peaks at 3.9 GB"]
 fn a_pc_read_off_the_previous_cycle_is_refused() {

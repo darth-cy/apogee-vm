@@ -85,13 +85,12 @@ config family; the occurrence rule (§1.2), the counts' total also the number of
 `2^32` rows (§1.1); the proof at position `p` naming `(order[p], i_p)`. No `(family, index)` is
 missing, repeated or extra. The same check holds the batches to a partition of the positions
 (§5.1), and each proof's outputs to its family's circuit's count, step 6's rule held here first, so
-every record B4 and B5 read has its two roots: a proof short of them is refused as `Malformed`,
+every record B5 reads has its two roots: a proof short of them is refused as `Malformed`,
 from bytes or in memory alike, never read past its end.
 
 `BlockProof::reconciliation` is the cross-shard record set, a `BlockReconciliation` of one
-`ShardRecord { family, shard_index, ts_window, roots }` per statement shard, assembled from the
-shard's proof alone: its window and its two root outputs (§4), a proof without them refused as
-`Malformed`.
+`ShardRecord { family, shard_index, roots }` per statement shard, assembled from the shard's
+proof alone: its two root outputs (§4), a proof without them refused as `Malformed`.
 
 ## 2. The global transcript
 
@@ -177,7 +176,6 @@ global one:
 | # | op | tag | message |
 | --- | --- | --- | --- |
 | S1 | absorb | `SHARD_SEED` | `[digest.c0, digest.c1, family, index]`, the global state digest first |
-| S2 | absorb | `SHARD_TS_WINDOW` | `[ts_start, ts_end]` (§8) |
 | S2a | absorb | `WITNESS_COMMITMENT` | the shard's `W` commitment: its payloads concatenated |
 | S3 | squeeze ×2 | `LOOKUP_CHALLENGE` | `g`, then `β` ([lookup.md](lookup.md) §2) |
 | S4 | | | the GKR backward pass ([gkr.md](gkr.md) §5.2) |
@@ -305,7 +303,6 @@ proof does not hold the others', so only `verify_block` runs 10b (B5).
 | 2 | `Statement` | `check_memory_windows` ([memory.md](memory.md) §3.5); `input` and `output` each at most `PUBLIC_PAYLOAD_BYTES` |
 | 3 | `Statement` | the occurrence rule (§1.2), the counts' total summed in `u64` first; one memory commitment per statement position; at most `2^32` rows (§1.1); each commitment of its position's family's `M` shape (§3) |
 | | | G1–G9 (§2) |
-| 4 | `Statement` | `ts_start ≤ ts_end ≤ 2^38` |
 | 5 | `Statement` | the replayed global state digest is `proof.global_digest` |
 | 6 | `Malformed` | `(family, index)` is a statement shard, at the position of its family's `index`-th entry in `order` (§1.2); the witness commitment has the circuit's `W` shape; the outputs have the circuit's count |
 | 7 | `Constraint { layer }` | `gkr_verify::verify` over the shard transcript: `LayerInconsistency { layer }`; its `ProofShape`, `OutputShape` and `MissingChallenge` are `Malformed` |
@@ -369,8 +366,7 @@ claim and the node proof's own.
 | --- | --- | --- |
 | B1 | `Statement` | `block.config` is `vk.config`, and `block.statement` is `public` |
 | B2 | `NonzeroExit`, `Statement` | `derive_global_phase` at `layer`, once |
-| B3 | `Statement`, `Malformed` | `BlockProof::shape` (§1.3): shard-set exactness under the occurrence rule, the batches' partition (§5.1), and each proof's outputs at its circuit's count, its two roots among them (`Malformed`), before B4 and B5 read them |
-| B4 | `Statement` | `check_ts_windows` over the records, each cycle-owning family's in index order (§8) |
+| B3 | `Statement`, `Malformed` | `BlockProof::shape` (§1.3): shard-set exactness under the occurrence rule, the batches' partition (§5.1), and each proof's outputs at its circuit's count, its two roots among them (`Malformed`), before B5 reads them |
 | B5 | `MemoryArgument` | `verify_global_memory` over every proof's two root outputs, once |
 | B6 | as `verify_shard` | per batch, in order: `verify_shard_local` on each of its shards in statement order, then `verify_opening_batch`, its setup claim kept |
 | B7 | `Opening` | every batch's setup claim, in batch order: `check_setup_claim` |
@@ -384,11 +380,11 @@ has held.
 
 B1–B5 verify no GKR proof and no opening, B5 reading of each proof its two root outputs alone, so a
 block whose roots cannot reconcile is refused before any circuit runs, and the class can differ
-from `verify_shard`'s: a change to anything G1–G7 absorb that B1–B4 admit moves the challenges, so
+from `verify_shard`'s: a change to anything G1–G7 absorb that B1–B3 admit moves the challenges, so
 the honest roots stop reconciling and `verify_block` answers `MemoryArgument` where `verify_shard`
 names the seed at step 5; a forgery that unbalances the multiset is `MemoryArgument` even where it
 also breaks a gate. A dropped shard fails B5: the truncated statement, re-proved honestly with its
-counts adjusted, passes B1–B4 and misses that shard's memory events on one side of the product.
+counts adjusted, passes B1–B3 and misses that shard's memory events on one side of the product.
 
 The class names the fault: a tampered witness proved honestly, its multiplicities recounted, its
 memory columns recommitted and statement rebuilt, fails at the gate (`Constraint`) or table
@@ -454,32 +450,6 @@ family's setup columns committed (`program::setup_openers`, whose openers it kee
 openings), the identity over those commitments and the circuits, then `check`
 (`ProverError::Key`).
 
-## 8. Time windows
-
-Each shard claims `[ts_start, ts_end)` (`ShardProof::ts_window`): the slice of the clock
-([execution-trace.md](execution-trace.md) §1) its rows write in, their reads reaching back before
-it. S2 absorbs it before the lookup challenges, so a proof made under one window fails under
-another; step 4 holds it to `ts_start ≤ ts_end ≤ 2^38` and nothing more.
-
-`verifier_core::check_ts_windows` (B4), over the records: within each **cycle-owning** family
-(`constants::family::CYCLE_OWNING`, the execution families 0–6), its shards taken in index order,
-every window is non-empty and no shard's `ts_end` exceeds the next shard's `ts_start`. The
-statement lists a family's shards in index order but not together, other families' between them
-(§1.2), so the check follows each family's own sequence, not the statement's neighbours. It is per
-family because families interleave — `ADD_SUB_LUI_AUIPC` may own cycles 1 and 3 and
-`JUMP_BRANCH_SLT` cycle 2 — and every other family is exempt: a window family's rows are words, a
-delegation family's calls riding cycles already owned.
-
-The prover reads a window off the shard's `M[0]` cycle column (`ts_window`,
-`crates/prover/src/lib.rs`): `[4·c_0, 4·c_max + 4)`, `c_0` row 0's cycle and `c_max` the largest,
-padding rows carrying 0. Window and delegation families claim
-`verifier_core::TRIVIAL_TS_WINDOW = [0, 2^38)`.
-
-**A window binds nothing.** No gate ties it to the rows proved under it, so a prover may claim any
-windows the rule admits; cross-shard order, cycle uniqueness and pc continuity are the memory
-multiset's alone ([memory.md](memory.md) §9). B4 checks the shape of the shard plan and adds
-nothing to soundness.
-
 ## 9. Wire forms and the proof archive
 
 `verifier_core::wire`: integers little-endian; an `Fp` its 8 canonical bytes and an `Fp2` its 16
@@ -499,7 +469,7 @@ PublicInputs   input bytes, output bytes, exit_status u32,
                boundary Fp[95]                     memory.md §4.1's order and ranges
                memory_commitments list<Commitment>
 
-ShardProof     family u32, shard_index u32, ts_start u64, ts_end u64, global_digest Fp2,
+ShardProof     family u32, shard_index u32, global_digest Fp2,
                witness_commitment Commitment,
                outputs list<Fp2>,
                gkr list<(rounds list<Fp2[4]>, final_evals list<Fp2>)>     transition 0 first
@@ -529,8 +499,7 @@ VerifyingKey   code_version u32, config bytes, entry_pc u32, identity Fp[8],
                                              multiplicity Address)>)>
 Address        tag u8 (0 M, 1 W, 2 S, 3 V), index u32; a V's index is its gkr.md §2.1 kind tag
 
-BlockReconciliation   list<(family u32, shard_index u32, ts_start u64, ts_end u64,
-                            read_root Fp2, write_root Fp2)>
+BlockReconciliation   list<(family u32, shard_index u32, read_root Fp2, write_root Fp2)>
 ```
 
 A `ShardProof`'s GKR lengths are fixed by its key and family, and steps 6–7 hold them: transition `k`
@@ -571,8 +540,8 @@ final proof alone (§10.4, [tools.md](../tools.md) §6).
 A block may be verified in parts, one opening batch at a time and in different recursion nodes
 ([recursion.md](recursion.md)). A **segment** is what verifying one batch establishes, and what
 merging adjacent ones keeps; a **closing** holds a block's merged segment to its statement's header;
-and a tree of nodes ends in one **final proof**. Together they check what `verify_block` checks but
-B4 (§10.3). The statement walk is split with them: each batch's node walks its own positions, so a
+and a tree of nodes ends in one **final proof**. Together they check what `verify_block` checks
+(§10.3). The statement walk is split with them: each batch's node walks its own positions, so a
 closing's work is a function of the block's config alone, never of its shard count or its strings'
 lengths.
 
@@ -714,8 +683,7 @@ its work is a function of the config. What each check stands for:
 - **C5** is step 10b, the products of products being the products of every shard's roots, each
   its own proof's outputs, as B5 takes them.
 - **B6 and B7** are the segments' own (§10.2): each batch's shards and opening passed in a node, its
-  setup claim merged up the tree and checked once by the final verifier (§10.4). **B4** binds
-  nothing (§8) and is not held ([recursion.md](recursion.md) §7).
+  setup claim merged up the tree and checked once by the final verifier (§10.4).
 
 A block is closed in one join, the lowest whose run covers its leaves, with these checks over its
 batches' segments merged there ([recursion.md](recursion.md) §4.4).
@@ -735,7 +703,7 @@ list to compare them with, where `verify_block`'s B1 holds its block to the call
 the equivalence is the reconstructed record's: on a block cut into supported batches, each batch's
 segment made, the segments closed and every batch's setup claim held, the closing accepts exactly
 when `verify_block` accepts the block whose statement is that header with the reconstructed
-positions, except at B4, which no node holds ([recursion.md](recursion.md) §7). A
+positions. A
 closing's claim names no record: the claim is the identity and the strings, exit 0, and the record
 is the prover's choice (§1.1). A caller that needs a particular full record — a differential test,
 or any holder of a statement — compares its **digest**: `close_segments` answers, beside the
@@ -982,7 +950,7 @@ each, which §11's Fiat–Shamir count already covers: no draw's density moves. 
 the order. Each shard is checked against its own seed, `(family, index)`, and its circuit; LogUp
 and GKR run per shard; the memory argument is a product over every shard's roots (10b, C5); the
 occurrence rule makes the `(family, index)` pairs exactly the counts' (§1.2); a zero window's id
-is the list's, by index; B4 binds nothing (§8); and which shards share an opening is the prover's
+is the list's, by index; and which shards share an opening is the prover's
 choice (§5.1), Akita's batched opening being sound for any list its transcript fixes first
 ([pcs.md](pcs.md) §7), as O2's digests fix it, each shard's kind with it (§5.2). So a block
 accepted under one interleaving has the same shards, checks and multiset under any other; only its
@@ -1000,7 +968,7 @@ chain are seals, a Merkle root and a chain over 512-bit digests, collision-resis
 nodes of a block's batches hold every per-position rule the native verifier holds; the merges link
 them; and the closing anchors both ends of the walk and draws `glob` from its last state (§10.3).
 Both reconcile the roots each shard's own proof outputs (B5, C5). So a closed block's
-reconstructed record is one `verify_block` accepts except at B4 (§10.3). These arguments, the
+reconstructed record is one `verify_block` accepts (§10.3). These arguments, the
 occurrence rule's and the cursor's, await a second reader's check.
 
 **Error.** The order and the split closing add no challenge, so §11.1's terms stand. A batch is

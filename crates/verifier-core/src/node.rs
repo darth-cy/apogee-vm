@@ -892,7 +892,8 @@ impl ClosingInputs {
 /// the caller's to merge or check. So a block cut into batches, each batch's
 /// segment made, the segments closed and every batch's setup claim held, is
 /// accepted exactly when `verify_block` accepts the block of that header
-/// with the reconstructed positions, but at B4 (§10.3).
+/// with the reconstructed positions (§10.3), but at the cut, which
+/// `verify_block` alone holds to the runs of `K`.
 ///
 /// `vk` has passed its load; nothing `admitted`, `inputs` or `segments`
 /// carries makes this panic.

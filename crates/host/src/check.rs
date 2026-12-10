@@ -7,7 +7,7 @@ use std::slice;
 use std::time::Instant;
 
 use checker::RowFailure;
-use constants::memory::{READ_ROOT, TS_BITS, WRITE_ROOT};
+use constants::memory::{READ_ROOT, WRITE_ROOT};
 use constants::{family, lookup_channel, transcript_tags};
 use constraints::PolyAddress;
 use emulator::{EmuError, GuestIo};
@@ -17,8 +17,8 @@ use program::FamilyId;
 use prover::{ProverError, ProverSetup, ShardWitness, WitnessError};
 use transcript::Transcript;
 use verifier_core::{
-    check_memory_windows, check_ts_windows, public_io_words, shard_challenges, statement_shards,
-    verify_global_memory_roots, GlobalChallenges, ShardRecord, VerifyError, MEMORY_CHALLENGES,
+    check_memory_windows, public_io_words, shard_challenges, verify_global_memory_roots,
+    GlobalChallenges, VerifyError, MEMORY_CHALLENGES,
 };
 
 /// What a check that passed measured. All of it is a measurement; the
@@ -76,8 +76,7 @@ pub enum CheckFailure {
         shard: u32,
         row: usize,
     },
-    /// The statement breaks a rule the verifier holds it to: its window list,
-    /// a shard's time window.
+    /// The statement breaks a rule the verifier holds it to: its window list.
     Statement(&'static str),
     /// The memory multiset does not reconcile with the boundary.
     Memory(&'static str),
@@ -169,7 +168,6 @@ impl Drawn {
 /// A shard checked: what the statement's checks read of it.
 struct Checked {
     roots: [Fp2; 2],
-    ts_window: [u64; 2],
 }
 
 /// Check the execution of `setup`'s program over `io` against every circuit a
@@ -189,10 +187,10 @@ struct Checked {
 ///    (`prover::witness_block_streaming`);
 /// 3. each shard as it fills: every row against its family's circuit
 ///    (`checker::evaluate_rows`), every channel's root pair holding, a public
-///    window's column the statement's bytes, its time window in range;
-/// 4. the statement: its window list, the shards' time windows, and the
-///    memory multiset reconciling over every shard's roots with the register
-///    and pc boundary (`verifier_core::verify_global_memory`).
+///    window's column the statement's bytes;
+/// 4. the statement: its window list, and the memory multiset reconciling
+///    over every shard's roots with the register and pc boundary
+///    (`verifier_core::verify_global_memory`).
 ///
 /// The challenges are the check's own (`docs/spec/streaming.md` §7). What a
 /// proof adds is the commitments and the openings, which an honest prover's
@@ -259,17 +257,6 @@ fn check_edited(
     let config = &setup.program.config;
     check_memory_windows(config, &statement.shard_counts, &statement.windows)
         .map_err(CheckFailure::Statement)?;
-    let records: Vec<ShardRecord> = statement_shards(config, &statement)
-        .into_iter()
-        .zip(&block.shards)
-        .map(|((family, shard_index), checked)| ShardRecord {
-            family,
-            shard_index,
-            ts_window: checked.ts_window,
-            roots: checked.roots,
-        })
-        .collect();
-    check_ts_windows(&records).map_err(CheckFailure::Statement)?;
     // Every shard's roots, folded from its rows, in statement order: the
     // statement lists none (`docs/spec/proof.md` §1.1).
     let roots: Vec<[Fp2; 2]> = block.shards.iter().map(|c| c.roots).collect();
@@ -294,7 +281,7 @@ fn check_edited(
     })
 }
 
-/// One shard against its circuit, `docs/spec/proof.md` §6's steps 4, 7–9 and
+/// One shard against its circuit, `docs/spec/proof.md` §6's steps 7–9 and
 /// 10c over its columns rather than a proof of them.
 fn check_shard(
     setup: &ProverSetup,
@@ -387,16 +374,8 @@ fn check_shard(
         }
     }
 
-    // Step 4: the window the shard's proof would claim.
-    let ts_window = prover::ts_window(family, &base);
-    if ts_window[0] > ts_window[1] || ts_window[1] > 1 << TS_BITS {
-        return Err(CheckFailure::Statement(
-            "a shard's time window is not within the clock",
-        ));
-    }
     Ok(Checked {
         roots: [outputs[READ_ROOT], outputs[WRITE_ROOT]],
-        ts_window,
     })
 }
 

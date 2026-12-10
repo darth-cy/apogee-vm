@@ -35,7 +35,6 @@ use verifier::verify_block;
 use verifier_core::{
     derive_global_phase, global_commit_bounded, order_shards, runs_of, statement_shards,
     verify_shard_local, BlockProof, PublicInputs, ShardProof, VerifyError, VerifyingKey,
-    TRIVIAL_TS_WINDOW,
 };
 
 const ADD: u32 = family::ADD_SUB_LUI_AUIPC;
@@ -220,7 +219,6 @@ fn a1_a3_a8_a9_the_two_shard_block_proves_and_verifies() {
     let ShardProof {
         family: _,
         shard_index: _,
-        ts_window: _,
         global_digest: _,
         witness_commitment: _,
         outputs: _,
@@ -268,33 +266,9 @@ fn a1_a3_a8_a9_the_two_shard_block_proves_and_verifies() {
             "the global tape carries {tag}, which G1-G9 does not"
         );
     }
-
-    // The windows the plan claims: within the family, ordered and disjoint;
-    // across families, freely overlapping, because cycle numbers are global
-    // and two families interleave.
-    let window = |f: u32, i: u32| {
-        records
-            .iter()
-            .find(|r| (r.family, r.shard_index) == (f, i))
-            .expect("a record")
-            .ts_window
-    };
-    assert_eq!(
-        window(INIT, 0),
-        TRIVIAL_TS_WINDOW,
-        "a family with no cycles"
-    );
-    let (first, second) = (window(ADD, 0), window(ADD, 1));
-    assert!(first[0] < first[1] && first[1] <= second[0] && second[0] < second[1]);
-    assert_eq!(first[0], 4, "row 0 of shard 0 is cycle 1");
-    let jump = window(JBS, 0);
-    assert!(
-        jump[0] < first[1] && jump[1] > second[0],
-        "the jump family's window overlaps both add/sub windows: {jump:?}"
-    );
 }
 
-/// Every statement-binding twin and the swapped-window twin is refused, each
+/// Every statement-binding twin is refused, each
 /// with the class the check that caught it names, by the block and by the
 /// per-shard path short of the opening, which the batch shares.
 #[test]
@@ -398,26 +372,6 @@ fn a4_a6_every_block_twin_is_refused() {
     assert_eq!(
         verify_block(&setup.vk, &bare, &bare_statement, 0),
         statement("the order has not one entry per shard the counts give")
-    );
-
-    // Exchange two shards' claimed windows. The block's window rule catches it
-    // before any shard is verified.
-    let mut swapped = block.clone();
-    let (a, b) = (swapped.shards[1].ts_window, swapped.shards[2].ts_window);
-    swapped.shards[1].ts_window = b;
-    swapped.shards[2].ts_window = a;
-    assert_eq!(
-        verify_block(&setup.vk, &swapped, &honest, 0),
-        statement("a family's shard time windows are not ordered and disjoint")
-    );
-    // The window is absorbed at S2, so the swap is refused a second,
-    // independent way: each shard's own transcript is a different one.
-    assert!(
-        matches!(
-            local(&setup.vk, &swapped, 1, &honest, 0),
-            Err(VerifyError::Constraint { .. }) | Err(VerifyError::Lookup { .. })
-        ),
-        "a shard proved under one window does not verify under another"
     );
 }
 

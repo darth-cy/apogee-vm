@@ -187,8 +187,6 @@ fn encode_gkrs(shards: &[ShardGkr]) -> Vec<u8> {
 fn encode_gkr(w: &mut Writer, s: &ShardGkr) {
     w.u32(s.family);
     w.u32(s.index);
-    w.u64(s.ts_window[0]);
-    w.u64(s.ts_window[1]);
     write_commitment(w, &s.witness_commitment);
     w.fp2s(&s.outputs);
     write_gkr(w, &s.gkr);
@@ -203,7 +201,6 @@ fn decode_gkrs(bytes: &[u8]) -> Read<Vec<ShardGkr>> {
     for _ in 0..n {
         let family = r.u32()?;
         let index = r.u32()?;
-        let ts_window = [r.u64()?, r.u64()?];
         let witness_commitment = read_commitment(&mut r)?;
         let outputs = r.fp2s()?;
         let gkr = read_gkr(&mut r)?;
@@ -212,7 +209,6 @@ fn decode_gkrs(bytes: &[u8]) -> Read<Vec<ShardGkr>> {
         out.push(ShardGkr {
             family,
             index,
-            ts_window,
             witness_commitment,
             outputs,
             gkr,
@@ -864,7 +860,6 @@ mod tests {
             .map(|&(family, shard_index)| ShardProof {
                 family,
                 shard_index,
-                ts_window: verifier_core::TRIVIAL_TS_WINDOW,
                 global_digest: Fp2::from(Fp::from_u64(5)),
                 witness_commitment: verifier_core::Commitment(vec![vec![Fp::ONE; 2]]),
                 outputs: vec![Fp2::from(Fp::from_u64(7)); 2],

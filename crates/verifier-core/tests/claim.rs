@@ -24,7 +24,6 @@ use verifier_core::{
     batch_transcript, check_setup_claim, committed_groups, derive_global_phase, opening_shape,
     verify_opening_batch, ColumnClaims, Commitment, GkrProof, GlobalChallenges, OpeningBatch,
     PublicInputs, Setup, SetupClaim, ShardProof, VerifyError, VerifyingKey, SETUP_VARS,
-    TRIVIAL_TS_WINDOW,
 };
 
 /// Step 12's refusal.
@@ -214,7 +213,6 @@ fn opened() -> Opened {
     let proof = ShardProof {
         family: PIN,
         shard_index: 0,
-        ts_window: TRIVIAL_TS_WINDOW,
         global_digest: global.digest,
         witness_commitment: Commitment(vec![]),
         outputs: vec![],

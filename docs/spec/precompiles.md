@@ -51,8 +51,7 @@ space. An entry's rows are a block of a power of two, the rows past its live one
 padding: `FALCON_SPLIT`'s 64 hold 48 (§7). A delegation family owns no cycle and claims no pc: it
 is in a `VmConfig` exactly when the image declares its number ([program.md](program.md) §7), and
 it plans `⌈entries·rows/h⌉` shards ([streaming.md](streaming.md) §4), `RX_ARITH` and `RX_CHAL`
-more where a call's entries would not fit ([rx.md](rx.md) §7), under the trivial time window
-([proof.md](proof.md) §8).
+more where a call's entries would not fit ([rx.md](rx.md) §7).
 
 **Declarations.** Each SDK shim's record is a `u32` static, its ecall number, in an input section of
 its own, `.apogee.delegations.<name>`, which `--gc-sections` keeps exactly where the shim is linked.

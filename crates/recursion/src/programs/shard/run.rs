@@ -8,7 +8,6 @@
 //! position's. Everything else is the programs' to accept or refuse.
 
 use constants::guest_memory::ADVICE_ORIGIN;
-use constants::memory::TS_BITS;
 use constants::recursion::{phase, seal};
 use constants::transcript_tags as tags;
 use field::{Fp, Fp2};
@@ -115,8 +114,8 @@ fn ext(x: Fp2) -> [u64; 2] {
 /// The data of a `SHARD` call for `proof` past its pending state and the
 /// cursor: `d_S`, the key entry's path, then the proof as the program reads
 /// it, and `len` for a public window. Refuses, as `verify_shard_local`
-/// does, a proof of another shape than `c`'s: as step 4 or 5 where those
-/// fail first, else as step 6.
+/// does, a proof of another shape than `c`'s: as step 5 where it fails
+/// first, else as step 6.
 pub fn shard_data(
     c: &FamilyCircuit,
     proof: &ShardProof,
@@ -148,10 +147,6 @@ pub fn shard_data(
         Ok(())
     };
     if let Err(e) = shaped {
-        let [start, end] = proof.ts_window;
-        if start > end || end > 1 << TS_BITS {
-            return Err(super::TIME_WINDOW);
-        }
         if glob.digest != proof.global_digest {
             return Err(super::SEED);
         }
@@ -161,7 +156,6 @@ pub fn shard_data(
     let mut out: Vec<u64> = d_s.iter().map(|x| x.to_u64()).collect();
     out.extend(path.iter().flatten().map(|x| x.to_u64()));
     out.extend(ext(proof.global_digest));
-    out.extend(proof.ts_window);
     out.extend(
         proof
             .witness_commitment

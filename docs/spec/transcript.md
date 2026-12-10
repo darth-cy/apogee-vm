@@ -138,9 +138,9 @@ chunks) or
 
 ## 4. Tags
 
-`Tag = u64`: `constants::transcript_tags`, 38 tags numbered from 1 to 43 and named by
-`transcript_tags::NAMES[tag − 1]`; 0 is not a tag, and 13, 17, 30, 37 and 42 are retired, never to
-be reassigned.
+`Tag = u64`: `constants::transcript_tags`, 37 tags numbered from 1 to 43 and named by
+`transcript_tags::NAMES[tag − 1]`; 0 is not a tag, and 13, 17, 24, 30, 37 and 42 are retired, never
+to be reassigned.
 Kinds: **S** scalars, `Fp` or `Fp2` (†† marks `Fp2`, two lanes a value), **B** bytes, **C**
 challenge. Where: G1–G9, the shard transcript and the batch transcript are
 [proof.md](proof.md) §2, §4, §5.2; identity [program.md](program.md) §8; GKR [gkr.md](gkr.md) §5;
@@ -174,7 +174,7 @@ circuit check [streaming.md](streaming.md) §7; a recursion node's lists, seals 
 | 21 | `MEMORY_CHALLENGE` | C | G8, five times |
 | 22 | `GLOBAL_STATE_DIGEST` | C | G9 |
 | 23 | `SHARD_SEED` | S | shard: `[digest.c0, digest.c1, family, index]` |
-| 24 | `SHARD_TS_WINDOW` | S | shard: `[start, end]` |
+| 24 | — | | retired with the time windows: no message carries it |
 | 25 | `SETUP_COMMITMENT` | S | identity: one family's setup commitment, its payloads |
 | 26 | `MEMORY_COMMITMENT` | S | G6a: a statement position's memory commitment, after its `SHARD_POSITION` |
 | 27 | `WITNESS_COMMITMENT` | S | shard, S2a: the shard's witness commitment |

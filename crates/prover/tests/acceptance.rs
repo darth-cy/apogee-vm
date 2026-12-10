@@ -326,8 +326,8 @@ fn gkr_schedule(a: &constraints::CircuitArtifact) -> Vec<TranscriptEvent> {
     events
 }
 
-/// On every shard's real transcript: the seed, the window and the witness
-/// commitment first, then `g` and `β`, then the GKR schedule with at most one
+/// On every shard's real transcript: the seed and the witness commitment
+/// first, then `g` and `β`, then the GKR schedule with at most one
 /// outstanding point after each batch, top to bottom, and nothing after it:
 /// the shard digest ends it. The shard's opening runs in the transcript of
 /// its opening batch, the shard alone: the global digest and the range, the
@@ -379,15 +379,11 @@ fn a6_a8_every_base_claim_is_at_one_point_and_the_schedule_holds() {
         let a = &setup.vk.circuit(family).unwrap().artifact;
 
         assert_eq!(
-            log[..5],
+            log[..4],
             [
                 Absorb {
                     tag: tags::SHARD_SEED,
                     n: 4
-                },
-                Absorb {
-                    tag: tags::SHARD_TS_WINDOW,
-                    n: 2
                 },
                 Absorb {
                     tag: tags::WITNESS_COMMITMENT,
@@ -402,7 +398,7 @@ fn a6_a8_every_base_claim_is_at_one_point_and_the_schedule_holds() {
             ]
         );
         assert_eq!(
-            log[5],
+            log[4],
             Absorb {
                 tag: tags::GKR_OUTPUTS,
                 n: 2 * a.outputs.len()
@@ -413,7 +409,7 @@ fn a6_a8_every_base_claim_is_at_one_point_and_the_schedule_holds() {
         // outputs, then per transition from the top the batch, every round's
         // cubic and challenge, the claims, and a halving transition's child
         // challenge.
-        assert_eq!(log[5..=last_gkr], gkr_schedule(a)[..], "the GKR schedule");
+        assert_eq!(log[4..=last_gkr], gkr_schedule(a)[..], "the GKR schedule");
         // Nothing after the pass: S5 digests the shard transcript there.
         assert_eq!(
             last_gkr + 1,

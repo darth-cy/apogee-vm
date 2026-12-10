@@ -12,7 +12,6 @@
 
 use alloc::vec::Vec;
 
-use constants::memory::TS_BITS;
 use constants::{
     challenge_slot, family, guest_memory, recursion, transcript_tags as tags, MAX_LAYER,
     PROTOCOL_VERSION,
@@ -410,10 +409,6 @@ pub fn absorb_commitment(t: &mut Transcript, tag: Tag, c: &Commitment) {
 // ---------------------------------------------------------------------------
 // The statement's shards and its transcript
 // ---------------------------------------------------------------------------
-
-/// The time window a window family's shard claims: the whole clock,
-/// `[0, 2^38)`. `docs/spec/proof.md` §8.
-pub const TRIVIAL_TS_WINDOW: [u64; 2] = [0, 1 << TS_BITS];
 
 /// The most rows a statement may have, `docs/spec/proof.md` §1.1: `2^32`.
 ///
@@ -860,14 +855,13 @@ pub struct Boundaries {
 }
 
 /// A shard transcript through its lookup challenges, `docs/spec/proof.md`
-/// §4: the seed, the time window, the commitment to the shard's `W` columns,
-/// multiplicities included, then `g` and `β`. Returns the transcript and the
+/// §4: the seed, the commitment to the shard's `W` columns, multiplicities
+/// included, then `g` and `β`. Returns the transcript and the
 /// two challenges.
 pub fn shard_transcript(
     digest: Fp2,
     family: u32,
     index: u32,
-    ts_window: [u64; 2],
     witness: &Commitment,
 ) -> (Transcript, Fp2, Fp2) {
     let mut t = Transcript::new();
@@ -879,10 +873,6 @@ pub fn shard_transcript(
             Fp::from_u64(family as u64),
             Fp::from_u64(index as u64),
         ],
-    );
-    t.append_scalars(
-        tags::SHARD_TS_WINDOW,
-        &[Fp::from_u64(ts_window[0]), Fp::from_u64(ts_window[1])],
     );
     absorb_commitment(&mut t, tags::WITNESS_COMMITMENT, witness);
     let g = t.challenge(tags::LOOKUP_CHALLENGE);
@@ -1167,11 +1157,5 @@ mod tests {
         assert_eq!(s[63], Fp::ZERO);
         assert_eq!(s[64], Fp::from_u64(8));
         assert_eq!(s[94], Fp::from_u64(9));
-    }
-
-    /// The trivial window is the 38-bit clock.
-    #[test]
-    fn the_trivial_window_is_the_whole_clock() {
-        assert_eq!(TRIVIAL_TS_WINDOW, [0, 1u64 << 38]);
     }
 }

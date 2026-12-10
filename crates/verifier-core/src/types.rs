@@ -219,9 +219,6 @@ pub(crate) fn read_finals(r: &mut Reader) -> Read<BoundaryFinals> {
 pub struct ShardProof {
     pub family: u32,
     pub shard_index: u32,
-    /// `[start, end)`, the claimed time window: [`crate::TRIVIAL_TS_WINDOW`]
-    /// for a window family (`docs/spec/proof.md` §8).
-    pub ts_window: [u64; 2],
     /// The global state digest the prover seeded this shard with.
     pub global_digest: Fp2,
     /// The commitment to the shard's `W` columns, multiplicities included.
@@ -237,8 +234,6 @@ impl ShardProof {
         let mut w = Writer::new();
         w.u32(self.family);
         w.u32(self.shard_index);
-        w.u64(self.ts_window[0]);
-        w.u64(self.ts_window[1]);
         w.fp2(self.global_digest);
         write_commitment(&mut w, &self.witness_commitment);
         w.fp2s(&self.outputs);
@@ -250,7 +245,6 @@ impl ShardProof {
         let mut r = Reader::new(bytes);
         let family = r.u32()?;
         let shard_index = r.u32()?;
-        let ts_window = [r.u64()?, r.u64()?];
         let global_digest = r.fp2()?;
         let witness_commitment = read_commitment(&mut r)?;
         let outputs = r.fp2s()?;
@@ -259,7 +253,6 @@ impl ShardProof {
         Ok(ShardProof {
             family,
             shard_index,
-            ts_window,
             global_digest,
             witness_commitment,
             outputs,

@@ -326,7 +326,6 @@ fn shell(family: u32) -> ShardProof {
     ShardProof {
         family,
         shard_index: 0,
-        ts_window: [0, 0],
         global_digest: Fp2::ZERO,
         witness_commitment: Commitment(vec![]),
         outputs: vec![Fp2::ONE; 2],

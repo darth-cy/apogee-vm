@@ -13,7 +13,7 @@ use field::{Fp, Fp2};
 use gkr_verify::{BoundaryFinals, GkrProof};
 use verifier_core::{
     global_commit, identity_digest, opening_shape, BlockProof, Commitment, OpeningBatch,
-    PublicInputs, Setup, ShardProof, VerifyingKey, VmConfig, TRIVIAL_TS_WINDOW,
+    PublicInputs, Setup, ShardProof, VerifyingKey, VmConfig,
 };
 
 pub const ADD: u32 = family::ADD_SUB_LUI_AUIPC;
@@ -189,7 +189,6 @@ pub fn shell(vk: &VerifyingKey, public: &PublicInputs) -> ShardProof {
     ShardProof {
         family: ADD,
         shard_index: 0,
-        ts_window: TRIVIAL_TS_WINDOW,
         global_digest: global_commit(vk, public, 0).digest,
         witness_commitment: zeros(circuit, 1),
         outputs: vec![Fp2::ZERO; outputs],
@@ -222,11 +221,9 @@ pub fn block(ranges: &[[u32; 2]]) -> BlockProof {
     let mut init = shell(&vk, &public);
     init.family = INIT;
     init.outputs = vec![Fp2::ZERO; 2];
-    let mut add = shell(&vk, &public);
-    add.ts_window = [4, 400];
+    let add = shell(&vk, &public);
     // The two public value shards, which every statement has
-    // (`docs/spec/public-values.md` §4). Neither is cycle-owning, so each
-    // carries the trivial window like the init family's.
+    // (`docs/spec/public-values.md` §4).
     let mut input = shell(&vk, &public);
     input.family = PIN;
     input.outputs = vec![Fp2::ZERO; 2];
@@ -285,11 +282,6 @@ pub fn wide_block(adds: u32, ranges: &[[u32; 2]]) -> BlockProof {
             ShardProof {
                 family,
                 shard_index,
-                ts_window: if family == ADD {
-                    [8 * shard_index as u64 + 4, 8 * shard_index as u64 + 8]
-                } else {
-                    TRIVIAL_TS_WINDOW
-                },
                 global_digest: digest,
                 witness_commitment: zeros(circuit, 1),
                 outputs,
@@ -355,7 +347,6 @@ pub fn tall_block(advice: u32) -> BlockProof {
             ShardProof {
                 family,
                 shard_index,
-                ts_window: TRIVIAL_TS_WINDOW,
                 global_digest: digest,
                 witness_commitment: zeros(circuit, 1),
                 outputs,

@@ -11,7 +11,7 @@
 //!
 //! ```text
 //! SHARD      R, B, then the shard: index, [window: ZERO_WINDOWS only], the proof's global
-//!            digest, ts_window, the W commitment's lanes, the outputs, each transition's
+//!            digest, the W commitment's lanes, the outputs, each transition's
 //!            rounds and claims from the top transition down, d_M, d_S, [len: a public window]
 //! SHARD_END  R, B, the pending state: the shard's digest, the seal of the walk to come
 //! WORDS      R, B, the pending blob P, then the piece's words
@@ -24,9 +24,9 @@
 //! digest as O2 and leaves the walk's seal pending, so a public window's
 //! `WORDS` follow it.
 //!
-//! **What `SHARD` checks** is `verify_shard_local`'s, in its order: step 4
-//! (the time window), step 5 (the seed's digest), the shapes (fixed by the
-//! program, so the plan refuses a proof of another shape as step 6 does), the
+//! **What `SHARD` checks** is `verify_shard_local`'s, in its order: step 5
+//! (the seed's digest), the shapes (fixed by the program, so the plan
+//! refuses a proof of another shape as step 6 does), the
 //! GKR pass (step 7, its classes), step 9 per channel. Step 8 holds by
 //! construction: every claim is at the one point the pass ends at. Step 10a
 //! is the record's: the record carries the proof's roots, and closing holds
@@ -42,7 +42,7 @@ use crate::programs::opening::generic::{self, KindAt, Running, RUNNING_LANES};
 
 use std::collections::BTreeMap;
 
-use constants::memory::{RAM_LIVE_BIT, READ_ROOT, TS_BITS, WRITE_ROOT};
+use constants::memory::{RAM_LIVE_BIT, READ_ROOT, WRITE_ROOT};
 use constants::recursion::{phase, seal};
 use constants::transcript_tags as tags;
 use constants::{address_space, challenge_slot as slot, family, lookup_channel};
@@ -58,9 +58,6 @@ use crate::builder::{Builder, Class, Lane, Ledger, Saved, LANE_BYTES};
 
 // -- classes: verify_shard_local's, word for word -------------------------------
 
-/// Step 4.
-pub const TIME_WINDOW: Class =
-    VerifyError::Statement("the time window is not [start, end) in the clock");
 /// Step 5.
 pub const SEED: Class = VerifyError::Statement("the proof was made for another statement");
 /// Step 7's `MissingChallenge`, a property of the circuit.
@@ -991,17 +988,6 @@ pub struct Shard<V> {
     pub walk: Option<Vec<Lane<V>>>,
 }
 
-/// `start ≤ end ≤ 2^38`, both lanes below `2^39`: step 4.
-fn time_window<B: Builder>(b: &mut B, lit: &mut Literals<B::V>, start: B::V, end: B::V) {
-    b.bound(start, 39, TIME_WINDOW);
-    b.bound(end, 39, TIME_WINDOW);
-    let clock = lit.get(b, Fp::from_u64(1 << TS_BITS));
-    let room = b.sub(clock, end);
-    b.bound(room, 39, TIME_WINDOW);
-    let span = b.sub(end, start);
-    b.bound(span, 39, TIME_WINDOW);
-}
-
 /// The batch blob and `R`, held to `Σ` and to each other, the blob's stage
 /// `stage`.
 fn resume_batch<B: Builder>(
@@ -1133,7 +1119,7 @@ pub fn statement<B: Builder>(b: &mut B, ledger: &Ledger, ell: usize, g: u8) -> L
 /// `ZERO_WINDOWS` an id above the cursor's last and at most `2^29/h − 1`,
 /// which becomes the last, for another window family `shard_window`'s, for
 /// any other family 0 — and the key entry `(f, h, ℓ_M, d_S)`, `d_S` from the
-/// data, to `B.kt` by its path. Then steps 4, 5, S1–S3, the GKR pass, S5,
+/// data, to `B.kt` by its path. Then step 5, S1–S3, the GKR pass, S5,
 /// step 9; the roots into the products, and `seal(LINK, χ ++ [s, κ, d_M,
 /// d_W, d_S, u, values])` into the claim chain, `κ` the kind of `(f, h)`,
 /// four constant lanes, and its kind's part of the layout's totals. S5's
@@ -1206,7 +1192,7 @@ pub fn shard<B: Builder>(b: &mut B, ledger: &Ledger, c: &FamilyCircuit) -> Shard
 
     let seeded = b.load_ext(cur.take(2), 1)[0];
 
-    // S1, S2 and step 4, step 5.
+    // S1 and step 5.
     let mut sp = b.fresh();
     b.begin(&mut sp, tags::SHARD_SEED, Lane::Const(Fp::from_u64(4)));
     b.absorb(
@@ -1217,8 +1203,6 @@ pub fn shard<B: Builder>(b: &mut B, ledger: &Ledger, c: &FamilyCircuit) -> Shard
             Lane::Base(index),
         ],
     );
-    let ts = b.append_load(&mut sp, tags::SHARD_TS_WINDOW, cur.take(2), 2);
-    time_window(b, &mut lit, ts[0], ts[1]);
     b.assert_eq(seeded, batch.glob[5], SEED);
 
     // S2a, and the commitment's digest d_W from the same lanes.

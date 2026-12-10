@@ -18,7 +18,7 @@
 pub mod proof_archive;
 
 use verifier_core::{
-    check_claims, check_setup_claim, check_ts_windows, derive_global_phase, verify_global_memory,
+    check_claims, check_setup_claim, derive_global_phase, verify_global_memory,
     verify_opening_batch, verify_shard_local,
 };
 
@@ -75,20 +75,18 @@ pub fn verify_shard(
 ///    extra; the opening batches are the runs of `K`, 32, of the positions,
 ///    the last holding the rest, and no other cut; and each proof
 ///    has its circuit's outputs, its two roots among them (`Malformed`
-///    otherwise), before B4 and B5 read them (`BlockProof::check`);
-/// 4. B4, the time windows: ordered and disjoint within each cycle-owning
-///    family, its shards in index order (`check_ts_windows`);
-/// 5. B5, the memory argument **once** — the boundary, and the read/write
+///    otherwise), before B5 reads them (`BlockProof::check`);
+/// 4. B5, the memory argument **once** — the boundary, and the read/write
 ///    root product across every shard, each its proof's first two outputs
 ///    (`verify_global_memory`, step 10b). It reads no GKR proof and no
 ///    opening, so it is one check for the block, before any circuit runs;
-/// 6. B6, batch by batch, in order: each of the batch's shards through
+/// 5. B6, batch by batch, in order: each of the batch's shards through
 ///    `verify_shard_local`, in statement order — its circuit, which binds its
 ///    roots, and its channels' roots (step 9) — and then the batch's opening
 ///    of every claim they leave (`verify_opening_batch`, step 11), its setup
 ///    claim kept, unchecked. The first batch that fails is refused, at its
 ///    first failing shard or, those passing, at its opening;
-/// 7. B7, once every batch has opened, every batch's setup claim, in batch
+/// 6. B7, once every batch has opened, every batch's setup claim, in batch
 ///    order, held to the key's setup (`check_setup_claim`, step 12):
 ///    `Opening`, "the setup claim does not hold". Until it holds, a batch's
 ///    opening proves nothing, its folds' setup parts being the prover's to
@@ -123,8 +121,6 @@ pub fn verify_block(
     // B3. Shard-set exactness, the batches' partition, and every proof's
     //     outputs at its circuit's count, its two roots among them.
     proof.check(vk)?;
-    // B4. The time windows, each cycle-owning family's in index order.
-    check_ts_windows(&proof.reconciliation()?.records).map_err(statement)?;
     // B5. The memory argument, once for the whole block, over every proof's
     //     two root outputs: a block whose roots cannot reconcile is refused
     //     before any circuit runs.
@@ -366,7 +362,6 @@ mod tests {
         let shell = ShardProof {
             family: family::INIT_TEARDOWN,
             shard_index: 0,
-            ts_window: [0, 0],
             global_digest: field::Fp2::ZERO,
             witness_commitment: verifier_core::Commitment(vec![]),
             outputs: outputs(family::INIT_TEARDOWN),
@@ -392,7 +387,7 @@ mod tests {
 
     /// [`shell_block`] with `jumps` `JUMP_BRANCH_SLT` shards beside its three,
     /// in statement order after the init window's — `jumps + 3` shards, which
-    /// derive the global phase and keep the window rule — cut into `ranges`.
+    /// derive the global phase — cut into `ranges`.
     fn wide_shell_block(
         vk: &VerifyingKey,
         jumps: u32,
@@ -422,7 +417,6 @@ mod tests {
         let jump = |i: u32| ShardProof {
             family: family::JUMP_BRANCH_SLT,
             shard_index: i,
-            ts_window: [8 * i as u64 + 4, 8 * i as u64 + 8],
             outputs: vec![field::Fp2::ONE; outputs],
             ..shell.clone()
         };
@@ -535,7 +529,7 @@ mod tests {
     /// alike: neither reaches the binding checks that would refuse it later.
     /// A panic's 101, the SDK's 70 and 71, a chosen 42, `exit(-1)`.
     /// **B3 refuses a proof short of its two root outputs, as `Malformed`,
-    /// before B4 and B5 read them** (`docs/spec/proof.md` §1.3, §6): the
+    /// before B5 reads them** (`docs/spec/proof.md` §1.3, §6): the
     /// shell block with its init shard's outputs cut to one, or to none, is
     /// refused there, and a proof of its circuit's outputs and one more is
     /// refused there too; the honest shells reach B5.
@@ -690,7 +684,7 @@ mod tests {
     }
 
     /// [`shell_block`] made a top node's: its public input `input`'s bytes
-    /// and its output `journal`'s. It passes B1 to B4 at any layer and is
+    /// and its output `journal`'s. It passes B1 to B3 at any layer and is
     /// refused at B5, its boundary out of the clock.
     fn final_block(
         vk: &VerifyingKey,

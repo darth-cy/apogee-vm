@@ -452,11 +452,6 @@ pub fn counts(families: &[(FamilyId, u32)], counts: &[u32]) -> String {
     format!("[{}]", parts.join(" "))
 }
 
-/// A `u64` timestamp window as the specs write one.
-pub fn ts_window(window: [u64; 2]) -> String {
-    format!("[{},{})", window[0], window[1])
-}
-
 /// Is every row of a column zero?
 ///
 /// The fingerprint of a fill that wrote nothing — a frame narrower than its
