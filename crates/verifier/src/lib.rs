@@ -192,6 +192,8 @@ pub fn verify_final(
     public: &PublicInputs,
     claim: &BlockClaim,
 ) -> Result<(), VerifyError> {
+    // TODO: the Ethereum wrapper will fix `admitted`, the leaf's and the
+    // join's identities; until then the caller passes them.
     let statement = VerifyError::Statement;
     // F1. The top proof is of an admitted program.
     if !admitted.contains(&vk.identity) {
