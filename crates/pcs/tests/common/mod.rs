@@ -9,7 +9,7 @@ use pcs::params::Level;
 use pcs::sample::setup_prefix;
 use pcs::{
     check_claim, commit, setup_need, shared_setup, Opener, Proof, Schedule, Setup, Shape, Shard,
-    ShardOpener, Source,
+    ShardOpener, Source, SETUP_LEN,
 };
 use poly::{MultilinearPoly, PolyBacking};
 use transcript::Transcript;
@@ -113,6 +113,14 @@ pub fn schedule(n: u32, groups: &[usize]) -> (Schedule, Level) {
     };
     let s = Schedule::new(std::slice::from_ref(&shape)).expect("a table plans it");
     (s, shape.root().expect("a root level"))
+}
+
+/// `setup` with zeros past its end to the setup's length, the one
+/// `check_claim` takes: a claim made over a case's short setup reads it so.
+pub fn full(setup: &[Fp]) -> Vec<Fp> {
+    let mut v = setup.to_vec();
+    v.resize(SETUP_LEN, Fp::ZERO);
+    v
 }
 
 /// One shard: its column groups, each committed under the shard's root level,
@@ -258,7 +266,7 @@ pub fn batch(seed: u64, shapes: &[(u32, &[usize])], keys: &[(usize, usize)]) -> 
                 None => {
                     let cs = columns(&mut rng, n, root.d_a, first - cols, cols);
                     let refs: Vec<&MultilinearPoly> = cs.iter().collect();
-                    let o = commit(&setup.0, &root, &Source::Columns(&refs));
+                    let o = commit(setup.prefix(), &root, &Source::Columns(&refs));
                     commitments.push((cs, o));
                     own.push(commitments.len() - 1);
                 }
@@ -303,7 +311,7 @@ pub fn open(b: &Batch) -> Proof {
             values: &sh.values,
         })
         .collect();
-    pcs::open(&mut Transcript::new(), &b.setup.0, &shards)
+    pcs::open(&mut Transcript::new(), b.setup.prefix(), &shards)
 }
 
 /// The batch's shards as the verifier is given them.
@@ -327,7 +335,7 @@ pub fn shards(b: &Batch) -> Vec<Shard<'_>> {
 /// whole of an opening's acceptance (`docs/spec/pcs.md` §7.3).
 pub fn check(b: &Batch, shards: &[Shard], proof: &Proof) -> Result<(), pcs::Error> {
     let claim = pcs::verify(&mut Transcript::new(), shards, proof)?;
-    check_claim(&b.setup.0, &claim)
+    check_claim(b.setup.prefix(), &claim)
 }
 
 /// The menu's family kinds side by side: `M`, `W` and `S` twice — under

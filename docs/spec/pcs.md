@@ -537,7 +537,8 @@ merge (packet (C3.3)): `313/|E| ≈ 2^−119.7` at `n_sc = 6`, below the root fo
 `4096/|E| = 2^−116`. For `Q ≤ Q_max` the first term is at most `2^−λ_FS`, which every schedule
 meets (§5.1). [proof.md](proof.md) §11 sets the ledger's `ε_int` beside the rest of a proof's
 error: `2^−113.05` for `K` `POSEIDON2` shards at `2^22`, the largest batch a registered family
-makes, and `2^−112.74` for the format's worst (§5.1).
+makes, and `2^−112.74` for the format's worst (§5.1). `pcs_verify::check_claim` refuses a prefix of
+any length but `SETUP_LEN`: `setup_eval` reads a coefficient past a short one as zero.
 
 ## 8. The prover's arithmetic
 

@@ -1419,9 +1419,7 @@ mod tests {
 
     use constraints::{family_circuit, FamilyCircuit};
     use gkr_verify::{boundary_factors, GkrProof};
-    use pcs::sample::setup_prefix;
-    use pcs::{commit, open, setup_need, Schedule, ShardOpener, Source};
-    use pcs_verify::Setup;
+    use pcs::{commit, open, shared_setup, ShardOpener, Source};
     use poly::{MultilinearPoly, PolyBacking};
     use transcript::string_digest;
 
@@ -1448,8 +1446,8 @@ mod tests {
     }
 
     /// The suites' key, its circuits the registry's at the config's heights,
-    /// with `prefix` as its setup, which its identity does not digest.
-    fn key(prefix: &[Fp]) -> VerifyingKey {
+    /// with the setup every key carries, which its identity does not digest.
+    fn key() -> VerifyingKey {
         let config = VmConfig {
             families: vec![
                 (ADD, 1 << 20),
@@ -1481,7 +1479,7 @@ mod tests {
             config,
             setup_commitments,
             circuits,
-            pcs: Setup(prefix.into()),
+            pcs: shared_setup(),
         }
     }
 
@@ -1580,8 +1578,8 @@ mod tests {
     /// **`segment_of_batch` is step 11 and then the batch's walked segment**
     /// (`docs/spec/proof.md` §10.2). The statement's input window, position 2,
     /// gets three `M` columns of `2^12` random entries, committed over the
-    /// setup prefix its batch reads, and the statement is reconciled; the
-    /// batch `[2, 3)` is opened by `pcs` in the batch transcript. From the one
+    /// key's setup, and the statement is reconciled; the batch `[2, 3)` is
+    /// opened by `pcs` over that setup in the batch transcript. From the one
     /// pass's boundary state at 2, its segment is the walked one, its products
     /// its proof's roots, the input's digest and no output's, and its claim the
     /// one `verify_opening_batch` returns, which step 12 holds. With the
@@ -1604,9 +1602,8 @@ mod tests {
             .artifact;
         let shape = opening_shape(&artifact);
         let root = shape.root().expect("a root level");
-        let schedule = Schedule::new(core::slice::from_ref(&shape)).expect("a batch of one plans");
-        let prefix = setup_prefix(setup_need(&schedule));
-        let vk = key(&prefix);
+        let vk = key();
+        let prefix = vk.pcs.prefix().clone();
 
         let n = shape.num_vars;
         let columns: Vec<MultilinearPoly> = (0..shape.columns[0])

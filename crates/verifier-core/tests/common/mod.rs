@@ -13,7 +13,7 @@ use field::{Fp, Fp2};
 use gkr_verify::{BoundaryFinals, GkrProof};
 use verifier_core::{
     global_commit, identity_digest, opening_shape, BlockProof, Commitment, OpeningBatch,
-    PublicInputs, Setup, ShardProof, VerifyingKey, VmConfig,
+    PublicInputs, ShardProof, VerifyingKey, VmConfig,
 };
 
 pub const ADD: u32 = family::ADD_SUB_LUI_AUIPC;
@@ -68,8 +68,8 @@ pub fn memory_zeros(family: u32, vars: u32) -> Commitment {
     zeros(&family_circuit(family, vars).unwrap(), 0)
 }
 
-/// The key over `config`, its circuits the registry's at those heights. Its
-/// setup is empty: no shard here reaches an opening.
+/// The key over `config`, its circuits the registry's at those heights, and
+/// the setup every key carries.
 fn key_over(config: VmConfig) -> VerifyingKey {
     let circuits: Vec<_> = config
         .families
@@ -90,7 +90,7 @@ fn key_over(config: VmConfig) -> VerifyingKey {
         config,
         setup_commitments,
         circuits,
-        pcs: Setup::default(),
+        pcs: pcs::shared_setup(),
     }
 }
 

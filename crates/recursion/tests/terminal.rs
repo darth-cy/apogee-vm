@@ -25,7 +25,7 @@ mod drivers;
 
 use std::sync::OnceLock;
 
-use batches::{batch, open, shards, Batch, FIVE};
+use batches::{batch, full, open, shards, Batch, FIVE};
 use constants::transcript_tags::{PCS_CHALLENGE, PCS_MESSAGE};
 use drivers::open::class;
 use drivers::{
@@ -178,9 +178,9 @@ fn terminal_returns_verifys_claim_on_every_honest_batch() {
         let want = native(&o.batch, proof).expect("verify accepts it");
         let (folded, ended) = node(o, proof).unwrap_or_else(|r| panic!("{r:?}"));
         assert_eq!(ended.claim, want, "the merge's claim");
-        assert_eq!(check_claim(&o.batch.setup.0, &ended.claim), Ok(()));
+        assert_eq!(check_claim(o.batch.setup.prefix(), &ended.claim), Ok(()));
         assert_eq!(
-            check_claim(&o.batch.setup.0, &ended.terminal),
+            check_claim(o.batch.setup.prefix(), &ended.terminal),
             Ok(()),
             "the terminal's scan's claim is true"
         );
@@ -691,14 +691,14 @@ fn merge_of_two_true_claims_is_a_true_claim() {
         let c = true_claims::<6>(&mut rng, &prefix, 2);
         let (p, claim) = prove_pair(&prefix, &c[0], &c[1]);
         assert_eq!(both(&c[0], &c[1], &p), (Ok(claim), Ok(claim)), "prefix {n}");
-        assert_eq!(check_claim(&prefix, &claim), Ok(()));
+        assert_eq!(check_claim(&full(&prefix), &claim), Ok(()));
     }
     let prefix: Vec<Fp> = (0..3000).map(|_| Fp::from_u64(rng.next_u64())).collect();
     let c = true_claims::<SETUP_VARS>(&mut rng, &prefix, 2);
     let (p, claim) = prove_pair(&prefix, &c[0], &c[1]);
     assert_eq!(p.rounds.len(), SETUP_VARS);
     assert_eq!(both(&c[0], &c[1], &p), (Ok(claim), Ok(claim)));
-    assert_eq!(check_claim(&prefix, &claim), Ok(()));
+    assert_eq!(check_claim(&full(&prefix), &claim), Ok(()));
 }
 
 /// A false claim merged with a true one, running or merged in, makes the
@@ -710,12 +710,13 @@ fn merge_of_two_true_claims_is_a_true_claim() {
 fn merge_of_a_false_claim_and_a_true_one_is_a_false_claim() {
     let mut rng = test_support::Rng::new(22);
     let prefix: Vec<Fp> = (0..64).map(|_| Fp::from_u64(rng.next_u64())).collect();
+    let whole = full(&prefix);
     let close = VerifyError::Opening("the merge does not close");
     assert_eq!(MERGE, close);
     for k in 0..2 {
         let mut c = true_claims::<6>(&mut rng, &prefix, 2);
         c[k].s -= Fp2::ONE;
-        assert_eq!(check_claim(&prefix, &c[k]), FALSE);
+        assert_eq!(check_claim(&whole, &c[k]), FALSE);
         let (honest, _) = prove_pair(&prefix, &c[0], &c[1]);
         assert_eq!(
             both(&c[0], &c[1], &honest),
@@ -727,7 +728,7 @@ fn merge_of_a_false_claim_and_a_true_one_is_a_false_claim() {
         let got = got.expect("an s* fitted to the close passes MERGE");
         assert_eq!(Ok(got), want, "claim {k} false");
         assert_eq!(got.rho, prove_pair(&prefix, &c[0], &c[1]).1.rho);
-        assert_eq!(check_claim(&prefix, &got), FALSE, "claim {k} false");
+        assert_eq!(check_claim(&whole, &got), FALSE, "claim {k} false");
     }
 }
 

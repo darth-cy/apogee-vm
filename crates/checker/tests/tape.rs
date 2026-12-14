@@ -14,7 +14,7 @@ use verifier_core::{
     absorb_commitment, absorb_statement_descriptor, boundary_scalars, committed_groups,
     derive_global_phase, global_commit, identity_digest, opening_shape, reduce_shard,
     statement_shards, BoundaryFinals, Commitment, FamilyCircuit, GkrProof, Opening, PublicInputs,
-    Setup, ShardProof, VerifyError, VerifyingKey, VmConfig,
+    ShardProof, VerifyError, VerifyingKey, VmConfig,
 };
 
 /// A commitment of group `g` — 0, 1, 2 for `M`, `W`, `S` — of `circuit`'s
@@ -73,7 +73,7 @@ fn key_and_statement() -> (VerifyingKey, PublicInputs) {
         config,
         setup_commitments,
         circuits,
-        pcs: Setup::default(),
+        pcs: pcs::shared_setup(),
     };
     let mut statement = PublicInputs {
         input: Vec::new(),

@@ -13,15 +13,16 @@ pub use prove::{open, terminal, terminal_images, ShardOpener};
 
 use rayon::prelude::*;
 
-/// [`Setup::expand`] on every core: the same coefficients, block-parallel.
-pub fn expand_setup(len: usize) -> Setup {
+/// [`sample::setup_prefix`] on every core: the same coefficients,
+/// block-parallel.
+pub fn expand_setup(len: usize) -> Vec<field::Fp> {
     let blocks = len.div_ceil(transcript::RATE) as u64;
     let mut v: Vec<field::Fp> = (0..blocks)
         .into_par_iter()
         .flat_map_iter(sample::setup_block)
         .collect();
     v.truncate(len);
-    Setup(v.into())
+    v
 }
 
 /// The setup every key carries ([`Setup::shared`]), expanded on every core

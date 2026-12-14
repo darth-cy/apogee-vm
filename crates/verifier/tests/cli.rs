@@ -245,7 +245,7 @@ fn zeros(f: u32, vars: u32, g: usize) -> Commitment {
 /// lane zero. It loads (`load_verifying_key`), and none of its shards reaches
 /// an opening.
 fn key() -> VerifyingKey {
-    use verifier_core::{identity_digest, Setup, VmConfig};
+    use verifier_core::{identity_digest, VmConfig};
 
     let config = VmConfig {
         families: vec![
@@ -283,7 +283,7 @@ fn key() -> VerifyingKey {
         config: config.clone(),
         setup_commitments,
         circuits,
-        pcs: Setup::default(),
+        pcs: pcs::shared_setup(),
     }
 }
 
@@ -782,7 +782,7 @@ fn an_open_segment_and_a_false_setup_claim_are_refused() {
     };
     let true_claim = SetupClaim {
         rho: vertex(VERTEX),
-        s: Fp2::from(vk.pcs.0[VERTEX]),
+        s: Fp2::from(vk.pcs.prefix()[VERTEX]),
     };
     let dir = scratch("stand-in");
     let admitted = admitted_file(&dir, "echo", &[vk.identity]);

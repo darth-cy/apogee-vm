@@ -144,13 +144,11 @@ fn close_block(
     Ok((claim, segments, setup))
 }
 
-/// `vk` with its setup's first coefficient moved: a key whose setup is not
-/// the one the block was proved over, its identity kept.
-fn moved_setup(vk: &VerifyingKey) -> VerifyingKey {
-    let mut prefix = vk.pcs.0.to_vec();
-    prefix[0] += Fp::ONE;
+/// `vk` with the setup stream's first 64 coefficients as its setup: a key
+/// whose setup is not the one the block was proved over, its identity kept.
+fn short_setup(vk: &VerifyingKey) -> VerifyingKey {
     VerifyingKey {
-        pcs: Setup(prefix.into()),
+        pcs: Setup::expand(64),
         ..vk.clone()
     }
 }
@@ -213,7 +211,7 @@ fn a_block_cut_into_batches_closes_exactly_when_verify_block_accepts_it() {
         ("the other statement's block", vk.clone(), other.clone()),
         (
             "under a key of another setup",
-            moved_setup(vk),
+            short_setup(vk),
             block.clone(),
         ),
     ];

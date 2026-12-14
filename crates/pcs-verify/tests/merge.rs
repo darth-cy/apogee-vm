@@ -1,7 +1,8 @@
 //! The merge of a proof's setup claims (C4, `docs/spec/pcs.md` §7.3) on a
 //! small analogue: the verifier's own code, generic over the claims' variable
 //! count, at `N = 6` over a prefix of at most 64 coefficients, against a
-//! direct prover written here.
+//! direct prover written here; `check_claim` reads it zero-extended to the
+//! setup's length, the one it takes.
 //!
 //! - An honest merge of true claims leaves a true claim, in one transcript
 //!   with its prover.
@@ -14,7 +15,8 @@
 //! - `W̃_ζ`'s closed form is the dense table's extension, in the scans' bit
 //!   order (§5d item 4).
 //! - `setup_eval` is the naive extension, at the real 22 variables too, and
-//!   `check_claim` refuses `s + 1`.
+//!   `check_claim` refuses `s + 1`, and a prefix of any length but the
+//!   setup's.
 
 mod common;
 
@@ -25,7 +27,7 @@ use pcs_verify::proof::Merge;
 use pcs_verify::ring::powers;
 use pcs_verify::setup::{check_claim, merge, merge_target, merged_weight, setup_eval, SetupClaim};
 use pcs_verify::verify::{absorb_round, interpolate, round_values};
-use pcs_verify::SETUP_VARS;
+use pcs_verify::{SETUP_LEN, SETUP_VARS};
 use poly::eq_table;
 use transcript::Transcript;
 
@@ -38,6 +40,14 @@ const FALSE: Result<(), &str> = Err("the setup claim does not hold");
 /// `n` random prefix coefficients.
 fn random_prefix(rng: &mut Rng, n: usize) -> Vec<Fp> {
     (0..n).map(|_| rng.fp()).collect()
+}
+
+/// `prefix` with zeros past its end to the setup's length, the one
+/// `check_claim` takes: the same extension on every claim.
+fn full(prefix: &[Fp]) -> Vec<Fp> {
+    let mut v = prefix.to_vec();
+    v.resize(SETUP_LEN, Fp::ZERO);
+    v
 }
 
 /// `j` true claims on `prefix`, each at a random point.
@@ -161,7 +171,11 @@ fn an_honest_merge_of_true_claims_leaves_a_true_claim() {
         let mut vt = after(seed, &claims);
         let got = merge(&mut vt, &claims, &p).expect("an honest merge verifies");
         assert_eq!((got.rho.to_vec(), got.s), (point, p.s), "len {len}, J {j}");
-        assert_eq!(check_claim(&prefix, &got), Ok(()), "len {len}, J {j}");
+        assert_eq!(
+            check_claim(&full(&prefix), &got),
+            Ok(()),
+            "len {len}, J {j}"
+        );
         assert_eq!(
             vt.challenge(PCS_CHALLENGE),
             pt.challenge(PCS_CHALLENGE),
@@ -179,11 +193,12 @@ fn an_honest_merge_of_true_claims_leaves_a_true_claim() {
 fn one_false_claim_among_j_makes_the_merged_claim_false() {
     let mut rng = Rng(2);
     let prefix = random_prefix(&mut rng, 1 << N);
+    let whole = full(&prefix);
     for j in [1, 2, 5] {
         for k in 0..j {
             let mut claims = true_claims(&mut rng, &prefix, j);
             claims[k].s += Fp2::ONE;
-            assert_eq!(check_claim(&prefix, &claims[k]), FALSE);
+            assert_eq!(check_claim(&whole, &claims[k]), FALSE);
             let at = format!("J {j}, claim {k} false");
             let (honest, point, _) = prove(&mut after(9, &claims), &prefix, &claims, false);
             assert_eq!(
@@ -197,7 +212,7 @@ fn one_false_claim_among_j_makes_the_merged_claim_false() {
                 .expect("an s* fitted to the close passes the merge");
             assert_eq!(got.rho.to_vec(), point, "{at}");
             assert_ne!(got.s, honest.s, "{at}: the fitted s* is not S̃(ρ*)");
-            assert_eq!(check_claim(&prefix, &got), FALSE, "{at}");
+            assert_eq!(check_claim(&whole, &got), FALSE, "{at}");
         }
     }
 }
@@ -230,7 +245,11 @@ fn zeta_moves_with_the_last_claims_s() {
     assert_eq!(z, zeta);
     let hidden = merge(&mut after(5, &claims), &fitted, &early)
         .expect("a ζ drawn before the last s admits the fit");
-    assert_eq!(check_claim(&prefix, &hidden), Ok(()), "the fault is hidden");
+    assert_eq!(
+        check_claim(&full(&prefix), &hidden),
+        Ok(()),
+        "the fault is hidden"
+    );
     // Drawn after it, as the proof draws it.
     let moved = after(5, &fitted).challenge(PCS_CHALLENGE);
     assert_ne!(moved, zeta, "ζ moves with the last claim's s");
@@ -379,6 +398,7 @@ fn a_claim_with_s_plus_one_fails_check_claim() {
         rho,
         s: setup_eval(&short, &rho),
     };
+    let (prefix, short) = (full(&prefix), full(&short));
     assert_eq!(check_claim(&prefix, &merged), Ok(()));
     assert_eq!(check_claim(&short, &real), Ok(()));
     let (mut s, mut moved) = (merged, merged);
@@ -391,4 +411,28 @@ fn a_claim_with_s_plus_one_fails_check_claim() {
     moved.rho[0] += Fp2::ONE;
     assert_eq!(check_claim(&short, &s), FALSE);
     assert_eq!(check_claim(&short, &moved), FALSE);
+}
+
+/// `check_claim` refuses a prefix of any length but the setup's, before it
+/// reads one: empty, under which every claim with `s = 0` would hold, and one
+/// coefficient short, its last read as zero. Each claim is true of its
+/// prefix so read; over the whole prefix its own claim holds.
+#[test]
+fn check_claim_refuses_a_prefix_not_of_the_setups_length() {
+    let mut rng = Rng(8);
+    let prefix = random_prefix(&mut rng, SETUP_LEN);
+    let rho: [Fp2; SETUP_VARS] = core::array::from_fn(|_| rng.fp2());
+    let claim = |prefix: &[Fp]| SetupClaim {
+        rho,
+        s: setup_eval(prefix, &rho),
+    };
+    for short in [&prefix[..0], &prefix[..SETUP_LEN - 1]] {
+        assert_eq!(
+            check_claim(short, &claim(short)),
+            Err("the setup prefix has the wrong length"),
+            "{} coefficients",
+            short.len()
+        );
+    }
+    assert_eq!(check_claim(&prefix, &claim(&prefix)), Ok(()));
 }

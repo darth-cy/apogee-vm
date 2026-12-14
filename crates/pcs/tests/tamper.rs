@@ -453,7 +453,7 @@ fn a_batch_other_than_the_one_opened_is_refused() {
     let mut rng = test_support::Rng::new(999);
     let cs = columns(&mut rng, shape.num_vars, root.d_a, 4, 2);
     let refs: Vec<&MultilinearPoly> = cs.iter().collect();
-    let fresh = commit(&b.setup.0, &root, &Source::Columns(&refs)).commitment;
+    let fresh = commit(b.setup.prefix(), &root, &Source::Columns(&refs)).commitment;
     assert_eq!(b.shards[0].commitments[2], b.shards[3].commitments[2]);
     let mut variants: Vec<Variant<Vec<Owned>>> = Vec::new();
     let mut alter = |name: &str, edit: &dyn Fn(&mut Vec<Owned>)| {

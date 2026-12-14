@@ -144,7 +144,7 @@ fn every_value_round_trips_byte_for_byte() {
         setups.push(back.pcs);
     }
     // Expanded once a process: every key holds the one expansion.
-    assert!(Arc::ptr_eq(&setups[0].0, &setups[1].0));
+    assert!(Arc::ptr_eq(setups[0].prefix(), setups[1].prefix()));
 }
 
 /// The layouts are §9's, read back field by field from the bytes.

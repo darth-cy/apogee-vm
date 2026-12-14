@@ -326,8 +326,8 @@ impl Runner {
         let setup = items
             .iter()
             .map(|item| match item {
-                Item::Batch(b) => b.vk.pcs.0.clone(),
-                Item::Child(c) => c.batch.vk.pcs.0.clone(),
+                Item::Batch(b) => b.vk.pcs.prefix().clone(),
+                Item::Child(c) => c.batch.vk.pcs.prefix().clone(),
             })
             .next()
             .unwrap_or_else(|| Arc::from(Vec::new()));

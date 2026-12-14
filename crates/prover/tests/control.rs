@@ -157,7 +157,7 @@ fn a_key_with_another_generic_table_is_another_statement() {
         .root()
         .expect("a menu shape has a root level");
     vk.setup_commitments[at] =
-        pcs::commit(&vk.pcs.0, &root, &pcs::Source::Columns(&refs)).commitment;
+        pcs::commit(vk.pcs.prefix(), &root, &pcs::Source::Columns(&refs)).commitment;
     vk.identity = verifier_core::identity_digest(
         vk.code_version,
         &vk.config,

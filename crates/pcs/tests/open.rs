@@ -9,7 +9,7 @@
 
 mod common;
 
-use common::{case, prove, schedule, zero_case, Case};
+use common::{case, full, prove, schedule, zero_case, Case};
 use constants::transcript_tags::{PCS_CHALLENGE, PCS_MESSAGE};
 use field::{Fp, Fp2};
 use pcs::params::{lanes, Method, OPEN_SLICE};
@@ -19,8 +19,9 @@ use pcs::{check_claim, setup_eval, verify, Commitment, Schedule, SetupClaim, Sha
 use transcript::{Transcript, TranscriptEvent};
 
 /// Verify `proof` of the case's one shard with `commitments` and `values`,
-/// and check the setup claim it returns against the case's setup: the whole
-/// of an opening's acceptance (`docs/spec/pcs.md` §7.3).
+/// and check the setup claim it returns against the case's setup, zero past
+/// its end ([`full`]): the whole of an opening's acceptance
+/// (`docs/spec/pcs.md` §7.3).
 fn check(
     c: &Case,
     commitments: &[Commitment],
@@ -28,7 +29,7 @@ fn check(
     proof: &pcs::Proof,
 ) -> Result<(), pcs::Error> {
     let claim = verify_claim(c, commitments, values, proof, &mut Transcript::new())?;
-    check_claim(&c.setup, &claim)
+    check_claim(&full(&c.setup), &claim)
 }
 
 /// `verify`'s answer alone, in `t`: the merged setup claim, unchecked.
@@ -311,13 +312,14 @@ fn the_merged_claim_holds_and_every_merge_message_is_bound() {
     assert_eq!(claim.s, proof.terminal.merge.s, "the claim is the merge's");
     assert_eq!(proof.terminal.merge.rounds.len(), SETUP_VARS);
     assert_eq!(setup_eval(&c.setup, &claim.rho), claim.s);
-    assert_eq!(check_claim(&c.setup, &claim), Ok(()));
+    let whole = full(&c.setup);
+    assert_eq!(check_claim(&whole, &claim), Ok(()));
     let (mut s, mut moved) = (claim, claim);
     s.s += Fp2::ONE;
     moved.rho[SETUP_VARS - 1] += Fp2::ONE;
     for false_claim in [s, moved] {
         assert_eq!(
-            check_claim(&c.setup, &false_claim),
+            check_claim(&whole, &false_claim),
             Err("the setup claim does not hold")
         );
     }

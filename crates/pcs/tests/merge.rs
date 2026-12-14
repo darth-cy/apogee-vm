@@ -11,7 +11,7 @@ use field::{Fp, Fp2};
 use pcs::sample::setup_prefix;
 use pcs::setup::{merge as prove_merge, merged_table};
 use pcs_verify::setup::{check_claim, extension, merge, merged_weight, setup_eval, SetupClaim};
-use pcs_verify::SETUP_VARS;
+use pcs_verify::{SETUP_LEN, SETUP_VARS};
 use poly::eq_table;
 use transcript::Transcript;
 
@@ -48,7 +48,9 @@ fn true_claims<const N: usize>(
 }
 
 /// Prove and verify the merge of `claims` over `prefix`: the rounds' shape,
-/// one transcript, the verifier's claim the prover's, and that claim true.
+/// one transcript, the verifier's claim the prover's, and that claim true of
+/// `prefix` with zeros past its end to the setup's length, the one
+/// `check_claim` takes.
 fn check<const N: usize>(prefix: &[Fp], claims: &[SetupClaim<N>]) {
     let mut pt = before();
     let (p, claim) = prove_merge(&mut pt, prefix, claims);
@@ -64,7 +66,9 @@ fn check<const N: usize>(prefix: &[Fp], claims: &[SetupClaim<N>]) {
         Ok(claim),
         "the verifier returns the prover's claim"
     );
-    assert_eq!(check_claim(prefix, &claim), Ok(()), "S̃(ρ*) = s*");
+    let mut full = prefix.to_vec();
+    full.resize(SETUP_LEN, Fp::ZERO);
+    assert_eq!(check_claim(&full, &claim), Ok(()), "S̃(ρ*) = s*");
     assert_eq!(
         vt.challenge(PCS_CHALLENGE),
         pt.challenge(PCS_CHALLENGE),

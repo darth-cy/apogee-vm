@@ -33,8 +33,8 @@ use verifier_core::{
     batch_transcript, commitment_digest, derive_global_phase, global_commit_bounded,
     identity_digest, key_root, public_io_words, shard_challenges, shard_transcript, string_digest,
     verify_shard_local, walk_positions, BoundaryState, Commitment, Cursor, GlobalChallenges,
-    GlobalSponge, Kind, PublicInputs, Segment, Setup, ShardProof, VerifyError, VerifyingKey,
-    VmConfig, ZERO_DIGEST,
+    GlobalSponge, Kind, PublicInputs, Segment, ShardProof, VerifyError, VerifyingKey, VmConfig,
+    ZERO_DIGEST,
 };
 
 fn fp2(rng: &mut Rng) -> Fp2 {
@@ -191,7 +191,7 @@ fn key(config: VmConfig) -> VerifyingKey {
         config,
         setup_commitments,
         circuits,
-        pcs: Setup::default(),
+        pcs: pcs::shared_setup(),
     }
 }
 

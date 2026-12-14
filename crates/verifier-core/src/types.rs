@@ -22,6 +22,7 @@ use constraints::{CircuitArtifact, FamilyCircuit, PolyAddress, VirtualKind};
 use field::{Fp, Fp2};
 use gkr_verify::{BoundaryFinals, GkrProof, SumcheckProof};
 use pcs_verify::proof::{Fold, Merge, Scan, Stage, Tensor, Terminal};
+use pcs_verify::sample::setup_prefix;
 use pcs_verify::{Commitment, Setup, Shape};
 use transcript::{Digest, Transcript};
 
@@ -518,8 +519,8 @@ pub struct VerifyingKey {
     pub circuits: Vec<FamilyCircuit>,
     /// Akita's public setup, its first `SETUP_LEN` coefficients whatever the
     /// circuits: a function of that length and a constant seed, so it is not
-    /// on the wire, and [`VerifyingKey::from_bytes`] attaches it once the key
-    /// has loaded — [`Setup::shared`], one expansion a process.
+    /// on the wire, and [`VerifyingKey::from_bytes`] attaches it as it decodes
+    /// the key — [`Setup::shared`], one expansion a process.
     pub pcs: Setup,
 }
 
@@ -618,14 +619,13 @@ impl VerifyingKey {
         w.bytes
     }
 
-    /// Decode, then [`VerifyingKey::check`], then attach the setup.
+    /// Decode, the setup attached, then [`VerifyingKey::check`].
     pub fn from_bytes(bytes: &[u8]) -> Result<VerifyingKey, String> {
-        let mut key = Self::decode(bytes).map_err(String::from)?;
+        let key = Self::decode(bytes).map_err(String::from)?;
         if key.to_bytes() != bytes {
             return Err("the key is not the canonical encoding of itself".into());
         }
         key.check()?;
-        key.pcs = Setup::shared(Setup::expand);
         Ok(key)
     }
 
@@ -675,7 +675,7 @@ impl VerifyingKey {
             identity,
             setup_commitments,
             circuits,
-            pcs: Setup::default(),
+            pcs: Setup::shared(setup_prefix),
         })
     }
 

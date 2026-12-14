@@ -1132,7 +1132,7 @@ pub fn setup_openers(
             let root = opening_shape(&c.artifact)
                 .root()
                 .expect("a registered shape has a root level");
-            (!refs.is_empty()).then(|| commit(&pcs.0, &root, &Source::Columns(&refs)))
+            (!refs.is_empty()).then(|| commit(pcs.prefix(), &root, &Source::Columns(&refs)))
         })
         .collect()
 }

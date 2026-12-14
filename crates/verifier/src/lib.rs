@@ -278,10 +278,10 @@ mod tests {
 
     /// A key over the registry's circuits: `JUMP_BRANCH_SLT` at `2^20` and the
     /// two RAM window families at `2^16`, its setup commitments of their shape
-    /// and its setup empty — no shard here reaches an opening.
+    /// and the setup every key carries.
     pub(crate) fn key() -> VerifyingKey {
         use constants::family;
-        use verifier_core::{identity_digest, Setup, VmConfig};
+        use verifier_core::{identity_digest, VmConfig};
 
         let config = VmConfig {
             families: vec![
@@ -319,7 +319,7 @@ mod tests {
             config: config.clone(),
             setup_commitments,
             circuits,
-            pcs: Setup::default(),
+            pcs: pcs::shared_setup(),
         }
     }
 
@@ -870,31 +870,24 @@ mod tests {
     }
 
     /// **F4 to F6 read the journal F3 proved** (`docs/spec/proof.md` §10.4):
-    /// over a key whose setup is a short prefix, a journal with no open
-    /// segment, a setup claim true at a vertex of the cube and the one
-    /// claim's chain passes them. An open segment is F4's; a false setup
-    /// claim — its `s` moved, a coordinate of `ρ` moved, or under a key of
-    /// another setup or of none — is F5's, as `Opening`, the claim every
-    /// opening below the top merged into; a claim of another `io` or program,
-    /// a journal of two claims or of none, and a chain from anywhere but 0
-    /// are F6's. The order is F4, F5, F6.
+    /// over [`key`], a journal with no open segment, a setup claim true at a
+    /// vertex of the cube and the one claim's chain passes them. An open
+    /// segment is F4's; a false setup claim — its `s` moved or a coordinate
+    /// of `ρ` moved — is F5's, as `Opening`, the claim every opening below the
+    /// top merged into, and so is a key whose setup is short; the claim is
+    /// false over the setup with its coefficient moved; a claim of another
+    /// `io` or program, a journal of two claims or of none, and a chain from
+    /// anywhere but 0 are F6's. The order is F4, F5, F6.
     #[test]
     fn the_journal_s_checks_refuse_an_open_segment_a_false_setup_claim_and_a_claim_not_its_own() {
-        let prefix: Vec<field::Fp> = (0..16)
-            .map(|i| field::Fp::from_u64(1_000 + 37 * i))
-            .collect();
-        let keyed = |prefix: &[field::Fp]| VerifyingKey {
-            pcs: verifier_core::Setup(prefix.into()),
-            ..key()
-        };
-        let vk = keyed(&prefix);
+        let vk = key();
         let input = NodeInput {
             layer: 2,
             admitted: vec![vk.identity],
         };
         let setup = SetupClaim {
             rho: vertex(5),
-            s: field::Fp2::from(prefix[5]),
+            s: field::Fp2::from(vk.pcs.prefix()[5]),
         };
         let honest = journal(&input, setup);
         assert_eq!(final_journal(&vk, &honest, &claim()), Ok(()));
@@ -914,14 +907,24 @@ mod tests {
         for (name, j) in [("s moved", &moved_s), ("ρ moved", &moved_rho)] {
             assert_eq!(final_journal(&vk, j, &claim()), f5, "{name}");
         }
-        let mut other = prefix.clone();
+        let mut other = vk.pcs.prefix().to_vec();
         other[5] += field::Fp::ONE;
         assert_eq!(
-            final_journal(&keyed(&other), &honest, &claim()),
+            pcs::check_claim(&other, &setup).map_err(VerifyError::Opening),
             f5,
             "another setup"
         );
-        assert_eq!(final_journal(&key(), &honest, &claim()), f5, "no setup");
+        let short = VerifyingKey {
+            pcs: verifier_core::Setup::expand(16),
+            ..key()
+        };
+        assert_eq!(
+            final_journal(&short, &honest, &claim()),
+            Err(VerifyError::Opening(
+                "the setup prefix has the wrong length"
+            )),
+            "a short setup"
+        );
 
         let f6_count = Err(verifier_core::node::claims::COUNT);
         let f6_chain = Err(verifier_core::node::claims::CHAIN);

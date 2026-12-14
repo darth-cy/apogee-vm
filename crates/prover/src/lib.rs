@@ -263,7 +263,7 @@ impl ProverSetup {
             .root()
             .expect("a registered shape has a root level");
         (!columns.is_empty())
-            .then(|| pcs::commit(&self.vk.pcs.0, &root, &Source::Columns(&columns)))
+            .then(|| pcs::commit(self.vk.pcs.prefix(), &root, &Source::Columns(&columns)))
     }
 }
 
@@ -889,7 +889,7 @@ pub fn open_batch(
             }
         })
         .collect();
-    let opening = pcs::open(&mut t, &ctx.setup.vk.pcs.0, &openers);
+    let opening = pcs::open(&mut t, ctx.setup.vk.pcs.prefix(), &openers);
     let batch = OpeningBatch {
         start,
         end,

@@ -30,6 +30,9 @@ use verifier_core::{
 /// Step 12's refusal.
 const FALSE: VerifyError = VerifyError::Opening("the setup claim does not hold");
 
+/// Step 12's refusal of a key whose setup is not the setup's length.
+const SHORT: VerifyError = VerifyError::Opening("the setup prefix has the wrong length");
+
 /// The merge's refusal of an `s*` it does not close on, at step 11.
 const UNCLOSED: VerifyError = VerifyError::Opening("the merge does not close");
 
@@ -166,14 +169,12 @@ fn a_block_verifies_and_binds_every_batch_field() {
     );
 }
 
-/// `vk` with its setup's first coefficient moved: a key whose setup is not the
-/// one the block was proved over, the identity and everything else kept.
-/// Nothing but step 12 reads the setup.
-fn moved_setup(vk: &VerifyingKey) -> VerifyingKey {
-    let mut prefix = vk.pcs.0.to_vec();
-    prefix[0] += Fp::ONE;
+/// `vk` with the setup stream's first 64 coefficients as its setup: a key
+/// whose setup is not the one the block was proved over, the identity and
+/// everything else kept. Nothing but step 12 reads the setup.
+fn short_setup(vk: &VerifyingKey) -> VerifyingKey {
     VerifyingKey {
-        pcs: Setup(prefix.into()),
+        pcs: Setup::expand(64),
         ..vk.clone()
     }
 }
@@ -181,17 +182,18 @@ fn moved_setup(vk: &VerifyingKey) -> VerifyingKey {
 /// **A false setup claim is refused at step 12, and nowhere before**
 /// (`docs/spec/proof.md` §6, steps 11 and 12, B6 and B7). The add/sub
 /// statement, its four shards one batch, is checked under a key whose setup
-/// has one coefficient moved. Nothing but step 12 reads the setup, so under
-/// that key the global phase is the same, every shard passes steps 4–10c,
-/// step 10b passes, and every opening passes step 11 with the claim it has
-/// under the block's own key: a claim true over the setup the block was
-/// proved over and false over the moved one. `verify_block` refuses the
-/// block at B7, `Opening`; under the block's own key it accepts, answering
-/// with the claims `verify_opening_batch` returned, in batch order.
+/// is short. Nothing but step 12 reads the setup, so under that key the
+/// global phase is the same, every shard passes steps 4–10c, step 10b
+/// passes, and every opening passes step 11 with the claim it has under the
+/// block's own key: a claim true over the setup the block was proved over and
+/// false over that setup with one coefficient moved. `verify_block` refuses
+/// the block under the short key at B7, `Opening`; under the block's own key
+/// it accepts, answering with the claims `verify_opening_batch` returned, in
+/// batch order.
 ///
 /// And step 12 comes last. The last batch's merge with its `s*` moved is
 /// refused at that batch's opening under either key: B7 runs once every batch
-/// has opened, so the moved key's false claim is never what refuses the
+/// has opened, so the short key's step 12 is never what refuses the
 /// block. A statement whose last shard's read root moved — a root no
 /// challenge absorbs and no other shard's step 10a reads — fails step 10b,
 /// B5, as `MemoryArgument` under either key: 10b before 12.
@@ -201,49 +203,55 @@ fn a_false_setup_claim_is_refused_at_step_12_and_nowhere_before() {
     let setup = common::setup();
     let block = common::streamed(&setup, &common::empty_io());
     let (vk, public) = (&setup.vk, block.statement());
-    let moved = moved_setup(vk);
+    let short = short_setup(vk);
+    let mut moved = vk.pcs.prefix().to_vec();
+    moved[0] += Fp::ONE;
     let n = block.openings.len();
 
     // Steps 0–11 batch by batch, under either key: one claim a batch, true
-    // over the block's setup and false over the moved one.
+    // over the block's setup and false over it with a coefficient moved.
     let global = derive_global_phase(vk, public, 0).expect("the statement is the key's");
-    assert_eq!(derive_global_phase(&moved, public, 0), Ok(global));
+    assert_eq!(derive_global_phase(&short, public, 0), Ok(global));
     let mut claims: Vec<SetupClaim> = Vec::with_capacity(n);
     for o in &block.openings {
         let shards = &block.shards[o.start as usize..o.end as usize];
         let local = shards
             .iter()
-            .map(|s| verify_shard_local(&moved, &global, s, public))
+            .map(|s| verify_shard_local(&short, &global, s, public))
             .collect::<Result<Vec<ColumnClaims>, _>>()
             .unwrap_or_else(|e| panic!("steps 4–10c read no setup: {e}"));
         let claim = verify_opening_batch(vk, &global, public, shards, &local, o)
             .unwrap_or_else(|e| panic!("step 11 of [{}, {}): {e}", o.start, o.end));
         assert_eq!(
-            verify_opening_batch(&moved, &global, public, shards, &local, o),
+            verify_opening_batch(&short, &global, public, shards, &local, o),
             Ok(claim),
             "step 11 of [{}, {}) reads no setup",
             o.start,
             o.end
         );
         assert_eq!(check_setup_claim(vk, &claim), Ok(()));
-        assert_eq!(check_setup_claim(&moved, &claim), Err(FALSE));
+        assert_eq!(
+            pcs::check_claim(&moved, &claim).map_err(VerifyError::Opening),
+            Err(FALSE)
+        );
+        assert_eq!(check_setup_claim(&short, &claim), Err(SHORT));
         claims.push(claim);
     }
     assert_eq!(
-        verify_global_memory(&moved, &global, public, &block.shards),
+        verify_global_memory(&short, &global, public, &block.shards),
         Ok(())
     );
 
     // The entry points: accepted under the block's key, with those claims;
-    // refused at step 12 under the moved one.
+    // refused at step 12 under the short one.
     assert_eq!(verify_block(vk, &block, public, 0), Ok(claims));
-    assert_eq!(verify_block(&moved, &block, public, 0), Err(FALSE));
+    assert_eq!(verify_block(&short, &block, public, 0), Err(SHORT));
 
     // B7 after every batch's B6, step 12 after 11: the last batch's `s*`
     // moved is refused at its opening under either key.
     let mut late = block.clone();
     late.openings[n - 1].opening.terminal.merge.s += Fp2::ONE;
-    for key in [vk, &moved] {
+    for key in [vk, &short] {
         assert_eq!(verify_block(key, &late, public, 0), Err(UNCLOSED));
     }
 
@@ -254,7 +262,7 @@ fn a_false_setup_claim_is_refused_at_step_12_and_nowhere_before() {
     let last = rooted.shards.len() - 1;
     rooted.shards[last].outputs[0] += Fp2::ONE;
     let unreconciled = VerifyError::MemoryArgument("the statement's roots do not reconcile");
-    for key in [vk, &moved] {
+    for key in [vk, &short] {
         assert_eq!(verify_block(key, &rooted, public, 0), Err(unreconciled));
     }
 }

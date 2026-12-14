@@ -478,7 +478,8 @@ fn open_batch(
 /// Step 12, `docs/spec/proof.md` §6: `claim` holds over the key's setup,
 /// `S̃(ρ*) = s*` over `vk.pcs`, its first `SETUP_LEN` coefficients
 /// (`docs/spec/pcs.md` §7.3), or it is refused as `Opening` — "the setup
-/// claim does not hold".
+/// claim does not hold", or, under a key whose setup is not that long, "the
+/// setup prefix has the wrong length".
 ///
 /// `claim` is one `verify_opening_batch` returned, the merge of every setup
 /// claim its batch's opening left. Until it holds, that opening proves
@@ -491,7 +492,7 @@ fn open_batch(
 /// (`docs/spec/proof.md` §10.4, F5). `2^22` multiply-adds; nothing a claim
 /// carries makes it panic.
 pub fn check_setup_claim(vk: &VerifyingKey, claim: &SetupClaim) -> Result<(), VerifyError> {
-    pcs_verify::check_claim(&vk.pcs.0, claim).map_err(VerifyError::Opening)
+    pcs_verify::check_claim(vk.pcs.prefix(), claim).map_err(VerifyError::Opening)
 }
 
 /// The memory argument, `docs/spec/proof.md` §6 step 10b and

@@ -2127,7 +2127,7 @@ mod tests {
     use field::Fp;
     use transcript::{Transcript, TranscriptSnapshot};
     use verifier_core::{
-        absorb_commitment, global_commit_bounded, GlobalSponge, Opening, Setup, VerifyingKey,
+        absorb_commitment, global_commit_bounded, GlobalSponge, Opening, VerifyingKey,
     };
 
     /// A key of `config` with no circuit: all the global transcript reads of
@@ -2140,7 +2140,7 @@ mod tests {
             identity: ProgramIdentity([Fp::from_u64(7); 8]),
             setup_commitments: Vec::new(),
             circuits: Vec::new(),
-            pcs: Setup::default(),
+            pcs: pcs::shared_setup(),
         }
     }
 

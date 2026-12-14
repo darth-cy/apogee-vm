@@ -559,12 +559,13 @@ pub fn fold_challenges(root: Fp2, nonce: u32, family: Family, count: usize) -> O
         .collect()
 }
 
-/// The expanded public setup a verifier reads: a prefix of the setup stream
-/// at least as long as every opening it checks needs, shared, so a key's
-/// clones and every key of a process hold one expansion. A function of its
-/// length alone, so its `Debug` prints that.
-#[derive(Clone, Default, PartialEq, Eq)]
-pub struct Setup(pub Arc<[Fp]>);
+/// The expanded public setup a verifier reads: a prefix of the setup stream,
+/// shared, so a key's clones and every key of a process hold one expansion.
+/// Only [`Setup::expand`] and [`Setup::shared`] make one, and
+/// [`Setup::prefix`] reads it. A function of its length alone, so its `Debug`
+/// prints that.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Setup(Arc<[Fp]>);
 
 impl Setup {
     /// The first `len` coefficients, expanded here.
@@ -575,20 +576,28 @@ impl Setup {
     /// The setup every key carries: its first [`SETUP_LEN`] coefficients
     /// (`docs/spec/pcs.md` §2). It is a function of that length alone, so a
     /// process expands it once, with the first caller's `expand` —
-    /// [`Setup::expand`], or one that computes the same coefficients faster —
+    /// [`setup_prefix`], or one that computes the same coefficients faster —
     /// and every key shares that expansion.
     #[cfg(not(target_os = "none"))]
-    pub fn shared(expand: fn(usize) -> Setup) -> Setup {
+    pub fn shared(expand: fn(usize) -> Vec<Fp>) -> Setup {
         static SHARED: std::sync::OnceLock<Setup> = std::sync::OnceLock::new();
-        SHARED.get_or_init(|| expand(SETUP_LEN)).clone()
+        SHARED
+            .get_or_init(|| Setup(expand(SETUP_LEN).into()))
+            .clone()
     }
 
     /// The setup every key carries: its first [`SETUP_LEN`] coefficients
     /// (`docs/spec/pcs.md` §2). Without `std` there is no process to share
     /// it in, so it is expanded each time.
     #[cfg(target_os = "none")]
-    pub fn shared(expand: fn(usize) -> Setup) -> Setup {
-        expand(SETUP_LEN)
+    pub fn shared(expand: fn(usize) -> Vec<Fp>) -> Setup {
+        Setup(expand(SETUP_LEN).into())
+    }
+
+    /// Its coefficients: the prefix a setup claim is checked over
+    /// ([`crate::setup::check_claim`]).
+    pub fn prefix(&self) -> &Arc<[Fp]> {
+        &self.0
     }
 }
 

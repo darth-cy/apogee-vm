@@ -41,7 +41,7 @@ use field::{Fp, Fp2};
 use poly::{eq_eval, eq_table};
 use transcript::Transcript;
 
-use crate::params::SETUP_VARS;
+use crate::params::{SETUP_LEN, SETUP_VARS};
 use crate::proof::{Merge, Scan};
 use crate::relation::{terms, Kind, Public};
 use crate::ring::powers;
@@ -247,8 +247,13 @@ pub fn merge<const N: usize>(
 /// time after the claim is fixed; an opening is accepted only with it, on
 /// the claim [`crate::verify()`] returns (`docs/spec/proof.md` §6, step 12).
 /// `prefix` is the one the claims were made over: a key's setup, its first
-/// [`crate::params::SETUP_LEN`] coefficients.
+/// [`SETUP_LEN`] coefficients. A prefix of any other length is refused, for
+/// [`setup_eval`] reads a coefficient past a short one as zero.
 pub fn check_claim<const N: usize>(prefix: &[Fp], claim: &SetupClaim<N>) -> Result<(), Error> {
+    check(
+        prefix.len() == SETUP_LEN,
+        "the setup prefix has the wrong length",
+    )?;
     check(
         setup_eval(prefix, &claim.rho) == claim.s,
         "the setup claim does not hold",

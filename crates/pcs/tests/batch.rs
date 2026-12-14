@@ -173,7 +173,7 @@ fn a_batch_of_one_shard_is_the_lone_shards_opening() {
     for (seed, n, groups, after) in recorded {
         let c = case(seed, n, groups);
         let mut t = Transcript::new();
-        let lone = prove_over(&c, &setup.0, &mut t);
+        let lone = prove_over(&c, setup.prefix(), &mut t);
         let got = t.challenge(PCS_CHALLENGE);
         assert_eq!(
             [got.c0.to_u64(), got.c1.to_u64()],

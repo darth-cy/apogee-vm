@@ -126,12 +126,11 @@ fn prove(setup: &ProverSetup, input: &NodeInput, journal: &NodeJournal) -> Block
     block
 }
 
-/// `vk` with its setup's first coefficient moved, its identity kept.
-fn moved_setup(vk: &VerifyingKey) -> VerifyingKey {
-    let mut prefix = vk.pcs.0.to_vec();
-    prefix[0] += Fp::ONE;
+/// `vk` with the setup stream's first 64 coefficients as its setup, its
+/// identity kept.
+fn short_setup(vk: &VerifyingKey) -> VerifyingKey {
     VerifyingKey {
-        pcs: Setup(prefix.into()),
+        pcs: Setup::expand(64),
         ..vk.clone()
     }
 }
@@ -149,7 +148,7 @@ fn a_final_proof_is_accepted_whole_and_refused_at_each_check() {
     let claim = claim();
     let true_claim = SetupClaim {
         rho: vertex(VERTEX),
-        s: Fp2::from(vk.pcs.0[VERTEX]),
+        s: Fp2::from(vk.pcs.prefix()[VERTEX]),
     };
     let block = prove(&setup, &input, &journal(&input, true_claim, &[]));
     let public = block.statement();
@@ -197,8 +196,10 @@ fn a_final_proof_is_accepted_whole_and_refused_at_each_check() {
         Err(VerifyError::Constraint { .. })
     ));
     assert_eq!(
-        verify_final(&admitted, &moved_setup(vk), &block, public, &claim),
-        Err(VerifyError::Opening("the setup claim does not hold"))
+        verify_final(&admitted, &short_setup(vk), &block, public, &claim),
+        Err(VerifyError::Opening(
+            "the setup prefix has the wrong length"
+        ))
     );
 
     // F6: a claim not the journal's.

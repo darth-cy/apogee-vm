@@ -415,7 +415,7 @@ and runs `VerifyingKey::check`, which refuses, in order:
    circuits)` does not reproduce. It runs last because it hashes the circuits' bytes, and step 3 has
    held them to the registry first.
 
-Then it attaches `pcs`, which `check` does not read: a function of `SETUP_LEN` alone, expanded once
+Decoding attaches `pcs`, which `check` does not read: a function of `SETUP_LEN` alone, expanded once
 a process and shared by every key. `verifier::load_verifying_key` is `VerifyingKey::from_bytes`.
 The identity binds the circuits' bytes, so a key made with other circuits names another program;
 the registry check decides which circuits this verifier supports.
