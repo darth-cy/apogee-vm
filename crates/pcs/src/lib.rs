@@ -10,23 +10,3 @@ mod sumcheck;
 pub use commit::{commit, Opener, Source};
 pub use pcs_verify::*;
 pub use prove::{open, terminal, terminal_images, ShardOpener};
-
-use rayon::prelude::*;
-
-/// [`sample::setup_prefix`] on every core: the same coefficients,
-/// block-parallel.
-pub fn expand_setup(len: usize) -> Vec<field::Fp> {
-    let blocks = len.div_ceil(transcript::RATE) as u64;
-    let mut v: Vec<field::Fp> = (0..blocks)
-        .into_par_iter()
-        .flat_map_iter(sample::setup_block)
-        .collect();
-    v.truncate(len);
-    v
-}
-
-/// The setup every key carries ([`Setup::shared`]), expanded on every core
-/// unless this process already has it.
-pub fn shared_setup() -> Setup {
-    Setup::shared(expand_setup)
-}

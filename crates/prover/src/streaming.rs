@@ -2140,7 +2140,7 @@ mod tests {
             identity: ProgramIdentity([Fp::from_u64(7); 8]),
             setup_commitments: Vec::new(),
             circuits: Vec::new(),
-            pcs: pcs::shared_setup(),
+            pcs: pcs::Setup::shared(),
         }
     }
 

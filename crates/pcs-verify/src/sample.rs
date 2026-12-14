@@ -96,6 +96,28 @@ pub fn setup_block(j: u64) -> [Fp; RATE] {
     Stream::block(seed_key(), SETUP_DOMAIN, j)
 }
 
+/// [`setup_prefix`] on every core: the blocks cut into one contiguous run a
+/// thread, each block written where [`setup_prefix`] puts it, so the
+/// coefficients are the same.
+#[cfg(not(target_os = "none"))]
+fn expand_on_every_core(len: usize) -> Vec<Fp> {
+    let blocks = len.div_ceil(RATE);
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let per = blocks.div_ceil(threads).max(1);
+    let mut out = vec![Fp::ZERO; blocks * RATE];
+    std::thread::scope(|s| {
+        for (t, run) in out.chunks_mut(per * RATE).enumerate() {
+            s.spawn(move || {
+                for (k, lanes) in run.chunks_mut(RATE).enumerate() {
+                    lanes.copy_from_slice(&setup_block((t * per + k) as u64));
+                }
+            });
+        }
+    });
+    out.truncate(len);
+    out
+}
+
 /// A folding-challenge family, its raw shell `C_0` (paper §3.2,
 /// `docs/spec/pcs.md` §2): every element of `R_dim` with `s = ones + twos`
 /// nonzero coefficients, `twos` of them `±2` and the rest `±1`. Every member
@@ -574,15 +596,13 @@ impl Setup {
     }
 
     /// The setup every key carries: its first [`SETUP_LEN`] coefficients
-    /// (`docs/spec/pcs.md` §2). It is a function of that length alone, so a
-    /// process expands it once, with the first caller's `expand` —
-    /// [`setup_prefix`], or one that computes the same coefficients faster —
-    /// and every key shares that expansion.
+    /// (`docs/spec/pcs.md` §2), expanded here and nowhere else. A process
+    /// expands it once, on every core, and every key shares that expansion.
     #[cfg(not(target_os = "none"))]
-    pub fn shared(expand: fn(usize) -> Vec<Fp>) -> Setup {
+    pub fn shared() -> Setup {
         static SHARED: std::sync::OnceLock<Setup> = std::sync::OnceLock::new();
         SHARED
-            .get_or_init(|| Setup(expand(SETUP_LEN).into()))
+            .get_or_init(|| Setup(expand_on_every_core(SETUP_LEN).into()))
             .clone()
     }
 
@@ -590,8 +610,8 @@ impl Setup {
     /// (`docs/spec/pcs.md` §2). Without `std` there is no process to share
     /// it in, so it is expanded each time.
     #[cfg(target_os = "none")]
-    pub fn shared(expand: fn(usize) -> Vec<Fp>) -> Setup {
-        Setup(expand(SETUP_LEN).into())
+    pub fn shared() -> Setup {
+        Setup(setup_prefix(SETUP_LEN).into())
     }
 
     /// Its coefficients: the prefix a setup claim is checked over

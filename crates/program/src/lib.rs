@@ -1162,7 +1162,7 @@ pub fn program_identity(
                 .ok_or(ProgramError::NoCircuit { family, height })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let pcs = pcs::shared_setup();
+    let pcs = Setup::shared();
     let commitments: Vec<Commitment> = setup_openers(image, tables, &circuits, &pcs)
         .iter()
         .map(|o| setup_commitment(o.as_ref()))

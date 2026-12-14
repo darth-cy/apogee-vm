@@ -20,9 +20,10 @@
 //! - [`proof`]: the messages;
 //! - [`verify`]: the verifier of an opening batch.
 //!
-//! `#![no_std]` + `alloc`, and on a hosted target `std`'s `OnceLock`, which
-//! holds the one setup a process expands ([`Setup::shared`]). `crates/pcs` is
-//! the prover half and re-exports everything here.
+//! `#![no_std]` + `alloc`, and on a hosted target `std`'s threads and
+//! `OnceLock`: a process expands the one setup once, on every core
+//! ([`Setup::shared`]). `crates/pcs` is the prover half and re-exports
+//! everything here.
 
 extern crate alloc;
 // A bare-metal target, which has no `std`, expands the setup each time it is

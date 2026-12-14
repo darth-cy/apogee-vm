@@ -48,6 +48,4 @@ isa.workspace = true
 # The tests' base-layer binding: their proofs absorb `witness_digest` of the
 # base columns first.
 sumcheck.workspace = true
-# `tests/tape.rs`' key: the setup every key carries (`shared_setup`).
-pcs.workspace = true
 test-support.workspace = true

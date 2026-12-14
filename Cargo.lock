@@ -200,7 +200,6 @@ dependencies = [
  "gkr-verify",
  "isa",
  "loader",
- "pcs",
  "poly",
  "program",
  "prover",

@@ -191,7 +191,7 @@ fn key(config: VmConfig) -> VerifyingKey {
         config,
         setup_commitments,
         circuits,
-        pcs: pcs::shared_setup(),
+        pcs: pcs_verify::Setup::shared(),
     }
 }
 

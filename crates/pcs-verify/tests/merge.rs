@@ -17,6 +17,7 @@
 //! - `setup_eval` is the naive extension, at the real 22 variables too, and
 //!   `check_claim` refuses `s + 1`, and a prefix of any length but the
 //!   setup's.
+//! - The setup every key carries, expanded on every core, is `setup_prefix`'s.
 
 mod common;
 
@@ -25,6 +26,7 @@ use constants::transcript_tags::{PCS_CHALLENGE, PCS_MESSAGE};
 use field::{Fp, Fp2};
 use pcs_verify::proof::Merge;
 use pcs_verify::ring::powers;
+use pcs_verify::sample::{setup_prefix, Setup};
 use pcs_verify::setup::{check_claim, merge, merge_target, merged_weight, setup_eval, SetupClaim};
 use pcs_verify::verify::{absorb_round, interpolate, round_values};
 use pcs_verify::{SETUP_LEN, SETUP_VARS};
@@ -435,4 +437,11 @@ fn check_claim_refuses_a_prefix_not_of_the_setups_length() {
         );
     }
     assert_eq!(check_claim(&prefix, &claim(&prefix)), Ok(()));
+}
+
+/// The setup every key carries is `setup_prefix`'s, coefficient for
+/// coefficient, though `Setup::shared` expands it on every core.
+#[test]
+fn the_shared_setup_is_the_setups_prefix() {
+    assert_eq!(&Setup::shared().prefix()[..], &setup_prefix(SETUP_LEN)[..]);
 }

@@ -212,7 +212,7 @@ impl ProverSetup {
         let families = register(&program.config)?;
         let code_version = program.tables.code_version;
         let circuits: Vec<FamilyCircuit> = families.iter().map(|f| f.circuit.clone()).collect();
-        let pcs = pcs::shared_setup();
+        let pcs = pcs::Setup::shared();
         let setup_openers = setup_openers(&program.image, &program.tables, &circuits, &pcs);
         let setup_commitments: Vec<Commitment> = setup_openers
             .iter()

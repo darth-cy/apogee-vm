@@ -15,7 +15,7 @@ use common::{batch, case, check, open, prove_over, shards, Batch, FIVE};
 use constants::transcript_tags::PCS_CHALLENGE;
 use pcs::params::OPEN_SLICE;
 use pcs::relation::Layout;
-use pcs::{shared_setup, Proof, Schedule, Shape};
+use pcs::{Proof, Schedule, Setup, Shape};
 use transcript::Transcript;
 
 fn schedule(b: &Batch) -> Schedule {
@@ -169,7 +169,7 @@ fn a_batch_of_one_shard_is_the_lone_shards_opening() {
             [10964695260907730803, 3231600729751413520],
         ),
     ];
-    let setup = shared_setup();
+    let setup = Setup::shared();
     for (seed, n, groups, after) in recorded {
         let c = case(seed, n, groups);
         let mut t = Transcript::new();

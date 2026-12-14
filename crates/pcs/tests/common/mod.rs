@@ -8,8 +8,8 @@ use field::{Fp, Fp2};
 use pcs::params::Level;
 use pcs::sample::setup_prefix;
 use pcs::{
-    check_claim, commit, setup_need, shared_setup, Opener, Proof, Schedule, Setup, Shape, Shard,
-    ShardOpener, Source, SETUP_LEN,
+    check_claim, commit, setup_need, Opener, Proof, Schedule, Setup, Shape, Shard, ShardOpener,
+    Source, SETUP_LEN,
 };
 use poly::{MultilinearPoly, PolyBacking};
 use transcript::Transcript;
@@ -244,7 +244,7 @@ pub struct Held {
 /// last column group is shard `from`'s commitment, as a family's `S` is.
 pub fn batch(seed: u64, shapes: &[(u32, &[usize])], keys: &[(usize, usize)]) -> Batch {
     let mut rng = test_support::Rng::new(seed);
-    let setup = shared_setup();
+    let setup = Setup::shared();
     let mut commitments: Vec<(Vec<MultilinearPoly>, Opener)> = Vec::new();
     let mut shards: Vec<Held> = Vec::new();
     for (i, &(n, groups)) in shapes.iter().enumerate() {

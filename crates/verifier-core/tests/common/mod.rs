@@ -13,7 +13,7 @@ use field::{Fp, Fp2};
 use gkr_verify::{BoundaryFinals, GkrProof};
 use verifier_core::{
     global_commit, identity_digest, opening_shape, BlockProof, Commitment, OpeningBatch,
-    PublicInputs, ShardProof, VerifyingKey, VmConfig,
+    PublicInputs, Setup, ShardProof, VerifyingKey, VmConfig,
 };
 
 pub const ADD: u32 = family::ADD_SUB_LUI_AUIPC;
@@ -90,7 +90,7 @@ fn key_over(config: VmConfig) -> VerifyingKey {
         config,
         setup_commitments,
         circuits,
-        pcs: pcs::shared_setup(),
+        pcs: Setup::shared(),
     }
 }
 

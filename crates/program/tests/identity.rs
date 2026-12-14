@@ -83,7 +83,7 @@ fn the_identity_is_the_documented_recipe() {
         .iter()
         .map(|&(f, h)| config.circuit(f, h.trailing_zeros()).unwrap())
         .collect();
-    let pcs = pcs::shared_setup();
+    let pcs = pcs::Setup::shared();
     for opener in program::setup_openers(&image, &tables, &circuits, &pcs) {
         let c = program::setup_commitment(opener.as_ref());
         tr.append_scalars(tags::SETUP_COMMITMENT, &c.0.concat());

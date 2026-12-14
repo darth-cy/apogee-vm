@@ -22,7 +22,6 @@ use constraints::{CircuitArtifact, FamilyCircuit, PolyAddress, VirtualKind};
 use field::{Fp, Fp2};
 use gkr_verify::{BoundaryFinals, GkrProof, SumcheckProof};
 use pcs_verify::proof::{Fold, Merge, Scan, Stage, Tensor, Terminal};
-use pcs_verify::sample::setup_prefix;
 use pcs_verify::{Commitment, Setup, Shape};
 use transcript::{Digest, Transcript};
 
@@ -675,7 +674,7 @@ impl VerifyingKey {
             identity,
             setup_commitments,
             circuits,
-            pcs: Setup::shared(setup_prefix),
+            pcs: Setup::shared(),
         })
     }
 

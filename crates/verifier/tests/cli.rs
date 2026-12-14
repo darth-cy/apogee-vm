@@ -283,7 +283,7 @@ fn key() -> VerifyingKey {
         config: config.clone(),
         setup_commitments,
         circuits,
-        pcs: pcs::shared_setup(),
+        pcs: verifier_core::Setup::shared(),
     }
 }
 

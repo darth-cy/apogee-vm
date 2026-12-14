@@ -1419,7 +1419,8 @@ mod tests {
 
     use constraints::{family_circuit, FamilyCircuit};
     use gkr_verify::{boundary_factors, GkrProof};
-    use pcs::{commit, open, shared_setup, ShardOpener, Source};
+    use pcs::{commit, open, ShardOpener, Source};
+    use pcs_verify::Setup;
     use poly::{MultilinearPoly, PolyBacking};
     use transcript::string_digest;
 
@@ -1479,7 +1480,7 @@ mod tests {
             config,
             setup_commitments,
             circuits,
-            pcs: shared_setup(),
+            pcs: Setup::shared(),
         }
     }
 
