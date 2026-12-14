@@ -96,11 +96,12 @@ of `[key, j, δ, 0, …]` (`sample::Stream`).
   Each index below `|C_0|` names one member and each member one index, and the accepted `N` are
   `K` whole multiples of `|C_0|`: an accepted coordinate is uniform on the whole shell, every sign
   pattern of every support, and the fold's error keeps the paper's denominators `|C_0|` (Lemmas
-  10.1, 10.2). A coordinate refuses its nonce with probability below `|C_0|/p³`: `2^−62.9`
-  (`FAMILY_128`) or `2^−65.3` (`FAMILY_64`). The arithmetic is exact: `N` has 192 bits and is
-  reduced by one division by the constant `|C_0|`, the binomials are constants, and the unranking
-  is greedy from `c_s` down; [rx.md](rx.md) §2.4 holds a node's check of the same unranking to the
-  integers. One permutation a coordinate, where v2.0.0's partial Fisher–Yates shuffle took 8 or 11.
+  10.1, 10.2). A coordinate refuses its nonce with probability `(p³ mod |C_0|)/p³`: `2^−62.9`
+  (`FAMILY_128`) or `2^−65.3` (`FAMILY_64`), below `|C_0|/p³`, `2^−62.38` or `2^−63.91`. The
+  arithmetic is exact: `N` has 192 bits and is reduced by one division by the constant `|C_0|`, the
+  binomials are constants, and the unranking is greedy from `c_s` down; [rx.md](rx.md) §2.4 holds a
+  node's check of the same unranking to the integers. One permutation a coordinate, where v2.0.0's
+  partial Fisher–Yates shuffle took 8 or 11.
 
 ## 3. Commitments
 
@@ -198,10 +199,11 @@ A fold sends, in transcript order (Fig. 7, Fig. 9):
 4. the successor's payloads — at the final fold, every one of the terminal's inner images (R6);
 5. `α`, `τ₀`, `τ₁`, then the **range** proof: every witness digit in `b⋆`'s balanced interval, by a
    product tree over `s(s + 1)` (§6.1); on the Euclidean route the response's squared norm, at most
-   `S_max` (114), joins the last stage with `z̃_int(r_virt)` (122);
+   `S_max` (114), joins the last stage with `z̃_int(r_virt)` (122); after it `η_norm` on the
+   Euclidean route, `ζ_bin` with compression, and `γ`;
 6. the **fused sumcheck** (156), `Σ_x m̃(x)·w̃(x) + κ̃(x)·w̃(x)(w̃(x) + 1)` over the witness, `m`
    the rows' weights at `τ₁` and `κ` the restricted-eq binariness term on the binary segments
-   (Remark 6.2); its `w̃(r₂)` is the next fold's claim;
+   (Remark 6.2); then `w̃(r₂)`, absorbed after its rounds, the next fold's claim;
 7. `σ_S`, the setup's part of `m_{τ₁}(r₂)`, and its **setup sumcheck** (§4.1).
 
 The verifier holds the fused sumcheck's last value to `v·(m_local(r₂) + σ_S) + κ̃(r₂)·v·(v + 1)`,
@@ -322,8 +324,9 @@ fixed a profile before this one. The owner fixed these values (2026-12-01):
   the permutation in the Fiat–Shamir namespace — the transcript's sponge and the challenge streams
   (§2), every nonce probe counted — but not the setup's stream, which anyone may recompute (p. 47).
   (219) then asks `ε_int ≤ 2^−40/(2^64 + 1)`, about `2^−104`, of every schedule. Any pair with
-  `λ_FS + log₂(Q_max + 1)` at most a schedule's `−log₂ ε_int` would serve: about 110 over the
-  format's batches, 108 over every batch the tables plan.
+  `λ_FS + log₂(Q_max + 1)` at most a schedule's `−log₂ ε_int` would serve: 112.74 over the
+  format's batches (its worst, `K` shards of 372 columns at `2^22`), 108 over every batch the
+  tables plan.
 - `T_poly(λ, N) = N^128`: the paper fixes no polynomial, any fixed one is the condition, and 128
   is twice the largest `log₂ Tree / log₂ N_exp` of any batch the tables plan, about 64.
 
@@ -471,11 +474,14 @@ the last challenge's inverse, from exact ring values an evaluated check never fo
 
 **The response** (R7). The transcript absorbs `z` as **lanes**: with `Z = ⌊√S_max⌋` and `w` the bit
 length of `2Z`, each coefficient is the field `z + Z ∈ [0, 2Z]`, a lane holds `k = ⌊63/w⌋` fields,
-`Σ_{i<k} f_i·2^{w·i}`, coefficients in order and the last lane's tail zero. The verifier refuses a
-field above `2Z`, a lane with a bit at or above `k·w` and a nonzero field past the last
-coefficient, so every lane is below `2^63 < p` and the absorbed lanes are the one encoding of `z`.
-On the wire the response is v2.0.0's Rice code with parameter `⌊log₂ σ⌋`, `σ² = S_max/N_z`, decoded
-under a unary cap, its one encoding ([proof.md](proof.md) §9).
+`Σ_{i<k} f_i·2^{w·i}`, coefficients in order and the last lane's tail zero. The native verifier
+packs the lanes from the decoded `z`, which `‖z‖² ≤ S_max` keeps in `[−Z, Z]`, so they hold this by
+construction; the recursion node, which reads the lanes, refuses a field above `2Z`, a lane with a
+bit at or above `k·w` and a nonzero field past the last coefficient
+(`recursion::programs::response`, [recursion.md](recursion.md) §6.4). Either way every lane is
+below `2^63 < p` and the absorbed lanes are the one encoding of `z`. On the wire the response is
+v2.0.0's Rice code with parameter `⌊log₂ σ⌋`, `σ² = S_max/N_z`, decoded under a unary cap, its one
+encoding ([proof.md](proof.md) §9).
 
 **Nonces.** A fold's or the terminal's challenges follow a nonce below `NONCES = 256`: the prover
 takes the first at which every coordinate is accepted (§2) and every response meets its bounds —

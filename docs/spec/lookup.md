@@ -270,7 +270,7 @@ under the same selector.
 
 - **Every gated tuple is a table row**: §1's identity over challenges drawn after every column it
   reads (§2), boolean selectors (§2), numerators of 1 (§11), both root conditions (§8) and the
-  GKR pass. The error is §12.1's, `((w − 1)·D + F′ − 1)/|Fp2|` a channel: at most `2^−98.1` a
+  GKR pass. The error is §12.1's, `((w − 1)·D + F′ − 1)/|Fp2|` a channel: at most `2^−98.09` a
   shard at every height to `2^22`, for 239 lookups a row, and its `β` part, which only the
   decoder, generic and RX channels have, at most `2^−102.8` ([proof.md](proof.md) §11.1).
 - **A lookup answers from its own sub-table**: one width per channel (§11), disjoint key ranges and

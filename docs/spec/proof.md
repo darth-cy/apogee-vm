@@ -779,7 +779,7 @@ calls by `Q + 1` times a proof's sum ([pcs.md](pcs.md) §7.3). Binding is Module
 | term | per | bound | page |
 | --- | --- | --- | --- |
 | GKR: `λ`, the rounds, `τ` | shard | below `2^14/\|E\| = 2^−114`, over a circuit's transitions at its default height | [gkr.md](gkr.md) §5.4 |
-| LogUp `g` | shard | `F′ − 1` over `\|E\|` a channel of `L` lookups a row, `F′ = (L + 1)·2^n` its leaves but the padding: at most `2^−98.1`, for 239 lookups a row at `2^22` | [lookup.md](lookup.md) §8, §12.1 |
+| LogUp `g` | shard | `F′ − 1` over `\|E\|` a channel of `L` lookups a row, `F′ = (L + 1)·2^n` its leaves but the padding: at most `2^−98.09`, for 239 lookups a row at `2^22` | [lookup.md](lookup.md) §8, §12.1 |
 | LogUp `β` | shard | `(w − 1)·D` over `\|E\|` a channel of width `w` whose table holds `D` distinct rows, at most its committed height: the wide channels alone, `DECODER`, `GENERIC`, `RX_VALUE` and `RX_BINOMIAL`, a range channel being one column, so a window or precompile shard has none. At most `2^−102.8`, `RX_ARITH` at `2^22`; by an argument new in this revision (§11.3) | [lookup.md](lookup.md) §3, §12.1 |
 | memory multiset | statement | `N` over `\|E\|` for `N` tuples, at most 85 a row and 66 more: below `2^−89.5` for any statement a verifier accepts, of at most `2^32` rows (§1.1) | [memory.md](memory.md) §4.2, §9 |
 | Akita, the paper's | batch | `ε_int`, the paper's (218): at each fold its challenges' blocks over `\|C_0\|` (212), its ring reduction `2d` over `\|E\|` (210), its range-tree, relation and tensor sumchecks (213); at the root the claims' batching, `Λ − 1` over `\|E\|` for `Λ` claims (217) | [pcs.md](pcs.md) §2, §4, §7.2 |
@@ -823,7 +823,7 @@ error is the sum over its blocks and its nodes:
 ```
 
 each term at most §11.1's: a statement's memory term below `2^−89.5` at the `2^32`-row cap, a
-shard's GKR term below `2^−114`, a channel's `g` term at most `2^−98.1` and its `β` term at most
+shard's GKR term below `2^−114`, a channel's `g` term at most `2^−98.09` and its `β` term at most
 `2^−102.8`, and a batch's `ε_int` at most `2^−112.74`.
 
 **Joins, counted level by level**, as [orchestration.md](orchestration.md) §3.1 makes them: a level

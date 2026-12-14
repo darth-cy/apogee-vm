@@ -272,7 +272,7 @@ step, what those assertions establish, and §1.3 is their conjunction.
 | --- | --- |
 | 1 `LEDGER` | `R` |
 | 2 `NODE` | the node blob `N` |
-| 3 `CONTEXT` | a block context |
+| 3 `CONTEXT` | a block context; while `OPEN` runs, its walk and work blobs and `BOUNDARY`'s hand-off (§4.2) |
 | 4 `BATCH` | the batch blob |
 | 5 `CLAIM` | a setup claim `(ρ, s)`, 46 lanes |
 | 6 `LINK` | a claim chain's link (§4.3) |
@@ -380,8 +380,9 @@ the digests the segment carries: its work is its config's, whatever the block's 
    absorbs its setup commitment into the identity sponge (message 4) and takes its digest `d_S`
    ([proof.md](proof.md) §10.1); extends the key chain with `(f, h, ℓ_M, d_S, count_f)`, `ℓ_M`
    the lanes of the family's memory commitment, a constant of the program; and extends the circuit
-   chain with the family's circuit digest, a constant of the program. `ADMIT(kind, m)` absorbs the
-   circuit digests from the advice, held to that chain (message 5), takes `identity = digest()`
+   chain with the family's circuit digest, a constant of the program. `ADMIT(kind, m)` asserts
+   that the work blob's kind, which only `HEADER` writes, is its own `kind`; absorbs the circuit
+   digests from the advice, held to that chain (message 5), takes `identity = digest()`
    ([program.md](program.md) §8), reads the admitted list, holds it to `fam`, and asserts
    `identity` outside it (`BASE`, each slot by a lane the advice names, an `INV`) or at an index
    the advice gives, below `count` (`NODE`).
@@ -937,7 +938,11 @@ reading the ledger's record where it lies:
    fixing the bits past `log₂ m` and each of the others summing to `(1 − ρ_b) + ρ_b`; so each sum
    over `z` is its sum over `f` less `Z·Σ_j α_T^j`, which the end takes once,
    `Σ_{j<64} α^j = Π_{t<6} (1 + α^{2^t})`. The walk covers every chunk below `m` once: the
-   transcript's state at its end fixes the lanes it absorbed, and with them its calls' chunks.
+   transcript's state at its end fixes the lanes it absorbed, and with them its calls' chunks. The
+   end holds the state's 16 lanes, not its position, and the overwrite duplex can leave one state
+   after two absorbs of as many permutations, so a table's build asserts that no two
+   `RESPONSE_END(w, r)` of one `w` can end a walk in one rate block, whatever bulk pieces precede
+   each (`response::assert_ends_apart`).
    These are identities on the integers and in the field: the walk refuses what `verify::terminal`
    refuses, with its class, and draws nothing.
 
