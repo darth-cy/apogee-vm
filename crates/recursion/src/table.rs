@@ -32,7 +32,7 @@ use crate::programs::opening::data::rank_steps;
 use crate::programs::opening::generic::KindAt;
 use crate::programs::opening::terms::profile_len;
 use crate::programs::opening::Plan;
-use crate::programs::response::pieces;
+use crate::programs::response::{assert_ends_apart, pieces};
 use crate::programs::shard::{self, INPUT_STRING, OUTPUT_STRING};
 use crate::programs::terminal::Term;
 
@@ -495,7 +495,8 @@ impl Leaf {
 }
 
 /// The leaf's table (`docs/spec/recursion.md` §6.4): its programs at the
-/// image's layout, or why one cannot be emitted.
+/// image's layout, or why one cannot be emitted. Panics if two of its
+/// walks' ends could end a walk in one rate block (`assert_ends_apart`).
 pub fn table(leaf: &Leaf) -> Result<Table, TableError> {
     let layout = crate::image::layout();
     let ledger = layout.ledger;
@@ -554,6 +555,7 @@ pub fn table(leaf: &Leaf) -> Result<Table, TableError> {
     // The generic opening, and one tail a successor size.
     let roots: Vec<(Plan, (usize, usize))> = leaf.roots.values().cloned().collect();
     generic_programs(&mut t, &phase, &leaf.generic, &leaf.kinds, &roots)?;
+    let mut ends = Vec::new();
     for (&mu, (plan, _)) in &leaf.roots {
         let schedule = plan.schedule.clone();
         let mu = mu as u32;
@@ -576,7 +578,10 @@ pub fn table(leaf: &Leaf) -> Result<Table, TableError> {
         t.add(names::response_end(bits, r), &phase, |b| {
             batch::response_end(b, &ledger, bits, r);
         })?;
+        ends.push((bits, r));
     }
+    // A walk's end holds the sponge's lanes alone, not its position.
+    assert_ends_apart(&ends);
     for first in [true, false] {
         t.add(names::merge(first).into(), &phase, |b| {
             batch::merge(b, &ledger, first);

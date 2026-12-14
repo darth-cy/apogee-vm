@@ -258,6 +258,43 @@ pub fn last_lanes(k: usize, r: usize) -> usize {
     (CHUNK * r).div_ceil(k)
 }
 
+/// The permutations the batch transcript makes as it absorbs `n` of the
+/// response's lanes from [`AT`], by `transcript::Transcript`'s rule: one
+/// before each lane that finds the rate full, none after the last.
+pub(crate) fn permutations(n: usize) -> usize {
+    let (mut at, mut count) = (AT as usize, 0);
+    for _ in 0..n {
+        if at == RATE {
+            count += 1;
+            at = 0;
+        }
+        at += 1;
+    }
+    count
+}
+
+/// Panics unless the walk's ends, each `(w, r)` of a `RESPONSE_END(w, r)`,
+/// are apart. The end holds the sponge's 16 lanes to the transcript's after
+/// the response, not its position or the chunks read, and the transcript
+/// overwrites its rate: two absorbs of as many permutations can leave one
+/// state, the longer one's last lanes the last permutation's output. Each
+/// 64 lanes of a bulk piece take the sponge from [`AT`] back to it in 8
+/// permutations, so two ends of one `w` end every walk in different rate
+/// blocks, whatever pieces precede each, exactly when their own lanes'
+/// permutations differ mod 8.
+pub(crate) fn assert_ends_apart(ends: &[(u32, usize)]) {
+    let unit = permutations(CHUNK);
+    let block = |w: u32, r: usize| permutations(last_lanes(per_lane(w), r)) % unit;
+    for (i, &(w, a)) in ends.iter().enumerate() {
+        for &(v, b) in &ends[i + 1..] {
+            assert!(
+                v != w || a == b || block(w, a) != block(w, b),
+                "RESPONSE_END({w}, {a}) and RESPONSE_END({w}, {b}) can end a walk in one rate block"
+            );
+        }
+    }
+}
+
 /// The data a walk call reads for `n` lanes of `w`-bit fields: the lanes,
 /// and for a field below [`SPLIT_BITS`] their fields, `k` a lane.
 pub fn walk_lanes(bits: u32, n: usize) -> usize {
@@ -490,4 +527,105 @@ fn weigh<B: Builder>(b: &mut B, w: &mut Walk<B::V>, f: &[B::V], chunks: usize) {
     }
     let more = konst(b, Fp::from_u64(chunks as u64));
     w.chunk = b.add(w.chunk, more);
+}
+
+#[cfg(test)]
+mod tests {
+    use constants::transcript_tags::{PCS_CHALLENGE, PCS_MESSAGE};
+    use field::Fp;
+    use transcript::{poseidon2_permute, Transcript, RATE, WIDTH};
+
+    use super::{assert_ends_apart, last_lanes, per_lane, permutations, AT, CHUNK};
+
+    /// `lanes` absorbed into `state` from position `at` as the transcript
+    /// absorbs a message's lanes, permuting before each lane that finds the
+    /// rate full: the state, its position and the permutations made.
+    fn absorb(mut state: [Fp; WIDTH], mut at: usize, lanes: &[Fp]) -> ([Fp; WIDTH], usize, usize) {
+        let mut count = 0;
+        for &x in lanes {
+            if at == RATE {
+                poseidon2_permute(&mut state);
+                count += 1;
+                at = 0;
+            }
+            state[at] = x;
+            at += 1;
+        }
+        (state, at, count)
+    }
+
+    /// **Two ends of one `w` that can end a walk in one rate block are
+    /// refused, naming both** (`assert_ends_apart`, run at every table's
+    /// build). [`permutations`] is the transcript's count: after the root's
+    /// challenge the response's frame leaves the transcript at [`AT`], and
+    /// its `n` lanes, absorbed from there one by one, reach the transcript's
+    /// state after the message in `permutations(n)` permutations. At `w = 7`,
+    /// `k = 9`, the end of `r = 3` reads 22 lanes and that of `r = 2` 15, two
+    /// permutations each, and the 22 whose last seven are the second
+    /// permutation's output leave the state the first 15 leave: a walk could
+    /// end at `r = 2` a chunk short. That pair is refused, and so is `w = 1`'s
+    /// `r = 0` and `r = 62`, 0 and 63 lanes, 0 and 8 permutations, a bulk
+    /// piece apart. Today's ends pass, and so do `w = 1`'s `r = 5` and
+    /// `r = 6`, 6 and 7 lanes, 0 and 1 permutation, and `r = 0` and `r = 61`,
+    /// 0 and 7.
+    #[test]
+    fn two_ends_of_one_width_in_one_rate_block_are_refused() {
+        let message =
+            |n: usize| -> Vec<Fp> { (0..n as u64).map(|i| Fp::from_u64(3 * i + 1)).collect() };
+        // From the root's challenge, the frame, then the lanes.
+        let framed = |n: usize| {
+            let mut t = Transcript::new();
+            t.challenge(PCS_CHALLENGE);
+            let root = t.snapshot();
+            let frame = [Fp::from_u64(PCS_MESSAGE), Fp::from_u64(n as u64)];
+            let (state, at, _) = absorb(root.lanes(), root.absorbed(), &frame);
+            assert_eq!(at, AT as usize, "the frame leaves the transcript at AT");
+            t.append_scalars(PCS_MESSAGE, &message(n));
+            (state, t.snapshot())
+        };
+        for n in 0..=2 * CHUNK + RATE {
+            let (state, after) = framed(n);
+            let (state, at, count) = absorb(state, AT as usize, &message(n));
+            assert_eq!((state, at), (after.lanes(), after.absorbed()), "{n} lanes");
+            assert_eq!(count, permutations(n), "{n} lanes");
+        }
+
+        // w = 7: 15 lanes and 22, the last seven the permutation's output.
+        let k = per_lane(7);
+        let (short, long) = (last_lanes(k, 2), last_lanes(k, 3));
+        assert_eq!((k, short, long), (9, 15, 22));
+        assert_eq!((permutations(short), permutations(long)), (2, 2));
+        let (start, _) = framed(long);
+        let (walked, at, _) = absorb(start, AT as usize, &message(short));
+        let mut response = message(short);
+        response.extend_from_slice(&walked[at..RATE]);
+        assert_eq!(response.len(), long);
+        assert_eq!(absorb(start, AT as usize, &response).0, walked, "one state");
+
+        let refused = |ends: &[(u32, usize)]| {
+            std::panic::catch_unwind(|| assert_ends_apart(ends))
+                .err()
+                .map(|e| *e.downcast::<String>().expect("a formatted message"))
+        };
+        for (ends, names) in [
+            (
+                [(7, 2), (7, 3)],
+                ["RESPONSE_END(7, 2)", "RESPONSE_END(7, 3)"],
+            ),
+            (
+                [(1, 0), (1, 62)],
+                ["RESPONSE_END(1, 0)", "RESPONSE_END(1, 62)"],
+            ),
+        ] {
+            let why = refused(&ends).unwrap_or_else(|| panic!("{ends:?} is refused"));
+            assert!(names.iter().all(|n| why.contains(n)), "{why}");
+        }
+        for ends in [
+            &[(17, 2), (19, 1), (19, 2), (20, 2)][..],
+            &[(1, 5), (1, 6)],
+            &[(1, 0), (1, 61)],
+        ] {
+            assert_eq!(refused(ends), None, "{ends:?}");
+        }
+    }
 }
