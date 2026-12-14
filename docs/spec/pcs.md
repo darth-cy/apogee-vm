@@ -325,7 +325,7 @@ fixed a profile before this one. The owner fixed these values (2026-12-01):
   (§2), every nonce probe counted — but not the setup's stream, which anyone may recompute (p. 47).
   (219) then asks `ε_int ≤ 2^−40/(2^64 + 1)`, about `2^−104`, of every schedule. Any pair with
   `λ_FS + log₂(Q_max + 1)` at most a schedule's `−log₂ ε_int` would serve: 112.74 over the
-  format's batches (its worst, `K` shards of 372 columns at `2^22`), 108 over every batch the
+  format's batches (its worst, `K` shards of 372 columns at `2^22`), 107.9 over every batch the
   tables plan.
 - `T_poly(λ, N) = N^128`: the paper fixes no polynomial, any fixed one is the condition, and 128
   is twice the largest `log₂ Tree / log₂ N_exp` of any batch the tables plan, about 64.
