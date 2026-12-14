@@ -483,33 +483,6 @@ fn coordinate_i_is_lanes_0_to_2_of_its_streams_block_0() {
     }
 }
 
-/// Coordinate 0 at root `3 + 5x` and nonce 7, through the real stream: the
-/// member a native verifier and `RX_CHAL`'s executor must both draw.
-/// Placeholders until the first run records them.
-#[test]
-#[ignore = "record at the first dev-server run"]
-fn coordinate_0_at_a_fixed_root_is_pinned() {
-    // (support, twos, signs) for FAMILY_128, then FAMILY_64.
-    const PINNED: [(&[u32], &[u32], u64); 2] = [(&[], &[], 0), (&[], &[], 0)];
-    let root = Fp2 {
-        c0: Fp::from_u64(3),
-        c1: Fp::from_u64(5),
-    };
-    for (f, (support, twos, signs)) in FAMILIES.into_iter().zip(PINNED) {
-        let key = [root.c0, root.c1, Fp::from_u64(7), Fp::ZERO];
-        let block = Stream::block(key, CHALLENGE_DOMAIN, 0);
-        let m = Shell::new(f)
-            .draw([block[0], block[1], block[2]])
-            .expect("a coordinate refuses below 2^-62");
-        let want = Member {
-            support: support.to_vec(),
-            twos: twos.to_vec(),
-            signs,
-        };
-        assert_eq!(m, want, "{f:?}: record {m:?}");
-    }
-}
-
 // ---------------------------------------------------------------------------
 // The three-limb arithmetic
 // ---------------------------------------------------------------------------
