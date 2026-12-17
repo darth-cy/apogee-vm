@@ -301,7 +301,7 @@ fn the_leaf_at_k_fits_n22() {
     );
 }
 
-/// **W fits its class** (`docs/spec/recursion.md` §4.7): its table keeps a
+/// **W fits its class** (`docs/spec/recursion.md` §4.8): its table keeps a
 /// `−1` row below each program-table height of `class::WRAP`, and its worst
 /// run — its child's batch at its worst, every closing program of its table
 /// once, `START` and `FINISH`, a bound for a top proved under the node

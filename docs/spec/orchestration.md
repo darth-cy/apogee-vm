@@ -24,7 +24,11 @@ The class fixes a node's R-profile heights ([recursion.md](recursion.md) §2.1),
 (§2.2 there), its window height and its advice windows, and so its statement (§1.1) and what it can
 verify (§1.4). Each RX family's height is on the trace-height menu ([program.md](program.md) §7),
 above its part of each table and its rows in the largest run, and the frame slots and advice
-windows are enough for that run. The Groth16 wrap, at layer 256 and not built, is no class here.
+windows are enough for that run. W, the wrap layer at 256 ([recursion.md](recursion.md) §4.8), is
+a class of its own by the same rules (`class::WRAP`): its table is the join's over one `NODE` child
+and its run one top's, so `RX_IO` and `RX_CHAL` at `2^18`, `RX_ARITH` and `RX_ROUNDS` at `2^22`,
+and four advice windows, twelve shards a statement; `recursion::prove_wrap` proves it over a final
+proof and the claim's strings, and `verifier::verify_wrap` checks it.
 
 **The class's capacity** is what one node of it verifies: its frame slots but `START`'s and
 `FINISH`'s, half of them `FLIP`s ([recursion.md](recursion.md) §2.3); one shard of each RX family

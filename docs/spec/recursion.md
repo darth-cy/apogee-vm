@@ -16,8 +16,8 @@ node: what it proves (§1), its image (§2), how its calls keep state (§3) and 
 A node of layer `ℓ` verifies only proofs of lower layers, its own proof is made at `ℓ`
 ([proof.md](proof.md) §2), and the pathway that ends at a top node is post-quantum: its final
 verifier is [proof.md](proof.md) §10.4, and it assumes Module-SIS and a hash alone, though no
-proof covers a quantum prover ([proof.md](proof.md) §11.3). The Groth16 pathway (a wrap at layer
-256, `SETUP_EVAL`, a BN254 suite) is not specified here.
+proof covers a quantum prover ([proof.md](proof.md) §11.3). The Ethereum pathway adds the wrap
+layer W at layer 256 (§4.8), which a Groth16 proof verifies.
 
 ## 1. What a node proves
 
@@ -633,6 +633,35 @@ takeover form's lists; `FINISH` nothing open. Each program asserts its phase and
 counters, so between `START` and `FINISH` the whole programs run only in the orders this table and
 §4.2–§4.5 allow. The numbers are `constants::recursion::phase`, as the seal kinds of §3.4 are
 `constants::recursion::seal`.
+
+### 4.8 W, the wrap layer
+
+W is a join of one child, the top, at layer 256, under P2BN254 and opened by Akita-G
+([proof.md](proof.md) §10.5). Its table is the join's over a `NODE` child (`table::wrap_table`),
+with its own `START` and `FINISH`; its class is its own (`class::WRAP`): `RX_IO` and `RX_CHAL` at
+`2^18`, `RX_ARITH` and `RX_ROUNDS` at `2^22`, four advice windows.
+
+Its windows hold its **record** (`verifier_core::wrap`, W17), seven bytes a lane, each lane's top
+byte zero: 504 fixed bytes — `fam`, the top claim's identity, the setup claim `(ρ*, s*)`, the
+input's and the journal's byte lengths, `u32` each — in lanes 0–71; the app's input, at most 308
+bytes, in lanes 72–115; its journal, at most 16,380 bytes, from lane 116. A payload is a zero word,
+then its lanes, eight bytes each: lanes 0–2,046 in the input window, 16,380 bytes, and the rest,
+409, in the output window. Lanes past a string are zero in the one form `Record::read` accepts.
+
+- `START`: the input window's length 16,380; `fam` from lanes 0–9, each lane split at the byte
+  where a field lane starts and bounded below `2^56`; `R_0` at layer 256, as §4.6's.
+- Between them, the join's calls for the top (F1–F3): `ADMIT(NODE)` finds its identity in the list
+  `fam` digests, `TAKE` holds its journal's `fam` and layer, and each batch's setup claim and the
+  journal's are merged (§4.5).
+- `FINISH`: §4.6's checks to the running claim; `nsegs = 0` (F4); the fixed lanes split, the claim
+  the running one (F5); each string's `string_digest` from its lanes, every block of eight absorbed
+  and the state where the string ends selected at the `(m, k)` the advice names; then
+  `h_start = 0`, `nblocks = 1` and `h_end` the one link of the identity and
+  `io_digest_of(d_in, d_out)` (F6). It stores the output window's length word, its zero word and
+  the journal's tail.
+
+W computes no SHA-256 and evaluates no setup claim: its opening discharges `(ρ*, s*)` through its
+key's two fixed prefix columns, and the circuit that verifies W hashes `d`.
 
 ## 5. Programs
 

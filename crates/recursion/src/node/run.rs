@@ -263,7 +263,7 @@ pub fn run_join_in(
     Runner::new(layout, input, children).run(input, leaf, children, closings)
 }
 
-/// W's run (`docs/spec/recursion.md` §4.7), natively, in `layout`: its
+/// W's run (`docs/spec/recursion.md` §4.8), natively, in `layout`: its
 /// `START` over `record`'s windows, its one child `top`'s calls as a join
 /// makes them, then its `FINISH` over `record` with the claim they merged,
 /// which it answers beside the run.

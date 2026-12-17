@@ -650,7 +650,7 @@ pub fn join_table(
     Ok(table)
 }
 
-/// W's table (`docs/spec/recursion.md` §4.7): the join's over the node
+/// W's table (`docs/spec/recursion.md` §4.8): the join's over the node
 /// statement `leaf`, opening a child and no base block, with W's `START` and
 /// `FINISH`.
 pub fn wrap_table(leaf: &Leaf) -> Result<Table, TableError> {

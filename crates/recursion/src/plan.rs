@@ -94,7 +94,7 @@ pub fn plan(table: &Table, input: &NodeInput, items: &[Item]) -> Result<Plan, Pl
     lay(table, run)
 }
 
-/// [`plan`] of W over its one child `top` (`docs/spec/recursion.md` §4.7)
+/// [`plan`] of W over its one child `top` (`docs/spec/recursion.md` §4.8)
 /// against its table (`table::wrap_table`): the plan, and `record` with the
 /// claim the run merged.
 pub fn plan_wrap(table: &Table, record: &Record, top: &Item) -> Result<(Plan, Record), PlanError> {

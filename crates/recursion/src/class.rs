@@ -116,7 +116,7 @@ pub const NODE: Class = Class {
     windows: WINDOWS,
 };
 
-/// W's class (`docs/spec/recursion.md` §4.7), from its table and its worst
+/// W's class (`docs/spec/recursion.md` §4.8), from its table and its worst
 /// run (`tests/capacity.rs`), each on the menu: `RX_IO` and `RX_CHAL` at
 /// `2^18`, `RX_ARITH` and `RX_ROUNDS` at `2^22`; four advice windows.
 pub const WRAP: Class = Class {

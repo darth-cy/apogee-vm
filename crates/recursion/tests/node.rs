@@ -402,7 +402,7 @@ fn w_record() -> (WRecord, [u64; 4]) {
     (record, [5, 5, 268, 1])
 }
 
-/// §4.7: W's `START` seals `R_0` at layer 256 over the record's `fam`, and
+/// §4.8: W's `START` seals `R_0` at layer 256 over the record's `fam`, and
 /// refuses another window length and a lane at or above `2^56`.
 #[test]
 fn w_start_seals_the_records_fam_at_layer_256() {
@@ -446,7 +446,7 @@ fn w_finish(
     Ok(n)
 }
 
-/// §4.7: W's `FINISH` holds F4–F6 and F5's claim to its record, then writes
+/// §4.8: W's `FINISH` holds F4–F6 and F5's claim to its record, then writes
 /// its output window, the record's; each refusal its class.
 #[test]
 fn w_finish_holds_its_record_and_writes_its_tail() {

@@ -1,4 +1,4 @@
-//! W, the wrap layer (`docs/spec/recursion.md` §4.7, `docs/spec/proof.md`
+//! W, the wrap layer (`docs/spec/recursion.md` §4.8, `docs/spec/proof.md`
 //! §10.5): a join of one child, the top, at layer 256, whose public windows
 //! hold its record (`verifier_core::wrap`, W17) rather than a `NodeInput`
 //! and a journal. Its slots are the join's but two:

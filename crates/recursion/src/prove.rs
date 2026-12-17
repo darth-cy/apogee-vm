@@ -380,7 +380,7 @@ pub fn prove_final(setup: &ProverSetup, io: &GuestIo) -> Result<FinalProof, Prov
     })
 }
 
-/// W's setup (`docs/spec/recursion.md` §4.7): its table over the node
+/// W's setup (`docs/spec/recursion.md` §4.8): its table over the node
 /// statement, its image derived at W's class, its key's prefix group
 /// committed. Heavy.
 pub fn wrap_setup() -> Result<NodeSetup, ProveError> {

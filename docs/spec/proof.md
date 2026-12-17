@@ -301,7 +301,7 @@ proof does not hold the others', so only `verify_block` runs 10b (B5).
 | 10a | — | retired: the statement lists no roots to compare a proof's with; a shard's roots are its proof's outputs, which 10b reads |
 | 10c | `MemoryArgument` | a `PUBLIC_INPUT` or `PUBLIC_OUTPUT` shard's value column is the statement's string ([public-values.md](public-values.md) §5) |
 | 10b | `MemoryArgument` | every boundary timestamp below `2^38`; `v_10 = exit_status`; `gkr_verify::reconciles` over every shard's roots, its proof's first two outputs, and `boundary_factors(challenges, vk.entry_pc, boundary)` ([memory.md](memory.md) §4.2); `verify_block`'s alone (B5) |
-| 11 | `Opening` | the batch's opening of its column claims: O1–O3 (§5.2), which returns the batch's setup claim `(ρ*, s*)` unchecked ([pcs.md](pcs.md) §7.3); at layer 256, under P2BN254, Akita-G, which reads the key's setup prefix and returns no claim ([pcs.md](pcs.md) §9) |
+| 11 | `Opening` | the batch's opening of its column claims: O1–O3 (§5.2), which returns the batch's setup claim `(ρ*, s*)` unchecked ([pcs.md](pcs.md) §7.3); at layer 256, under P2BN254, Akita-G, which reads the key's setup prefix and returns no claim ([pcs.md](pcs.md) §9), and under W's key opens its prefix group at the record's `(ρ*, s*)` (§10.5) |
 | 12 | `Opening` | the setup claim, where step 11 returns one, holds: `S̃(ρ*) = s*` over the key's setup prefix |
 
 **Only an execution that exits 0 has a proof.** Any other status is a failed execution: a panic
@@ -757,6 +757,8 @@ Segment        identity Fp[8], kt Fp[8], glob Fp2[6], a u32, b u32,
                g_a Fp[16], at_a u32, g_b Fp[16], at_b u32, w_a Fp[8], w_b Fp[8],
                read Fp2, write Fp2, input opt<Fp[8]>, output opt<Fp[8]>     658 to 786 bytes
 NodeLists      segments list<Segment>                                       beside a node proof
+Record (W)     fam Fp[8], identity Fp[8], rho Fp2[22], s Fp2, |input| u32, |journal| u32,
+               input ≤ 308 bytes, journal ≤ 16,380 bytes, 7 a lane         both of W's windows
 ```
 
 A journal's `h_start` and `h_end` are the ends of its piece of the claims chain and `nblocks` its
@@ -766,6 +768,17 @@ a nonzero identity past it, a `layer` outside `[1, 255]`, a journal of more than
 (§10.3), and a segment's `at_a` or `at_b` above 8. Their order puts every digest's lanes on lane
 boundaries behind a public window's length word, where a node reads and writes them as lanes
 ([recursion.md](recursion.md) §1.1, §1.2).
+
+**W's record** (`verifier_core::wrap`, W17) is the wrap layer's statement, its windows' only
+content ([recursion.md](recursion.md) §4.8): its 504 fixed bytes, then the input in 44 lanes, then
+the journal, each lane seven bytes, little-endian, its top byte zero, a lane past a string zero;
+each payload a zero word, then its lanes of eight bytes, 2,047 in the input window and 409 in the
+output window. `Record::read` accepts that one form. W's key carries the commitment to Akita-G's
+two fixed setup-prefix columns after its circuits, which no identity digests ([pcs.md](pcs.md)
+§9.1); step 11 opens them at the record's `(ρ*, s*)`, the merge of the top's batches' claims and
+its journal's, so no setup claim is left to evaluate. `verifier::verify_wrap` is W's block verified
+at 256 under that key, answering the record: the verifier that accepts it pins `fam` and the claim
+it holds, on Ethereum the app's verifier contract, through `d` (W6).
 
 ## 11. The soundness error
 
@@ -842,6 +855,11 @@ The sum is the same at every depth up to the format's 255 layers.
 
 A **total** is this sum at a final proof's counts: its block's rows, shards, channels and batches,
 its leaves, and its joins and merges as its tree has them at `F`, counted level by level.
+
+**W** (§10.5) adds its own block's error, Akita-G's terms in place of the batches' `ε_int`
+([pcs.md](pcs.md) §9), and 45 over `|E|` a merge, one a claim it takes but the first: each of the
+top's batches' and its journal's. Its `(ρ*, s*)` is opened, not evaluated, so the Ethereum
+pathway's error is `ε_tree + ε_W`.
 
 **What dominates.** In every tree measured so far the memory argument led, then LogUp's `g`, then
 its `β`, about 2 bits apart, and GKR, Akita and the merges each 11 bits or more below a total. A

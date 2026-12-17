@@ -57,6 +57,12 @@ binding exact: without it `[1, 2, 3]` and `[1, 2, 3, 0]` fill the same window.
 `verifier_core::derive_global_phase` refuses an `input` or `output` longer than 16,380 bytes as
 `Statement`, and the executor refuses such an input before the first cycle.
 
+**W's windows** ([recursion.md](recursion.md) §4.8) hold its record, an app's claim with its input
+and journal, seven bytes a lane with each lane's top byte zero: a byte string's lanes can be at or
+above `p`, which RX does not move. Each payload is a zero word, then whole lanes: the input
+window's 2,047, 16,380 bytes, and the output window's 409, 3,276. An app's journal of up to 16,380
+bytes fits, its tail in W's output window; its input fits up to 308 bytes.
+
 ## 4. The window families
 
 | family | id | height | shards | init leaf | step 10c holds |
