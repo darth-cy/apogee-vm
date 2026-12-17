@@ -30,6 +30,8 @@ use super::arith::{
 use super::Plan;
 use crate::builder::Builder;
 
+mod direct;
+
 /// A fold's local run families' parts, each its family's (`local::Local`'s
 /// `runs`, as parts that sum to them).
 pub type Runs<V> = Vec<(Run, V)>;

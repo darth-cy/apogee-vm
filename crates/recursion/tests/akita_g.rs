@@ -1,0 +1,228 @@
+//! Akita-G as an op list (`recursion::ops::akita`, `docs/spec/recursion.md`
+//! §6.7): small batches under P2BN254 with W's prefix group, as `pcs`' own
+//! Akita-G suite builds them, against `pcs_verify::verify_g`.
+
+#[path = "../../pcs/tests/common/mod.rs"]
+mod common;
+
+use std::sync::OnceLock;
+
+use common::{batch, fp2, open_with, shards, Batch};
+use field::{Fp, Fp2};
+use pcs::params::Profile;
+use pcs::verify::{rice_decode, rice_encode, rice_k};
+use pcs::{commit, open_g, prefix_columns, setup_eval, Opener, Prefix, Proof};
+use pcs::{Schedule, SetupClaim, Shape, Shard, Source};
+use poly::MultilinearPoly;
+use recursion::ops::akita::{verify_g, Claims};
+use recursion::ops::{self, Op, Ops, X};
+use recursion::Builder;
+use transcript::{Suite, Transcript};
+
+/// The prefix's variables here: two columns of `2^12`.
+const N: usize = 13;
+
+/// Two shards, whose G schedule has a packing level and a trace level after
+/// the root.
+const SHAPES: [(u32, &[usize]); 2] = [(13, &[3, 1, 2]), (12, &[150, 100])];
+
+struct G {
+    batch: Batch,
+    opener: Opener,
+    claim: SetupClaim<N>,
+    proof: Proof,
+}
+
+fn g(seed: u64) -> G {
+    let batch = batch(seed, &SHAPES, &[]);
+    let setup = batch.setup.prefix();
+    let columns = prefix_columns(setup, N);
+    let refs: Vec<&MultilinearPoly> = columns.iter().collect();
+    let root = prefix_shape().root().unwrap();
+    let opener = commit(setup, &root, &Source::Columns(&refs));
+    let mut rng = test_support::Rng::new(seed);
+    let rho: [Fp2; N] = core::array::from_fn(|_| fp2(&mut rng));
+    let claim = SetupClaim {
+        rho,
+        s: setup_eval(setup, &rho),
+    };
+    let proof = open_with(&batch, |sh| {
+        open_g(&mut fresh(), setup, sh, Some((&opener, &claim)))
+    });
+    G {
+        batch,
+        opener,
+        claim,
+        proof,
+    }
+}
+
+fn honest() -> &'static G {
+    static G7: OnceLock<G> = OnceLock::new();
+    G7.get_or_init(|| g(7))
+}
+
+fn prefix_shape() -> Shape {
+    Shape {
+        num_vars: N as u32 - 1,
+        columns: vec![2],
+    }
+}
+
+fn fresh() -> Transcript {
+    Transcript::of(Suite::P2BN254)
+}
+
+fn native(g: &G, proof: &Proof) -> Result<(), pcs::Error> {
+    let claim = &g.claim;
+    let prefix = Some(Prefix {
+        commitment: &g.opener.commitment,
+        claim,
+    });
+    let (setup, sh) = (g.batch.setup.prefix(), shards(&g.batch));
+    pcs::verify_g(&mut fresh(), setup, &sh, prefix, proof)
+}
+
+/// The list of `proof`'s check and its data tape, the claims on it first,
+/// or its plan's refusal.
+fn build(g: &G, proof: &Proof) -> Result<(Vec<Op>, Vec<u64>), String> {
+    let mut o = Ops::new();
+    let sp = o.fresh();
+    let ext = |o: &mut Ops, xs: &[Fp2]| -> Vec<X> {
+        xs.iter().map(|x| X([o.tape(x.c0), o.tape(x.c1)])).collect()
+    };
+    let mut sh = shards(&g.batch);
+    let mut claims = Vec::new();
+    for s in &sh {
+        let lanes =
+            |o: &mut Ops, c: &pcs::Commitment| c.0.iter().flatten().map(|&x| o.tape(x)).collect();
+        claims.push(Claims {
+            point: ext(&mut o, s.point),
+            values: ext(&mut o, s.values),
+            commitments: s
+                .commitments
+                .iter()
+                .map(|(c, _)| lanes(&mut o, c))
+                .collect(),
+        });
+    }
+    let (rho, s) = (ext(&mut o, &g.claim.rho), ext(&mut o, &[g.claim.s])[0]);
+    sh.push(Shard {
+        commitments: vec![(&g.opener.commitment, 2)],
+        point: &g.claim.rho[..N - 1],
+        values: &[Fp2::ZERO; 2],
+    });
+    let setup = g.batch.setup.prefix();
+    verify_g(&mut o, sp, setup, &sh, claims, Some((&rho, s)), proof)
+        .map_err(|e| format!("plan: {e:?}"))?;
+    let data = o.data().to_vec();
+    Ok((o.finish(), data))
+}
+
+fn listed(g: &G, proof: &Proof) -> Result<(), String> {
+    let (list, data) = build(g, proof)?;
+    ops::eval(&list, &data, &[])
+        .map(|_| ())
+        .map_err(|r| format!("{r:?}"))
+}
+
+/// The response moved: `f` of its coefficients, re-encoded.
+fn response(p: &mut Proof, f: fn(&mut Vec<i64>, i64)) {
+    let shapes: Vec<Shape> = (SHAPES.iter())
+        .map(|&(n, c)| Shape {
+            num_vars: n,
+            columns: c.to_vec(),
+        })
+        .chain([prefix_shape()])
+        .collect();
+    let tm = Schedule::plan_in(Profile::G, &shapes).unwrap().terminal;
+    let (n, k) = (tm.m * tm.d_a, rice_k(&tm));
+    let mut z = rice_decode(&p.terminal.response, n, k, usize::MAX).unwrap();
+    f(&mut z, pcs::verify::isqrt(tm.s_max) as i64);
+    p.terminal.response = rice_encode(&z, k);
+}
+
+type Twin = (&'static str, fn(&mut Proof));
+
+/// **Akita-G's list is `verify_g`.** The honest batch is accepted by both;
+/// each twin — the prefix values, every kind of fold message, the terminal's
+/// and its response, within and past its bound — is refused by both, the
+/// list at its plan or at an op.
+#[test]
+fn akita_gs_list_accepts_and_refuses_as_verify_g() {
+    let g = honest();
+    assert_eq!(native(g, &g.proof), Ok(()));
+    assert_eq!(listed(g, &g.proof), Ok(()));
+    let twins: [Twin; 14] = [
+        ("v₀", |p| p.prefix[0] += Fp2::ONE),
+        ("an opening payload", |p| {
+            p.folds[0].opening[0][0] += Fp::ONE
+        }),
+        ("the root's nonce", |p| p.folds[0].nonce ^= 1),
+        ("a successor", |p| p.folds[1].successor[0][0] += Fp::ONE),
+        ("the norm", |p| {
+            p.folds[2].norm = p.folds[2].norm.map(|n| n + Fp::ONE)
+        }),
+        ("a range round", |p| {
+            p.folds[1].range[0].rounds[0][0] += Fp2::ONE
+        }),
+        ("a fused round", |p| p.folds[0].fused[3][1] += Fp2::ONE),
+        ("w̃(r₂)", |p| p.folds[2].value += Fp2::ONE),
+        ("a tensor partial", |p| {
+            p.terminal.tensor.partials[1] += Fp2::ONE
+        }),
+        ("a terminal partial", |p| {
+            p.terminal.partials[0][5] += Fp::ONE
+        }),
+        ("the terminal's nonce", |p| p.terminal.nonce ^= 2),
+        ("a response coefficient", |p| response(p, |z, _| z[9] += 1)),
+        ("a response past its bound", |p| {
+            response(p, |z, top| z[0] = top + 1)
+        }),
+        ("a scan", |p| p.folds[0].setup.sigma = Fp2::ONE),
+    ];
+    for (name, tamper) in twins {
+        let mut twin = g.proof.clone();
+        tamper(&mut twin);
+        let (native, listed) = (native(g, &twin), listed(g, &twin));
+        assert!(
+            native.is_err() && listed.is_err(),
+            "{name}: {native:?}, {listed:?}"
+        );
+    }
+}
+
+/// **The list is its class's.** Two batches of the same shapes from other
+/// seeds give byte-identical lists, which round-trip their file; only the
+/// data tape differs, and each list accepts its own.
+#[test]
+fn two_batches_of_a_class_give_one_list() {
+    let (a, b) = (honest(), g(8));
+    let ((la, da), (lb, db)) = (build(a, &a.proof).unwrap(), build(&b, &b.proof).unwrap());
+    let file = ops::encode(&la);
+    assert!(file == ops::encode(&lb), "the lists' files differ");
+    assert_eq!(ops::decode(&file).as_ref(), Some(&la));
+    assert!(da.len() == db.len() && da != db);
+    assert!(ops::eval(&lb, &db, &[]).is_ok());
+}
+
+/// **The list holds every hint and every lane it takes.** The honest
+/// witness with one hint, a quotient or an inverse, or one data lane moved
+/// by one is refused: a spread of each.
+#[test]
+fn a_moved_hint_or_lane_is_refused() {
+    let g = honest();
+    let (list, data) = build(g, &g.proof).unwrap();
+    let hints: Vec<usize> = (0..list.len())
+        .filter(|&i| matches!(list[i], Op::Div(..) | Op::Inv(_)))
+        .collect();
+    for &i in hints.iter().step_by(hints.len() / 24) {
+        let moved = ops::eval_with(&list, &data, &[], Some(i));
+        assert!(moved.is_err(), "hint {i}, {:?}", list[i]);
+    }
+    for j in (0..data.len()).step_by(data.len() / 24) {
+        let mut moved = data.clone();
+        moved[j] += 1;
+        assert!(ops::eval(&list, &moved, &[]).is_err(), "lane {j}");
+    }
+}

@@ -246,3 +246,17 @@ fn a_moved_hint_or_lane_is_refused() {
         assert!(ops::eval(&list, &moved, &RECORD).is_err(), "lane {j}");
     }
 }
+
+/// **The list is the class's.** Two honest blocks, their memory commitments
+/// apart and so every challenge, give one list file; their data tapes alone
+/// differ.
+#[test]
+fn two_blocks_of_a_class_give_one_list() {
+    let (vk, a) = fixture(|_| {});
+    let (_, b) = fixture(|p| p.memory_commitments[2].0[0][0] = Fp::ONE);
+    assert!(native(&vk, &b).is_ok(), "the second block is honest");
+    let ((la, da, _), (lb, db, _)) = (build(&vk, &a).unwrap(), build(&vk, &b).unwrap());
+    assert_eq!(ops::encode(&la), ops::encode(&lb));
+    assert!(da.len() == db.len() && da != db);
+    assert!(ops::eval(&lb, &db, &RECORD).is_ok());
+}

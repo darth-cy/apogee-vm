@@ -24,6 +24,7 @@ use verifier_core::wrap::{FIXED_LANES, INPUT_LANES, IN_LANES, JOURNAL_LANES, OUT
 
 use crate::builder::{At, Builder, Class, Lane, Ledger, Saved, LANE_BYTES};
 
+pub mod akita;
 mod sample;
 pub mod statement;
 
