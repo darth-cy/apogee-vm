@@ -336,9 +336,9 @@ an absolute path:
 
 7. **The proving key and the circuit travel by SHA-256**, outside the tree: `w.pk` and
    `w.circuit` are each published as a file named by its SHA-256, `verifier.json`'s
-   `proving_key` and `circuit`. A Prover Host fetches both, checks each file's SHA-256 against
-   the release's `verifier.json` before it uses them, builds `wrap` from the tag's `wrap/`, and
-   hands the three paths to `host::eth::prove` (`host::eth::Prover`). The call writes W's list,
+   `proving_key` and `circuit`. A Prover Host's operators supply both, with `wrap` built from the
+   tag's `wrap/`; the machine checks each file's SHA-256 against the release's `verifier.json`
+   before first use and hands the three paths to `host::eth::prove` (`host::eth::Prover`). The call writes W's list,
    tape and record to a directory under `TMPDIR`, which it removes; `TMPDIR` names a disk.
 
 The heavy test `recursion --test wrap` (`a_final_proof_wraps`) writes `w.ops`, `w.data` and
