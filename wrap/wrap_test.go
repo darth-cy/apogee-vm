@@ -44,6 +44,9 @@ func encode(list []op) []byte {
 			slices.Reverse(k)
 			b = append(b, k...)
 		}
+		for _, t := range o.terms {
+			b = binary.LittleEndian.AppendUint64(binary.LittleEndian.AppendUint32(b, t.w), t.k)
+		}
 	}
 	return b
 }
@@ -180,6 +183,8 @@ func TestDecode(t *testing.T) {
 		"a DIV by 0":         {z, {code: opDiv}},
 		"a DIV by 2^64":      {{code: opConst, k: pow2(64)}, {code: opDiv}},
 		"a PERM's 3rd ahead": {z, {code: opPerm, a: [3]uint32{0, 0, 1}}},
+		"a LIN's term ahead": {z, {code: opLin, a: [3]uint32{1}, terms: []term{{1, 2}}}},
+		"a LIN cut short":    {z, {code: opLin, a: [3]uint32{2}, terms: []term{{0, 2}}}},
 	} {
 		if _, err := decode(encode(list)); err == nil {
 			t.Error(name)
@@ -189,7 +194,7 @@ func TestDecode(t *testing.T) {
 		"no magic":    good[1:],
 		"a byte over": append(slices.Clone(good), 0),
 		"cut short":   good[:len(good)-1],
-		"code 12":     append(binary.LittleEndian.AppendUint32(slices.Clone(magic), 1), 12),
+		"code 13":     append(binary.LittleEndian.AppendUint32(slices.Clone(magic), 1), 13),
 	} {
 		if _, err := decode(b); err == nil {
 			t.Error(name)
@@ -283,6 +288,59 @@ func TestOps(t *testing.T) {
 		}
 		if ccs.IsSolved(witnessOf(t, l.list, 1, false, d, rec, new(big.Int))) == nil {
 			t.Error("lane moved", i)
+		}
+	}
+}
+
+// LIN over 400 data lanes: its file round-trips; sums of three terms (a lane twice), of 400 and of none solve with
+// their values, at no constraint a term; each refused when a lane moves or a sum is claimed one more; no wire free.
+func TestLin(t *testing.T) {
+	rng := rand.New(rand.NewPCG(3, 4))
+	data := make([]uint64, 400)
+	sums := [][]term{{{1, 3}, {2, 1<<64 - 1}, {1, 5}}, nil, nil}
+	for i := range data {
+		data[i] = rng.Uint64()
+		sums[1] = append(sums[1], term{uint32(i + 1), rng.Uint64()})
+	}
+	list := func(more int) []op { // each sum held to its value, the more-th to one more
+		var l lister
+		l.konst(new(big.Int))
+		for i := range data {
+			l.op(opInput, uint32(i))
+		}
+		for i, ts := range sums {
+			lin, want := l.op(opLin, uint32(len(ts))), new(big.Int)
+			l.list[len(l.list)-1].terms = ts
+			if i == more {
+				want.SetInt64(1)
+			}
+			for _, x := range ts {
+				want.Add(want, new(big.Int).Mul(new(big.Int).SetUint64(data[x.w-1]), new(big.Int).SetUint64(x.k)))
+			}
+			l.op(opEqual, lin, l.konst(want.Mod(want, r)))
+		}
+		return l.list
+	}
+	honest := list(-1)
+	if got, err := decode(encode(honest)); err != nil || !bytes.Equal(encode(got), encode(honest)) {
+		t.Fatal("the file round-trips", err)
+	}
+	ccs := compiled(t, honest, 0, false)
+	w := witnessOf(t, honest, 0, false, data, nil, new(big.Int))
+	if err := ccs.IsSolved(w); err != nil || ccs.GetNbConstraints() > 3 {
+		t.Fatal(err, ccs.GetNbConstraints())
+	}
+	pinned(t, ccs, w)
+	for _, lane := range []int{0, 399} {
+		d := slices.Clone(data)
+		d[lane]++
+		if ccs.IsSolved(witnessOf(t, honest, 0, false, d, nil, new(big.Int))) == nil {
+			t.Error("lane moved", lane)
+		}
+	}
+	for i := range sums {
+		if ccs, err := compile(list(i), 0, false); err == nil && ccs.IsSolved(w) == nil {
+			t.Error("a sum one more", i)
 		}
 	}
 }

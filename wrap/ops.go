@@ -25,30 +25,39 @@ const (
 	opEqual
 	opPerm
 	opHalves
+	opLin
 )
 
-// Each code's operands, a u32 each, and the wires it defines.
+// Each code's operands, a u32 each, and the wires it defines; a LIN's operand is its term count.
 var (
-	nOperands = [...]int{0, 1, 1, 2, 2, 2, 2, 1, 2, 2, 3, 1}
-	nWires    = [...]uint32{1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 3, 2}
+	nOperands = [...]int{0, 1, 1, 2, 2, 2, 2, 1, 2, 2, 3, 1, 1}
+	nWires    = [...]uint32{1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 3, 2, 1}
 )
 
 // r is BN254's scalar field's order, the wires' field.
 var r = ecc.BN254.ScalarField()
 
-// op is one op: its code; its operands, earlier wires, but a lane for INPUT and RECORD and a width for RANGE's
-// second; and CONST's constant.
+// op is one op: its code; its operands, earlier wires, but a lane for INPUT and RECORD, a width for RANGE's second
+// and LIN's term count; CONST's constant; and LIN's terms.
 type op struct {
-	code byte
-	a    [3]uint32
-	k    *big.Int
+	code  byte
+	a     [3]uint32
+	k     *big.Int
+	terms []term
+}
+
+// term is a LIN's: an earlier wire and its constant.
+type term struct {
+	w uint32
+	k uint64
 }
 
 var magic = []byte("apogee-ops/v1\x00\x00\x00")
 
-// decode reads the list's file: the magic, the op count, then each op's code, its operands and CONST's 32 bytes,
-// little-endian. It refuses what §6.7's ops::decode refuses: an unknown code, a constant at or above r, an operand
-// that names no earlier wire, a DIV by anything but a nonzero constant below 2^64, and bytes left over.
+// decode reads the list's file: the magic, the op count, then each op's code, its operands, CONST's 32 bytes and
+// LIN's terms, a u32 wire and a u64 constant each, little-endian. It refuses what §6.7's ops::decode refuses: an
+// unknown code, a constant at or above r, an operand or term that names no earlier wire, a DIV by anything but a
+// nonzero constant below 2^64, and bytes left over.
 func decode(b []byte) ([]op, error) {
 	if !bytes.HasPrefix(b, magic) || len(b) < len(magic)+4 {
 		return nil, errors.New("not an op list")
@@ -59,7 +68,7 @@ func decode(b []byte) ([]op, error) {
 	small := map[uint32]bool{} // the wires CONST defines in (0, 2^64)
 	var wires uint32
 	for i := range count {
-		if len(b) == 0 || b[0] > opHalves {
+		if len(b) == 0 || b[0] > opLin {
 			return nil, fmt.Errorf("op %d: no such code", i)
 		}
 		o := op{code: b[0]}
@@ -67,7 +76,7 @@ func decode(b []byte) ([]op, error) {
 		switch o.code {
 		case opConst:
 			n = 8 // its 32 bytes
-		case opInput, opRecord:
+		case opInput, opRecord, opLin:
 			named = 0
 		case opRange:
 			named = 1
@@ -82,6 +91,19 @@ func decode(b []byte) ([]op, error) {
 			o.k = le(b[1:33])
 		}
 		b = b[1+4*n:]
+		if o.code == opLin {
+			if uint64(len(b)) < 12*uint64(o.a[0]) {
+				return nil, fmt.Errorf("op %d: cut short", i)
+			}
+			o.terms = make([]term, o.a[0])
+			for j := range o.terms {
+				o.terms[j] = term{binary.LittleEndian.Uint32(b[12*j:]), binary.LittleEndian.Uint64(b[12*j+4:])}
+				if o.terms[j].w >= wires {
+					return nil, fmt.Errorf("op %d: term %d names no earlier wire", i, j)
+				}
+			}
+			b = b[12*len(o.terms):]
+		}
 		for j := range named {
 			if o.a[j] >= wires {
 				return nil, fmt.Errorf("op %d: operand %d names no earlier wire", i, j)

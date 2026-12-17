@@ -97,6 +97,14 @@ func (c *Circuit) Define(api frontend.API) error {
 		case opHalves:
 			lo, hi := halves(api, x(0))
 			w = append(w, lo, hi)
+		case opLin:
+			// One linear combination, no constraint a term: gnark makes one of 300 terms or more a wire by one.
+			s := make([]frontend.Variable, len(o.terms)+2)
+			s[0], s[1] = 0, 0
+			for j, t := range o.terms {
+				s[j+2] = api.Mul(w[t.w], t.k)
+			}
+			w = append(w, api.Add(s[0], s[1], s[2:]...))
 		}
 	}
 	if c.hash {
