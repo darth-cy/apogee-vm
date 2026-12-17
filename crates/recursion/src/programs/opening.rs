@@ -36,7 +36,7 @@ pub mod terms;
 use constants::recursion::seal;
 use constants::transcript_tags as tags;
 use field::{Fp, Fp2};
-use pcs_verify::params::{Level, Method, Schedule, D_C, D_F2, SETUP_VARS};
+use pcs_verify::params::{Level, Method, Profile, Schedule, D_C, D_F2, SETUP_VARS};
 use pcs_verify::relation::Layout;
 use pcs_verify::verify::{levels, log2_ceil, successor_shape, tree};
 use transcript::{RATE, WIDTH};
@@ -293,6 +293,9 @@ pub const SUCCESSOR_AT: (u8, u8) = (0, 2);
 pub enum Successor<V> {
     Chain(Digest<V>),
     States([V; WIDTH], [V; WIDTH]),
+    /// Under Akita-G, whose folds run in one list (`ops::akita`): the
+    /// payloads' lanes themselves.
+    Lanes(Vec<V>),
 }
 
 impl<V: Copy> Successor<V> {
@@ -301,6 +304,7 @@ impl<V: Copy> Successor<V> {
         let xs: Vec<V> = match self {
             Successor::Chain(d) => d.to_vec(),
             Successor::States(before, after) => before.iter().chain(after).copied().collect(),
+            Successor::Lanes(xs) => xs.clone(),
         };
         xs.into_iter().map(Lane::Base).collect()
     }
@@ -327,7 +331,7 @@ impl<V: Copy> Successor<V> {
     pub fn chain(&self) -> &Digest<V> {
         match self {
             Successor::Chain(d) => d,
-            Successor::States(..) => panic!("a fold reads its input against a chain"),
+            _ => panic!("a fold reads its input against a chain"),
         }
     }
 }
@@ -457,12 +461,12 @@ pub struct Traced<V> {
 /// `docs/spec/pcs.md` §4): the tensor reduction of the incoming claim at an
 /// evaluation-trace level, the opening payloads, `ζ_batch`, the nonce and
 /// the root.
-struct Head<V> {
-    traced: Option<Traced<V>>,
-    openings: Vec<Vec<V>>,
-    zeta: V,
-    nonce: V,
-    root: V,
+pub(crate) struct Head<V> {
+    pub traced: Option<Traced<V>>,
+    pub openings: Vec<Vec<V>>,
+    pub zeta: V,
+    pub nonce: V,
+    pub root: V,
 }
 
 /// `verify::tensor` of the claim `w̃(point) = value` at a trace level of
@@ -525,7 +529,7 @@ fn tensor_factor<B: Builder>(b: &mut B, r: &[B::V], rho: &[B::V], eta: B::V) -> 
 
 /// A fold's messages to its root challenge, `(point, value)` its incoming
 /// claim.
-fn head<B: Builder>(
+pub(crate) fn head<B: Builder>(
     b: &mut B,
     plan: &Plan,
     sp: &mut B::Sponge,
@@ -562,10 +566,10 @@ fn head<B: Builder>(
 
 /// The range tree's result (`verify::RangeOut`): `r_virt`, `s̃(r_virt)` and,
 /// on the Euclidean route, `z̃_int(r_virt)`.
-struct RangeOut<V> {
-    point: Vec<V>,
-    s: V,
-    z: Option<V>,
+pub(crate) struct RangeOut<V> {
+    pub point: Vec<V>,
+    pub s: V,
+    pub z: Option<V>,
 }
 
 /// `verify::range`: every stage's rounds over the witness's cube from `τ₀`,
@@ -634,17 +638,17 @@ fn range<B: Builder>(
 
 /// What a fold reads from its successor on (items 4–7 of
 /// `docs/spec/pcs.md` §4).
-struct Tail<V> {
-    successor: Successor<V>,
-    alpha: V,
-    tau1: Vec<V>,
-    range: RangeOut<V>,
-    eta: V,
-    zeta_bin: V,
-    gamma: V,
-    r2: Vec<V>,
-    fused: [V; 2],
-    value: V,
+pub(crate) struct Tail<V> {
+    pub successor: Successor<V>,
+    pub alpha: V,
+    pub tau1: Vec<V>,
+    pub range: RangeOut<V>,
+    pub eta: V,
+    pub zeta_bin: V,
+    pub gamma: V,
+    pub r2: Vec<V>,
+    pub fused: [V; 2],
+    pub value: V,
     sigma: V,
     claim: Claim<V>,
     scan: V,
@@ -653,12 +657,21 @@ struct Tail<V> {
 /// A fold's messages from its successor on: the successor's payloads,
 /// chained; `α`, `τ₀`, `τ₁`; the range tree; `η_norm`, `ζ_bin`, `γ`; the
 /// fused sumcheck to `r₂` and `w̃(r₂)`; `σ_S`; and the scan to `(ρ, s)`,
-/// replayed from `σ_S`.
-fn tail<B: Builder>(b: &mut B, plan: &Plan, sp: &mut B::Sponge, cur: &mut Cursor) -> Tail<B::V> {
+/// replayed from `σ_S`. Under Akita-G, whose folds run in one list, the
+/// successor's lanes are passed on, and there is no `σ_S` message and no
+/// scan (`docs/spec/pcs.md` §9).
+pub(crate) fn tail<B: Builder>(
+    b: &mut B,
+    plan: &Plan,
+    sp: &mut B::Sponge,
+    cur: &mut Cursor,
+) -> Tail<B::V> {
     let l = plan.level();
+    let g = plan.schedule.profile == Profile::G;
     // 4. The successor: its class, padding included, is the next input.
     let (count, each) = plan.successor();
     let successor = match plan.terminal_next() {
+        _ if g => Successor::Lanes((0..count).flat_map(|_| payload(b, sp, cur, each)).collect()),
         // The terminal's images: absorbed where they lie, no value read,
         // and the transcript's states around them passed on.
         true => {
@@ -706,10 +719,16 @@ fn tail<B: Builder>(b: &mut B, plan: &Plan, sp: &mut B::Sponge, cur: &mut Cursor
     let value = b.append_load_ext(sp, tags::PCS_MESSAGE, cur.take(2), 1)[0];
     // 7. `σ_S`, absorbed before the check that reads it and before the
     // scan's first challenge; the scan's rounds, then `s`.
-    let sigma = b.append_load_ext(sp, tags::PCS_MESSAGE, cur.take(2), 1)[0];
-    let (rounds, rho) = absorb_rounds(b, sp, cur, SETUP_VARS, 2);
-    let s = b.append_load_ext(sp, tags::PCS_MESSAGE, cur.take(2), 1)[0];
-    let scan = replay(b, &rounds, &rho, sigma);
+    let (sigma, rho, s, scan) = match g {
+        true => (b.zero(), Vec::new(), b.zero(), b.zero()),
+        false => {
+            let sigma = b.append_load_ext(sp, tags::PCS_MESSAGE, cur.take(2), 1)[0];
+            let (rounds, rho) = absorb_rounds(b, sp, cur, SETUP_VARS, 2);
+            let s = b.append_load_ext(sp, tags::PCS_MESSAGE, cur.take(2), 1)[0];
+            let scan = replay(b, &rounds, &rho, sigma);
+            (sigma, rho, s, scan)
+        }
+    };
     Tail {
         successor,
         alpha,
@@ -798,7 +817,7 @@ pub fn block_challenges<B: Builder>(
 
 /// The claims of group `g` at its point: `pack_claims`' segments of the
 /// point and each column's weight `ζ^a` and value.
-fn pack<B: Builder>(
+pub(crate) fn pack<B: Builder>(
     b: &mut B,
     plan: &Plan,
     g: usize,
@@ -838,7 +857,7 @@ fn empty_digest<B: Builder>(b: &mut B, kind: usize) -> Digest<B::V> {
 }
 
 /// `acc` plus every part of `parts`.
-fn sum_into<B: Builder, K>(b: &mut B, acc: B::V, parts: &[(K, B::V)]) -> B::V {
+pub(crate) fn sum_into<B: Builder, K>(b: &mut B, acc: B::V, parts: &[(K, B::V)]) -> B::V {
     parts.iter().fold(acc, |a, &(_, x)| b.add(a, x))
 }
 
@@ -875,7 +894,7 @@ pub fn claim_link<B: Builder>(
 
 /// The fused sumcheck's last check: `A + B·claim = v·(m_local + σ_S) +
 /// κ̃·v·(v + 1)`.
-fn close<B: Builder>(
+pub(crate) fn close<B: Builder>(
     b: &mut B,
     fused: [B::V; 2],
     claim: B::V,

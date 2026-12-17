@@ -1622,6 +1622,7 @@ fn slot<V: Copy>(s: &Successor<V>, zero: V) -> [V; 2 * WIDTH] {
                 after[j - WIDTH]
             }
         }),
+        Successor::Lanes(_) => unreachable!("Akita-G's, which no node runs"),
     }
 }
 

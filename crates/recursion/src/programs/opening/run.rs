@@ -11,8 +11,8 @@
 //! advice; every value the proof carries is the programs' to check.
 
 use field::{Fp, Fp2};
-use pcs_verify::params::{Method, SETUP_VARS};
-use pcs_verify::proof::{Fold, Round};
+use pcs_verify::params::{Method, Profile, SETUP_VARS};
+use pcs_verify::proof::{Fold, Round, Scan};
 use pcs_verify::{Shape, Shard};
 use verifier_core::VerifyError;
 
@@ -146,6 +146,11 @@ pub fn lay_fold(plan: &Plan, f: &Fold, w: &mut Lay) -> Result<(), Refusal> {
     )?;
     degrees(&f.fused, 3)?;
     w.rounds(&f.fused);
+    if plan.schedule.profile == Profile::G {
+        check(f.setup == Scan::default(), "an Akita-G fold carries a scan")?;
+        w.exts(&[f.value]);
+        return Ok(());
+    }
     w.exts(&[f.value, f.setup.sigma]);
     check(
         f.setup.rounds.len() == SETUP_VARS,

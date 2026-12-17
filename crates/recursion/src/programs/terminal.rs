@@ -127,17 +127,17 @@ impl Term {
 /// What the terminal reads before its response (`docs/spec/pcs.md` §7.2
 /// items 1–3): the inner images, held to the successor's chain; the tensor
 /// reduction; every block's partial; the nonce and the root.
-struct Before<V> {
-    images: Vec<V>,
-    traced: Traced<V>,
-    partials: Vec<Vec<V>>,
-    nonce: V,
-    root: V,
+pub(crate) struct Before<V> {
+    pub images: Vec<V>,
+    pub traced: Traced<V>,
+    pub partials: Vec<Vec<V>>,
+    pub nonce: V,
+    pub root: V,
 }
 
 /// Items 1–3, in the batch transcript `sp` after the last fold, on the claim
-/// `last` passes on.
-fn before<B: Builder>(
+/// `last` passes on; under Akita-G its successor's lanes are the images.
+pub(crate) fn before<B: Builder>(
     b: &mut B,
     term: &Term,
     sp: &mut B::Sponge,
@@ -151,8 +151,13 @@ fn before<B: Builder>(
     // transcript's state before its messages, as the fold absorbed them, and
     // held to its state after them.
     let width = n_a * d;
-    let Successor::States(before, after) = &last.successor else {
-        panic!("the terminal reads the final fold's successor as its states")
+    let (before, after) = match &last.successor {
+        Successor::States(before, after) => (before, after),
+        Successor::Lanes(images) => {
+            let traced = tensor(b, (d, tm.m), sp, cur, &last.point, last.value);
+            return rest(b, images.clone(), traced, blocks, d, sp, cur);
+        }
+        Successor::Chain(_) => panic!("the terminal reads the final fold's successor"),
     };
     let mut s = b.restore(&Saved {
         lanes: *before,
@@ -168,6 +173,19 @@ fn before<B: Builder>(
     b.assert_all_eq(&state.lanes, after, CARRY);
     // 1. The tensor reduction, to `θ·f̄(ρ)` at `ρ = (ρ_pack, ρ_pos, ρ_blk)`.
     let traced = tensor(b, (d, tm.m), sp, cur, &last.point, last.value);
+    rest(b, images, traced, blocks, d, sp, cur)
+}
+
+/// Items 2–3 after the images and the tensor reduction.
+fn rest<B: Builder>(
+    b: &mut B,
+    images: Vec<B::V>,
+    traced: Traced<B::V>,
+    blocks: usize,
+    d: usize,
+    sp: &mut B::Sponge,
+    cur: &mut Cursor,
+) -> Before<B::V> {
     // 2. Every block's partial (R6), before the nonce.
     let partials: Vec<Vec<B::V>> = (0..blocks).map(|_| payload(b, sp, cur, d)).collect();
     // 3. The nonce, below `NONCES`, then the root of every block's challenge.
@@ -274,7 +292,7 @@ fn partial_sums<B: Builder>(b: &mut B, pre: &Before<B::V>, a: &After<B::V>) -> (
 }
 
 /// (161)'s left side, `θ·Σ_i eq(ρ_blk, i)·T(e_i)`.
-fn evaluation<B: Builder>(b: &mut B, pre: &Before<B::V>) -> B::V {
+pub(crate) fn evaluation<B: Builder>(b: &mut B, pre: &Before<B::V>) -> B::V {
     let tr = &pre.traced;
     let chi = eq_table(b, &tr.rho_pack);
     let weights = trace_weights(b, &chi);
