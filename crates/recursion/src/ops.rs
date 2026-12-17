@@ -1,0 +1,969 @@
+//! The op list, the verifier compiler's third back end
+//! (`docs/spec/recursion.md` §6.7): W's verification as ops over BN254's
+//! `Fr`, each one R1CS pattern, for the circuit a Groth16 proof attests
+//! (`docs/spec/proof.md` §10.5).
+//!
+//! [`Ops`] implements the [`Builder`] under P2BN254, the one suite W's proof
+//! is under (`docs/spec/transcript.md` §6). A value is two wires, `c0` and
+//! `c1`. A wire holds an integer below a bound the back end tracks, in bits:
+//! a representative of an `F_p` element, reduced only where a product would
+//! pass [`LIMIT`] bits or a lane must be canonical, absorbed or read as
+//! bytes. The back end decides every reduction and range check, so the
+//! list's reader maps each op to its constraints and decides nothing.
+//! [`eval`] is the list's reference: every wire a witness gives, or the
+//! first op that refuses it.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use constants::guest_memory::{PUBLIC_INPUT_ORIGIN, PUBLIC_OUTPUT_ORIGIN};
+use field::{Fp, Fp2, Fr, A64_C5 as P};
+use pcs_verify::sample::Family;
+use transcript::{poseidon2_bn254_permute, Tag, P2BN254_PROTOCOL_ID, RATE};
+use verifier_core::wrap::{FIXED_LANES, INPUT_LANES, IN_LANES, JOURNAL_LANES, OUT_LANES};
+
+use crate::builder::{At, Builder, Class, Lane, Saved, LANE_BYTES};
+
+/// A wire: the value an op defines, numbered from 0 in the list's order.
+pub type Wire = u32;
+
+/// An op. Op `i` defines [`Op::outs`] wires, numbered on from those the ops
+/// before it define; an operand names an earlier wire. A check refuses the
+/// witness where it fails; a hint is a value the ops after it hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Op {
+    /// The constant `k`.
+    Const(Fr),
+    /// Lane `j` of the proof's data, as the witness gives it.
+    Input(u32),
+    /// Lane `j` of W's record (`verifier_core::wrap`, W17), as the witness
+    /// gives it: what the circuit unpacks and hashes into `d`.
+    Record(u32),
+    Add(Wire, Wire),
+    Sub(Wire, Wire),
+    Mul(Wire, Wire),
+    /// A hint: `⌊a/b⌋` of the canonical values, `b` a nonzero constant below
+    /// `2^64`.
+    Div(Wire, Wire),
+    /// A hint: `a⁻¹ mod p` of `a mod p`, 0 for 0.
+    Inv(Wire),
+    /// Checks `a < 2^bits`, `a`'s canonical value.
+    Range(Wire, u32),
+    /// Checks `a = b`.
+    Equal(Wire, Wire),
+    /// Poseidon2-BN254 of `(a, b, c)`: three wires.
+    Perm(Wire, Wire, Wire),
+    /// `a mod 2^127` and `⌊a/2^127⌋`: two wires, checked their sum
+    /// `lo + 2^127·hi` is `a` and below `r`, each below `2^127`.
+    Halves(Wire),
+}
+
+impl Op {
+    /// The wires it defines.
+    pub fn outs(&self) -> u32 {
+        match self {
+            Op::Range(..) | Op::Equal(..) => 0,
+            Op::Perm(..) => 3,
+            Op::Halves(_) => 2,
+            _ => 1,
+        }
+    }
+}
+
+/// The list's file begins with these 16 bytes, then its op count, a `u32`.
+pub const MAGIC: &[u8; 16] = b"apogee-ops/v1\0\0\0";
+
+/// The list's file: [`MAGIC`], the op count, then each op as its code
+/// byte, its `u32` operands and its constant, little-endian.
+pub fn encode(ops: &[Op]) -> Vec<u8> {
+    let mut out = MAGIC.to_vec();
+    out.extend((ops.len() as u32).to_le_bytes());
+    for op in ops {
+        let (code, words, k) = match *op {
+            Op::Const(k) => (0u8, vec![], Some(k)),
+            Op::Input(j) => (1, vec![j], None),
+            Op::Record(j) => (2, vec![j], None),
+            Op::Add(a, b) => (3, vec![a, b], None),
+            Op::Sub(a, b) => (4, vec![a, b], None),
+            Op::Mul(a, b) => (5, vec![a, b], None),
+            Op::Div(a, b) => (6, vec![a, b], None),
+            Op::Inv(a) => (7, vec![a], None),
+            Op::Range(a, bits) => (8, vec![a, bits], None),
+            Op::Equal(a, b) => (9, vec![a, b], None),
+            Op::Perm(a, b, c) => (10, vec![a, b, c], None),
+            Op::Halves(a) => (11, vec![a], None),
+        };
+        out.push(code);
+        out.extend(words.iter().flat_map(|w| w.to_le_bytes()));
+        out.extend(k.map(Fr::to_bytes).into_iter().flatten());
+    }
+    out
+}
+
+/// The ops [`encode`] wrote, or `None` for any other bytes: an unknown code,
+/// a constant at or above `r`, an operand that names no earlier wire, a
+/// divisor not a nonzero constant below `2^64`, or bytes left over.
+pub fn decode(bytes: &[u8]) -> Option<Vec<Op>> {
+    let mut at = bytes.strip_prefix(MAGIC)?;
+    let mut take = |n: usize| {
+        let (head, rest) = at.split_at_checked(n)?;
+        at = rest;
+        Some(head)
+    };
+    let word = |b: &[u8]| u32::from_le_bytes(b.try_into().expect("4 bytes"));
+    let count = word(take(4)?);
+    let (mut ops, mut wires, mut small) = (Vec::new(), 0u32, BTreeSet::new());
+    for _ in 0..count {
+        let code = take(1)?[0];
+        let n = [0usize, 1, 1, 2, 2, 2, 2, 1, 2, 2, 3, 1].get(code as usize)?;
+        let w: Vec<u32> = take(4 * n)?.chunks(4).map(word).collect();
+        let op = match code {
+            0 => Op::Const(Fr::from_bytes(take(32)?.try_into().ok()?)?),
+            1 => Op::Input(w[0]),
+            2 => Op::Record(w[0]),
+            3 => Op::Add(w[0], w[1]),
+            4 => Op::Sub(w[0], w[1]),
+            5 => Op::Mul(w[0], w[1]),
+            6 => Op::Div(w[0], w[1]),
+            7 => Op::Inv(w[0]),
+            8 => Op::Range(w[0], w[1]),
+            9 => Op::Equal(w[0], w[1]),
+            10 => Op::Perm(w[0], w[1], w[2]),
+            _ => Op::Halves(w[0]),
+        };
+        let operands = match op {
+            Op::Const(_) | Op::Input(_) | Op::Record(_) => &w[..0],
+            Op::Range(..) => &w[..1],
+            _ => &w[..],
+        };
+        if operands.iter().any(|&x| x >= wires)
+            || matches!(op, Op::Div(_, b) if !small.contains(&b))
+        {
+            return None;
+        }
+        if let Op::Const(k) = op {
+            if k.to_canonical()[1..] == [0; 3] && k != Fr::ZERO {
+                small.insert(wires);
+            }
+        }
+        wires += op.outs();
+        ops.push(op);
+    }
+    at.is_empty().then_some(ops)
+}
+
+/// The bits a product's operands may hold together (DA2 §3): a few such
+/// products summed stay below `r`, above `2^253`.
+pub const LIMIT: u32 = 250;
+
+/// A sponge lane's bound: an `Fr` element, never a lane.
+const FR: u8 = 255;
+
+/// The wire every list defines first: the constant 0.
+const ZERO: Wire = 0;
+
+fn fr(x: u128) -> Fr {
+    Fr::from_canonical([x as u64, (x >> 64) as u64, 0, 0]).expect("below 2^128")
+}
+
+/// `2^k`, `k < 254`.
+fn pow2(k: u32) -> Fr {
+    let mut limbs = [0u64; 4];
+    limbs[k as usize / 64] = 1 << (k % 64);
+    Fr::from_canonical(limbs).expect("below r")
+}
+
+/// The least `b` with `x < 2^b`.
+fn bitlen(x: Fr) -> u32 {
+    let l = x.to_canonical();
+    (0..4)
+        .rev()
+        .find(|&i| l[i] != 0)
+        .map_or(0, |i| 64 * i as u32 + 64 - l[i].leading_zeros())
+}
+
+/// A value: its `c0` and `c1` wires.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct X(pub [Wire; 2]);
+
+/// A P2BN254 sponge over wires (`transcript::p2bn254`): its three `Fr`
+/// lanes, its duplex positions, and the lanes it holds until three make an
+/// `Fr`.
+#[derive(Clone, Debug)]
+pub struct Sponge {
+    state: [Wire; 3],
+    absorbed: u8,
+    squeezed: u8,
+    held: Vec<Wire>,
+}
+
+/// The third back end: a program recorded as an op list.
+#[derive(Clone, Debug)]
+pub struct Ops {
+    ops: Vec<Op>,
+    /// Each wire's bound: its value is below `2^bits`.
+    bits: Vec<u8>,
+    /// Whether each wire is canonical, below `p`.
+    canon: Vec<bool>,
+    consts: BTreeMap<[u64; 4], Wire>,
+    values: BTreeMap<Wire, Fr>,
+    /// The data's and the record's lanes read so far, each once.
+    lanes: BTreeMap<(bool, u32), Wire>,
+}
+
+impl Default for Ops {
+    fn default() -> Ops {
+        Ops::new()
+    }
+}
+
+impl Ops {
+    /// An empty list but [`ZERO`].
+    pub fn new() -> Ops {
+        let mut o = Ops {
+            ops: Vec::new(),
+            bits: Vec::new(),
+            canon: Vec::new(),
+            consts: BTreeMap::new(),
+            values: BTreeMap::new(),
+            lanes: BTreeMap::new(),
+        };
+        o.konst(Fr::ZERO);
+        o
+    }
+
+    /// The list.
+    pub fn finish(self) -> Vec<Op> {
+        self.ops
+    }
+
+    fn push(&mut self, op: Op, bits: u32, canon: bool) -> Wire {
+        let w = self.bits.len() as Wire;
+        let bits = u8::try_from(bits).expect("a bound below 2^255");
+        for _ in 0..op.outs() {
+            self.bits.push(bits);
+            self.canon.push(canon);
+        }
+        self.ops.push(op);
+        w
+    }
+
+    fn check(&mut self, op: Op) {
+        debug_assert_eq!(op.outs(), 0, "a check defines no wire");
+        self.ops.push(op);
+    }
+
+    fn bits(&self, w: Wire) -> u32 {
+        u32::from(self.bits[w as usize])
+    }
+
+    /// Holds `x < 2^bits`, which the ops after it may rely on.
+    fn below(&mut self, x: Wire, bits: u32) {
+        self.check(Op::Range(x, bits));
+        if bits < self.bits(x) {
+            self.bits[x as usize] = bits as u8;
+        }
+        if bits < 64 {
+            self.canon[x as usize] = true;
+        }
+    }
+
+    fn konst(&mut self, k: Fr) -> Wire {
+        if let Some(&w) = self.consts.get(&k.to_canonical()) {
+            return w;
+        }
+        let limbs = k.to_canonical();
+        let canon = limbs[1..] == [0; 3] && limbs[0] < P;
+        let w = self.push(Op::Const(k), bitlen(k), canon);
+        self.consts.insert(limbs, w);
+        self.values.insert(w, k);
+        w
+    }
+
+    fn lane(&mut self, x: Fp) -> Wire {
+        self.konst(fr(x.to_u64().into()))
+    }
+
+    /// A constant wire's `F_p` value, where it is canonical.
+    fn fp(&self, w: Wire) -> Option<Fp> {
+        let k = self.values.get(&w)?.to_canonical();
+        (k[1..] == [0; 3] && k[0] < P).then(|| Fp::from_u64(k[0]))
+    }
+
+    /// `a` reduced, below `2^64`: `a = q·p + r`, `q` held below `a`'s bound
+    /// over `p` and `r` below `2^64`.
+    fn red(&mut self, a: Wire) -> Wire {
+        let n = self.bits(a);
+        if n <= 64 {
+            return a;
+        }
+        let p = self.konst(fr(P.into()));
+        let q = self.push(Op::Div(a, p), n - 63, false);
+        self.below(q, n - 63);
+        let qp = self.push(Op::Mul(q, p), n, false);
+        let r = self.push(Op::Sub(a, qp), 64, false);
+        self.below(r, 64);
+        r
+    }
+
+    /// `a` canonical: reduced, then held below `p` (`r + 59 < 2^64`).
+    fn canonical(&mut self, a: Wire) -> Wire {
+        if self.canon[a as usize] {
+            return a;
+        }
+        let r = self.red(a);
+        let k = self.konst(fr((1u128 << 64) - u128::from(P)));
+        let s = self.push(Op::Add(r, k), 65, false);
+        self.check(Op::Range(s, 64));
+        self.canon[r as usize] = true;
+        r
+    }
+
+    /// Holds `a ≡ 0 (mod p)`: `a = q·p`, `q` below `a`'s bound over `p`.
+    fn hold_zero(&mut self, a: Wire) {
+        if a == ZERO {
+            return;
+        }
+        if self.canon[a as usize] {
+            return self.check(Op::Equal(a, ZERO));
+        }
+        let n = self.bits(a);
+        let p = self.konst(fr(P.into()));
+        let q = self.push(Op::Div(a, p), n.saturating_sub(63).max(1), false);
+        self.below(q, n.saturating_sub(63).max(1));
+        let qp = self.push(Op::Mul(q, p), n, false);
+        self.check(Op::Equal(a, qp));
+    }
+
+    /// `a` and `b` made fit `fits`, the larger reduced first.
+    fn fit(&mut self, mut a: Wire, mut b: Wire, fits: fn(u32, u32) -> bool) -> (Wire, Wire) {
+        while !fits(self.bits(a), self.bits(b)) {
+            match self.bits(a) >= self.bits(b) {
+                true => a = self.red(a),
+                false => b = self.red(b),
+            }
+        }
+        (a, b)
+    }
+
+    fn add_w(&mut self, a: Wire, b: Wire) -> Wire {
+        if let (Some(x), Some(y)) = (self.fp(a), self.fp(b)) {
+            return self.lane(x + y);
+        }
+        match (a, b) {
+            (ZERO, w) | (w, ZERO) => w,
+            _ => {
+                let (a, b) = self.fit(a, b, |x, y| x.max(y) < LIMIT);
+                let bits = self.bits(a).max(self.bits(b)) + 1;
+                self.push(Op::Add(a, b), bits, false)
+            }
+        }
+    }
+
+    /// `a − b`, as `a + p·2^s − b` with `p·2^s` above `b`'s bound, so the
+    /// integer stays nonnegative.
+    fn sub_w(&mut self, a: Wire, b: Wire) -> Wire {
+        if let (Some(x), Some(y)) = (self.fp(a), self.fp(b)) {
+            return self.lane(x - y);
+        }
+        if b == ZERO {
+            return a;
+        }
+        let (a, b) = self.fit(a, b, |x, y| x.max(y) < LIMIT);
+        let s = self.bits(b).saturating_sub(63);
+        let k = self.konst(fr(P.into()) * pow2(s));
+        let bits = self.bits(a).max(self.bits(b) + 1) + 1;
+        let t = self.push(Op::Add(a, k), bits, false);
+        self.push(Op::Sub(t, b), bits, false)
+    }
+
+    fn mul_w(&mut self, a: Wire, b: Wire) -> Wire {
+        if let (Some(x), Some(y)) = (self.fp(a), self.fp(b)) {
+            return self.lane(x * y);
+        }
+        let (x, k) = match (self.fp(a), self.fp(b)) {
+            (Some(k), _) => (b, Some(k)),
+            (_, Some(k)) => (a, Some(k)),
+            _ => (a, None),
+        };
+        match k {
+            Some(Fp::ZERO) => ZERO,
+            Some(Fp::ONE) => x,
+            // A product by a constant: free, its bound `x`'s and `⌈log2 k⌉`.
+            Some(k) => {
+                let log = 64 - (k.to_u64() - 1).leading_zeros();
+                let x = match self.bits(x) + log > LIMIT {
+                    true => self.red(x),
+                    false => x,
+                };
+                let kw = self.lane(k);
+                let bits = self.bits(x) + log;
+                self.push(Op::Mul(x, kw), bits, false)
+            }
+            None if a == ZERO || b == ZERO => ZERO,
+            None => {
+                let (a, b) = self.fit(a, b, |x, y| x + y <= LIMIT);
+                let bits = self.bits(a) + self.bits(b);
+                self.push(Op::Mul(a, b), bits, false)
+            }
+        }
+    }
+
+    /// `x` below `2^w` cut at bit `s`: its low `s` bits and the rest, each
+    /// held below its bound.
+    fn cut(&mut self, x: Wire, s: u32, w: u32) -> (Wire, Wire) {
+        let k = self.konst(pow2(s));
+        let hi = self.push(Op::Div(x, k), w - s, true);
+        self.below(hi, w - s);
+        let t = self.push(Op::Mul(hi, k), w, false);
+        let lo = self.push(Op::Sub(x, t), s, true);
+        self.below(lo, s);
+        (lo, hi)
+    }
+
+    /// A lane where it lies: the proof's data at `dp + c`, or the record's
+    /// in W's windows; each read once, held canonical, a record's below
+    /// `2^56`.
+    fn at(&mut self, at: At) -> Wire {
+        let key = match at {
+            At::Dp(c) if c % LANE_BYTES == 0 => (false, c / LANE_BYTES),
+            At::Abs(a) => (true, record_lane(a).expect("W's windows only")),
+            At::Dp(c) => panic!("a lane at dp + {c} is not a whole lane"),
+        };
+        if let Some(&w) = self.lanes.get(&key) {
+            return w;
+        }
+        let w = match key {
+            (false, j) => {
+                let w = self.push(Op::Input(j), u32::from(FR), false);
+                self.below(w, 64);
+                self.canonical(w)
+            }
+            (true, j) => {
+                let w = self.push(Op::Record(j), u32::from(FR), false);
+                self.below(w, 56);
+                w
+            }
+        };
+        self.lanes.insert(key, w);
+        w
+    }
+
+    fn base_of(&mut self, v: X) -> Wire {
+        self.hold_zero(v.0[1]);
+        v.0[0]
+    }
+
+    fn absorb_lane(&mut self, sp: &mut Sponge, x: Wire) {
+        sp.held.push(x);
+        if sp.held.len() == 3 {
+            self.push_fr(sp);
+        }
+    }
+
+    /// The held lanes as one `Fr`, `x₀ + 2^64·x₁ + 2^128·x₂`, the missing
+    /// ones zero, absorbed into the duplex.
+    fn push_fr(&mut self, sp: &mut Sponge) {
+        let mut acc = ZERO;
+        for (j, x) in std::mem::take(&mut sp.held).into_iter().enumerate() {
+            let t = match j {
+                0 => x,
+                _ => {
+                    let k = self.konst(pow2(64 * j as u32));
+                    self.push(Op::Mul(x, k), u32::from(FR), false)
+                }
+            };
+            acc = match acc {
+                ZERO => t,
+                _ => self.push(Op::Add(acc, t), u32::from(FR), false),
+            };
+        }
+        if sp.absorbed == 2 {
+            self.permute(sp);
+            sp.absorbed = 0;
+        }
+        sp.state[sp.absorbed as usize] = acc;
+        sp.absorbed += 1;
+        sp.squeezed = 2;
+    }
+
+    fn permute(&mut self, sp: &mut Sponge) {
+        let [a, b, c] = sp.state;
+        let w = self.push(Op::Perm(a, b, c), u32::from(FR), false);
+        sp.state = [w, w + 1, w + 2];
+    }
+
+    /// The next `Fr`'s halves, `c0` and `c1` of a challenge (each `mod p`
+    /// once reduced).
+    fn squeeze_pair(&mut self, sp: &mut Sponge) -> [Wire; 2] {
+        if !sp.held.is_empty() {
+            self.push_fr(sp);
+        }
+        if sp.squeezed == 2 {
+            self.permute(sp);
+            sp.squeezed = 0;
+        }
+        sp.absorbed = 0;
+        sp.squeezed += 1;
+        let h = self.push(Op::Halves(sp.state[sp.squeezed as usize - 1]), 127, false);
+        [h, h + 1]
+    }
+}
+
+/// The record lane at the absolute address `a`: lane `j` of W's record lies
+/// in its input window from byte 8, past the length word and the zero word,
+/// and from lane [`IN_LANES`] in its output window.
+fn record_lane(a: u32) -> Option<u32> {
+    let lane = |origin: u32, n: usize| {
+        let off = a.checked_sub(origin + 8)?;
+        (off % LANE_BYTES == 0 && off / LANE_BYTES < n as u32).then_some(off / LANE_BYTES)
+    };
+    lane(PUBLIC_INPUT_ORIGIN, IN_LANES)
+        .or_else(|| lane(PUBLIC_OUTPUT_ORIGIN, OUT_LANES).map(|j| j + IN_LANES as u32))
+}
+
+/// Where record lane `j` lies ([`record_lane`]'s inverse).
+pub fn record_at(j: usize) -> At {
+    match j < IN_LANES {
+        true => At::Abs(PUBLIC_INPUT_ORIGIN + 8 + LANE_BYTES * j as u32),
+        false => At::Abs(PUBLIC_OUTPUT_ORIGIN + 8 + LANE_BYTES * (j - IN_LANES) as u32),
+    }
+}
+
+impl Builder for Ops {
+    type V = X;
+    type Sponge = Sponge;
+    type Block = ();
+    type Powers = ();
+
+    fn constant(&mut self, x: Fp2) -> X {
+        X([self.lane(x.c0), self.lane(x.c1)])
+    }
+
+    fn add(&mut self, a: X, b: X) -> X {
+        X([self.add_w(a.0[0], b.0[0]), self.add_w(a.0[1], b.0[1])])
+    }
+
+    fn sub(&mut self, a: X, b: X) -> X {
+        X([self.sub_w(a.0[0], b.0[0]), self.sub_w(a.0[1], b.0[1])])
+    }
+
+    /// `(a₀ + a₁u)(b₀ + b₁u) = a₀b₀ + 2a₁b₁ + (a₀b₁ + a₁b₀)u`.
+    fn mul(&mut self, a: X, b: X) -> X {
+        let ([a0, a1], [b0, b1]) = (a.0, b.0);
+        let (p00, p11) = (self.mul_w(a0, b0), self.mul_w(a1, b1));
+        let two = self.lane(Fp::from_u64(2));
+        let p11 = self.mul_w(p11, two);
+        let (p01, p10) = (self.mul_w(a0, b1), self.mul_w(a1, b0));
+        X([self.add_w(p00, p11), self.add_w(p01, p10)])
+    }
+
+    fn muladd(&mut self, a: X, b: X, c: X) -> X {
+        let ab = self.mul(a, b);
+        self.add(ab, c)
+    }
+
+    /// `(a₀ − a₁u)/n`, `n = a₀² − 2a₁²` and its inverse a hint held by
+    /// `n·n⁻¹ ≡ 1`, which also refuses `a = 0`.
+    fn inv(&mut self, a: X, _: Class) -> X {
+        let [a0, a1] = a.0;
+        let n = match a1 {
+            ZERO => a0,
+            _ => {
+                let (s, t) = (self.mul_w(a0, a0), self.mul_w(a1, a1));
+                let two = self.lane(Fp::from_u64(2));
+                let t = self.mul_w(t, two);
+                self.sub_w(s, t)
+            }
+        };
+        let m = self.push(Op::Inv(n), 64, false);
+        self.below(m, 64);
+        let one = self.lane(Fp::ONE);
+        let nm = self.mul_w(n, m);
+        let d = self.sub_w(nm, one);
+        self.hold_zero(d);
+        let c1 = match a1 {
+            ZERO => ZERO,
+            _ => {
+                let t = self.mul_w(a1, m);
+                self.sub_w(ZERO, t)
+            }
+        };
+        X([self.mul_w(a0, m), c1])
+    }
+
+    fn assert_eq(&mut self, a: X, b: X, _: Class) -> X {
+        for j in 0..2 {
+            if a.0[j] != b.0[j] {
+                let d = self.sub_w(a.0[j], b.0[j]);
+                self.hold_zero(d);
+            }
+        }
+        a
+    }
+
+    fn assert_zero(&mut self, a: X, _: Class) -> X {
+        a.0.iter().for_each(|&w| self.hold_zero(w));
+        a
+    }
+
+    fn range(&mut self, a: X, bits: u32, _: Class) -> X {
+        let c = self.base_of(a);
+        let c = self.canonical(c);
+        if bits < 64 {
+            self.below(c, bits);
+        }
+        X([c, ZERO])
+    }
+
+    /// The high part, held below `2^(64 − bits)` at once: what the RX back
+    /// end leaves a later op owing, the op list holds here.
+    fn split(&mut self, a: X, bits: u32, _: Class) -> X {
+        let c = self.base_of(a);
+        let c = self.canonical(c);
+        X([self.cut(c, bits, 64).1, ZERO])
+    }
+
+    fn block(&mut self, _: &[X]) {
+        panic!("W's verification reads no block")
+    }
+
+    fn read(&mut self, _: &(), _: X, _: Class) -> X {
+        panic!("W's verification reads no block")
+    }
+
+    fn load(&mut self, at: At, n: usize) -> Vec<X> {
+        (0..n).map(|j| X([self.at(at.lane(j)), ZERO])).collect()
+    }
+
+    fn load_ext(&mut self, at: At, n: usize) -> Vec<X> {
+        (0..n)
+            .map(|j| X([self.at(at.lane(2 * j)), self.at(at.lane(2 * j + 1))]))
+            .collect()
+    }
+
+    fn store(&mut self, _: u32, _: &[X]) {
+        panic!("W's verification stores nothing")
+    }
+
+    fn fresh(&mut self) -> Sponge {
+        let mut id = [0u8; 32];
+        id[..P2BN254_PROTOCOL_ID.len()].copy_from_slice(P2BN254_PROTOCOL_ID);
+        let capacity = self.konst(Fr::from_bytes(&id).expect("31 bytes are below r"));
+        Sponge {
+            state: [ZERO, ZERO, capacity],
+            absorbed: 0,
+            squeezed: 2,
+            held: Vec::new(),
+        }
+    }
+
+    fn absorb(&mut self, sp: &mut Sponge, lanes: &[Lane<X>]) {
+        for &lane in lanes {
+            match lane {
+                Lane::Const(x) => {
+                    let w = self.lane(x);
+                    self.absorb_lane(sp, w);
+                }
+                Lane::Base(v) => {
+                    let c = self.base_of(v);
+                    let c = self.canonical(c);
+                    self.absorb_lane(sp, c);
+                }
+                Lane::Ext(v) => {
+                    for c in v.0 {
+                        let c = self.canonical(c);
+                        self.absorb_lane(sp, c);
+                    }
+                }
+                Lane::Ram(at) => {
+                    let w = self.at(at);
+                    self.absorb_lane(sp, w);
+                }
+            }
+        }
+    }
+
+    fn absorb_load(&mut self, sp: &mut Sponge, at: At, n: usize) -> Vec<X> {
+        let xs = self.load(at, n);
+        xs.iter().for_each(|x| self.absorb_lane(sp, x.0[0]));
+        xs
+    }
+
+    fn absorb_load_ext(&mut self, sp: &mut Sponge, at: At, n: usize) -> Vec<X> {
+        let xs = self.load_ext(at, n);
+        xs.iter()
+            .for_each(|x| x.0.iter().for_each(|&c| self.absorb_lane(sp, c)));
+        xs
+    }
+
+    fn challenge(&mut self, sp: &mut Sponge, tag: Tag) -> X {
+        let t = self.lane(Fp::from_u64(tag));
+        self.absorb_lane(sp, t);
+        X(self.squeeze_pair(sp))
+    }
+
+    fn digest(&mut self, mut sp: Sponge) -> [X; RATE] {
+        let lanes: Vec<Wire> = (0..RATE / 2)
+            .flat_map(|_| self.squeeze_pair(&mut sp))
+            .collect();
+        core::array::from_fn(|j| X([lanes[j], ZERO]))
+    }
+
+    fn save(&mut self, _: Sponge) -> Saved<X> {
+        panic!("W's verification is one program: no sponge is saved")
+    }
+
+    fn restore(&mut self, _: &Saved<X>) -> Sponge {
+        panic!("W's verification is one program: no sponge is restored")
+    }
+
+    fn restore_load(&mut self, _: At, _: u8, _: u8) -> (Sponge, Saved<X>) {
+        panic!("W's verification is one program: no sponge is restored")
+    }
+
+    fn chal_powers(&mut self, _: Family, _: X) {
+        unimplemented!("Akita-G's folding challenges: V4's handoff")
+    }
+
+    fn chal_eval(&mut self, _: X, _: X, _: u32, _: &(), _: Class) -> X {
+        unimplemented!("Akita-G's folding challenges: V4's handoff")
+    }
+
+    fn chal_eval_at(&mut self, _: X, _: X, _: X, _: &(), _: Class) -> X {
+        unimplemented!("Akita-G's folding challenges: V4's handoff")
+    }
+}
+
+// -- W's record ---------------------------------------------------------------
+
+/// W's record as the list holds it (`verifier_core::wrap::Record`): its
+/// fixed fields' field lanes, each canonical, and its strings' byte lengths.
+#[derive(Clone, Debug)]
+pub struct RecordWires {
+    pub fam: [Wire; RATE],
+    pub identity: [Wire; RATE],
+    pub rho: Vec<X>,
+    pub s: X,
+    pub n_in: Wire,
+    pub n_out: Wire,
+}
+
+impl Ops {
+    /// `Record::read`'s checks over W's record lanes: each below `2^56`; the
+    /// 62 field lanes of `fam`, the identity, `ρ*` and `s*`, unpacked from
+    /// the 72 fixed lanes, each below `p`; the input at most 308 bytes and
+    /// the journal at most 16,380; every byte past each string zero.
+    pub fn record(&mut self) -> RecordWires {
+        let lanes: Vec<Wire> = (0..FIXED_LANES + INPUT_LANES + JOURNAL_LANES)
+            .map(|j| self.at(record_at(j)))
+            .collect();
+        // The fixed lanes' bytes as 63 words of eight: lane j, at byte 7j,
+        // is cut where word ⌈7j/8⌉ starts, j mod 8 bytes in, if inside it.
+        let mut words = vec![ZERO; 63];
+        for (j, &x) in lanes[..FIXED_LANES].iter().enumerate() {
+            let pieces = match j % 8 {
+                a @ 1..=6 => {
+                    let (lo, hi) = self.cut(x, 8 * a as u32, 56);
+                    vec![(7 * j, lo), (7 * j + a, hi)]
+                }
+                _ => vec![(7 * j, x)],
+            };
+            for (byte, v) in pieces {
+                let k = self.konst(pow2(8 * (byte % 8) as u32));
+                let t = self.mul_w(v, k);
+                words[byte / 8] = self.add_w(words[byte / 8], t);
+            }
+        }
+        // Words 0–61 below p; word 62 the lengths, each a u32.
+        let k = self.konst(fr((1u128 << 64) - u128::from(P)));
+        for &w in &words[..62] {
+            let s = self.push(Op::Add(w, k), 67, false);
+            self.check(Op::Range(s, 64));
+            (self.bits[w as usize], self.canon[w as usize]) = (64, true);
+        }
+        let (n_in, n_out) = self.cut(words[62], 32, 64);
+        self.at_most(n_in, 7 * INPUT_LANES as u64, 9);
+        self.at_most(n_out, 16_380, 14);
+        self.zero_past(&lanes[FIXED_LANES..FIXED_LANES + INPUT_LANES], n_in);
+        self.zero_past(&lanes[FIXED_LANES + INPUT_LANES..], n_out);
+        let x = |j: usize| X([words[j], words[j + 1]]);
+        RecordWires {
+            fam: core::array::from_fn(|j| words[j]),
+            identity: core::array::from_fn(|j| words[8 + j]),
+            rho: (0..pcs_verify::SETUP_VARS).map(|j| x(16 + 2 * j)).collect(),
+            s: x(60),
+            n_in,
+            n_out,
+        }
+    }
+
+    /// Holds `x ≤ max < 2^bits`: `x + 2^bits − 1 − max < 2^bits`.
+    fn at_most(&mut self, x: Wire, max: u64, bits: u32) {
+        let k = self.konst(fr((1u128 << bits) - 1 - u128::from(max)));
+        let s = self.push(Op::Add(x, k), bits + 1, false);
+        self.below(s, bits);
+    }
+
+    /// Holds every byte of the seven-byte `lanes` past the first `n` zero.
+    /// `t = ⌈n/7⌉` lanes hold the string, the last `r` of its bytes, 1 to 7
+    /// (`n = 7t − 7 + r`; `t = 0`, `r = 7` at `n = 0`): the bits `e_i = [i <
+    /// t]`, hints held to a run of ones summing to `t`, zero every lane past
+    /// it, and the last, `Σ (e_i − e_{i+1})·L_i`, times `2^(8(7 − r))` is
+    /// below `2^56`.
+    fn zero_past(&mut self, lanes: &[Wire], n: Wire) {
+        let m = lanes.len() as u128;
+        let konst = |o: &mut Ops, x: u128| o.konst(fr(x));
+        let (six, seven) = (konst(self, 6), konst(self, 7));
+        let n6 = self.push(Op::Add(n, six), 33, false);
+        let t = self.push(Op::Div(n6, seven), 32, false);
+        // r − 1 = n + 6 − 7t in [0, 8), and u = 7 − r in [0, 8) by its bits.
+        let t7 = self.push(Op::Mul(t, seven), 35, false);
+        let r1 = self.push(Op::Sub(n6, t7), 3, true);
+        self.below(r1, 3);
+        let u = self.push(Op::Sub(six, r1), 3, true);
+        let two = konst(self, 2);
+        let (b0, h) = self.cut_by(u, two);
+        let (b1, b2) = self.cut_by(h, two);
+        self.below(b2, 1);
+        let scale = [(b0, 255u128), (b1, 65_535), (b2, (1 << 32) - 1)].map(|(b, k)| {
+            let kw = konst(self, k);
+            let one = konst(self, 1);
+            let t = self.push(Op::Mul(b, kw), 32, false);
+            self.push(Op::Add(t, one), 33, false)
+        });
+        let s01 = self.push(Op::Mul(scale[0], scale[1]), 25, false);
+        let scale = self.push(Op::Mul(s01, scale[2]), 57, false);
+
+        let mw = konst(self, m);
+        let (mut sum, mut last, mut prev) = (ZERO, ZERO, None::<(Wire, Wire)>);
+        for (i, &x) in lanes.iter().enumerate() {
+            let c = konst(self, m - 1 - i as u128);
+            let tc = self.push(Op::Add(t, c), 34, false);
+            let e = self.push(Op::Div(tc, mw), 1, true);
+            self.below(e, 1);
+            let xe = self.push(Op::Mul(x, e), 56, true);
+            self.check(Op::Equal(xe, x));
+            // At most m ones: the sum stays below 2^13.
+            sum = match sum {
+                ZERO => e,
+                _ => self.push(Op::Add(sum, e), 13, true),
+            };
+            if let Some((ep, xp)) = prev {
+                last = self.step(last, ep, e, xp);
+            }
+            prev = Some((e, x));
+        }
+        if let Some((ep, xp)) = prev {
+            last = self.step(last, ep, ZERO, xp);
+        }
+        self.check(Op::Equal(sum, t));
+        let shifted = self.push(Op::Mul(last, scale), 113, false);
+        self.below(shifted, 56);
+    }
+
+    /// `x`'s low bit, held a bit, and the rest: `x = b + 2h`.
+    fn cut_by(&mut self, x: Wire, two: Wire) -> (Wire, Wire) {
+        let h = self.push(Op::Div(x, two), 3, true);
+        let t = self.push(Op::Mul(h, two), 4, false);
+        let b = self.push(Op::Sub(x, t), 1, true);
+        self.below(b, 1);
+        (b, h)
+    }
+
+    /// `last + d·x`, `d = e − e_next` held a bit: the run's last lane, `x`
+    /// where the run of ones ends.
+    fn step(&mut self, last: Wire, e: Wire, e_next: Wire, x: Wire) -> Wire {
+        let d = self.push(Op::Sub(e, e_next), 1, true);
+        self.below(d, 1);
+        let dx = self.push(Op::Mul(d, x), 56, true);
+        // The d's sum to e₀, so at most one is 1: `last` is one lane or 0.
+        match last {
+            ZERO => dx,
+            _ => self.push(Op::Add(last, dx), 56, true),
+        }
+    }
+}
+
+// -- the reference evaluation ---------------------------------------------------
+
+/// The op a witness fails at: a check that does not hold, or a lane the
+/// witness lacks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Refused(pub usize);
+
+/// `x`'s canonical value divided by `d`: the quotient's limbs and the
+/// remainder.
+fn div_small(x: Fr, d: u64) -> ([u64; 4], u64) {
+    let mut q = [0u64; 4];
+    let mut rem = 0u128;
+    for (i, limb) in x.to_canonical().iter().enumerate().rev() {
+        let n = rem << 64 | u128::from(*limb);
+        q[i] = (n / u128::from(d)) as u64;
+        rem = n % u128::from(d);
+    }
+    (q, rem as u64)
+}
+
+/// Every wire the list `ops` defines over the proof's data lanes `data` and
+/// W's record lanes `record`, or the op that refuses them
+/// (`docs/spec/recursion.md` §6.7): the reference the circuit's solver
+/// computes and its constraints hold.
+pub fn eval(ops: &[Op], data: &[u64], record: &[u64]) -> Result<Vec<Fr>, Refused> {
+    let mut w: Vec<Fr> = Vec::new();
+    for (i, op) in ops.iter().enumerate() {
+        let v = |x: Wire| w[x as usize];
+        let lane = |xs: &[u64], j: u32| xs.get(j as usize).map(|&x| fr(x.into()));
+        let holds = match *op {
+            Op::Range(a, bits) => {
+                let l = v(a).to_canonical();
+                (0..4).all(|k| {
+                    let below = bits.saturating_sub(64 * k as u32);
+                    below >= 64 || l[k] >> below == 0
+                })
+            }
+            Op::Equal(a, b) => v(a) == v(b),
+            _ => true,
+        };
+        if !holds {
+            return Err(Refused(i));
+        }
+        let out: Vec<Fr> = match *op {
+            Op::Const(k) => vec![k],
+            Op::Input(j) => vec![lane(data, j).ok_or(Refused(i))?],
+            Op::Record(j) => vec![lane(record, j).ok_or(Refused(i))?],
+            Op::Add(a, b) => vec![v(a) + v(b)],
+            Op::Sub(a, b) => vec![v(a) - v(b)],
+            Op::Mul(a, b) => vec![v(a) * v(b)],
+            Op::Div(a, b) => {
+                let d = v(b).to_canonical()[0];
+                vec![Fr::from_canonical(div_small(v(a), d).0).expect("a quotient below r")]
+            }
+            Op::Inv(a) => {
+                let x = Fp::from_u64(div_small(v(a), P).1);
+                vec![fr(x.inverse().unwrap_or(Fp::ZERO).to_u64().into())]
+            }
+            Op::Perm(a, b, c) => {
+                let mut s = [v(a), v(b), v(c)];
+                poseidon2_bn254_permute(&mut s);
+                s.to_vec()
+            }
+            Op::Halves(a) => {
+                let l = v(a).to_canonical();
+                let (lo, hi) = (
+                    u128::from(l[0]) | u128::from(l[1]) << 64,
+                    u128::from(l[2]) | u128::from(l[3]) << 64,
+                );
+                vec![fr(lo & (u128::MAX >> 1)), fr(hi << 1 | lo >> 127)]
+            }
+            Op::Range(..) | Op::Equal(..) => vec![],
+        };
+        w.extend(out);
+    }
+    Ok(w)
+}
+
+/// The `F_p²` value of `x` among the wires `w`.
+pub fn value(w: &[Fr], x: X) -> Fp2 {
+    let c = |j: usize| Fp::from_u64(div_small(w[x.0[j] as usize], P).1);
+    Fp2 { c0: c(0), c1: c(1) }
+}

@@ -844,7 +844,7 @@ the list is a value the programs compute and the batch blob carries:
 
 ## 6. The verifier compiler
 
-`crates/recursion` writes the verifier once more, as programs over a **builder** with two back
+`crates/recursion` writes the verifier once more, as programs over a **builder** with three back
 ends. The programs are part of a node's identity: a wrong program is a soundness bug of the rank of
 a missing gate.
 
@@ -1172,6 +1172,62 @@ executor computes RX's own hints (`INV`, `SPLIT`, positions) itself ([rx.md](rx.
    own record alone: a batch past the first run from its handoff, the cursor's values its only
    record of the batches before it, and the closing from the closing inputs once every position
    is discarded.
+
+### 6.7 The op list
+
+`recursion::ops` is the third back end: a program recorded as ops over BN254's `Fr` (order `r`),
+one R1CS pattern each, for the circuit that verifies W ([proof.md](proof.md) §10.5). `Ops` runs
+the builder under P2BN254 ([transcript.md](transcript.md) §6), the one suite W's proof is under. It
+decides every reduction and range check; the list's reader maps each op to its constraints and
+decides nothing. It has no ledger, block reads or saved sponges, and refuses them.
+
+**Wires.** Op `i` defines its wires, numbered on from those the ops before it define; an operand
+names an earlier wire. Op 0 is `CONST 0`, wire 0. A value is two wires, `c0` and `c1`; a wire holds
+an integer, its `F_p` element's representative, below a bound the back end tracks. `A` below is
+`a`'s canonical integer; arithmetic is `Fr`'s.
+
+| code | op | operands | wires | value or check |
+| --- | --- | --- | --- | --- |
+| 0 | `CONST` | — | 1 | `k`, the 32 bytes after the code, below `r` |
+| 1 | `INPUT` | `j` | 1 | the data tape's lane `j` |
+| 2 | `RECORD` | `j` | 1 | W's record lane `j` (§4.8) |
+| 3, 4, 5 | `ADD`, `SUB`, `MUL` | `a b` | 1 | `a + b`, `a − b`, `a·b` |
+| 6 | `DIV` | `a b` | 1 | hint: `⌊A/d⌋`, `d` the constant at `b`, `0 < d < 2^64` |
+| 7 | `INV` | `a` | 1 | hint: `(A mod p)⁻¹ mod p`, 0 for 0 |
+| 8 | `RANGE` | `a k` | 0 | `A < 2^k`, `k` a number |
+| 9 | `EQUAL` | `a b` | 0 | `a = b` |
+| 10 | `PERM` | `a b c` | 3 | Poseidon2-BN254's permutation of `(a, b, c)` |
+| 11 | `HALVES` | `a` | 2 | `lo = A mod 2^127`, `hi = ⌊A/2^127⌋`; checks `lo, hi < 2^127` and `lo + 2^127·hi = A < r` as integers |
+
+A hint is a value no constraint of its own holds: the ops after it hold it. `HALVES` alone both
+computes and checks; without its `< r` its decomposition would not be unique.
+
+**The file.** The 16 bytes `apogee-ops/v1` and three zero bytes; the op count, a `u32`; then each
+op: its code byte, its operands, a `u32` each, and `CONST`'s 32 bytes; little-endian throughout.
+`ops::decode` refuses an unknown code, a constant at or above `r`, an operand that names no earlier
+wire, a `DIV` by anything but a nonzero constant below `2^64`, and bytes left over.
+
+**The witness** is the data tape's and the record's lanes, a `u64` each; every other wire is its
+op's value. `ops::eval(list, data, record)` gives every wire or the first op that refuses, a check
+that fails or a lane the witness lacks: the reference the circuit's solver follows.
+
+**The bounds** (what the reader may rely on and need not check). A product's operands' bounds sum
+to at most 250 bits and a sum stays below `2^253`, so no `ADD`, `SUB` or `MUL` wraps `r`.
+`a − b` is `a + p·2^s − b`, `p·2^s` above `b`'s bound. `a` below `2^n` is reduced as `q = DIV(a,
+p)`, `RANGE q (n − 63)`, `a − q·p` held below `2^64`; it is canonical once `RANGE (a + 59) 64`
+holds (`2^64 − p = 59`); `a ≡ 0 (mod p)` is `EQUAL a 0` for a canonical `a`, else `EQUAL a q·p`,
+`q` a held quotient. An inverse is `m = INV(n)`, `RANGE m 64`, `n·m − 1 ≡ 0`. A data lane is held
+below `2^64`, then canonical; a record lane below `2^56`. The sponge is P2BN254's duplex over
+wires: three canonical lanes `x₀ + 2^64·x₁ + 2^128·x₂` an absorbed element, a squeezed element's
+`HALVES` a challenge's `c0` and `c1`, reduced where they are used.
+
+**The record.** `Ops::record` holds `Record::read`'s checks over W's 2,456 record lanes: each below
+`2^56`; the 504 fixed bytes as 63 words of eight, a lane cut where a word starts, words 0–61 below
+`p` — `fam`, the identity, `ρ*` as `(c0, c1)` pairs, `s*` — and word 62 `n_in + 2^32·n_out`,
+`n_in ≤ 308`, `n_out ≤ 16,380`; and past each string of `n` bytes in `m` lanes, with `t = ⌈n/7⌉`
+from hinted bits `e_i = [i < t]` held non-increasing and summing to `t`, every lane `i ≥ t` zero
+and lane `t − 1` below `2^(8(n − 7t + 7))`. A payload's length word, zero word and lane count are
+W's class's, constants of the circuit, which hashes the lanes' bytes, seven a lane, into `d`.
 
 ## 7. What a node does not check
 

@@ -32,6 +32,7 @@ pub mod fixed;
 pub mod image;
 pub mod native;
 pub mod node;
+pub mod ops;
 pub mod plan;
 pub mod programs;
 pub mod prove;
