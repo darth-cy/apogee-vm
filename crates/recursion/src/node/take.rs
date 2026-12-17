@@ -20,7 +20,7 @@
 use constants::recursion::{phase, seal, NODE_INPUT_BYTES, NODE_JOURNAL_BYTES};
 use constants::transcript_tags as tags;
 use field::{Fp, Fp2};
-use transcript::{Tag, RATE, WIDTH};
+use transcript::{Suite, Tag, RATE, WIDTH};
 use verifier_core::node::closing;
 use verifier_core::{GlobalChallenges, GlobalSponge, ProgramIdentity, Segment, VerifyError};
 
@@ -243,6 +243,7 @@ impl Seg<Fp2> {
             glob: GlobalChallenges {
                 memory: core::array::from_fn(|j| self.glob[j]),
                 digest: self.glob[5],
+                suite: Suite::A64,
             },
             a: lane(self.a).to_u64() as u32,
             b: lane(self.b).to_u64() as u32,

@@ -15,7 +15,7 @@ use field::{Fp, Fp2};
 use gkr::{channel_holds, BaseLayer};
 use program::FamilyId;
 use prover::{ProverError, ProverSetup, ShardWitness, WitnessError};
-use transcript::Transcript;
+use transcript::{Suite, Transcript};
 use verifier_core::{
     check_memory_windows, public_io_words, shard_challenges, verify_global_memory_roots,
     GlobalChallenges, VerifyError, MEMORY_CHALLENGES,
@@ -263,6 +263,7 @@ fn check_edited(
     let global = GlobalChallenges {
         memory: drawn.memory,
         digest: Fp2::ZERO,
+        suite: Suite::A64,
     };
     verify_global_memory_roots(&setup.vk, &global, &statement, &roots).map_err(|e| {
         CheckFailure::Memory(match e {

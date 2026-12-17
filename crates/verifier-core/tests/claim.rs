@@ -213,7 +213,7 @@ fn opened() -> Opened {
 
     // O1, O2, then the opening, as the prover makes it (`docs/spec/proof.md`
     // §5.2).
-    let mut t = batch_transcript(global.digest, start, end, &[digest]);
+    let mut t = batch_transcript(global.suite, global.digest, start, end, &[digest]);
     let opening = open(
         &mut t,
         prefix,

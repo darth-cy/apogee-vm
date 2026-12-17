@@ -129,7 +129,9 @@ back to one ordered pair ([public-values.md](public-values.md) §5).
 
 **The layer.** `global_commit(vk, statement, layer)` and `derive_global_phase(vk, public, layer)`
 take the proof's **layer**, at most 256: 0 for an app's block, `ℓ` from 1 to 255 for a recursion
-node of layer `ℓ`, 256 for the wrap (stage F). No proof form carries it. The prover proves at a
+node of layer `ℓ`, 256 for the wrap (stage F). The layer fixes the transcript suite every sponge of
+the proof runs under, G6's digest's among them: A64 to 255, P2BN254 at 256
+([transcript.md](transcript.md), Suites). No proof form carries it. The prover proves at a
 layer and the verifier takes the layer from its caller — 0 for a base block, for a node's proof the
 layer its journal names, which the verifying node holds below its own ([recursion.md](recursion.md)
 §1.4) — so a proof made at one
@@ -171,8 +173,8 @@ the schedule's, and steps 3 and 6 and the key's load hold every one to it.
 
 ## 4. The shard transcript
 
-Shard `(family, index)` runs a fresh sponge (`verifier_core::shard_transcript`), not a restored
-global one:
+Shard `(family, index)` runs a fresh sponge under the layer's suite
+(`verifier_core::shard_transcript`), not a restored global one:
 
 | # | op | tag | message |
 | --- | --- | --- | --- |
@@ -253,8 +255,8 @@ kinds is opened, and verified, as it stands.
 
 ### 5.2 The batch transcript
 
-Batch `[a, b)` runs a fresh sponge (`verifier_core::batch_transcript`), neither a shard's nor a
-restored global one, so no batch's opening reads another's and the prover may open them in any
+Batch `[a, b)` runs a fresh sponge under the layer's suite (`verifier_core::batch_transcript`),
+neither a shard's nor a restored global one, so no batch's opening reads another's and the prover may open them in any
 order:
 
 | # | op | tag | message |
@@ -299,7 +301,7 @@ proof does not hold the others', so only `verify_block` runs 10b (B5).
 | 10a | — | retired: the statement lists no roots to compare a proof's with; a shard's roots are its proof's outputs, which 10b reads |
 | 10c | `MemoryArgument` | a `PUBLIC_INPUT` or `PUBLIC_OUTPUT` shard's value column is the statement's string ([public-values.md](public-values.md) §5) |
 | 10b | `MemoryArgument` | every boundary timestamp below `2^38`; `v_10 = exit_status`; `gkr_verify::reconciles` over every shard's roots, its proof's first two outputs, and `boundary_factors(challenges, vk.entry_pc, boundary)` ([memory.md](memory.md) §4.2); `verify_block`'s alone (B5) |
-| 11 | `Opening` | the batch's opening of its column claims: O1–O3 (§5.2), which returns the batch's setup claim `(ρ*, s*)` unchecked ([pcs.md](pcs.md) §7.3) |
+| 11 | `Opening` | the batch's opening of its column claims: O1–O3 (§5.2), which returns the batch's setup claim `(ρ*, s*)` unchecked ([pcs.md](pcs.md) §7.3); at layer 256, whose opening is Akita-G under P2BN254 and not built, refused as `NO_WRAP_OPENING` |
 | 12 | `Opening` | the setup claim holds: `S̃(ρ*) = s*` over the key's setup prefix |
 
 **Only an execution that exits 0 has a proof.** Any other status is a failed execution: a panic
@@ -323,8 +325,8 @@ nothing a proof or statement carries makes the core panic, for a loaded key.
 | `verify_global_memory(vk, global, public, shards)` | key, statement, challenges, and every shard's two root outputs | 10b | once a statement |
 | `check_setup_claim(vk, claim)` | the key's setup prefix, a claim | 12 | once a claim |
 
-`GlobalChallenges` is the five memory challenges (`verifier_core::MEMORY_CHALLENGES`) and the
-digest; `ColumnClaims` is a shard's position, its digest, its point and its values; `SetupClaim` is
+`GlobalChallenges` is the five memory challenges (`verifier_core::MEMORY_CHALLENGES`), the
+digest and the layer's suite, which the shard and batch transcripts run under; `ColumnClaims` is a shard's position, its digest, its point and its values; `SetupClaim` is
 `(ρ*, s*)`, `ρ* ∈ Fp2^22`. `reduce_shard` and `verify_shard` are the first three in that order, the
 batch `[p, p + 1)`, then the fifth: one shard's checks and its opening, with no memory argument.
 Step 10b reads only `vk.entry_pc`, the boundary, the challenges and every shard's two roots, the

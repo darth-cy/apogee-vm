@@ -224,6 +224,7 @@ fn a_final_proof_is_accepted_whole_and_refused_at_each_check() {
         glob: GlobalChallenges {
             memory: [Fp2::ONE; 5],
             digest: Fp2::ONE,
+            suite: transcript::Suite::A64,
         },
         a: 0,
         b: 4,

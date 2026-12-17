@@ -793,6 +793,7 @@ fn an_open_segment_and_a_false_setup_claim_are_refused() {
         glob: GlobalChallenges {
             memory: [Fp2::ONE; 5],
             digest: Fp2::ONE,
+            suite: transcript::Suite::A64,
         },
         a: 0,
         b: 4,

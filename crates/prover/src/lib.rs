@@ -44,7 +44,7 @@ use trace::{
     advice_window_count, build_boundary_finals, build_multiplicities, init_windows, plan_shards,
     TraceArchive,
 };
-use transcript::{Digest, Transcript, TranscriptEvent, TranscriptSnapshot};
+use transcript::{Digest, Suite, Transcript, TranscriptEvent, TranscriptSnapshot};
 use verifier_core::{
     advice_first_window, batch_transcript, committed_groups, global_commit, identity_digest,
     opening_shape, shard_challenges, shard_transcript, statement_shards, window_height,
@@ -81,6 +81,10 @@ pub enum ProverError {
     /// (`docs/spec/proof.md` §2, §6 step 1), so the prover refuses before any
     /// work.
     Layer { layer: u32 },
+    /// The layer is 256, the wrap's, whose opening is not built
+    /// (`verifier_core::NO_WRAP_OPENING`): no proof made at it is accepted,
+    /// so the prover refuses it before any work.
+    Wrap,
     /// The statement has more than `verifier_core::MAX_STATEMENT_ROWS`,
     /// `2^32`, rows (`docs/spec/proof.md` §1.1): no verifier accepts it, so
     /// the prover refuses it as soon as the rows pass the cap — pass 1 before
@@ -113,6 +117,7 @@ impl std::fmt::Display for ProverError {
                 "the layer {layer} is above {}: no proof is made at it",
                 constants::MAX_LAYER
             ),
+            ProverError::Wrap => f.write_str(verifier_core::NO_WRAP_OPENING),
             ProverError::Rows { rows } => write!(
                 f,
                 "the statement has {rows} rows, more than 2^32: no verifier accepts it"
@@ -122,10 +127,14 @@ impl std::fmt::Display for ProverError {
 }
 
 /// `layer`, if a proof is made at it: at most `constants::MAX_LAYER`, 256
-/// (`docs/spec/proof.md` §2). The streaming prover checks it before any work.
+/// (`docs/spec/proof.md` §2), and not 256 itself while its opening is not
+/// built. The streaming prover checks it before any work.
 pub(crate) fn check_layer(layer: u32) -> Result<(), ProverError> {
     if layer > constants::MAX_LAYER {
         return Err(ProverError::Layer { layer });
+    }
+    if layer == constants::MAX_LAYER {
+        return Err(ProverError::Wrap);
     }
     Ok(())
 }
@@ -665,7 +674,8 @@ impl ProvingContext<'_> {
     ) -> ShardGkr {
         let reg = self.setup.registration(family);
         let artifact = &reg.circuit.artifact;
-        let (mut t, g, beta) = shard_transcript(self.global.digest, family, index, witness);
+        let suite = self.global.transcript.suite();
+        let (mut t, g, beta) = shard_transcript(suite, self.global.digest, family, index, witness);
         let challenges = shard_challenges(
             &reg.circuit,
             index,
@@ -857,7 +867,8 @@ pub fn open_batch(
         "open_batch: the shards are not the statement's at [{start}, {end})"
     );
     let digests: Vec<Digest> = shards.iter().map(|s| s.digest).collect();
-    let mut t = batch_transcript(ctx.global.digest, start, end, &digests);
+    let suite = ctx.global.transcript.suite();
+    let mut t = batch_transcript(suite, ctx.global.digest, start, end, &digests);
     let columns: Vec<[Vec<&MultilinearPoly>; 3]> = shards
         .iter()
         .map(|s| {
@@ -889,7 +900,11 @@ pub fn open_batch(
             }
         })
         .collect();
-    let opening = pcs::open(&mut t, ctx.setup.vk.pcs.prefix(), &openers);
+    // The suite picks the opening, as the verifier's step 11 does.
+    let opening = match suite {
+        Suite::A64 => pcs::open(&mut t, ctx.setup.vk.pcs.prefix(), &openers),
+        Suite::P2BN254 => panic!("{}", verifier_core::NO_WRAP_OPENING),
+    };
     let batch = OpeningBatch {
         start,
         end,

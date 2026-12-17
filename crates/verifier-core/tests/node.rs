@@ -69,6 +69,7 @@ fn glob() -> GlobalChallenges {
     GlobalChallenges {
         memory: core::array::from_fn(|i| x(40 + 2 * i as u64)),
         digest: x(60),
+        suite: transcript::Suite::A64,
     }
 }
 

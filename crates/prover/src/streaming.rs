@@ -386,7 +386,8 @@ pub(crate) fn check_batch(max_in_flight: usize) -> Result<(), ProverError> {
 ///
 /// **The block is proved at `layer`**, the caller's (`docs/spec/proof.md`
 /// §2): 0 for an app's block, `ℓ` for a recursion node's proof at layer `ℓ`.
-/// One above `constants::MAX_LAYER`, 256, is [`ProverError::Layer`], and a
+/// One above `constants::MAX_LAYER`, 256, is [`ProverError::Layer`], 256
+/// itself, whose opening is not built, [`ProverError::Wrap`], and a
 /// `max_in_flight` of 0 [`ProverError::Batch`], before any work.
 pub fn prove_block_streaming<H: Handover>(
     setup: &ProverSetup,
@@ -770,6 +771,7 @@ fn pass2<H: Handover>(
             glob: GlobalChallenges {
                 memory: global.memory_challenges,
                 digest: global.digest,
+                suite: global.transcript.suite(),
             },
             key: setup.vk.identity,
             layer: args.layer,
@@ -2196,6 +2198,7 @@ mod tests {
             glob: GlobalChallenges {
                 memory: global.memory,
                 digest: global.digest,
+                suite: global.transcript.suite(),
             },
             key: vk.identity,
             layer: 0,

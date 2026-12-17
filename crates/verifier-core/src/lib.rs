@@ -43,7 +43,7 @@ pub use node::{
 pub use reduce::{
     check_setup_claim, derive_global_phase, reduce_shard, verify_global_memory,
     verify_global_memory_roots, verify_opening_batch, verify_shard_local, ColumnClaims,
-    GlobalChallenges,
+    GlobalChallenges, NO_WRAP_OPENING,
 };
 pub use shape::{Kind, Profile, MAX_KIND_COLUMNS};
 pub use statement::{

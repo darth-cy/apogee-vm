@@ -19,7 +19,7 @@ use constants::{
 use field::{Fp, Fp2};
 use gkr_verify::{window_challenges, BoundaryFinals, ExternalChallenges};
 use pcs_verify::Commitment;
-use transcript::{io_digest, Digest, Tag, Transcript, TranscriptSnapshot, WIDTH};
+use transcript::{io_digest_in, Digest, Suite, Tag, Transcript, TranscriptSnapshot, WIDTH};
 
 use crate::{PublicInputs, VerifyingKey};
 
@@ -659,7 +659,7 @@ pub(crate) fn global_transcript(
         config,
         identity,
         &statement.shard_counts,
-        &io_digest(&statement.input, &statement.output),
+        &io_digest_in(Suite::at(layer), &statement.input, &statement.output),
         layer,
     );
     // G6a, position by position, the cursor walking beside it: what each
@@ -693,9 +693,11 @@ pub(crate) fn global_transcript(
 
 /// G1 to G6 (`docs/spec/proof.md` §2): the version and `layer`, the
 /// statement descriptor over `shard_counts`, the program's identity and the
-/// statement's `io_digest` `io`, absorbed into a fresh sponge. What every
-/// statement's global transcript begins with, and all a block's closing reads
-/// of it before its positions (§10.3, C1), its state then `g_0`.
+/// statement's `io_digest` `io`, absorbed into a fresh sponge under the
+/// layer's suite (`docs/spec/transcript.md`, Suites), `io` too being that
+/// suite's. What every statement's global transcript begins with, and all a
+/// block's closing reads of it before its positions (§10.3, C1), its state
+/// then `g_0`.
 pub(crate) fn global_head(
     config: &VmConfig,
     identity: ProgramIdentity,
@@ -703,7 +705,7 @@ pub(crate) fn global_head(
     io: &Digest,
     layer: u32,
 ) -> Transcript {
-    let mut t = Transcript::new();
+    let mut t = Transcript::of(Suite::at(layer));
     t.append_scalars(
         tags::PROTOCOL_SUITE,
         &[
@@ -855,16 +857,17 @@ pub struct Boundaries {
 }
 
 /// A shard transcript through its lookup challenges, `docs/spec/proof.md`
-/// §4: the seed, the commitment to the shard's `W` columns, multiplicities
-/// included, then `g` and `β`. Returns the transcript and the
-/// two challenges.
+/// §4: a fresh sponge under `suite`, its proof's layer's, then the seed, the
+/// commitment to the shard's `W` columns, multiplicities included, then `g`
+/// and `β`. Returns the transcript and the two challenges.
 pub fn shard_transcript(
+    suite: Suite,
     digest: Fp2,
     family: u32,
     index: u32,
     witness: &Commitment,
 ) -> (Transcript, Fp2, Fp2) {
-    let mut t = Transcript::new();
+    let mut t = Transcript::of(suite);
     t.append_scalars(
         tags::SHARD_SEED,
         &[
@@ -881,7 +884,8 @@ pub fn shard_transcript(
 }
 
 /// Opening batch `[start, end)`'s transcript up to its opening,
-/// `docs/spec/proof.md` §5.2: a fresh sponge, O1 the global state digest and
+/// `docs/spec/proof.md` §5.2: a fresh sponge under `suite`, its proof's
+/// layer's, O1 the global state digest and
 /// the range, then O2 each shard's digest (S5), `shards` holding the digests
 /// of positions `start` to `end − 1` in that order. The opening (O3) runs in
 /// what this returns, run alike by the prover and the verifier.
@@ -896,12 +900,18 @@ pub fn shard_transcript(
 ///
 /// `start ≤ end` and `shards` holds one digest per position of the range;
 /// anything else is a caller error and panics.
-pub fn batch_transcript(digest: Fp2, start: u32, end: u32, shards: &[Digest]) -> Transcript {
+pub fn batch_transcript(
+    suite: Suite,
+    digest: Fp2,
+    start: u32,
+    end: u32,
+    shards: &[Digest],
+) -> Transcript {
     assert!(
         start <= end && shards.len() as u64 == u64::from(end - start),
         "batch_transcript: one shard digest per position of [start, end)"
     );
-    let mut t = Transcript::new();
+    let mut t = Transcript::of(suite);
     t.append_scalars(
         tags::OPENING_BATCH,
         &[

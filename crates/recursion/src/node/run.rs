@@ -39,7 +39,7 @@ use constants::guest_memory::{ADVICE_ORIGIN, PUBLIC_INPUT_ORIGIN, PUBLIC_OUTPUT_
 use field::{Fp, Fp2};
 use pcs_verify::params::SETUP_VARS;
 use pcs_verify::SetupClaim;
-use transcript::Digest;
+use transcript::{Digest, Suite};
 use verifier_core::{
     committed_groups, derive_global_phase, global_commit_bounded, key_root, public_io_words,
     BlockProof, BoundaryState, ClosingInputs, GlobalChallenges, NodeInput, NodeJournal, NodeLists,
@@ -133,13 +133,17 @@ impl<'a> LeafBatch<'a> {
         }
     }
 
-    /// [`LeafBatch::of_block`] of a statement at `layer`.
+    /// [`LeafBatch::of_block`] of a statement at `layer`; layer 256's
+    /// refused, RX running only A64 (`docs/spec/transcript.md`, Suites).
     fn of_block_at(
         vk: &'a VerifyingKey,
         block: &'a BlockProof,
         j: usize,
         layer: u32,
     ) -> Result<LeafBatch<'a>, VerifyError> {
+        if Suite::at(layer) != Suite::A64 {
+            return Err(VerifyError::Statement("RX runs only A64, never P2BN254"));
+        }
         let public = &block.statement;
         let glob = derive_global_phase(vk, public, layer)?;
         let batch = block.openings.get(j).ok_or(steps::BATCH_LEN)?;

@@ -40,7 +40,7 @@ use field::{Fp, Fp2};
 use gkr_verify::BoundaryFinals;
 use pcs_verify::{Commitment, SetupClaim, SETUP_VARS};
 use transcript::{io_digest, io_digest_of, Digest, Tag, Transcript};
-use transcript::{TranscriptSnapshot, WIDTH};
+use transcript::{Suite, TranscriptSnapshot, WIDTH};
 
 use crate::reduce::{memory_half, GlobalChallenges};
 use crate::statement::{
@@ -946,9 +946,11 @@ pub fn close_segments(
     }
     let t = resume(&sigma.g_b).ok_or(closing::GLOB)?;
     let tail = global_tail(t, &inputs.boundary);
+    // A node's records hold A64 sponges only: RX runs only A64.
     let glob = GlobalChallenges {
         memory: tail.memory,
         digest: tail.digest,
+        suite: Suite::A64,
     };
     if sigma.glob != glob {
         return Err(closing::GLOB);
@@ -1321,6 +1323,7 @@ pub fn read_segment(r: &mut Reader) -> Read<Segment> {
     let glob = GlobalChallenges {
         memory,
         digest: r.fp2()?,
+        suite: Suite::A64,
     };
     let a = r.u32()?;
     let b = r.u32()?;
@@ -1638,7 +1641,7 @@ mod tests {
             outputs: roots[position].to_vec(),
             gkr: GkrProof { layers: vec![] },
         };
-        let mut t = batch_transcript(global.digest, start, end, &[digest]);
+        let mut t = batch_transcript(global.suite, global.digest, start, end, &[digest]);
         let opening = open(
             &mut t,
             &prefix,

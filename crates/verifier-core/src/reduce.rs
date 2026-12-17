@@ -27,7 +27,7 @@ use gkr_verify::{
 };
 use pcs_verify::SetupClaim;
 use poly::{MultilinearPoly, PolyBacking};
-use transcript::Digest;
+use transcript::{Digest, Suite};
 
 use crate::block::OpeningBatch;
 use crate::statement::{
@@ -41,8 +41,11 @@ use crate::types::{
 /// `x10`'s position in `BoundaryFinals::reg_values`, which starts at `x1`.
 const EXIT_STATUS_REGISTER: usize = 10 - 1;
 
-/// What the global commit phase leaves every shard of a statement: the four
-/// memory challenges `γ_M, α_addr, α_ts, α_val` and the global state digest.
+/// What the global commit phase leaves every shard of a statement: the five
+/// memory challenges `γ_M, α_addr, α_ts, α_val, α_hi`, the global state
+/// digest, and the suite its layer fixes, which every shard and batch
+/// transcript seeded from them runs under (`docs/spec/transcript.md`,
+/// Suites).
 ///
 /// One per statement, whatever the shard counts. [`derive_global_phase`] is
 /// the only way to obtain one, and it never returns one for a statement whose
@@ -51,7 +54,13 @@ const EXIT_STATUS_REGISTER: usize = 10 - 1;
 pub struct GlobalChallenges {
     pub memory: [Fp2; crate::statement::MEMORY_CHALLENGES],
     pub digest: Fp2,
+    pub suite: Suite,
 }
+
+/// Step 11's refusal of every opening at layer 256: the wrap's opening is
+/// Akita-G under P2BN254, which is not built yet, so no proof made at the
+/// wrap's layer is accepted.
+pub const NO_WRAP_OPENING: &str = "layer 256's opening, Akita-G under P2BN254, is not built";
 
 /// The statement's checks and the global transcript, `docs/spec/proof.md`
 /// §6 steps 0 to 3 and §2: the statement's exit status is 0, the layer is at
@@ -62,7 +71,9 @@ pub struct GlobalChallenges {
 /// `layer` is the caller's, never the proof's (`docs/spec/proof.md` §2): 0
 /// for an app's block, and for a recursion node's proof the layer its journal
 /// names. A proof made at another layer is refused further on, every
-/// challenge moved from G1.
+/// challenge moved from G1. The layer fixes the suite every transcript of
+/// the proof runs under, A64 to 255 and P2BN254 at 256, which the answer
+/// carries: so a proof made under A64 at 256 is refused, at step 5.
 ///
 /// **Run once per statement**, by `verify_block`; `verify_shard` runs it for
 /// its one shard. Every verification path passes through it, so step 0 here
@@ -166,6 +177,7 @@ pub fn derive_global_phase(
     Ok(GlobalChallenges {
         memory: global.memory,
         digest: global.digest,
+        suite: Suite::at(layer),
     })
 }
 
@@ -247,6 +259,7 @@ pub fn verify_shard_local(
 
     // 7. The circuit, over the shard transcript.
     let (mut t, g, beta) = shard_transcript(
+        global.suite,
         global.digest,
         proof.family,
         proof.shard_index,
@@ -469,10 +482,15 @@ fn open_batch(
     }
 
     // O1 and O2, then O3 in the batch transcript: the merge of every scan's
-    // setup claim, its last message, is what the opening leaves.
+    // setup claim, its last message, is what the opening leaves. The suite
+    // picks the opening: Akita under A64, and under P2BN254 Akita-G, which is
+    // not built.
     let digests: Vec<Digest> = claims.iter().map(|c| c.digest).collect();
-    let mut t = batch_transcript(global.digest, start, end, &digests);
-    pcs_verify::verify(&mut t, &opened, opening).map_err(VerifyError::Opening)
+    let mut t = batch_transcript(global.suite, global.digest, start, end, &digests);
+    match global.suite {
+        Suite::A64 => pcs_verify::verify(&mut t, &opened, opening).map_err(VerifyError::Opening),
+        Suite::P2BN254 => Err(VerifyError::Opening(NO_WRAP_OPENING)),
+    }
 }
 
 /// Step 12, `docs/spec/proof.md` §6: `claim` holds over the key's setup,

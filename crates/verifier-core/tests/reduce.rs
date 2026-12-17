@@ -13,13 +13,13 @@ use constants::transcript_tags as tags;
 use field::{Fp, Fp2};
 use gkr_verify::SumcheckProof;
 use transcript::TranscriptEvent::{Absorb, Challenge};
-use transcript::{io_digest, Digest, Transcript};
+use transcript::{io_digest, Digest, Suite, Transcript};
 use verifier_core::{
     absorb_commitment, absorb_statement_descriptor, batch_transcript, boundary_scalars,
     check_statement_rows, committed_groups, derive_global_phase, global_commit, identity_digest,
     memory_slots, reduce_shard, shard_challenges, shard_transcript, statement_rows,
     statement_shards, verify_global_memory, verify_opening_batch, BlockProof, ColumnClaims,
-    Commitment, Opening, OpeningBatch, VerifyError, VmConfig, MAX_STATEMENT_ROWS,
+    Commitment, Opening, OpeningBatch, VerifyError, VmConfig, MAX_STATEMENT_ROWS, NO_WRAP_OPENING,
 };
 
 fn refusal(
@@ -144,22 +144,25 @@ fn the_setup_commitments_are_bound_into_every_challenge() {
     }
 }
 
-/// **G1 absorbs the layer** (`docs/spec/proof.md` §2): its message is
-/// `[PROTOCOL_VERSION, layer]`, two lanes whatever the layer, so the script is
-/// one at every layer and the values are not. At layers 0, 1 and 256 the
-/// transcript rebuilt by hand — G1 written out, G2 to G9 as `global_commit`
-/// runs them — draws `global_commit`'s challenges and digest, and
-/// `derive_global_phase` replays the layer it is given; the three layers'
+/// **G1 absorbs the layer, which fixes the suite** (`docs/spec/proof.md`
+/// §2, `docs/spec/transcript.md`, Suites): its message is `[PROTOCOL_VERSION,
+/// layer]`, two lanes whatever the layer, so the script is one at every layer
+/// and the values are not. At layers 0, 1, 255 and 256 the transcript rebuilt
+/// by hand — G1 written out, G2 to G9 as `global_commit` runs them, A64's
+/// sponges to 255 and P2BN254's at 256, G6's digest's three among them —
+/// draws `global_commit`'s challenges and digest, and `derive_global_phase`
+/// replays the layer it is given and carries its suite; the four layers'
 /// digests and memory challenges differ pairwise.
 #[test]
 fn g1_absorbs_the_layer() {
     let (key, public) = (vk(), statement());
-    let layers = [0, 1, constants::MAX_LAYER];
+    let layers = [0, 1, 255, constants::MAX_LAYER];
     let globals: Vec<_> = layers
         .iter()
         .map(|&layer| global_commit(&key, &public, layer))
         .collect();
     for (g, &layer) in globals.iter().zip(&layers) {
+        let suite = [Suite::A64, Suite::P2BN254][usize::from(layer == 256)];
         let log = g.transcript.event_log();
         assert_eq!(
             log[0],
@@ -175,56 +178,16 @@ fn g1_absorbs_the_layer() {
             "layer {layer}: one script at every layer"
         );
 
-        let mut t = Transcript::new();
-        t.append_scalars(
-            tags::PROTOCOL_SUITE,
-            &[
-                Fp::from_u64(constants::PROTOCOL_VERSION as u64),
-                Fp::from_u64(layer as u64),
-            ],
-        );
-        absorb_statement_descriptor(&mut t, &key.config, &public.shard_counts);
-        t.append_scalars(tags::PROGRAM_IDENTITY, &key.identity.0);
-        // G6, the two-level digest of the strings' digests.
-        let mut io = Transcript::new();
-        let strings: Vec<Fp> = [
-            transcript::string_digest(tags::PUBLIC_INPUT_STREAM, &public.input),
-            transcript::string_digest(tags::PUBLIC_OUTPUT_STREAM, &public.output),
-        ]
-        .concat();
-        io.append_scalars(tags::PUBLIC_INPUTS, &strings);
-        let io = io.digest();
-        assert_eq!(io, io_digest(&public.input, &public.output));
-        t.append_scalars(tags::PUBLIC_INPUTS, &io);
-        // G6a: each position's family and window — none of this statement's
-        // is a zero window, and its init window is 0 — then its commitment.
-        for (&family, c) in public.order.iter().zip(&public.memory_commitments) {
-            let window = match family {
-                common::PIN => constants::family::PUBLIC_INPUT_WINDOW,
-                common::POUT => constants::family::PUBLIC_OUTPUT_WINDOW,
-                _ => 0,
-            };
-            t.append_scalars(
-                tags::SHARD_POSITION,
-                &[Fp::from_u64(family.into()), Fp::from_u64(window.into())],
-            );
-            absorb_commitment(&mut t, tags::MEMORY_COMMITMENT, c);
-        }
-        t.append_scalars(tags::MEMORY_BOUNDARY, &boundary_scalars(&public.boundary));
-        let memory: [Fp2; 5] = core::array::from_fn(|_| t.challenge(tags::MEMORY_CHALLENGE));
+        let (memory, digest) = by_hand(&key, &public, layer, suite);
         assert_eq!(memory, g.memory, "layer {layer}");
-        assert_eq!(
-            t.challenge(tags::GLOBAL_STATE_DIGEST),
-            g.digest,
-            "layer {layer}"
-        );
+        assert_eq!(digest, g.digest, "layer {layer}");
 
         let replay =
             derive_global_phase(&key, &public, layer).expect("a statement the key describes");
         assert_eq!(
-            (replay.memory, replay.digest),
-            (g.memory, g.digest),
-            "layer {layer}: the replay is at the layer given"
+            (replay.memory, replay.digest, replay.suite),
+            (g.memory, g.digest, suite),
+            "layer {layer}: the replay is at the layer given, under its suite"
         );
     }
     for i in 0..layers.len() {
@@ -239,12 +202,72 @@ fn g1_absorbs_the_layer() {
     }
 }
 
+/// G1 to G9 rebuilt by hand at `layer`, every sponge under `suite`: the
+/// memory challenges and the global state digest.
+fn by_hand(
+    key: &verifier_core::VerifyingKey,
+    public: &verifier_core::PublicInputs,
+    layer: u32,
+    suite: Suite,
+) -> ([Fp2; 5], Fp2) {
+    let mut t = Transcript::of(suite);
+    t.append_scalars(
+        tags::PROTOCOL_SUITE,
+        &[
+            Fp::from_u64(constants::PROTOCOL_VERSION as u64),
+            Fp::from_u64(layer as u64),
+        ],
+    );
+    absorb_statement_descriptor(&mut t, &key.config, &public.shard_counts);
+    t.append_scalars(tags::PROGRAM_IDENTITY, &key.identity.0);
+    // G6, the two-level digest of the strings' digests.
+    let string = |tag, bytes: &[u8]| {
+        let mut t = Transcript::of(suite);
+        t.append_bytes(tag, bytes);
+        t.digest()
+    };
+    let mut io = Transcript::of(suite);
+    let strings: Vec<Fp> = [
+        string(tags::PUBLIC_INPUT_STREAM, &public.input),
+        string(tags::PUBLIC_OUTPUT_STREAM, &public.output),
+    ]
+    .concat();
+    io.append_scalars(tags::PUBLIC_INPUTS, &strings);
+    let io = io.digest();
+    assert_eq!(
+        io,
+        transcript::io_digest_in(suite, &public.input, &public.output)
+    );
+    if suite == Suite::A64 {
+        assert_eq!(io, io_digest(&public.input, &public.output));
+    }
+    t.append_scalars(tags::PUBLIC_INPUTS, &io);
+    // G6a: each position's family and window — none of this statement's
+    // is a zero window, and its init window is 0 — then its commitment.
+    for (&family, c) in public.order.iter().zip(&public.memory_commitments) {
+        let window = match family {
+            common::PIN => constants::family::PUBLIC_INPUT_WINDOW,
+            common::POUT => constants::family::PUBLIC_OUTPUT_WINDOW,
+            _ => 0,
+        };
+        t.append_scalars(
+            tags::SHARD_POSITION,
+            &[Fp::from_u64(family.into()), Fp::from_u64(window.into())],
+        );
+        absorb_commitment(&mut t, tags::MEMORY_COMMITMENT, c);
+    }
+    t.append_scalars(tags::MEMORY_BOUNDARY, &boundary_scalars(&public.boundary));
+    let memory: [Fp2; 5] = core::array::from_fn(|_| t.challenge(tags::MEMORY_CHALLENGE));
+    (memory, t.challenge(tags::GLOBAL_STATE_DIGEST))
+}
+
 /// **A shard proof made at one layer is refused at any other**, at step 5,
 /// the check that binds a proof to its statement under its key at its layer
 /// (`docs/spec/proof.md` §2). The shell proof carries layer 0's digest: at
 /// layer 0 it passes step 5 and is refused further on, on its shape; at 1,
 /// 2, 255 and 256 every challenge has moved and step 5 refuses it. The same
-/// shell seeded with layer 1's digest is admitted past step 5 at 1 alone.
+/// shell seeded with layer 1's digest is admitted past step 5 at 1 alone, and
+/// at 256 A64's digest is refused, P2BN254's admitted (`transcript.md`, Suites).
 #[test]
 fn a_shard_proof_made_at_one_layer_is_refused_at_any_other() {
     let (key, public) = (vk(), statement());
@@ -264,6 +287,10 @@ fn a_shard_proof_made_at_one_layer_is_refused_at_any_other() {
     for layer in [0, 2, constants::MAX_LAYER] {
         assert_eq!(run(&at_one, layer), Err(seed), "layer {layer}");
     }
+    for (suite, refused) in [(Suite::A64, seed), (Suite::P2BN254, shape)] {
+        at_one.global_digest = by_hand(&key, &public, 256, suite).1;
+        assert_eq!(run(&at_one, 256), Err(refused), "{suite:?} at 256");
+    }
 }
 
 /// The shard's witness commitment: one shaped like a single compressed slice.
@@ -276,7 +303,7 @@ fn witness() -> Commitment {
 #[test]
 fn a_shard_transcript_starts_with_its_seed() {
     let w = witness();
-    let (t, g, beta) = shard_transcript(Fp2::from(Fp::from_u64(7)), ADD, 0, &w);
+    let (t, g, beta) = shard_transcript(Suite::A64, Fp2::from(Fp::from_u64(7)), ADD, 0, &w);
     assert_ne!(g, beta);
     assert_eq!(
         t.event_log(),
@@ -300,6 +327,7 @@ fn a_shard_transcript_starts_with_its_seed() {
     // Each part of the seed moves the challenges, either half of the digest
     // included.
     let (_, g1, _) = shard_transcript(
+        Suite::A64,
         Fp2 {
             c0: Fp::from_u64(7),
             c1: Fp::ONE,
@@ -309,12 +337,12 @@ fn a_shard_transcript_starts_with_its_seed() {
         &w,
     );
     let seven = Fp2::from(Fp::from_u64(7));
-    let (_, g2, _) = shard_transcript(Fp2::from(Fp::from_u64(8)), ADD, 0, &w);
-    let (_, g3, _) = shard_transcript(seven, INIT, 0, &w);
-    let (_, g4, _) = shard_transcript(seven, ADD, 1, &w);
+    let (_, g2, _) = shard_transcript(Suite::A64, Fp2::from(Fp::from_u64(8)), ADD, 0, &w);
+    let (_, g3, _) = shard_transcript(Suite::A64, seven, INIT, 0, &w);
+    let (_, g4, _) = shard_transcript(Suite::A64, seven, ADD, 1, &w);
     let mut other_w = witness();
     other_w.0[0][15] += Fp::ONE;
-    let (_, g6, _) = shard_transcript(seven, ADD, 0, &other_w);
+    let (_, g6, _) = shard_transcript(Suite::A64, seven, ADD, 0, &other_w);
     for other in [g1, g2, g3, g4, g6] {
         assert_ne!(other, g);
     }
@@ -328,7 +356,7 @@ fn g_is_the_first_lookup_squeeze_and_beta_the_second() {
         c0: Fp::from_u64(7),
         c1: Fp::from_u64(70),
     };
-    let (_, g, beta) = shard_transcript(digest, ADD, 3, &witness());
+    let (_, g, beta) = shard_transcript(Suite::A64, digest, ADD, 3, &witness());
     let mut t = transcript::Transcript::new();
     t.append_scalars(
         tags::SHARD_SEED,
@@ -828,7 +856,7 @@ fn a_batch_transcript_is_its_range_then_its_shards_digests() {
         c1: Fp::from_u64(70),
     };
     let shards = [lanes(1), lanes(2), lanes(3)];
-    let t = batch_transcript(digest, 5, 8, &shards);
+    let t = batch_transcript(Suite::A64, digest, 5, 8, &shards);
     let mut want = vec![Absorb {
         tag: tags::OPENING_BATCH,
         n: 4,
@@ -871,7 +899,8 @@ fn the_batch_transcript_moves_with_everything_it_absorbs() {
         c1: Fp::from_u64(70),
     };
     let shards = [lanes(1), lanes(2), lanes(3)];
-    let state = |d: Fp2, a: u32, b: u32, s: &[Digest]| batch_transcript(d, a, b, s).digest();
+    let state =
+        |d: Fp2, a: u32, b: u32, s: &[Digest]| batch_transcript(Suite::A64, d, a, b, s).digest();
     let honest = state(digest, 5, 8, &shards);
     assert_eq!(
         state(digest, 5, 8, &shards),
@@ -943,9 +972,9 @@ fn four_shard_batch() -> (
 /// proof's `W` and key's `S` commitment, its column counts, point and values,
 /// in order. Four shards of three heights, every commitment the shape of its
 /// shard's root level, plan as one batch; the empty opening is refused for its
-/// fold count, which only a planned batch has. A short point, a missing value
-/// or a commitment of another family, in any shard, is refused by the opening
-/// before that.
+/// fold count, which only a planned batch has, and at 256 by name. A short
+/// point, a missing value or a commitment of another family, in any shard, is
+/// refused by the opening before that.
 #[test]
 fn an_opening_batch_hands_the_opening_every_shard() {
     let (key, public, shards, claims) = four_shard_batch();
@@ -958,6 +987,9 @@ fn an_opening_batch_hands_the_opening_every_shard() {
         opening(&shards, &claims),
         Err(VerifyError::Opening("the proof has the wrong folds"))
     );
+    let wrap = derive_global_phase(&key, &public, 256).expect("the statement is the key's");
+    let refused = verify_opening_batch(&key, &wrap, &public, &shards, &claims, &batch);
+    assert_eq!(refused, Err(VerifyError::Opening(NO_WRAP_OPENING)));
     for i in 0..4 {
         let mut c = claims.clone();
         c[i].point.truncate(11);

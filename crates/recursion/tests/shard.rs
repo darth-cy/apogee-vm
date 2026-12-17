@@ -29,6 +29,7 @@ use recursion::programs::shard::{
 };
 use recursion::{Builder, Lane, Ledger, Native, Saved, Tape};
 use test_support::Rng;
+use transcript::Suite;
 use verifier_core::{
     batch_transcript, commitment_digest, derive_global_phase, global_commit_bounded,
     identity_digest, key_root, public_io_words, shard_challenges, shard_transcript, string_digest,
@@ -233,7 +234,7 @@ fn padded(
             .collect(),
     );
     let witness = vc::zeros(&c, 1);
-    let (mut t, g, beta) = shard_transcript(glob.digest, f, index, &witness);
+    let (mut t, g, beta) = shard_transcript(Suite::A64, glob.digest, f, index, &witness);
     let challenges = shard_challenges(&c, index, &public.windows, &glob.memory, g, beta);
     let layers = gkr::forward(a, &base, &challenges);
     let gkr = gkr::prove(a, &layers, &challenges, &mut t);
@@ -412,7 +413,7 @@ fn an_honest_shard_is_verify_shard_locals_claims() {
     assert_eq!(batch.s, Fp2::from(Fp::ONE));
     assert_eq!(batch.strings, [[Fp2::ZERO; 9]; 2], "no string");
 
-    let t = batch_transcript(glob.digest, 0, 1, &[claims.digest]);
+    let t = batch_transcript(Suite::A64, glob.digest, 0, 1, &[claims.digest]);
     let sponge = batch.sponge;
     let got = native(|b| {
         let sp = b.restore(&Saved {
@@ -818,6 +819,7 @@ fn shard_end_absorbs_the_digest_and_leaves_the_walk_pending() {
         let glob = GlobalChallenges {
             memory: core::array::from_fn(|_| fp2(&mut rng)),
             digest: fp2(&mut rng),
+            suite: Suite::A64,
         };
         let digests: Vec<transcript::Digest> = (0..4)
             .map(|_| core::array::from_fn(|_| Fp::from_u64(rng.next_u64())))
@@ -870,7 +872,7 @@ fn shard_end_absorbs_the_digest_and_leaves_the_walk_pending() {
         t.append_scalars(tags::SHARD_DIGEST, &digests[shards_before as usize]);
         let want = t.digest();
         if shards_before == 3 {
-            let whole = batch_transcript(glob.digest, 0, 4, &digests);
+            let whole = batch_transcript(Suite::A64, glob.digest, 0, 4, &digests);
             assert_eq!(want, whole.digest(), "the last O2 ends batch_transcript's");
         }
         let s = after.sponge;
@@ -965,6 +967,7 @@ fn walk(rng: &mut Rng, string: u64, bytes: &[u8], v_shift: Fp2) -> Runner {
     let glob = GlobalChallenges {
         memory: core::array::from_fn(|_| fp2(rng)),
         digest: fp2(rng),
+        suite: Suite::A64,
     };
     let mut batch = begin(&ZERO_DIGEST, &ZERO_DIGEST, &glob, [0, 1], &no_walk());
     let at = PENDING_LANE;
