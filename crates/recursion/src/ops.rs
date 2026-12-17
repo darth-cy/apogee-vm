@@ -16,12 +16,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use constants::guest_memory::{PUBLIC_INPUT_ORIGIN, PUBLIC_OUTPUT_ORIGIN};
+use constants::transcript_tags::NODE_SEAL;
 use field::{Fp, Fp2, Fr, A64_C5 as P};
 use pcs_verify::sample::Family;
-use transcript::{poseidon2_bn254_permute, Tag, P2BN254_PROTOCOL_ID, RATE};
+use transcript::{poseidon2_bn254_permute, Tag, P2BN254_PROTOCOL_ID, RATE, WIDTH};
 use verifier_core::wrap::{FIXED_LANES, INPUT_LANES, IN_LANES, JOURNAL_LANES, OUT_LANES};
 
-use crate::builder::{At, Builder, Class, Lane, Saved, LANE_BYTES};
+use crate::builder::{At, Builder, Class, Lane, Ledger, Saved, LANE_BYTES};
+
+pub mod statement;
 
 /// A wire: the value an op defines, numbered from 0 in the list's order.
 pub type Wire = u32;
@@ -65,6 +68,32 @@ impl Op {
             Op::Perm(..) => 3,
             Op::Halves(_) => 2,
             _ => 1,
+        }
+    }
+
+    /// Its code and operands: equal for equal ops but constants.
+    fn key(&self) -> [u32; 4] {
+        match *self {
+            Op::Const(_) | Op::Input(_) | Op::Record(_) => [u32::MAX; 4],
+            Op::Add(a, b) => [3, a, b, 0],
+            Op::Sub(a, b) => [4, a, b, 0],
+            Op::Mul(a, b) => [5, a, b, 0],
+            Op::Div(a, b) => [6, a, b, 0],
+            Op::Inv(a) => [7, a, 0, 0],
+            Op::Range(a, bits) => [8, a, bits, 0],
+            Op::Equal(a, b) => [9, a, b, 0],
+            Op::Perm(a, b, c) => [10, a, b, c],
+            Op::Halves(a) => [11, a, 0, 0],
+        }
+    }
+
+    /// The wires it reads.
+    fn operands(&self) -> Vec<Wire> {
+        match self.key() {
+            [8, a, ..] | [7 | 11, a, ..] => vec![a],
+            [10, a, b, c] => vec![a, b, c],
+            [u32::MAX, ..] => vec![],
+            [_, a, b, _] => vec![a, b],
         }
     }
 }
@@ -194,6 +223,9 @@ pub struct Sponge {
     absorbed: u8,
     squeezed: u8,
     held: Vec<Wire>,
+    /// The lanes absorbed since `fresh`, while each is a constant: what
+    /// [`Builder::key_digest`] digests under A64.
+    log: Option<Vec<Fp>>,
 }
 
 /// The third back end: a program recorded as an op list.
@@ -208,6 +240,18 @@ pub struct Ops {
     values: BTreeMap<Wire, Fr>,
     /// The data's and the record's lanes read so far, each once.
     lanes: BTreeMap<(bool, u32), Wire>,
+    /// Each op's wires, by [`Op::key`]: an op recorded twice is recorded
+    /// once.
+    memo: BTreeMap<[u32; 4], Vec<Wire>>,
+    /// The lanes at the call's data pointer, where a driver lays them.
+    frame: Option<Vec<Wire>>,
+    /// The data tape's lanes so far ([`Ops::tape`]).
+    data: Vec<u64>,
+    /// `R`, the node's record, which the list holds between calls in place
+    /// of the ledger.
+    ledger: Vec<X>,
+    /// Each sponge saved, by its lanes: what restoring them restores.
+    parked: BTreeMap<Vec<Wire>, Sponge>,
 }
 
 impl Default for Ops {
@@ -226,6 +270,11 @@ impl Ops {
             consts: BTreeMap::new(),
             values: BTreeMap::new(),
             lanes: BTreeMap::new(),
+            memo: BTreeMap::new(),
+            frame: None,
+            data: Vec::new(),
+            ledger: Vec::new(),
+            parked: BTreeMap::new(),
         };
         o.konst(Fr::ZERO);
         o
@@ -236,7 +285,20 @@ impl Ops {
         self.ops
     }
 
-    fn push(&mut self, op: Op, bits: u32, canon: bool) -> Wire {
+    /// Records `op`, its wires each below `2^bits`: an op over constants as
+    /// the constants it defines, or nothing for a check they pass; an op
+    /// recorded before as its wires.
+    fn emit(&mut self, op: Op, bits: u32, canon: bool) -> Vec<Wire> {
+        let args = op.operands();
+        if !args.is_empty() && args.iter().all(|w| self.values.contains_key(w)) {
+            match apply(&op, |w| self.values[&w]) {
+                Some(out) => return out.into_iter().map(|k| self.konst(k)).collect(),
+                None => debug_assert_eq!(op.outs(), 0, "only a check refuses"),
+            }
+        }
+        if let Some(ws) = self.memo.get(&op.key()) {
+            return ws.clone();
+        }
         let w = self.bits.len() as Wire;
         let bits = u8::try_from(bits).expect("a bound below 2^255");
         for _ in 0..op.outs() {
@@ -244,12 +306,30 @@ impl Ops {
             self.canon.push(canon);
         }
         self.ops.push(op);
-        w
+        let ws: Vec<Wire> = (w..w + op.outs()).collect();
+        if !args.is_empty() {
+            self.memo.insert(op.key(), ws.clone());
+        }
+        ws
+    }
+
+    fn push(&mut self, op: Op, bits: u32, canon: bool) -> Wire {
+        match op {
+            Op::Const(_) | Op::Input(_) | Op::Record(_) => {
+                let w = self.bits.len() as Wire;
+                self.bits
+                    .push(u8::try_from(bits).expect("a bound below 2^255"));
+                self.canon.push(canon);
+                self.ops.push(op);
+                w
+            }
+            _ => self.emit(op, bits, canon)[0],
+        }
     }
 
     fn check(&mut self, op: Op) {
         debug_assert_eq!(op.outs(), 0, "a check defines no wire");
-        self.ops.push(op);
+        self.emit(op, 0, false);
     }
 
     fn bits(&self, w: Wire) -> u32 {
@@ -281,6 +361,13 @@ impl Ops {
 
     fn lane(&mut self, x: Fp) -> Wire {
         self.konst(fr(x.to_u64().into()))
+    }
+
+    /// A constant wire's `F_p` value.
+    fn known(&self, w: Wire) -> Option<Fp> {
+        self.values
+            .get(&w)
+            .map(|&k| Fp::from_u64(div_small(k, P).1))
     }
 
     /// A constant wire's `F_p` value, where it is canonical.
@@ -360,7 +447,8 @@ impl Ops {
     }
 
     /// `a − b`, as `a + p·2^s − b` with `p·2^s` above `b`'s bound, so the
-    /// integer stays nonnegative.
+    /// integer stays nonnegative: below `2^(1 + max(bits(a), bits(b) + 1,
+    /// 64))`, `p·2^s`'s bound at least `p`'s.
     fn sub_w(&mut self, a: Wire, b: Wire) -> Wire {
         if let (Some(x), Some(y)) = (self.fp(a), self.fp(b)) {
             return self.lane(x - y);
@@ -371,7 +459,7 @@ impl Ops {
         let (a, b) = self.fit(a, b, |x, y| x.max(y) < LIMIT);
         let s = self.bits(b).saturating_sub(63);
         let k = self.konst(fr(P.into()) * pow2(s));
-        let bits = self.bits(a).max(self.bits(b) + 1) + 1;
+        let bits = self.bits(a).max(self.bits(b) + 1).max(64) + 1;
         let t = self.push(Op::Add(a, k), bits, false);
         self.push(Op::Sub(t, b), bits, false)
     }
@@ -424,6 +512,10 @@ impl Ops {
     /// in W's windows; each read once, held canonical, a record's below
     /// `2^56`.
     fn at(&mut self, at: At) -> Wire {
+        if let (At::Dp(c), Some(frame)) = (at, &self.frame) {
+            assert_eq!(c % LANE_BYTES, 0, "a lane at dp + {c} is not a whole lane");
+            return frame[(c / LANE_BYTES) as usize];
+        }
         let key = match at {
             At::Dp(c) if c % LANE_BYTES == 0 => (false, c / LANE_BYTES),
             At::Abs(a) => (true, record_lane(a).expect("W's windows only")),
@@ -454,6 +546,11 @@ impl Ops {
     }
 
     fn absorb_lane(&mut self, sp: &mut Sponge, x: Wire) {
+        let k = self.fp(x);
+        sp.log = sp.log.take().zip(k).map(|(mut log, k)| {
+            log.push(k);
+            log
+        });
         sp.held.push(x);
         if sp.held.len() == 3 {
             self.push_fr(sp);
@@ -488,8 +585,8 @@ impl Ops {
 
     fn permute(&mut self, sp: &mut Sponge) {
         let [a, b, c] = sp.state;
-        let w = self.push(Op::Perm(a, b, c), u32::from(FR), false);
-        sp.state = [w, w + 1, w + 2];
+        let w = self.emit(Op::Perm(a, b, c), u32::from(FR), false);
+        sp.state = [w[0], w[1], w[2]];
     }
 
     /// The next `Fr`'s halves, `c0` and `c1` of a challenge (each `mod p`
@@ -504,8 +601,9 @@ impl Ops {
         }
         sp.absorbed = 0;
         sp.squeezed += 1;
-        let h = self.push(Op::Halves(sp.state[sp.squeezed as usize - 1]), 127, false);
-        [h, h + 1]
+        sp.log = None;
+        let h = self.emit(Op::Halves(sp.state[sp.squeezed as usize - 1]), 127, false);
+        [h[0], h[1]]
     }
 }
 
@@ -529,10 +627,96 @@ pub fn record_at(j: usize) -> At {
     }
 }
 
+impl Ops {
+    /// Lays `lanes` at the next call's data pointer.
+    pub fn frame(&mut self, lanes: Vec<Wire>) {
+        self.frame = Some(lanes);
+    }
+
+    /// The data tape's next lane, `x`: a lane of the proof's data, held
+    /// canonical.
+    pub fn tape(&mut self, x: Fp) -> Wire {
+        let w = self.push(Op::Input(self.data.len() as u32), u32::from(FR), false);
+        self.data.push(x.to_u64());
+        self.below(w, 64);
+        self.canonical(w)
+    }
+
+    /// The data tape: the witness's lanes [`Ops::tape`] took, in order.
+    pub fn data(&self) -> &[u64] {
+        &self.data
+    }
+
+    /// Holds `record` as `R`, where the ledger would seal it.
+    pub fn hold(&mut self, record: Vec<X>) {
+        self.ledger = record;
+    }
+
+    /// `R`, as the list holds it.
+    pub fn held(&self) -> &[X] {
+        &self.ledger
+    }
+
+    /// The wires a sponge absorbs of `lanes`: a blob's lanes as a later call
+    /// reads them.
+    pub fn lanes_of(&mut self, lanes: &[Lane<X>]) -> Vec<Wire> {
+        let mut out = Vec::new();
+        for &lane in lanes {
+            match lane {
+                Lane::Const(x) => out.push(self.lane(x)),
+                Lane::Base(v) => {
+                    let c = self.base_of(v);
+                    out.push(self.canonical(c));
+                }
+                Lane::Ext(v) => out.extend(v.0.map(|c| self.canonical(c))),
+                Lane::Ram(_) => panic!("a blob's lanes are values"),
+            }
+        }
+        out
+    }
+
+    /// W's input or output window past its length word, as
+    /// `public_io_words` gives it: the zero word, then each of its record
+    /// lanes' low and high 32 bits.
+    pub fn window(&mut self, output: bool) -> Vec<Wire> {
+        let (from, n) = if output {
+            (IN_LANES, OUT_LANES)
+        } else {
+            (0, IN_LANES)
+        };
+        let mut words = vec![ZERO];
+        for j in from..from + n {
+            let x = self.at(record_at(j));
+            let (lo, hi) = self.cut(x, 32, 56);
+            words.extend([lo, hi]);
+        }
+        words
+    }
+
+    /// `x`'s four base-`p` digits, low first, each held canonical, with `x ≡
+    /// Σ d_k·p^k (mod r)`: the hinted quotients make each digit, so the
+    /// relation holds in `Fr` whatever they are.
+    fn digits(&mut self, x: Wire) -> [Wire; 4] {
+        let p = self.konst(fr(P.into()));
+        let (mut out, mut q) = ([ZERO; 4], x);
+        for d in out.iter_mut().take(3) {
+            let next = self.push(Op::Div(q, p), u32::from(FR), false);
+            let t = self.push(Op::Mul(next, p), u32::from(FR), false);
+            let r = self.push(Op::Sub(q, t), 64, false);
+            self.below(r, 64);
+            *d = self.canonical(r);
+            q = next;
+        }
+        self.below(q, 64);
+        out[3] = self.canonical(q);
+        out
+    }
+}
+
 impl Builder for Ops {
     type V = X;
     type Sponge = Sponge;
-    type Block = ();
+    type Block = Vec<X>;
     type Powers = ();
 
     fn constant(&mut self, x: Fp2) -> X {
@@ -623,12 +807,14 @@ impl Builder for Ops {
         X([self.cut(c, bits, 64).1, ZERO])
     }
 
-    fn block(&mut self, _: &[X]) {
-        panic!("W's verification reads no block")
+    fn block(&mut self, xs: &[X]) -> Vec<X> {
+        xs.to_vec()
     }
 
-    fn read(&mut self, _: &(), _: X, _: Class) -> X {
-        panic!("W's verification reads no block")
+    /// A read at a constant index, as every read of W's check is.
+    fn read(&mut self, block: &Vec<X>, idx: X, _: Class) -> X {
+        let i = self.fp(idx.0[0]).filter(|_| idx.0[1] == ZERO);
+        block[i.expect("W's reads index constants").to_u64() as usize]
     }
 
     fn load(&mut self, at: At, n: usize) -> Vec<X> {
@@ -654,6 +840,7 @@ impl Builder for Ops {
             absorbed: 0,
             squeezed: 2,
             held: Vec::new(),
+            log: Some(Vec::new()),
         }
     }
 
@@ -709,16 +896,65 @@ impl Builder for Ops {
         core::array::from_fn(|j| X([lanes[j], ZERO]))
     }
 
-    fn save(&mut self, _: Sponge) -> Saved<X> {
-        panic!("W's verification is one program: no sponge is saved")
+    /// transcript.md §6.2's 16 lanes: each `Fr`'s four base-`p` digits,
+    /// the held lanes, zeros; at `3a + h`. Restoring the lanes restores
+    /// `sp`.
+    fn save(&mut self, sp: Sponge) -> Saved<X> {
+        let mut lanes = [ZERO; WIDTH];
+        for (i, &x) in sp.state.iter().enumerate() {
+            lanes[4 * i..4 * i + 4].copy_from_slice(&self.digits(x));
+        }
+        lanes[12..12 + sp.held.len()].copy_from_slice(&sp.held);
+        let between = sp.squeezed == 2 || !sp.held.is_empty();
+        let saved = Saved {
+            lanes: lanes.map(|w| X([w, ZERO])),
+            absorbed: 3 * sp.absorbed + sp.held.len() as u8,
+            squeezed: if between { RATE as u8 } else { sp.squeezed },
+        };
+        self.parked.insert(lanes.to_vec(), sp);
+        saved
     }
 
-    fn restore(&mut self, _: &Saved<X>) -> Sponge {
-        panic!("W's verification is one program: no sponge is restored")
+    /// The sponge saved as `saved`'s lanes; lanes no save made, the data's,
+    /// as transcript.md §6.2 reads them: `Σ d_k·p^k` each `Fr`, at `3a + h`.
+    fn restore(&mut self, saved: &Saved<X>) -> Sponge {
+        let lanes: Vec<Wire> = saved.lanes.iter().map(|&x| self.base_of(x)).collect();
+        if let Some(sp) = self.parked.get(&lanes) {
+            return sp.clone();
+        }
+        assert_eq!(
+            saved.squeezed, RATE as u8,
+            "a carried sponge is between absorbs"
+        );
+        let (a, h) = (saved.absorbed / 3, usize::from(saved.absorbed % 3));
+        let p = fr(P.into());
+        let state = core::array::from_fn(|i| {
+            let (mut acc, mut k) = (lanes[4 * i], p);
+            for &d in &lanes[4 * i + 1..4 * i + 4] {
+                let kw = self.konst(k);
+                let t = self.push(Op::Mul(d, kw), u32::from(FR), false);
+                acc = self.push(Op::Add(acc, t), u32::from(FR), false);
+                k = k * p;
+            }
+            acc
+        });
+        Sponge {
+            state,
+            absorbed: a,
+            squeezed: 2,
+            held: lanes[12..12 + h].to_vec(),
+            log: None,
+        }
     }
 
-    fn restore_load(&mut self, _: At, _: u8, _: u8) -> (Sponge, Saved<X>) {
-        panic!("W's verification is one program: no sponge is restored")
+    fn restore_load(&mut self, at: At, absorbed: u8, squeezed: u8) -> (Sponge, Saved<X>) {
+        let lanes = self.load(at, WIDTH);
+        let saved = Saved {
+            lanes: core::array::from_fn(|j| lanes[j]),
+            absorbed,
+            squeezed,
+        };
+        (self.restore(&saved), saved)
     }
 
     fn chal_powers(&mut self, _: Family, _: X) {
@@ -731,6 +967,45 @@ impl Builder for Ops {
 
     fn chal_eval_at(&mut self, _: X, _: X, _: X, _: &(), _: Class) -> X {
         unimplemented!("Akita-G's folding challenges: V4's handoff")
+    }
+
+    fn key_digest(&mut self, sp: Sponge) -> [X; RATE] {
+        let mut d = crate::native::Duplex::fresh();
+        for &x in sp
+            .log
+            .as_ref()
+            .expect("a key's digest is of constant lanes")
+        {
+            d.absorb(x);
+        }
+        core::array::from_fn(|_| X([self.lane(d.squeeze()), ZERO]))
+    }
+
+    fn sealed(&mut self, kind: u64, lanes: &[Fp]) -> [X; RATE] {
+        let xs: Vec<X> = lanes.iter().map(|&x| self.constant(x.into())).collect();
+        self.seal(NODE_SEAL, kind, &xs)
+    }
+
+    /// No `Σ`: the list holds `R` itself ([`Ops::hold`]).
+    fn ledger_load(&mut self, _: &Ledger) -> [X; RATE] {
+        [X([ZERO, ZERO]); RATE]
+    }
+
+    /// `R` as held, the anchor 0.
+    fn ledger_check_at(
+        &mut self,
+        _: &Ledger,
+        _: &[X; RATE],
+        _: At,
+        n: usize,
+        _: Class,
+    ) -> (Vec<X>, X) {
+        assert_eq!(n, self.ledger.len(), "R, as the list holds it");
+        (self.ledger.clone(), X([ZERO, ZERO]))
+    }
+
+    fn ledger_store(&mut self, _: &Ledger, record: &[X], _: X) {
+        self.ledger = record.to_vec();
     }
 }
 
@@ -909,57 +1184,73 @@ fn div_small(x: Fr, d: u64) -> ([u64; 4], u64) {
 /// (`docs/spec/recursion.md` §6.7): the reference the circuit's solver
 /// computes and its constraints hold.
 pub fn eval(ops: &[Op], data: &[u64], record: &[u64]) -> Result<Vec<Fr>, Refused> {
+    eval_with(ops, data, record, None)
+}
+
+/// [`eval`] with op `nudge`'s first wire one more than it computes: a hint
+/// perturbed, which a list that holds its hints refuses.
+pub fn eval_with(
+    ops: &[Op],
+    data: &[u64],
+    record: &[u64],
+    nudge: Option<usize>,
+) -> Result<Vec<Fr>, Refused> {
     let mut w: Vec<Fr> = Vec::new();
     for (i, op) in ops.iter().enumerate() {
-        let v = |x: Wire| w[x as usize];
         let lane = |xs: &[u64], j: u32| xs.get(j as usize).map(|&x| fr(x.into()));
-        let holds = match *op {
-            Op::Range(a, bits) => {
-                let l = v(a).to_canonical();
-                (0..4).all(|k| {
-                    let below = bits.saturating_sub(64 * k as u32);
-                    below >= 64 || l[k] >> below == 0
-                })
-            }
-            Op::Equal(a, b) => v(a) == v(b),
-            _ => true,
-        };
-        if !holds {
-            return Err(Refused(i));
-        }
-        let out: Vec<Fr> = match *op {
-            Op::Const(k) => vec![k],
+        let mut out = match *op {
             Op::Input(j) => vec![lane(data, j).ok_or(Refused(i))?],
             Op::Record(j) => vec![lane(record, j).ok_or(Refused(i))?],
-            Op::Add(a, b) => vec![v(a) + v(b)],
-            Op::Sub(a, b) => vec![v(a) - v(b)],
-            Op::Mul(a, b) => vec![v(a) * v(b)],
-            Op::Div(a, b) => {
-                let d = v(b).to_canonical()[0];
-                vec![Fr::from_canonical(div_small(v(a), d).0).expect("a quotient below r")]
-            }
-            Op::Inv(a) => {
-                let x = Fp::from_u64(div_small(v(a), P).1);
-                vec![fr(x.inverse().unwrap_or(Fp::ZERO).to_u64().into())]
-            }
-            Op::Perm(a, b, c) => {
-                let mut s = [v(a), v(b), v(c)];
-                poseidon2_bn254_permute(&mut s);
-                s.to_vec()
-            }
-            Op::Halves(a) => {
-                let l = v(a).to_canonical();
-                let (lo, hi) = (
-                    u128::from(l[0]) | u128::from(l[1]) << 64,
-                    u128::from(l[2]) | u128::from(l[3]) << 64,
-                );
-                vec![fr(lo & (u128::MAX >> 1)), fr(hi << 1 | lo >> 127)]
-            }
-            Op::Range(..) | Op::Equal(..) => vec![],
+            _ => apply(op, |x| w[x as usize]).ok_or(Refused(i))?,
         };
+        if nudge == Some(i) {
+            out[0] = out[0] + fr(1);
+        }
         w.extend(out);
     }
     Ok(w)
+}
+
+/// What `op` defines over its operands' values `v`, or `None` for a check
+/// that fails. Not for data or record lanes.
+fn apply(op: &Op, v: impl Fn(Wire) -> Fr) -> Option<Vec<Fr>> {
+    Some(match *op {
+        Op::Range(a, bits) => {
+            let l = v(a).to_canonical();
+            let holds = (0..4).all(|k| {
+                let below = bits.saturating_sub(64 * k as u32);
+                below >= 64 || l[k] >> below == 0
+            });
+            holds.then(Vec::new)?
+        }
+        Op::Equal(a, b) => (v(a) == v(b)).then(Vec::new)?,
+        Op::Const(k) => vec![k],
+        Op::Input(_) | Op::Record(_) => unreachable!("a lane is the witness's"),
+        Op::Add(a, b) => vec![v(a) + v(b)],
+        Op::Sub(a, b) => vec![v(a) - v(b)],
+        Op::Mul(a, b) => vec![v(a) * v(b)],
+        Op::Div(a, b) => {
+            let d = v(b).to_canonical()[0];
+            vec![Fr::from_canonical(div_small(v(a), d).0).expect("a quotient below r")]
+        }
+        Op::Inv(a) => {
+            let x = Fp::from_u64(div_small(v(a), P).1);
+            vec![fr(x.inverse().unwrap_or(Fp::ZERO).to_u64().into())]
+        }
+        Op::Perm(a, b, c) => {
+            let mut s = [v(a), v(b), v(c)];
+            poseidon2_bn254_permute(&mut s);
+            s.to_vec()
+        }
+        Op::Halves(a) => {
+            let l = v(a).to_canonical();
+            let (lo, hi) = (
+                u128::from(l[0]) | u128::from(l[1]) << 64,
+                u128::from(l[2]) | u128::from(l[3]) << 64,
+            );
+            vec![fr(lo & (u128::MAX >> 1)), fr(hi << 1 | lo >> 127)]
+        }
+    })
 }
 
 /// The `F_p²` value of `x` among the wires `w`.

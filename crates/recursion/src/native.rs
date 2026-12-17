@@ -107,7 +107,7 @@ pub struct Duplex {
 impl Duplex {
     /// A fresh sponge: rate zero, `PROTOCOL_ID` seven bytes a lane,
     /// little-endian, from lane 8.
-    fn fresh() -> Duplex {
+    pub(crate) fn fresh() -> Duplex {
         let mut state = [Fp::ZERO; WIDTH];
         for (x, chunk) in state[RATE..].iter_mut().zip(PROTOCOL_ID.chunks(7)) {
             let mut le = [0u8; 8];
@@ -123,7 +123,7 @@ impl Duplex {
 
     /// `absorb(x)`: permute when the rate is full, then overwrite the next
     /// rate lane.
-    fn absorb(&mut self, x: Fp) {
+    pub(crate) fn absorb(&mut self, x: Fp) {
         if self.absorbed == RATE {
             poseidon2_permute(&mut self.state);
             self.absorbed = 0;
@@ -134,7 +134,7 @@ impl Duplex {
     }
 
     /// `squeeze()`: permute when no lane is left, then read the next.
-    fn squeeze(&mut self) -> Fp {
+    pub(crate) fn squeeze(&mut self) -> Fp {
         if self.squeezed == RATE {
             poseidon2_permute(&mut self.state);
             self.squeezed = 0;
