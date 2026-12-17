@@ -5,6 +5,10 @@
 //! proof an app's verifier takes, `IApogeeVerifier.verify(identity, input,
 //! journal, proof)`. `cargo build` stays pure Rust: the Go module, `wrap/`,
 //! is built apart.
+//!
+//! Beside it, the two files a core release carries in `wrap/`, which
+//! `host`'s binary writes: `verifier.json`, the release's key, and
+//! `vector.json`, a statement that key accepts.
 
 use std::fs;
 use std::io;
@@ -15,6 +19,7 @@ use std::sync::OnceLock;
 
 use recursion::ops::{self, Ops};
 use recursion::{NodeSetup, ProveError};
+use verifier_core::wrap::{Record, IN_LANES, OUT_LANES};
 
 pub use recursion::{prove_final, FinalProof};
 
@@ -156,4 +161,72 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+/// W's record from `w.record`'s bytes, its lanes `u64` little-endian:
+/// `Record::read` over the two windows they fill, each a zero word and then
+/// its lanes; `None` for bytes of no record.
+pub fn record(bytes: &[u8]) -> Option<Record> {
+    let window = |lanes: &[u8]| [&[0; 4][..], lanes].concat();
+    let whole = bytes.len() == 8 * (IN_LANES + OUT_LANES);
+    let (a, b) = whole.then(|| bytes.split_at(8 * IN_LANES))?;
+    Record::read(&window(a), &window(b))
+}
+
+/// `wrap/verifier.json`, a core release's key: `{"vk", "fam", "circuit",
+/// "proving_key"}`. `vk` is `wrap export`'s 18 words, in the order it
+/// writes them, EIP-197's (α, β, γ, δ, IC0, IC1, each G2 coordinate's
+/// imaginary part first); `fam` is the record's, the 64 bytes
+/// `ProgramIdentity(fam).to_bytes()` gives; `circuit` and `proving_key` are
+/// the export's SHA-256 of the compiled circuit and of the proving key.
+/// Refused: an `export` not of that command's form, its 18 words and two
+/// hashes each 32 bytes as `0x` and 64 lowercase hex digits.
+pub fn verifier_json(export: &str, fam: &[u8; 64]) -> Result<String, String> {
+    let parts = export.split('"');
+    let outside = (parts.clone().step_by(2)).all(|p| p.chars().all(|c| "{}[]:, \n".contains(c)));
+    let s: Vec<&str> = parts.skip(1).step_by(2).collect();
+    let word = |w: &&str| {
+        let digits = |d: &str| d.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        w.len() == 66 && w.strip_prefix("0x").is_some_and(digits)
+    };
+    let form = outside
+        && s.len() == 23
+        && [s[0], s[19], s[21]] == ["vk", "circuit", "proving_key"]
+        && s[1..19].iter().chain([&s[20], &s[22]]).all(word);
+    if !form {
+        return Err("not `wrap export`'s output".into());
+    }
+    let words: Vec<String> = s[1..19].iter().map(|w| format!("\n    \"{w}\"")).collect();
+    Ok(object(&[
+        ("vk", format!("[{}\n  ]", words.join(","))),
+        ("fam", format!("\"0x{}\"", hex(fam))),
+        ("circuit", format!("\"{}\"", s[20])),
+        ("proving_key", format!("\"{}\"", s[22])),
+    ]))
+}
+
+/// `wrap/vector.json`, a statement the release's key accepts: `{"identity",
+/// "input", "journal", "proof"}`, `record`'s identity, its 64 bytes, its
+/// input and its journal, and `proof`, each as `0x` and lowercase hex.
+pub fn vector_json(record: &Record, proof: &[u8; 256]) -> String {
+    let bytes = |b: &[u8]| format!("\"0x{}\"", hex(b));
+    object(&[
+        ("identity", bytes(&record.identity.to_bytes())),
+        ("input", bytes(&record.input)),
+        ("journal", bytes(&record.journal)),
+        ("proof", bytes(proof)),
+    ])
+}
+
+/// A JSON object of `fields`, each value JSON already, a key a line two
+/// spaces in, as `wrap export` writes one.
+fn object(fields: &[(&str, String)]) -> String {
+    let lines: Vec<String> = (fields.iter())
+        .map(|(name, value)| format!("  \"{name}\": {value}"))
+        .collect();
+    format!("{{\n{}\n}}\n", lines.join(",\n"))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

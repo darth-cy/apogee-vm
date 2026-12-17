@@ -112,7 +112,8 @@ num-complex = "0.4"
 rand = "0.10"
 
 # JSON: the reports `tools/bench` and `tools/profiler` write, and
-# `tools/falcon512/vectors.json`, which its tests and the emulator's read.
+# `tools/falcon512/vectors.json`, which its tests and the emulator's read, and
+# the release files `host`'s tests read.
 # Nothing here is reachable from the prover, the verifier or a guest.
 serde_json = "1"
 

@@ -13,7 +13,8 @@ publish.workspace = true
 # proof rather than taking a second copy of it. `host::check` holds an
 # execution's witness to its circuits before it is proved, committing nothing
 # (`docs/spec/streaming.md` §7). `host::eth` wraps a final proof for
-# Ethereum, the Go prover a subprocess (`docs/tools.md` §11).
+# Ethereum, the Go prover a subprocess (`docs/tools.md` §11), and its binary
+# writes a release's `wrap/verifier.json` and `wrap/vector.json`.
 [dependencies]
 # `host::check`: the row evaluator and the native channel sums.
 checker.workspace = true
@@ -41,3 +42,5 @@ isa.workspace = true
 poly.workspace = true
 test-support.workspace = true
 trace.workspace = true
+# The release files read back as JSON, as the Suite reads them.
+serde_json.workspace = true
