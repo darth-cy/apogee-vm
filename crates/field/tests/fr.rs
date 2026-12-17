@@ -16,16 +16,16 @@ struct FrConfig;
 
 type Ark = Fp256<MontBackend<FrConfig, 4>>;
 
-const R: [u64; 4] = <Ark as PrimeField>::MODULUS.0;
-
 fn ark(x: Fr) -> Ark {
     Ark::from_bigint(BigInt(x.to_canonical())).expect("a canonical value is below r")
 }
 
-/// The values a 4-limb Montgomery reduction gets wrong first — 0, 1, each
-/// limb's carry, `r − 1` and `r − 2` — then a seeded random set below `r`.
+/// The limbs a 4-limb Montgomery field gets wrong first — 0, 1, each limb's
+/// carry, `r − 2` to `r + 1`, all ones — then seeded random ones, about a
+/// quarter of them at or above `r`: each an `Fr` where below `r`, and where
+/// not refused, never reduced, by both constructors.
 fn values() -> Vec<Fr> {
-    let [r0, r1, r2, r3] = R;
+    let r @ [r0, r1, r2, r3] = <Ark as PrimeField>::MODULUS.0;
     let edges = [
         [0, 0, 0, 0],
         [1, 0, 0, 0],
@@ -35,30 +35,39 @@ fn values() -> Vec<Fr> {
         [0, 0, 1, 0],
         [0, 0, 0, 1],
         [u64::MAX, u64::MAX, u64::MAX, r3 - 1],
-        [r0 - 1, r1, r2, r3],
         [r0 - 2, r1, r2, r3],
+        [r0 - 1, r1, r2, r3],
+        r,
+        [r0 + 1, r1, r2, r3],
+        [u64::MAX; 4],
     ];
     let mut rng = Rng::new(0xb254);
     let random =
         core::iter::repeat_with(|| core::array::from_fn(|i| rng.next_u64() >> (2 * (i / 3))));
-    edges
+    let values: Vec<Fr> = edges
         .into_iter()
         .chain(random.take(80))
-        .filter_map(Fr::from_canonical)
-        .collect()
+        .filter_map(|x: [u64; 4]| {
+            let bytes: Vec<u8> = x.iter().flat_map(|limb| limb.to_le_bytes()).collect();
+            let fr = Fr::from_canonical(x);
+            assert_eq!(fr.is_some(), x.iter().rev().lt(r.iter().rev()), "{x:x?}");
+            assert_eq!(Fr::from_bytes(&bytes.try_into().unwrap()), fr, "{x:x?}");
+            fr
+        })
+        .collect();
+    assert!(values.len() > 60, "most random draws are below r");
+    values
 }
 
 /// `+`, `−` and `×` in every pairing of [`values`], and negation, against
-/// arkworks; the 32-byte form and the limbs round-trip; and the values at and
-/// above `r` are refused, never reduced, by every constructor.
+/// arkworks; the 32-byte form round-trips; `from_hex` refuses `r`, and
+/// anything but `0x` and 64 lowercase hex digits.
 #[test]
 fn fr_is_arkworks_bn254_scalar_field() {
     let values = values();
-    assert!(values.len() > 60, "most random draws are below r");
     for &x in &values {
         let a = ark(x);
         assert_eq!(Fr::from_bytes(&x.to_bytes()), Some(x));
-        assert_eq!(x.to_bytes()[..8], x.to_canonical()[0].to_le_bytes());
         assert_eq!(ark(-x), -a);
         assert_eq!(x + Fr::ZERO, x);
         for &y in &values {
@@ -67,21 +76,6 @@ fn fr_is_arkworks_bn254_scalar_field() {
             assert_eq!(ark(x - y), a - b);
             assert_eq!(ark(x * y), a * b);
         }
-    }
-
-    let above = [
-        R,
-        [R[0] + 1, R[1], R[2], R[3]],
-        [0, 0, 0, R[3] + 1],
-        [u64::MAX; 4],
-    ];
-    for x in above {
-        assert_eq!(Fr::from_canonical(x), None);
-        let mut bytes = [0u8; 32];
-        for (chunk, limb) in bytes.chunks_exact_mut(8).zip(x) {
-            chunk.copy_from_slice(&limb.to_le_bytes());
-        }
-        assert_eq!(Fr::from_bytes(&bytes), None);
     }
 
     let r = "0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001";

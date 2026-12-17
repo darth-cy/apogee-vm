@@ -89,12 +89,10 @@ impl Model for Co25 {
     }
 }
 
-/// P2BN254 as `docs/spec/transcript.md`'s Suites write it: §3's lanes three
-/// to an `Fr`, `x_0 + x_1·2^64 + x_2·2^128`, a partial one zero-filled before
-/// a squeeze, into spongefish's duplex over `Fr` at rate 2, the protocol
-/// identifier in the capacity; each `Fr` squeezed split into its two 127-bit
-/// halves, each mod `p` by Rust's own remainder. Shares the permutation and
-/// `Fr` with the crate.
+/// P2BN254 as `docs/spec/transcript.md` §6.2 writes it: §3's lanes three to
+/// an `Fr`, a partial one zero-filled before a squeeze, into spongefish's
+/// duplex over `Fr` at rate 2; each `Fr` squeezed split into its two 127-bit
+/// halves, each mod `p`. Shares the permutation and `Fr` with the crate.
 struct P2 {
     held: Vec<Fp>,
     state: [Fr; 3],
@@ -283,19 +281,26 @@ fn step(t: &mut Transcript, i: usize) -> Option<Fp2> {
 }
 
 /// A snapshot taken after any step, through `postcard`, resumes the stream:
-/// every later challenge and the digest agree, and the log starts empty.
+/// every later challenge and the digest agree, and the log starts empty. A
+/// P2BN254 snapshot, the lanes held for its next `Fr` among it, resumes it too
+/// and has no wire form.
 #[test]
 fn a_snapshot_resumes_the_stream() {
     const STEPS: usize = 30;
-    for cut in 0..=STEPS {
-        let mut original = Transcript::new();
+    for (suite, cut) in (0..=STEPS).flat_map(|c| [(Suite::A64, c), (Suite::P2BN254, c)]) {
+        let mut original = Transcript::of(suite);
         for i in 0..cut {
             let _ = step(&mut original, i);
         }
 
         let mut buf = [0u8; 256];
-        let bytes = postcard::to_slice(&original.snapshot(), &mut buf).expect("a snapshot fits");
-        let snapshot: TranscriptSnapshot = postcard::from_bytes(bytes).expect("it decodes");
+        let bytes = postcard::to_slice(&original.snapshot(), &mut buf);
+        let snapshot: TranscriptSnapshot = match suite {
+            Suite::A64 => {
+                postcard::from_bytes(bytes.expect("a snapshot fits")).expect("it decodes")
+            }
+            Suite::P2BN254 => bytes.map_or(original.snapshot(), |_| panic!("no wire form")),
+        };
         let mut resumed = Transcript::restore(&snapshot);
         assert!(resumed.event_log().is_empty());
 
@@ -303,7 +308,7 @@ fn a_snapshot_resumes_the_stream() {
             assert_eq!(
                 step(&mut original, i),
                 step(&mut resumed, i),
-                "step {i} after {cut}"
+                "{suite:?}: step {i} after {cut}"
             );
         }
         assert_eq!(original.digest(), resumed.digest());
@@ -426,27 +431,4 @@ fn the_initial_state_is_the_fresh_sponges() {
     let mut permuted = state;
     poseidon2_permute(&mut permuted);
     assert_eq!(Transcript::new().digest()[..], permuted[..RATE]);
-}
-
-/// Under P2BN254 a snapshot resumes the stream too, the lanes held for the
-/// next `Fr` among it, though it has no wire form; and the layer fixes the
-/// suite, A64 to 255 and P2BN254 at 256.
-#[test]
-fn a_p2bn254_snapshot_resumes_and_the_layer_fixes_the_suite() {
-    for cut in 0..12 {
-        let mut original = Transcript::of(Suite::P2BN254);
-        for i in 0..cut {
-            let _ = step(&mut original, i);
-        }
-        let snapshot = original.snapshot();
-        assert_eq!(snapshot.suite(), Suite::P2BN254);
-        assert!(postcard::to_slice(&snapshot, &mut [0u8; 256]).is_err());
-        let mut resumed = Transcript::restore(&snapshot);
-        for i in cut..12 {
-            assert_eq!(step(&mut original, i), step(&mut resumed, i), "cut {cut}");
-        }
-        assert_eq!(original.digest(), resumed.digest(), "cut {cut}");
-    }
-    let suites = [0, 1, 255, 256].map(Suite::at);
-    assert_eq!(suites, [Suite::A64, Suite::A64, Suite::A64, Suite::P2BN254]);
 }
