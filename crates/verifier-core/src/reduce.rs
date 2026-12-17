@@ -25,7 +25,7 @@ use gkr_verify::{
     boundary_factors, channel_holds, reconciles, verify, BoundaryFinals, ExternalChallenges,
     GkrError,
 };
-use pcs_verify::{SetupClaim, SETUP_VARS};
+use pcs_verify::{Prefix, SetupClaim, SETUP_VARS};
 use poly::{MultilinearPoly, PolyBacking};
 use transcript::{Digest, Suite};
 
@@ -37,6 +37,7 @@ use crate::statement::{
 use crate::types::{
     committed_groups, opening_shape, Opening, PublicInputs, ShardProof, VerifyError, VerifyingKey,
 };
+use crate::wrap::Record;
 
 /// `x10`'s position in `BoundaryFinals::reg_values`, which starts at `x1`.
 const EXIT_STATUS_REGISTER: usize = 10 - 1;
@@ -480,15 +481,30 @@ fn open_batch(
     // O1 and O2, then O3 in the batch transcript: the merge of every scan's
     // setup claim, its last message, is what the opening leaves. The suite
     // picks the opening: Akita-R under A64; under P2BN254 Akita-G, which
-    // reads the key's setup and leaves no claim (`docs/spec/pcs.md` §9). No
-    // statement carries a setup claim for its prefix group to discharge yet.
+    // reads the key's setup and leaves no claim (`docs/spec/pcs.md` §9). W's
+    // key opens its prefix group besides, at the setup claim W's record
+    // holds (`docs/spec/proof.md` §10.5), which the statement, and so `t`,
+    // has absorbed.
     let digests: Vec<Digest> = claims.iter().map(|c| c.digest).collect();
     let mut t = batch_transcript(global.suite, global.digest, start, end, &digests);
     let setup = vk.pcs.prefix();
     match global.suite {
         Suite::A64 => pcs_verify::verify(&mut t, &opened, opening).map(Some),
         Suite::P2BN254 => {
-            pcs_verify::verify_g::<SETUP_VARS>(&mut t, setup, &opened, None, opening).map(|()| None)
+            let record = match vk.prefix {
+                Some(_) => Some(
+                    Record::read(&public.input, &public.output)
+                        .ok_or(statement("W's statement is not a record"))?,
+                ),
+                None => None,
+            };
+            let prefix = vk.prefix.as_ref().zip(record.as_ref());
+            let prefix = prefix.map(|(commitment, r)| Prefix {
+                commitment,
+                claim: &r.claim,
+            });
+            pcs_verify::verify_g::<SETUP_VARS>(&mut t, setup, &opened, prefix, opening)
+                .map(|()| None)
         }
     }
     .map_err(VerifyError::Opening)

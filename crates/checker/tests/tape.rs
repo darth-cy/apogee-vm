@@ -74,6 +74,7 @@ fn key_and_statement() -> (VerifyingKey, PublicInputs) {
         setup_commitments,
         circuits,
         pcs: verifier_core::Setup::shared(),
+        prefix: None,
     };
     let mut statement = PublicInputs {
         input: Vec::new(),

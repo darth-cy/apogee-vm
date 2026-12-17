@@ -321,6 +321,7 @@ mod tests {
             setup_commitments,
             circuits,
             pcs: verifier_core::Setup::shared(),
+            prefix: None,
         }
     }
 

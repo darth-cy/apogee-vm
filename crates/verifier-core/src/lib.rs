@@ -28,6 +28,7 @@ mod shape;
 mod statement;
 mod types;
 pub mod wire;
+pub mod wrap;
 
 pub use block::{
     read_openings, runs_of, write_openings, BlockProof, BlockReconciliation, OpeningBatch,

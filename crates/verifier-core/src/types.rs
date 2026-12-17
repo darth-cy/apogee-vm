@@ -528,6 +528,11 @@ pub struct VerifyingKey {
     /// on the wire, and [`VerifyingKey::from_bytes`] attaches it as it decodes
     /// the key — [`Setup::shared`], one expansion a process.
     pub pcs: Setup,
+    /// W's key alone (`docs/spec/proof.md` §10.5): the commitment to
+    /// Akita-G's two fixed setup-prefix columns (`docs/spec/pcs.md` §9.1),
+    /// which step 11 opens at W's record's setup claim. A function of the
+    /// setup alone, so no identity digests it; on the wire after the circuits.
+    pub prefix: Option<Commitment>,
 }
 
 /// One circuit as a key carries it: its family, its artifact's bytes, then its
@@ -622,6 +627,9 @@ impl VerifyingKey {
         for c in &self.circuits {
             w.raw(&circuit_bytes(c));
         }
+        if let Some(c) = &self.prefix {
+            write_commitment(&mut w, c);
+        }
         w.bytes
     }
 
@@ -673,6 +681,7 @@ impl VerifyingKey {
                 channels,
             });
         }
+        let prefix = r.finish().is_err().then(|| read_commitment(&mut r));
         r.finish()?;
         Ok(VerifyingKey {
             code_version,
@@ -682,6 +691,7 @@ impl VerifyingKey {
             setup_commitments,
             circuits,
             pcs: Setup::shared(),
+            prefix: prefix.transpose()?,
         })
     }
 

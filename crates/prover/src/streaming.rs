@@ -2143,6 +2143,7 @@ mod tests {
             setup_commitments: Vec::new(),
             circuits: Vec::new(),
             pcs: pcs::Setup::shared(),
+            prefix: None,
         }
     }
 

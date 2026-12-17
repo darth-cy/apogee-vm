@@ -13,9 +13,10 @@ use gkr_verify::{GkrProof, SumcheckProof};
 use pcs_verify::proof::{Fold, Merge, Scan};
 use pcs_verify::SETUP_LEN;
 use verifier_core::wire::{Reader, Writer};
+use verifier_core::wrap::{Record, JOURNAL_MAX, OUT_LANES};
 use verifier_core::{
-    identity_digest, read_opening, write_opening, BlockProof, Commitment, Opening, PublicInputs,
-    Setup, ShardProof, VerifyingKey, VmConfig,
+    identity_digest, read_opening, write_opening, BlockProof, Commitment, Opening, ProgramIdentity,
+    PublicInputs, Setup, SetupClaim, ShardProof, VerifyingKey, VmConfig, SETUP_VARS,
 };
 
 /// A commitment's bytes: its count, then each payload's count and lanes.
@@ -145,6 +146,47 @@ fn every_value_round_trips_byte_for_byte() {
     }
     // Expanded once a process: every key holds the one expansion.
     assert!(Arc::ptr_eq(setups[0].prefix(), setups[1].prefix()));
+}
+
+/// W's key carries its prefix group's commitment after its circuits, and W's
+/// record reads back from the one form its windows hold
+/// (`docs/spec/proof.md` §10.5).
+#[test]
+fn w_key_and_record_round_trip() {
+    let mut key = vk();
+    let plain = key.to_bytes().len();
+    key.prefix = Some(Commitment(vec![vec![Fp::from_u64(5); 3]]));
+    let bytes = key.to_bytes();
+    assert_eq!(
+        bytes.len(),
+        plain + commitment_bytes(key.prefix.as_ref().unwrap())
+    );
+    assert_eq!(VerifyingKey::from_bytes(&bytes).unwrap(), key);
+
+    let record = Record {
+        fam: [Fp::from_u64(3); 8],
+        identity: ProgramIdentity([-Fp::ONE; 8]),
+        claim: SetupClaim {
+            rho: [x(7); SETUP_VARS],
+            s: x(9),
+        },
+        input: (0..300).map(|i| i as u8).collect(),
+        journal: vec![0xFF; JOURNAL_MAX],
+    };
+    let [input, output] = record.windows().unwrap();
+    assert_eq!((input.len(), output.len()), (16_380, 4 + 8 * OUT_LANES));
+    assert_eq!(Record::read(&input, &output), Some(record.clone()));
+    // A lane's top byte, and a lane past the input, are zero in the one form.
+    for at in [11, 4 + 8 * 115] {
+        let mut bad = input.clone();
+        bad[at] = 1;
+        assert_eq!(Record::read(&bad, &output), None);
+    }
+    let long = Record {
+        journal: vec![0; JOURNAL_MAX + 1],
+        ..record
+    };
+    assert_eq!(long.windows(), None);
 }
 
 /// The layouts are §9's, read back field by field from the bytes.

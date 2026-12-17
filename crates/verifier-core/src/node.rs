@@ -1484,6 +1484,7 @@ mod tests {
             setup_commitments,
             circuits,
             pcs: Setup::shared(),
+            prefix: None,
         }
     }
 

@@ -45,6 +45,7 @@ use trace::{
     TraceArchive,
 };
 use transcript::{Digest, Suite, Transcript, TranscriptEvent, TranscriptSnapshot};
+use verifier_core::wrap::Record;
 use verifier_core::{
     advice_first_window, batch_transcript, committed_groups, global_commit, identity_digest,
     opening_shape, shard_challenges, shard_transcript, statement_shards, window_height,
@@ -201,6 +202,9 @@ pub struct ProverSetup {
     /// One per config family, in its order; `None` for a family with no setup
     /// column.
     pub setup_openers: Vec<Option<Opener>>,
+    /// W's alone ([`ProverSetup::with_prefix`]): the opener of its key's
+    /// prefix group.
+    pub prefix: Option<Opener>,
 }
 
 impl ProverSetup {
@@ -232,6 +236,7 @@ impl ProverSetup {
             setup_commitments,
             circuits,
             pcs,
+            prefix: None,
         };
         vk.check().map_err(ProverError::Key)?;
         Ok(ProverSetup {
@@ -239,7 +244,26 @@ impl ProverSetup {
             families,
             vk,
             setup_openers,
+            prefix: None,
         })
+    }
+
+    /// W's setup (`docs/spec/proof.md` §10.5): Akita-G's two fixed
+    /// setup-prefix columns committed (`docs/spec/pcs.md` §9.1), their
+    /// commitment the key's prefix group.
+    pub fn with_prefix(mut self) -> ProverSetup {
+        let setup = self.vk.pcs.prefix();
+        let columns = pcs::prefix_columns(setup, SETUP_VARS);
+        let refs: Vec<&MultilinearPoly> = columns.iter().collect();
+        let shape = pcs::Shape {
+            num_vars: SETUP_VARS as u32 - 1,
+            columns: vec![2],
+        };
+        let root = shape.root().expect("the prefix's shape has a root level");
+        let opener = pcs::commit(setup, &root, &Source::Columns(&refs));
+        self.vk.prefix = Some(opener.commitment.clone());
+        self.prefix = Some(opener);
+        self
     }
 
     fn registration(&self, family: FamilyId) -> &FamilyRegistration {
@@ -891,11 +915,21 @@ pub fn open_batch(
             }
         })
         .collect();
-    // The suite picks the opening, as the verifier's step 11 does.
+    // The suite picks the opening, as the verifier's step 11 does, and W's
+    // opens its prefix group at its record's setup claim.
     let setup = ctx.setup.vk.pcs.prefix();
     let opening = match suite {
         Suite::A64 => pcs::open(&mut t, setup, &openers),
-        Suite::P2BN254 => pcs::open_g::<SETUP_VARS>(&mut t, setup, &openers, None),
+        Suite::P2BN254 => {
+            let statement = &ctx.global.statement;
+            let record = ctx.setup.prefix.as_ref().map(|_| {
+                Record::read(&statement.input, &statement.output)
+                    .expect("W's statement is a record")
+            });
+            let prefix = ctx.setup.prefix.as_ref().zip(record.as_ref());
+            let prefix = prefix.map(|(opener, r)| (opener, &r.claim));
+            pcs::open_g::<SETUP_VARS>(&mut t, setup, &openers, prefix)
+        }
     };
     let batch = OpeningBatch {
         start,

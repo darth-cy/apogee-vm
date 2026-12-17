@@ -284,6 +284,7 @@ fn key() -> VerifyingKey {
         setup_commitments,
         circuits,
         pcs: verifier_core::Setup::shared(),
+        prefix: None,
     }
 }
 

@@ -91,6 +91,7 @@ fn key_over(config: VmConfig) -> VerifyingKey {
         setup_commitments,
         circuits,
         pcs: Setup::shared(),
+        prefix: None,
     }
 }
 
