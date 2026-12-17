@@ -26,7 +26,7 @@ use crate::class::{Rows, LIMITS};
 use crate::classes;
 use crate::emit::{self, Emit, EmitError, Program, Spec};
 use crate::node::take::{Into as TakeInto, Link};
-use crate::node::{self, batch, specs, Layout, Sink};
+use crate::node::{self, batch, specs, wrap, Layout, Sink};
 use crate::programs::open::Circuit;
 use crate::programs::opening::data::rank_steps;
 use crate::programs::opening::generic::KindAt;
@@ -426,6 +426,8 @@ pub struct Leaf {
     pub kinds: Vec<KindAt>,
     pub generic: batch::Generic,
     pub roots: BTreeMap<usize, (Plan, (usize, usize))>,
+    /// W's table: its `START` and `FINISH` ([`wrap_table`]).
+    pub wrap: bool,
 }
 
 impl Leaf {
@@ -490,6 +492,7 @@ impl Leaf {
             kinds: ats,
             generic,
             roots,
+            wrap: false,
         })
     }
 }
@@ -508,13 +511,22 @@ pub fn table(leaf: &Leaf) -> Result<Table, TableError> {
         rpc: 0,
     };
 
-    // The fixed slots and the flip.
-    t.add(names::START.into(), &specs::start(&layout), |b| {
-        node::start(b, &layout)
-    })?;
-    t.add(names::FINISH.into(), &specs::finish(&ledger), |b| {
-        node::finish(b, &ledger)
-    })?;
+    // The fixed slots, a node's or W's, and the flip.
+    if leaf.wrap {
+        t.add(names::START.into(), &specs::start(&layout), |b| {
+            wrap::start(b, &layout)
+        })?;
+        t.add(names::FINISH.into(), &wrap::finish_spec(&ledger), |b| {
+            wrap::finish(b, &ledger)
+        })?;
+    } else {
+        t.add(names::START.into(), &specs::start(&layout), |b| {
+            node::start(b, &layout)
+        })?;
+        t.add(names::FINISH.into(), &specs::finish(&ledger), |b| {
+            node::finish(b, &ledger)
+        })?;
+    }
     t.add(names::FLIP.into(), &specs::flip(&ledger), |b| {
         node::flip(b, &ledger)
     })?;
@@ -630,6 +642,21 @@ pub fn join_table(
     table.index = t.index;
     table.circuits = t.circuits;
     Ok(table)
+}
+
+/// W's table (`docs/spec/recursion.md` §4.7): the join's over the node
+/// statement `leaf`, opening a child and no base block, with W's `START` and
+/// `FINISH`.
+pub fn wrap_table(leaf: &Leaf) -> Result<Table, TableError> {
+    let leaf = Leaf {
+        wrap: true,
+        ..leaf.clone()
+    };
+    join_table(
+        &leaf,
+        &[],
+        &[(crate::programs::frame::NODE, leaf.pairs.len())],
+    )
 }
 
 /// The join's closing programs (`docs/spec/recursion.md` §4.2, §4.4) at

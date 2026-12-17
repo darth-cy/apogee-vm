@@ -15,14 +15,17 @@ use field::{Fp, Fp2};
 use pcs_verify::SetupClaim;
 use recursion::builder::LANE_BYTES;
 use recursion::node::batch::{self as steps, stage};
-use recursion::node::{self, Layout, Node, JOURNAL_LANES};
+use recursion::node::{self, wrap, Layout, Node, JOURNAL_LANES};
 use recursion::programs::frame::{self, native_lanes, Record};
 use recursion::programs::shard::{self, Batch};
 use recursion::{Fail, Native, Tape};
 use transcript::{Digest, RATE};
+use verifier_core::node::claims;
+use verifier_core::wrap::{Record as WRecord, OUT_LANES};
 use verifier_core::{
-    public_io_words, seal as seal_of, BoundaryState, Cursor, GlobalChallenges, GlobalSponge,
-    NodeInput, NodeJournal, ProgramIdentity, VerifyError, ZERO_DIGEST,
+    public_io_words, seal as seal_of, BlockClaim, BoundaryState, ClaimsChain, Cursor,
+    GlobalChallenges, GlobalSponge, NodeInput, NodeJournal, ProgramIdentity, VerifyError,
+    ZERO_DIGEST,
 };
 
 fn layout() -> Layout {
@@ -95,16 +98,24 @@ fn record(phase: u64, node: &[Fp], ctx: [&[Fp]; 2], batch: &[Fp]) -> Record<Fp> 
 
 /// `START` over the public input window `words`: `LEDGER_IN` after it.
 fn start(words: &[u32]) -> Result<Native, Fail> {
+    start_of(words, false)
+}
+
+/// A node's `START`, or W's, over the public input window `words`.
+fn start_of(words: &[u32], w: bool) -> Result<Native, Fail> {
     let l = layout();
     let mut n = Native::new(Tape::default());
-    for (i, &w) in words.iter().enumerate().take(2 * node::INPUT_LANES) {
-        n.poke(PUBLIC_INPUT_ORIGIN + 4 * i as u32, w);
+    for (i, &word) in words.iter().enumerate() {
+        n.poke(PUBLIC_INPUT_ORIGIN + 4 * i as u32, word);
     }
     let frames = l.prover_lanes();
     let mut advice = ((4 + 8 * frames) as u32).to_le_bytes().to_vec();
     advice.extend(vec![0u8; 8 * frames]);
     n.tape_mut().advice = advice;
-    n.call("START", ADVICE_ORIGIN + 4, |b| node::start(b, &l))?;
+    match w {
+        false => n.call("START", ADVICE_ORIGIN + 4, |b| node::start(b, &l))?,
+        true => n.call("START", ADVICE_ORIGIN + 4, |b| wrap::start(b, &l))?,
+    }
     Ok(n)
 }
 
@@ -371,4 +382,138 @@ fn merge_refuses_a_first_claim_twice_and_a_running_claim_not_the_nodes() {
         steps::merge(bd, &layout().ledger, false)
     });
     assert_eq!(class(running), frame::BLOB);
+}
+
+// ---------------------------------------------------------------------------
+// W's START and FINISH
+// ---------------------------------------------------------------------------
+
+/// A record whose strings end mid-block, its journal on into the output
+/// window: 300 bytes in 43 lanes, 45 with the frame, so block 5's first 5;
+/// 15,000 in 2,143, block 268's first.
+fn w_record() -> (WRecord, [u64; 4]) {
+    let record = WRecord {
+        fam: digest(1),
+        identity: ProgramIdentity(digest(2)),
+        claim: claim(),
+        input: (0..300u32).map(|i| i as u8).collect(),
+        journal: (0..15_000u32).map(|i| (7 * i) as u8).collect(),
+    };
+    (record, [5, 5, 268, 1])
+}
+
+/// §4.7: W's `START` seals `R_0` at layer 256 over the record's `fam`, and
+/// refuses another window length and a lane at or above `2^56`.
+#[test]
+fn w_start_seals_the_records_fam_at_layer_256() {
+    let [input, _] = w_record().0.windows().unwrap();
+    let n = start_of(&public_io_words(&input), true).expect("W's START");
+    let r = frame::initial_record(&frame::initial_node(256, &digest(1)));
+    let want = seal_of(seal::LEDGER, &r.lanes());
+    for (j, &lane) in want.iter().enumerate() {
+        let at = layout().ledger.input + LANE_BYTES * j as u32;
+        assert_eq!(n.peek_lane(at), lane.to_u64(), "lane {j}");
+    }
+    let mut high = input.clone();
+    high[4 + 8 * 3 + 7] = 1;
+    assert_eq!(class(start_of(&public_io_words(&high), true)), wrap::LANE);
+    let short = public_io_words(&input[..100]);
+    assert_eq!(class(start_of(&short, true)), wrap::INPUT);
+}
+
+/// W's `FINISH` over `record`, the node blob `blob`, the running claim
+/// `claim` and the strings' ends `ends`.
+fn w_finish(
+    record: &WRecord,
+    blob: &[Fp],
+    claim: &SetupClaim,
+    ends: [u64; 4],
+) -> Result<Native, Fail> {
+    let l = layout().ledger;
+    let r = self::record(phase::IDLE, blob, [&[], &[]], &[]);
+    let mut n = ledger_at(&r);
+    let [input, output] = record.windows().unwrap();
+    for (i, word) in public_io_words(&input).into_iter().enumerate() {
+        n.poke(PUBLIC_INPUT_ORIGIN + 4 * i as u32, word);
+    }
+    let mut data = r.lanes();
+    data.extend_from_slice(blob);
+    data.extend(node::claim_lanes(claim));
+    let lane = |c: &[u8]| Fp::from_u64(u64::from_le_bytes(c.try_into().unwrap()));
+    data.extend(output[4..].chunks(8).map(lane));
+    data.extend(ends.map(Fp::from_u64));
+    call(&mut n, &data, |b| wrap::finish(b, &l))?;
+    Ok(n)
+}
+
+/// §4.7: W's `FINISH` holds F4–F6 and F5's claim to its record, then writes
+/// its output window, the record's; each refusal its class.
+#[test]
+fn w_finish_holds_its_record_and_writes_its_tail() {
+    let (rec, ends) = w_record();
+    let io = verifier_core::io_digest(&rec.input, &rec.journal);
+    let mut chain = ClaimsChain::starting_at(ZERO_DIGEST);
+    chain
+        .push(&BlockClaim {
+            identity: rec.identity,
+            io,
+        })
+        .unwrap();
+    let blob = |nsegs: u64, h_end: Digest, claim: &SetupClaim| {
+        let mut v = Node::from_lanes(&node_blob(1, claim));
+        (v.h_start, v.h_end, v.nsegs) = (ZERO_DIGEST, h_end, Fp::from_u64(nsegs));
+        v.lanes()
+    };
+    let good = blob(0, chain.end(), &rec.claim);
+    let n = w_finish(&rec, &good, &rec.claim, ends).expect("W's FINISH");
+    let [_, output] = rec.windows().unwrap();
+    let out: Vec<u8> = (0..=OUT_LANES as u32)
+        .flat_map(|j| n.peek_lane(PUBLIC_OUTPUT_ORIGIN + 8 * j).to_le_bytes())
+        .collect();
+    assert_eq!(out[..4], (output.len() as u32).to_le_bytes());
+    assert_eq!(out[4..], output[..]);
+
+    for other in [[5, 4, 268, 1], [5, 5, 267, 1], [5, 5, 268, 2]] {
+        assert_eq!(
+            class(w_finish(&rec, &good, &rec.claim, other)),
+            claims::CHAIN
+        );
+    }
+    let other = SetupClaim {
+        s: x(41),
+        ..rec.claim
+    };
+    let merged = blob(0, chain.end(), &other);
+    assert_eq!(class(w_finish(&rec, &merged, &other, ends)), wrap::CLAIM);
+    let open = blob(1, chain.end(), &rec.claim);
+    assert_eq!(
+        class(w_finish(&rec, &open, &rec.claim, ends)),
+        wrap::SEGMENTS
+    );
+    let unlinked = blob(0, digest(5), &rec.claim);
+    assert_eq!(
+        class(w_finish(&rec, &unlinked, &rec.claim, ends)),
+        claims::CHAIN
+    );
+}
+
+/// §6.3: W's `START` and `FINISH` compile, each one call within the class's
+/// limits, the ledger's rules held.
+#[test]
+fn w_start_and_finish_compile() {
+    let l = layout();
+    let limits = |spec: recursion::Spec| recursion::Spec {
+        limits: recursion::class::LIMITS,
+        ..spec
+    };
+    let start = recursion::emit::program("START", &limits(node::specs::start(&l)), |b| {
+        wrap::start(b, &l)
+    });
+    let finish = recursion::emit::program("FINISH", &limits(wrap::finish_spec(&l.ledger)), |b| {
+        wrap::finish(b, &l.ledger)
+    });
+    for p in [start.expect("W's START"), finish.expect("W's FINISH")] {
+        let rows = recursion::class::Rows::of(&p.counts);
+        eprintln!("{}: {} ops, {rows:?}", p.name, p.records.len());
+    }
 }

@@ -35,6 +35,7 @@
 pub mod batch;
 pub mod run;
 pub mod take;
+pub mod wrap;
 
 use constants::guest_memory::{PUBLIC_INPUT_ORIGIN, PUBLIC_OUTPUT_ORIGIN};
 use constants::recursion::NODE_JOURNAL_BYTES;
@@ -311,7 +312,12 @@ pub fn start<B: Builder>(b: &mut B, layout: &Layout) {
     message.extend_from_slice(ids);
     b.append_scalars(&mut sp, tags::ADMITTED, &message);
     let fam = b.digest(sp);
-    // R_0.
+    begin(b, layout, layer, fam);
+}
+
+/// `START`'s end, W's too: `R_0`, the `IDLE` phase and the node blob
+/// `(layer, fam, 0, …)`; then the stores, the frames and `Σ_0`.
+pub(crate) fn begin<B: Builder>(b: &mut B, layout: &Layout, layer: B::V, fam: Digest<B::V>) {
     let z = b.zero();
     let node = Node {
         layer,
@@ -354,24 +360,12 @@ pub fn flip<B: Builder>(b: &mut B, ledger: &Ledger) {
 /// anchor: `(636, layer)`, `fam`, the claim, `(nblocks, nsegs)`, `h_start`,
 /// `h_end`, `segs`.
 pub fn finish<B: Builder>(b: &mut B, ledger: &Ledger) {
-    let e = enter(b, ledger);
-    let r = e.record;
-    assert_is(b, r.phase, phase::IDLE, ORDER);
-    for &x in r.ctx[0].iter().chain(&r.ctx[1]).chain(&r.batch) {
-        b.assert_zero(x, ORDER);
-    }
-    let mut cur = Cursor(RECORD_BYTES);
-    let node = Node::load(b, cur.offset(), &r.node);
-    cur.take(Node::<()>::LANES);
-    b.inv(node.items, NOTHING);
+    let (e, node) = closed(b, ledger);
     let two = b.base(u64::from(verifier_core::MAX_OPEN_SEGMENTS));
     let room = b.sub(two, node.nsegs);
     b.bound(room, 2, OPEN_SEGMENTS);
     b.range(node.nblocks, 32, BLOCKS);
-    // The claim's lanes, sealed as `seal_lanes` seals its values.
-    let claim = b.load(cur.take(CLAIM_LANES), CLAIM_LANES);
-    let sealed = b.seal(tags::NODE_SEAL, seal::CLAIM, &claim);
-    b.assert_all_eq(&sealed, &node.claim, BLOB);
+    let claim = running_claim(b, &node);
 
     let k32 = b.base(1 << 32);
     let len = b.base(NODE_JOURNAL_BYTES as u64);
@@ -385,6 +379,30 @@ pub fn finish<B: Builder>(b: &mut B, ledger: &Ledger) {
     debug_assert_eq!(lanes.len(), JOURNAL_LANES);
     let stored: Vec<B::V> = lanes.iter().map(|&x| b.add(x, e.anchor)).collect();
     b.store(PUBLIC_OUTPUT_ORIGIN, &stored);
+}
+
+/// `FINISH`'s start, W's too: the ledger check; the phase `IDLE`, no context
+/// or batch open; the node blob past `R`, `items` nonzero.
+pub(crate) fn closed<B: Builder>(b: &mut B, ledger: &Ledger) -> (frame::Entered<B::V>, Node<B::V>) {
+    let e = enter(b, ledger);
+    let r = e.record;
+    assert_is(b, r.phase, phase::IDLE, ORDER);
+    for &x in r.ctx[0].iter().chain(&r.ctx[1]).chain(&r.batch) {
+        b.assert_zero(x, ORDER);
+    }
+    let node = Node::load(b, RECORD_BYTES, &r.node);
+    b.inv(node.items, NOTHING);
+    (e, node)
+}
+
+/// The running claim's lanes past the node blob, sealed as `seal_lanes`
+/// seals its values and held to `N.claim`.
+pub(crate) fn running_claim<B: Builder>(b: &mut B, node: &Node<B::V>) -> Vec<B::V> {
+    let at = RECORD_BYTES + LANE_BYTES * Node::<()>::LANES as u32;
+    let claim = b.load(At::Dp(at), CLAIM_LANES);
+    let sealed = b.seal(tags::NODE_SEAL, seal::CLAIM, &claim);
+    b.assert_all_eq(&sealed, &node.claim, BLOB);
+    claim
 }
 
 // -- CLOSE ---------------------------------------------------------------------------
