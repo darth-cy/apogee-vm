@@ -1179,7 +1179,11 @@ executor computes RX's own hints (`INV`, `SPLIT`, positions) itself ([rx.md](rx.
 one R1CS pattern each, for the circuit that verifies W ([proof.md](proof.md) §10.5). `Ops` runs
 the builder under P2BN254 ([transcript.md](transcript.md) §6), the one suite W's proof is under. It
 decides every reduction and range check; the list's reader maps each op to its constraints and
-decides nothing. It has no ledger, block reads or saved sponges, and refuses them.
+decides nothing. It holds a node's `R` itself in place of the ledger, reads a block only at a
+constant index, saves a sponge as transcript.md §6.2's 16 lanes (each `Fr`'s four base-`p` digits
+from hinted quotients, each held canonical) and restores a saved one as it was, computes a key's
+digests and `fam` (`Builder::key_digest`, W13) natively from their constant lanes, records an op
+over constants as the constants it defines, and any op once.
 
 **Wires.** Op `i` defines its wires, numbered on from those the ops before it define; an operand
 names an earlier wire. Op 0 is `CONST 0`, wire 0. A value is two wires, `c0` and `c1`; a wire holds
@@ -1210,6 +1214,14 @@ wire, a `DIV` by anything but a nonzero constant below `2^64`, and bytes left ov
 **The witness** is the data tape's and the record's lanes, a `u64` each; every other wire is its
 op's value. `ops::eval(list, data, record)` gives every wire or the first op that refuses, a check
 that fails or a lane the witness lacks: the reference the circuit's solver follows.
+
+**W's statement check** (`ops::statement`) is `verify_block` at 256 up to its opening, run as a
+node runs a child's block: `BATCH_BEGIN`, each position's `STATEMENT`, `SHARD`, `SHARD_END` and a
+public window's `WORDS`, `BATCH_END(ctx0)`, `OPEN(0, NODE)` and `CLOSE(0, NODE)`, C5 being B5; the
+opening's place, the batch at `END` once `s = b` and no walk is pending. A call's blobs are the
+wires the call before left; its data, in call order, is the data tape, but W's key's lanes `OPEN`
+digests, which are constants, and the window words `WORDS` reads, which are the record lanes' low
+and high 32 bits. It hands Akita-G W's record, the batch transcript and each shard's claims.
 
 **The bounds** (what the reader may rely on and need not check). A product's operands' bounds sum
 to at most 250 bits and a sum stays below `2^253`, so no `ADD`, `SUB` or `MUL` wraps `r`.
