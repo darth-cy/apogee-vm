@@ -1,10 +1,14 @@
 //! W's proof (`recursion::prove_wrap`, `docs/spec/proof.md` §10.5):
-//! `#[ignore]`d for the dev server. A block of `guests/addsub` proved to its
-//! final proof, then wrapped: W's block at layer 256, which
-//! `verifier::verify_wrap` accepts under W's key, its record the claim's;
-//! another statement, or the key without its prefix group, refused. W's
-//! whole check as one op list (`recursion::ops::akita::wrap`) accepts and
-//! refuses alike, and its files are written for the Go CLI.
+//! `#[ignore]`d for the dev server. A batch of `guests/echo`, the vault's
+//! 308 bytes of input and a 280-byte journal, proved to its final proof,
+//! then wrapped: W's block at layer 256, which `verifier::verify_wrap`
+//! accepts under W's key, its record the claim's; another statement, or the
+//! key without its prefix group, refused. W's whole check as one op list
+//! (`recursion::ops::akita::wrap`) accepts and refuses alike, and its files
+//! are written for the Go CLI, in `target/tmp/wrap`. Given `wrap`,
+//! `w.circuit` and a dev `w.pk` in `$APOGEE_WRAP` (`docs/tools.md` §11), the
+//! batch's Ethereum proof (`host::eth::prove`), `w.proof`, and `vector.json`
+//! are written beside them.
 
 use emulator::GuestIo;
 use recursion::ops::{self, Op, Ops};
@@ -36,23 +40,24 @@ fn listed(vk: &VerifyingKey, block: &BlockProof) -> Result<Listed, String> {
 }
 
 #[test]
-#[ignore = "proves a final proof, sets up W and proves W: the dev server, --release --test-threads=1"]
+#[ignore = "proves a final proof, W and its Ethereum proof: the dev server, --release --test-threads=1"]
 fn a_final_proof_wraps() {
-    let setup = host::setup(&test_support::guest_elf("addsub"))
-        .unwrap_or_else(|e| panic!("addsub at the standard heights: {e}"));
+    let setup = host::setup(&test_support::guest_elf("echo"))
+        .unwrap_or_else(|e| panic!("echo at the standard heights: {e}"));
     let io = GuestIo {
-        input: Vec::new(),
-        advice: Vec::new(),
+        input: (0..308u32).map(|i| (i * 7) as u8).collect(),
+        advice: (0..280u32).map(|i| (i * 13 + 5) as u8).collect(),
     };
     let journal = emulator::run(&setup.program.image, &io)
-        .expect("addsub runs")
+        .expect("echo runs")
         .io
         .output;
+    assert_eq!(journal, io.advice, "echo's journal");
     let top =
         recursion::prove_final(&setup, &io).unwrap_or_else(|e| panic!("the final proof: {e}"));
-    let w = recursion::wrap_setup().unwrap_or_else(|e| panic!("W's setup: {e}"));
+    let w = host::eth::setup().unwrap_or_else(|e| panic!("{e}"));
     let in_flight = prover::DEFAULT_MAX_IN_FLIGHT;
-    let (block, record) = recursion::prove_wrap(&w, &top, &io.input, &journal, in_flight)
+    let (block, record) = recursion::prove_wrap(w, &top, &io.input, &journal, in_flight)
         .unwrap_or_else(|e| panic!("W's proof: {e}"));
     let public = block.statement();
     assert_eq!(
@@ -96,6 +101,7 @@ fn a_final_proof_wraps() {
     ] {
         std::fs::write(format!("{dir}/{name}"), bytes).unwrap();
     }
+    drop((list, data, lanes));
     let mut bent = block.clone();
     bent.openings[0].opening.terminal.partials[0][0] += field::Fp::ONE;
     assert!(verifier::verify_wrap(w.vk(), &bent, &bent.statement).is_err());
@@ -105,4 +111,18 @@ fn a_final_proof_wraps() {
         listed(&key, &block).is_err(),
         "the key without its prefix group"
     );
+
+    let Some(go) = std::env::var_os("APOGEE_WRAP").map(std::path::PathBuf::from) else {
+        return eprintln!("no Ethereum proof: APOGEE_WRAP is unset");
+    };
+    let prover = host::eth::Prover {
+        binary: go.join("wrap"),
+        circuit: go.join("w.circuit"),
+        proving_key: go.join("w.pk"),
+    };
+    let proof = host::eth::prove(&top, &io.input, &journal, &prover, in_flight)
+        .unwrap_or_else(|e| panic!("the Ethereum proof: {e}"));
+    let vector = host::eth::vector_json(&record, &proof);
+    std::fs::write(format!("{dir}/w.proof"), proof).unwrap();
+    std::fs::write(format!("{dir}/vector.json"), vector).unwrap();
 }

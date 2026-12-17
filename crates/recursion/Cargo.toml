@@ -51,5 +51,7 @@ loader.workspace = true
 program.workspace = true
 trace.workspace = true
 # `host::check`, which the RX tests (`src/node/run/rx`) hold a node's execution to,
-# every shard against its circuit (check 2 of `docs/spec/recursion.md` §6.6).
+# every shard against its circuit (check 2 of `docs/spec/recursion.md` §6.6);
+# and `host::eth`, which `tests/wrap.rs` proves through. A dev-dependency cycle,
+# `host` depending on this crate, which cargo resolves as `verifier`'s.
 host.workspace = true
