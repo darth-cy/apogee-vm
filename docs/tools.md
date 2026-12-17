@@ -138,7 +138,7 @@ every guest's bytes. So `guests/` is source only: a suite that runs a guest buil
 
 ## 8. The transcript's generator
 
-`crates/transcript/src/params.rs` and the known answer in its `tests/permutation.rs` are one
+`crates/transcript/src/params.rs` and the A64 known answer in its `tests/permutation.rs` are one
 run of HorizenLabs' generator, edited at three lines ([transcript.md](spec/transcript.md) §1.2):
 line 9 sets the field, line 17 the width, and a line after 109 adds the full rounds.
 
@@ -173,6 +173,46 @@ in `algorithm_1` at a characteristic of `2^31` or more. It turns that route off 
 only; an inverse is unique, so the output is the same. The output's `MAT_DIAG16_M_1` and `RC16`
 are `params.rs` value for value, without the partial rows' zero lanes, and its last vector is the
 permutation of `[0, 1, …, 15]` that `the_permutation_is_the_generators` asserts.
+
+P2BN254's constants, `RC` in `crates/transcript/src/p2bn254.rs`, and its known answer come from the
+same generator, edited at the same three lines for BN254 ([transcript.md](spec/transcript.md)
+§6.1), but no Sage run made them. A Python port of the generator did, written for the run and not
+committed: its round numbers, Grain LFSR and sampling, diagonal draws with
+`check_minpoly_condition`, `poseidon2()` and printout, line for line over GF(p), without
+`algorithm_1` to `3`, which draw nothing. Before it was used, the port reproduced two Sage runs'
+output value for value, each with its known answer:
+
+- the script at BN254, line 9 set to line 10's prime and nothing else edited: HorizenLabs'
+  published `poseidon2_instance_bn256.rs`, its `t`, `d`, `R_F` and `R_P`, `MAT_DIAG3_M_1`,
+  `MAT_INTERNAL3` and all 192 values of `RC3`, and the answer of its
+  `poseidon2_tests_bn256::kats()`;
+- the A64 run above: `params.rs`'s 16 diagonal entries, from the seventh diagonal drawn, its 234
+  round constants, and `GENERATOR_KAT`.
+
+Edited for BN254, it printed `+++ R_F = 12, R_P = 56 +++`, the 68 rows of `RC3`, whose 92 nonzero
+values are `RC` in order, and the permutation of `[0, 1, 2]` that
+`the_bn254_permutation_is_our_known_answer` asserts. With Sage, the same checkout and `run.sage`
+reproduce the run with these three edits in place of A64's:
+
+```console
+$ ed -s poseidon2_rust_params.sage <<'EOF'
+109a
+R_F_FIXED += 4 # P2BN254: A64's four extra full rounds against round skipping (ePrint 2026/306)
+.
+17c
+t = 3 # P2BN254: rate 2, capacity 1
+.
+9c
+p = 21888242871839275222246405745257275088548364400416034343698204186575808495617 # BN254's r
+.
+w
+q
+EOF
+$ sage run.sage poseidon2_rust_params.sage
+```
+
+No Sage run has checked it yet: its `RC3`, without the partial rows' zero lanes, should be `RC` value
+for value, and its last vector the known answer.
 
 ## 9. The host's trie
 
