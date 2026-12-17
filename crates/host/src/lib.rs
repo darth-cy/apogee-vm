@@ -50,11 +50,18 @@
 //! proving starts (`docs/spec/streaming.md` §7). [`CheckFailure`] names what
 //! failed: the executor's error, the exit status, or the family, shard, row
 //! and relation or channel.
+//!
+//! # The Ethereum proof
+//!
+//! [`eth::prove`] wraps a batch's final proof for Ethereum: W over it, W's
+//! check as an op list, and the Go prover run as a subprocess, 256 bytes out
+//! (`docs/tools.md` §11).
 
 pub use check::{check, CheckFailure, CheckReport};
 pub use prover::DEFAULT_MAX_IN_FLIGHT;
 
 mod check;
+pub mod eth;
 
 use std::fmt;
 use std::time::Instant;

@@ -12,7 +12,8 @@ publish.workspace = true
 # adds nothing to the verifier's inputs -- it reads the statement out of the
 # proof rather than taking a second copy of it. `host::check` holds an
 # execution's witness to its circuits before it is proved, committing nothing
-# (`docs/spec/streaming.md` §7).
+# (`docs/spec/streaming.md` §7). `host::eth` wraps a final proof for
+# Ethereum, the Go prover a subprocess (`docs/tools.md` §11).
 [dependencies]
 # `host::check`: the row evaluator and the native channel sums.
 checker.workspace = true
@@ -28,6 +29,8 @@ verifier.workspace = true
 verifier-core.workspace = true
 # The check's own challenges, squeezed under `CIRCUIT_CHECK`.
 transcript.workspace = true
+# `host::eth`: a final proof, W's setup and proof, and W's op list.
+recursion.workspace = true
 
 [dev-dependencies]
 # The suites' guests, built from source, and the executor suites' inputs for
