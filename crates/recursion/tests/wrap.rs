@@ -2,9 +2,38 @@
 //! `#[ignore]`d for the dev server. A block of `guests/addsub` proved to its
 //! final proof, then wrapped: W's block at layer 256, which
 //! `verifier::verify_wrap` accepts under W's key, its record the claim's;
-//! another statement, or the key without its prefix group, refused.
+//! another statement, or the key without its prefix group, refused. W's
+//! whole check as one op list (`recursion::ops::akita::wrap`) accepts and
+//! refuses alike, and its files are written for the Go CLI.
 
 use emulator::GuestIo;
+use recursion::ops::{self, Op, Ops};
+use verifier_core::{BlockProof, PublicInputs, VerifyingKey};
+
+/// The record lanes W's windows hold, seven bytes of each eight past the
+/// length word: a record's, or what the list's `Ops::record` refuses.
+fn record(p: &PublicInputs) -> Vec<u64> {
+    let lanes = |w: &[u8]| -> Vec<u64> {
+        (w.get(4..).unwrap_or_default().chunks(8))
+            .map(|c| c.iter().rev().fold(0, |a, &b| a << 8 | u64::from(b)))
+            .collect()
+    };
+    [lanes(&p.input), lanes(&p.output)].concat()
+}
+
+/// A list, its data tape and its record lanes.
+type Listed = (Vec<Op>, Vec<u64>, Vec<u64>);
+
+/// W's list of `block` under `vk`, its data tape and record lanes, or where
+/// it refuses: at its plan or an op.
+fn listed(vk: &VerifyingKey, block: &BlockProof) -> Result<Listed, String> {
+    let (mut o, lanes) = (Ops::new(), record(&block.statement));
+    ops::akita::wrap(&mut o, vk, block, lanes.clone()).map_err(|e| format!("plan: {e:?}"))?;
+    let data = o.data().to_vec();
+    let list = o.finish();
+    ops::eval(&list, &data, &lanes).map_err(|r| format!("{r:?}"))?;
+    Ok((list, data, lanes))
+}
 
 #[test]
 #[ignore = "proves a final proof, sets up W and proves W: the dev server, --release --test-threads=1"]
@@ -39,4 +68,41 @@ fn a_final_proof_wraps() {
     let mut key = w.vk().clone();
     key.prefix = None;
     assert!(verifier::verify_wrap(&key, &block, public).is_err());
+
+    // The list: its files and op counts in `target/tmp/wrap`, then the twins.
+    let (list, data, lanes) = listed(w.vk(), &block).expect("W's list accepts W's block");
+    let dir = concat!(env!("CARGO_TARGET_TMPDIR"), "/wrap");
+    std::fs::create_dir_all(dir).unwrap();
+    let words = |xs: &[u64]| xs.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+    let mut counts = std::collections::BTreeMap::new();
+    for op in &list {
+        let name = format!("{op:?}");
+        let name = name.split('(').next().unwrap().to_string();
+        *counts.entry(name).or_insert(0usize) += 1;
+    }
+    let terms: usize = (list.iter())
+        .map(|op| if let Op::Lin(t) = op { t.len() } else { 0 })
+        .sum();
+    let report = format!(
+        "ops {}, LIN terms {terms}, data lanes {}\n{counts:?}\n",
+        list.len(),
+        data.len()
+    );
+    for (name, bytes) in [
+        ("w.ops", ops::encode(&list)),
+        ("w.data", words(&data)),
+        ("w.record", words(&lanes)),
+        ("w.counts", report.into_bytes()),
+    ] {
+        std::fs::write(format!("{dir}/{name}"), bytes).unwrap();
+    }
+    let mut bent = block.clone();
+    bent.openings[0].opening.terminal.partials[0][0] += field::Fp::ONE;
+    assert!(verifier::verify_wrap(w.vk(), &bent, &bent.statement).is_err());
+    assert!(listed(w.vk(), &bent).is_err(), "a terminal partial");
+    assert!(listed(w.vk(), &other).is_err(), "another statement");
+    assert!(
+        listed(&key, &block).is_err(),
+        "the key without its prefix group"
+    );
 }
