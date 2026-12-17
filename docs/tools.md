@@ -5,7 +5,8 @@ The binaries around the prover and verifier, none on a proof path: `bench` measu
 transcript (§4), `verifier` checks a final proof from files (§6), `kat-gen` writes the committed
 reference vectors (§7), a generator outside the workspace is a reference oracle (§8), and
 `tools/mpt` builds tables' tries, roots and proofs on the host (§9); §10 lists the K-shard
-pipeline's dev-box gate.
+pipeline's dev-box gate; `host`'s binary and the Go module in `wrap/` make a core release's
+Ethereum files (§11).
 
 ## 1. bench
 
@@ -250,4 +251,105 @@ cargo test --release -p recursion --lib node::run::rx -- --include-ignored --tes
 cargo test --release -p verifier --test final_proof --test cli -- --include-ignored --test-threads=1
 /usr/bin/time -v cargo test --release -p recursion --test prove_final \
   -- --include-ignored --test-threads=1 --nocapture
+```
+
+## 11. A release's Ethereum files
+
+A core release carries two files in `wrap/`, beside the Go module: `verifier.json`, its key,
+`{"vk", "fam", "circuit", "proving_key"}`, and `vector.json`, a statement that key accepts,
+`{"identity", "input", "journal", "proof"}`, every value `0x` and lowercase hex. `vk` is
+`ApogeeVerifier.Key.vk`'s 18 words in EIP-197's order (α, β, γ, δ, IC0, IC1, each G2 coordinate's
+imaginary part first), `fam` the 64 bytes of the digest of the admitted identities, `circuit` and
+`proving_key` the SHA-256 of the compiled circuit and of the proving key. A Prover Host proves a
+batch through `host::eth::prove` ([proof.md](spec/proof.md) §10.5): W over its final proof, W's
+check as an op list, then the Go prover, `wrap prove`, a subprocess, 256 bytes out.
+
+The steps, in order, on the dev server, from the repository's root, in a working directory `$W`,
+an absolute path:
+
+1. **The Go build**, Go and gnark as `wrap/go.mod` pins them (1.27.5, v0.16.5), static:
+
+   ```text
+   (cd wrap && CGO_ENABLED=0 go build -trimpath -o "$W/wrap" .)
+   ```
+
+2. **The op list, its circuit and the circuit's hash.** A batch of a guest at the standard
+   heights is proved to its final proof, then W over it. Its input is the vault's 308 bytes, the
+   one length the circuit takes, and its journal is not empty, as the Suite's forge tests cut a
+   byte from each string of the vector:
+
+   ```text
+   cargo run --release -p host -- list <elf> <input> <advice> "$W"
+   "$W/wrap" compile "$W/w.ops" "$W/w.circuit"
+   ```
+
+   `list` writes W's op list, `w.ops`, the same for every batch, and the batch's data tape and
+   record, `w.data` and `w.record`; it prints `fam`. `compile` prints the circuit file's SHA-256,
+   the same on every run, so anyone can rebuild both and compare it with `circuit`. W's circuit is
+   about 86.8M constraints, its domain 2^27; its compile takes about 45 GB.
+
+3. **A dev setup**, for tests, Sepolia and 31337: one machine, its toxic waste known, so never
+   Production's (W4). A 7.5M-constraint setup took 72 s and 8.5 GB; linearly, W's takes about 15
+   minutes and 100 GB.
+
+   ```text
+   "$W/wrap" setup "$W/w.circuit" "$W/w.pk" "$W/w.vk"
+   ```
+
+4. **Production's phase-2 ceremony**, over Perpetual Powers of Tau's phase-1 file at 2^27,
+   `powersOfTau28_hez_final_27.ptau` as snarkjs's README lists it, its blake2b checked against the
+   published one:
+
+   ```text
+   "$W/wrap" p2-init "$W/w.circuit" <ptau> c0
+   "$W/wrap" p2-contribute c<i-1> c<i>        each contributor in turn; prints c<i>'s SHA-256
+   "$W/wrap" p2-verify "$W/w.circuit" <ptau> c1 … cn
+   "$W/wrap" p2-final "$W/w.circuit" <ptau> <beacon> "$W/w.pk" "$W/w.vk" c1 … cn
+   ```
+
+   `p2-verify` checks each contribution against the one before; `p2-final` verifies them again
+   and seals the last with `<beacon>`, hex, public randomness fixed before it is known. Costs,
+   measured at 224k constraints and taken linearly to W's size: `p2-init`, `p2-verify` and
+   `p2-final` each run gnark's single-threaded initialization, about 9 hours each; a contribution
+   took 1 s. The phase-1 points at 2^27 take about 48 GB. A proof at W's size is estimated at 1 to
+   3 minutes and 54 GB (W14); a 7.5M-constraint proof, 5.3 s and 6.1 GB, gives about 70 GB
+   linearly. Operators enable for Production (W10) only a release whose key is the ceremony's.
+
+5. **Export, the reference proof and the two files**:
+
+   ```text
+   "$W/wrap" export "$W/w.vk" "$W/w.circuit" "$W/w.pk" > "$W/w.export"
+   "$W/wrap" prove "$W/w.circuit" "$W/w.pk" "$W/w.ops" "$W/w.data" "$W/w.record" "$W/w.proof"
+   cargo run --release -p host -- json "$W" wrap
+   ```
+
+   `prove` prints d. `json` writes `wrap/verifier.json`, the export's words and hashes and the
+   record's `fam`, and `wrap/vector.json`, the record's identity, input and journal and the proof;
+   it refuses an export not of `wrap export`'s form, a record that does not read and a proof of
+   another length. `host list` exits 1 on a failure and `host json` too; either exits 2 on a usage
+   error.
+
+6. **In the tag's tree**: commit `wrap/verifier.json` and `wrap/vector.json`, then make the
+   annotated tag at that commit. The Suite reads `wrap/verifier.json` from its copy of the tag
+   (`server/cores.js`'s `key`): a release without one has no Production verifier. Its forge tests
+   hold `ApogeeVerifier` to the vector.
+
+7. **The proving key and the circuit travel by SHA-256**, outside the tree: `w.pk` and
+   `w.circuit` are each published as a file named by its SHA-256, `verifier.json`'s
+   `proving_key` and `circuit`. A Prover Host fetches both, checks each file's SHA-256 against
+   the release's `verifier.json` before it uses them, builds `wrap` from the tag's `wrap/`, and
+   hands the three paths to `host::eth::prove` (`host::eth::Prover`). The call writes W's list,
+   tape and record to a directory under `TMPDIR`, which it removes; `TMPDIR` names a disk.
+
+The heavy test `recursion --test wrap` (`a_final_proof_wraps`) writes `w.ops`, `w.data` and
+`w.record` to `target/tmp/wrap`; given `APOGEE_WRAP=$W`, holding `wrap`, `w.circuit` and a dev
+`w.pk`, it also proves the batch through `host::eth::prove` and writes `w.proof` and
+`vector.json` beside them, the dev vector. With the dev key's export there, `host json` writes the
+dev `verifier.json` beside the same `vector.json`:
+
+```text
+APOGEE_WRAP="$W" cargo test --release -p recursion --test wrap \
+  -- --include-ignored --test-threads=1 --nocapture
+"$W/wrap" export "$W/w.vk" "$W/w.circuit" "$W/w.pk" > target/tmp/wrap/w.export
+cargo run --release -p host -- json target/tmp/wrap target/tmp/wrap
 ```
