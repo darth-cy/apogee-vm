@@ -1202,12 +1202,14 @@ an integer, its `F_p` element's representative, below a bound the back end track
 | 9 | `EQUAL` | `a b` | 0 | `a = b` |
 | 10 | `PERM` | `a b c` | 3 | Poseidon2-BN254's permutation of `(a, b, c)` |
 | 11 | `HALVES` | `a` | 2 | `lo = A mod 2^127`, `hi = ⌊A/2^127⌋`; checks `lo, hi < 2^127` and `lo + 2^127·hi = A < r` as integers |
+| 12 | `LIN` | `n`, then `n` terms `a k` | 1 | `Σ k·a`, each `k` a `u64` constant |
 
 A hint is a value no constraint of its own holds: the ops after it hold it. `HALVES` alone both
 computes and checks; without its `< r` its decomposition would not be unique.
 
 **The file.** The 16 bytes `apogee-ops/v1` and three zero bytes; the op count, a `u32`; then each
-op: its code byte, its operands, a `u32` each, and `CONST`'s 32 bytes; little-endian throughout.
+op: its code byte, its operands, a `u32` each, and `CONST`'s 32 bytes, but a `LIN`: its term count,
+a `u32`, then each term's wire, a `u32`, and constant, a `u64`; little-endian throughout.
 `ops::decode` refuses an unknown code, a constant at or above `r`, an operand that names no earlier
 wire, a `DIV` by anything but a nonzero constant below `2^64`, and bytes left over.
 
@@ -1223,8 +1225,21 @@ wires the call before left; its data, in call order, is the data tape, but W's k
 digests, which are constants, and the window words `WORDS` reads, which are the record lanes' low
 and high 32 bits. It hands Akita-G W's record, the batch transcript and each shard's claims.
 
+**W's opening** (`ops::akita`) is `pcs_verify::verify_g` on the statement's claims and the
+prefix group's at `ρ*` and `s*`, its sponge going on from O3: Akita-R's fold programs, each fold's
+groups at once, `σ_S` a `LIN` of the setup's constants; then the exact terminal, (159) and (160) in
+`R_d` with `A_term` the setup's. A coordinate's member (`Shell::coordinate`) is hinted on the data
+tape, bit by bit, and checked: `y = q·|C_0| + index` with `q < K_r`, the index from its positions',
+twos' and signs' ranks, the dense coefficients held to them. The response's fields `z + Z` stand on
+the tape for its Rice code, each below `2^w`, held by `‖z‖² ≤ S_max` taken in `Fr`. Its data
+follows the statement's: the prefix group's two values, then each fold's messages, laid as a
+node's, and its blocks' members' hints (`q` as two lanes, then the positions', twos', signs',
+twos-mask and dense bits), then the terminal's messages, the response's fields and its members.
+
 **The bounds** (what the reader may rely on and need not check). A product's operands' bounds sum
-to at most 250 bits and a sum stays below `2^253`, so no `ADD`, `SUB` or `MUL` wraps `r`.
+to at most 250 bits, as do a `LIN`'s terms' (a wire's and its constant's bits) and its count's
+bits, and a sum stays below `2^253`, so no `ADD`, `SUB`, `MUL` or `LIN` wraps `r`, but in the
+checks that are `Fr`'s own: a member's unranking and the response's norm (below).
 `a − b` is `a + p·2^s − b`, `p·2^s` above `b`'s bound. `a` below `2^n` is reduced as `q = DIV(a,
 p)`, `RANGE q (n − 63)`, `a − q·p` held below `2^64`; it is canonical once `RANGE (a + 59) 64`
 holds (`2^64 − p = 59`); `a ≡ 0 (mod p)` is `EQUAL a 0` for a canonical `a`, else `EQUAL a q·p`,
