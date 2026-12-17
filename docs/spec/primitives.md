@@ -1,6 +1,7 @@
 # Primitives: the field, polynomials, sumcheck
 
-The A64-C5 field and its quadratic extension, multilinear polynomials and the sumcheck's rounds.
+The A64-C5 field, its quadratic extension and BN254's scalar field, multilinear polynomials and
+the sumcheck's rounds.
 The byte encoding of a field element (§1) and the polynomial index convention (§2) are defined
 here.
 
@@ -38,16 +39,27 @@ Two types, never mixed implicitly:
   `(c0 − c1·x)/(c0^2 − 2·c1^2)`, the norm lying in `Fp`. `From<Fp>` is the embedding, and `Fp2`
   with an `Fp` on either side is the embedding's arithmetic in two base products where a full
   product takes four.
+- **`Fr`**, the integers mod `r`, BN254's group order
+  (`0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001`, 254 bits): the lanes of
+  the wrap's transcript suite, P2BN254 ([transcript.md](transcript.md) §6), and nothing else. An
+  element is held in Montgomery form, `x·2^256 mod r` in four 64-bit limbs below `r`, so equal
+  values are equal words; a product is one coarsely integrated Montgomery multiplication, which
+  `r < 2^254` keeps below `2r` until one subtraction. `Fr::from_canonical` takes four
+  little-endian limbs and `Fr::from_hex` a reference's `0x` and 64 hex digits, each `None` at or
+  above `r`; `to_canonical` gives the limbs back. No inverse: nothing divides in `Fr`.
 
 | byte form | | used in |
 | --- | --- | --- |
 | `Fp` | the canonical value as 8 little-endian bytes: `Fp::to_bytes`. `Fp::from_bytes` is `None` for a value `≥ p` and never reduces; serde goes through both | artifacts, statements, keys |
 | `Fp2` | `c0` then `c1`, each as `Fp`'s 8 bytes: 16 bytes, `Fp2::to_bytes` and `Fp2::from_bytes` | proofs, statements |
+| `Fr` | the canonical value as 32 little-endian bytes: `Fr::to_bytes`. `Fr::from_bytes` is `None` for a value `≥ r` and never reduces | P2BN254's capacity (§6.2 of transcript.md) |
 
 `crates/field`'s `tests/arithmetic.rs` holds `+`, `−`, `×`, negation, inversion and both
 reductions to Rust's own `u128` remainder, `F_{p^2}`'s product to the schoolbook rule mod `p`, and
-2 to a non-square by Euler's criterion. The transcript's permutation is over `Fp`
-([transcript.md](transcript.md) §1).
+2 to a non-square by Euler's criterion; `tests/fr.rs` holds `Fr`'s `+`, `−`, `×` and negation to
+arkworks' Montgomery field over `r`, and its byte form and constructors to refusing every value
+`≥ r`. A64's permutation is over `Fp` ([transcript.md](transcript.md) §1), P2BN254's over `Fr`
+(§6).
 
 ## 2. Multilinear polynomials
 

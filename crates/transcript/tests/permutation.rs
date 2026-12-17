@@ -23,3 +23,18 @@ fn the_permutation_is_the_generators() {
     poseidon2_permute(&mut state);
     assert_eq!(state.map(Fp::to_u64), GENERATOR_KAT);
 }
+
+/// HorizenLabs' own Poseidon2-BN254 at `[0, 1, 2]`: `kats()` of
+/// `poseidon2_tests_bn256` in its `poseidon2.rs`, the reference the instance's
+/// constants are copied from. Every constant reaches every output lane.
+#[test]
+fn the_bn254_permutation_is_horizenlabs() {
+    let mut state = [0, 1, 2].map(|i| field::Fr::from_canonical([i, 0, 0, 0]).unwrap());
+    transcript::poseidon2_bn254_permute(&mut state);
+    let kat = [
+        "0x0bb61d24daca55eebcb1929a82650f328134334da98ea4f847f760054f4a3033",
+        "0x303b6f7c86d043bfcbcc80214f26a30277a15d3f74ca654992defe7ff8d03570",
+        "0x1ed25194542b12eef8617361c3ba7c52e660b145994427cc86296242cf766ec8",
+    ];
+    assert_eq!(state, kat.map(|h| field::Fr::from_hex(h).unwrap()));
+}

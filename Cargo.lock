@@ -406,6 +406,7 @@ dependencies = [
 name = "field"
 version = "0.1.0"
 dependencies = [
+ "ark-ff",
  "serde",
  "test-support",
 ]

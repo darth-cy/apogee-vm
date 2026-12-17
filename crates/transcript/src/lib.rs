@@ -5,7 +5,9 @@
 //! - the Poseidon2-A64-C5 permutation (§1);
 //! - Chiesa–Orrù's overwrite duplex, rate 8 and capacity 8, keyed by
 //!   [`PROTOCOL_ID`] (§2);
-//! - the typed messages, challenges, digests, snapshots and event log (§3).
+//! - the typed messages, challenges, digests, snapshots and event log (§3);
+//! - the wrap's suite, P2BN254: the same messages over Poseidon2-BN254, its
+//!   duplex packing three lanes to an `Fr` ([`Suite`]).
 //!
 //! `#![no_std]`: guests and the no_std verifier core link it.
 
@@ -14,7 +16,34 @@ extern crate alloc;
 use alloc::vec::Vec;
 use field::{Fp, Fp2};
 
+mod p2bn254;
 mod params;
+
+pub use p2bn254::{poseidon2_bn254_permute, P2BN254_PROTOCOL_ID};
+
+/// A transcript suite (`docs/spec/transcript.md`, Suites): what a lane is
+/// absorbed into, the permutation and its protocol identifier. The typed
+/// messages, their framing and the tags are the same under both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Suite {
+    /// Poseidon2-A64-C5 over `Fp`: every proof of layers 0 to 255.
+    A64,
+    /// Poseidon2-BN254 over `Fr`, three lanes an `Fr`: the wrap's proof, at
+    /// layer 256.
+    P2BN254,
+}
+
+impl Suite {
+    /// The suite of a proof at `layer`: A64 below `constants::MAX_LAYER`,
+    /// P2BN254 at it. No proof is made above it.
+    pub const fn at(layer: u32) -> Suite {
+        if layer < constants::MAX_LAYER {
+            Suite::A64
+        } else {
+            Suite::P2BN254
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Poseidon2-A64-C5 (§1.2): width 16, `x^3`, 6 full rounds, 42 partial rounds,
@@ -152,6 +181,66 @@ pub fn initial_state() -> [Fp; WIDTH] {
     state
 }
 
+/// Chiesa–Orrù's overwrite duplex (§2) over `W` lanes of `L`, the first `R`
+/// the rate, with its positions: the sponge every suite runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Duplex<L, const W: usize, const R: usize> {
+    state: [L; W],
+    /// Rate lanes written since the last permutation or squeeze.
+    absorbed: u8,
+    /// Rate lanes read since the last permutation; `R` when none is left.
+    squeezed: u8,
+}
+
+impl<L: Copy, const W: usize, const R: usize> Duplex<L, W, R> {
+    fn new(state: [L; W]) -> Self {
+        Duplex {
+            state,
+            absorbed: 0,
+            squeezed: R as u8,
+        }
+    }
+
+    /// Overwrite the next rate lane, permuting first when the rate is full.
+    fn absorb(&mut self, x: L, permute: fn(&mut [L; W])) {
+        if self.absorbed as usize == R {
+            permute(&mut self.state);
+            self.absorbed = 0;
+        }
+        self.state[self.absorbed as usize] = x;
+        self.absorbed += 1;
+        self.squeezed = R as u8;
+    }
+
+    /// Read the next rate lane, permuting first when none is left: the first
+    /// squeeze after an absorb always comes from a fresh permutation.
+    fn squeeze(&mut self, permute: fn(&mut [L; W])) -> L {
+        if self.squeezed as usize == R {
+            permute(&mut self.state);
+            self.squeezed = 0;
+        }
+        self.absorbed = 0;
+        self.squeezed += 1;
+        self.state[self.squeezed as usize - 1]
+    }
+}
+
+/// A transcript's sponge, under its suite.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sponge {
+    A64(Duplex<Fp, WIDTH, RATE>),
+    P2BN254(p2bn254::Packed),
+}
+
+impl Sponge {
+    fn suite(&self) -> Suite {
+        match self {
+            Sponge::A64(_) => Suite::A64,
+            Sponge::P2BN254(_) => Suite::P2BN254,
+        }
+    }
+}
+
 /// A record of one typed operation. Metadata only: the log never feeds the
 /// sponge, and a snapshot does not carry it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,31 +253,43 @@ pub enum TranscriptEvent {
     Challenge { tag: Tag },
 }
 
-/// A transcript's sponge state and duplex positions: exactly what resumes its
-/// stream. A deterministic function of the operations that produced it.
+/// A transcript's sponge state and duplex positions, under its suite:
+/// exactly what resumes its stream. A deterministic function of the
+/// operations that produced it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TranscriptSnapshot {
-    state: [Fp; WIDTH],
-    absorbed: u8,
-    squeezed: u8,
-}
+pub struct TranscriptSnapshot(Sponge);
 
 impl TranscriptSnapshot {
+    /// The suite it is under.
+    pub fn suite(&self) -> Suite {
+        self.0.suite()
+    }
+
+    /// Its A64 duplex. RX resumes and records only A64 sponges
+    /// (`docs/spec/transcript.md`, Suites): a P2BN254 snapshot asked for its
+    /// lanes is a caller error and panics.
+    fn a64(&self) -> &Duplex<Fp, WIDTH, RATE> {
+        match &self.0 {
+            Sponge::A64(d) => d,
+            Sponge::P2BN254(_) => panic!("a P2BN254 sponge has no A64 lanes: RX runs only A64"),
+        }
+    }
+
     /// The sponge's 16 lanes, the rate's 8 first.
     pub fn lanes(&self) -> [Fp; WIDTH] {
-        self.state
+        self.a64().state
     }
 
     /// Its absorb position: the rate lanes written since the last permutation
     /// or squeeze, 0 to [`RATE`].
     pub fn absorbed(&self) -> usize {
-        self.absorbed as usize
+        self.a64().absorbed as usize
     }
 
     /// Its squeeze position: the rate lanes read since the last permutation,
     /// [`RATE`] when none is left, as after any absorb.
     pub fn squeezed(&self) -> usize {
-        self.squeezed as usize
+        self.a64().squeezed as usize
     }
 
     /// The snapshot of a sponge that has only absorbed since its last
@@ -198,21 +299,17 @@ impl TranscriptSnapshot {
     /// position resumes from (`docs/spec/proof.md` §10.1), for G1 to G7
     /// only absorb.
     pub fn absorbing(state: [Fp; WIDTH], absorbed: usize) -> Option<TranscriptSnapshot> {
-        (absorbed <= RATE).then_some(TranscriptSnapshot {
+        (absorbed <= RATE).then_some(TranscriptSnapshot(Sponge::A64(Duplex {
             state,
             absorbed: absorbed as u8,
             squeezed: RATE as u8,
-        })
+        })))
     }
 }
 
-/// The Poseidon2-A64-C5 duplex transcript.
+/// The Poseidon2 duplex transcript, under its suite.
 pub struct Transcript {
-    state: [Fp; WIDTH],
-    /// Rate lanes written since the last permutation or squeeze.
-    absorbed: usize,
-    /// Rate lanes read since the last permutation; `RATE` when none is left.
-    squeezed: usize,
+    sponge: Sponge,
     events: Vec<TranscriptEvent>,
 }
 
@@ -220,37 +317,42 @@ pub struct Transcript {
 // has nothing to catch here.
 #[allow(clippy::new_without_default)]
 impl Transcript {
-    /// A fresh sponge: [`initial_state`], nothing absorbed or squeezed.
+    /// A fresh A64 sponge: [`initial_state`], nothing absorbed or squeezed.
     pub fn new() -> Transcript {
+        Transcript::of(Suite::A64)
+    }
+
+    /// A fresh sponge under `suite`.
+    pub fn of(suite: Suite) -> Transcript {
+        let sponge = match suite {
+            Suite::A64 => Sponge::A64(Duplex::new(initial_state())),
+            Suite::P2BN254 => Sponge::P2BN254(p2bn254::Packed::new()),
+        };
         Transcript {
-            state: initial_state(),
-            absorbed: 0,
-            squeezed: RATE,
+            sponge,
             events: Vec::new(),
         }
     }
 
-    /// Overwrite the next rate lane, permuting first when the rate is full.
-    fn absorb(&mut self, x: Fp) {
-        if self.absorbed == RATE {
-            poseidon2_permute(&mut self.state);
-            self.absorbed = 0;
-        }
-        self.state[self.absorbed] = x;
-        self.absorbed += 1;
-        self.squeezed = RATE;
+    /// The suite it is under.
+    pub fn suite(&self) -> Suite {
+        self.sponge.suite()
     }
 
-    /// Read the next rate lane, permuting first when none is left: the first
-    /// squeeze after an absorb always comes from a fresh permutation.
-    fn squeeze(&mut self) -> Fp {
-        if self.squeezed == RATE {
-            poseidon2_permute(&mut self.state);
-            self.squeezed = 0;
+    fn absorb(&mut self, x: Fp) {
+        match &mut self.sponge {
+            Sponge::A64(d) => d.absorb(x, poseidon2_permute),
+            Sponge::P2BN254(p) => p.absorb(x),
         }
-        self.absorbed = 0;
-        self.squeezed += 1;
-        self.state[self.squeezed - 1]
+    }
+
+    /// Two lanes, a challenge's or a quarter of a digest: A64's next two,
+    /// P2BN254's next `Fr`'s two halves.
+    fn squeeze_pair(&mut self) -> [Fp; 2] {
+        match &mut self.sponge {
+            Sponge::A64(d) => [d.squeeze(poseidon2_permute), d.squeeze(poseidon2_permute)],
+            Sponge::P2BN254(p) => p.squeeze_pair(),
+        }
     }
 
     /// The two lanes every message opens with. A tag is a small constant and a
@@ -303,38 +405,34 @@ impl Transcript {
         });
     }
 
-    /// Absorb `tag` and draw one challenge in `F_{p^2}`: two lanes of a fresh
-    /// permutation, `c0` then `c1`.
+    /// Absorb `tag` and draw one challenge in `F_{p^2}`, `c0` then `c1`: two
+    /// lanes of a fresh permutation, or under P2BN254 the halves of one `Fr`.
     pub fn challenge(&mut self, tag: Tag) -> Fp2 {
         self.absorb(Fp::from_u64(tag));
-        let c = Fp2 {
-            c0: self.squeeze(),
-            c1: self.squeeze(),
-        };
+        let [c0, c1] = self.squeeze_pair();
         self.events.push(TranscriptEvent::Challenge { tag });
-        c
+        Fp2 { c0, c1 }
     }
 
-    /// End a digest sponge: the eight rate lanes of one more permutation.
+    /// End a digest sponge: the eight rate lanes of one more permutation, or
+    /// under P2BN254 the halves of four `Fr`.
     pub fn digest(mut self) -> Digest {
-        core::array::from_fn(|_| self.squeeze())
+        let mut out = [Fp::ZERO; RATE];
+        for pair in out.chunks_exact_mut(2) {
+            pair.copy_from_slice(&self.squeeze_pair());
+        }
+        out
     }
 
-    /// Capture the sponge state and both positions.
+    /// Capture the sponge state and its positions.
     pub fn snapshot(&self) -> TranscriptSnapshot {
-        TranscriptSnapshot {
-            state: self.state,
-            absorbed: self.absorbed as u8,
-            squeezed: self.squeezed as u8,
-        }
+        TranscriptSnapshot(self.sponge)
     }
 
     /// Resume a transcript from a snapshot, with an empty event log.
     pub fn restore(s: &TranscriptSnapshot) -> Transcript {
         Transcript {
-            state: s.state,
-            absorbed: s.absorbed as usize,
-            squeezed: s.squeezed as usize,
+            sponge: s.0,
             events: Vec::new(),
         }
     }
@@ -346,13 +444,19 @@ impl Transcript {
 }
 
 // ---------------------------------------------------------------------------
-// Snapshot serde (§3): `(lanes, absorbed, squeezed)`, each lane `Fp`'s 8
-// canonical bytes, so a snapshot is a fixed 130 bytes under postcard.
+// Snapshot serde (§3): an A64 snapshot's `(lanes, absorbed, squeezed)`, each
+// lane `Fp`'s 8 canonical bytes, so a snapshot is a fixed 130 bytes under
+// postcard. A P2BN254 snapshot has no wire form.
 // ---------------------------------------------------------------------------
 
 impl serde::Serialize for TranscriptSnapshot {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        (self.state, self.absorbed, self.squeezed).serialize(s)
+        let Sponge::A64(d) = &self.0 else {
+            return Err(serde::ser::Error::custom(
+                "a P2BN254 snapshot has no wire form",
+            ));
+        };
+        (d.state, d.absorbed, d.squeezed).serialize(s)
     }
 }
 
@@ -368,11 +472,11 @@ impl<'de> serde::Deserialize<'de> for TranscriptSnapshot {
         if a > RATE || !(1..=RATE).contains(&q) || (a > 0 && q < RATE) {
             return Err(D::Error::custom("malformed transcript snapshot"));
         }
-        Ok(TranscriptSnapshot {
+        Ok(TranscriptSnapshot(Sponge::A64(Duplex {
             state,
             absorbed,
             squeezed,
-        })
+        })))
     }
 }
 
@@ -385,7 +489,11 @@ impl<'de> serde::Deserialize<'de> for TranscriptSnapshot {
 /// `PUBLIC_INPUT_STREAM` and the input for `d_in` or `PUBLIC_OUTPUT_STREAM`
 /// and the output for `d_out`.
 pub fn string_digest(tag: Tag, bytes: &[u8]) -> Digest {
-    let mut t = Transcript::new();
+    string_digest_in(Suite::A64, tag, bytes)
+}
+
+fn string_digest_in(suite: Suite, tag: Tag, bytes: &[u8]) -> Digest {
+    let mut t = Transcript::of(suite);
     t.append_bytes(tag, bytes);
     t.digest()
 }
@@ -398,22 +506,28 @@ pub fn string_digest(tag: Tag, bytes: &[u8]) -> Digest {
 /// and never a string, and a block's claim is the same 8 lanes whatever the
 /// strings' lengths.
 pub fn io_digest(public_input: &[u8], public_output: &[u8]) -> Digest {
-    io_digest_of(
-        &string_digest(
-            constants::transcript_tags::PUBLIC_INPUT_STREAM,
-            public_input,
-        ),
-        &string_digest(
-            constants::transcript_tags::PUBLIC_OUTPUT_STREAM,
-            public_output,
-        ),
+    io_digest_in(Suite::A64, public_input, public_output)
+}
+
+/// [`io_digest`] with each of its three sponges under `suite`: what G6
+/// absorbs in a proof under it (`docs/spec/transcript.md`, Suites).
+pub fn io_digest_in(suite: Suite, public_input: &[u8], public_output: &[u8]) -> Digest {
+    use constants::transcript_tags::{PUBLIC_INPUT_STREAM, PUBLIC_OUTPUT_STREAM};
+    io_digest_of_in(
+        suite,
+        &string_digest_in(suite, PUBLIC_INPUT_STREAM, public_input),
+        &string_digest_in(suite, PUBLIC_OUTPUT_STREAM, public_output),
     )
 }
 
 /// [`io_digest`] from the two strings' digests, `d_in` and `d_out`: what a
 /// node holding them, and no string, computes.
 pub fn io_digest_of(d_in: &Digest, d_out: &Digest) -> Digest {
-    let mut t = Transcript::new();
+    io_digest_of_in(Suite::A64, d_in, d_out)
+}
+
+fn io_digest_of_in(suite: Suite, d_in: &Digest, d_out: &Digest) -> Digest {
+    let mut t = Transcript::of(suite);
     let mut message = [Fp::ZERO; 16];
     message[..8].copy_from_slice(d_in);
     message[8..].copy_from_slice(d_out);

@@ -1,19 +1,28 @@
 # The transcript
 
-Every challenge in the protocol is drawn from a Poseidon2 duplex sponge over the A64-C5 field
-through a typed message layer. This page specifies the permutation and where its parameters come
-from, the sponge, the framing and every tag, and §5 states what the construction claims.
-Implementation: `crates/transcript`, `#![no_std]`, over `crates/field`
-([primitives.md](primitives.md) §1).
+Every challenge in the protocol is drawn from a Poseidon2 duplex sponge through a typed message
+layer. This page specifies the permutations and where their parameters come from, the sponges, the
+framing and every tag, and §5 and §6.3 state what the constructions claim. Implementation:
+`crates/transcript`, `#![no_std]`, over `crates/field` ([primitives.md](primitives.md) §1).
 
-**Suites.** A **transcript suite** fixes what a lane is, the permutation and its `PROTOCOL_ID`, the
-sponge, the framing and the tag table; a proof's every transcript, and every digest it absorbs, is
-under one suite. This page is the suite **A64**: lanes in `Fp`, challenges in `Fp2`,
-Poseidon2-A64-C5. Every proof of layers 0 to 255 is under A64 — an app's block and every recursion
-node ([proof.md](proof.md) §2) — so a node evaluates the hash its children were proved under. A
-suite for the wrap's proof, whose hash a pairing circuit evaluates, would be another page with its
-own `PROTOCOL_ID`; none exists. G1's message, `[PROTOCOL_VERSION, layer]`, names the format and the
-layer, not the suite, which the `PROTOCOL_ID` separates.
+**Suites.** A **transcript suite** fixes the permutation, its field and its `PROTOCOL_ID`, and the
+sponge that absorbs lanes into it; the typed messages, their framing and the tags (§3, §4) are
+every suite's, lane for lane. There are two, `transcript::Suite`, and a proof's **layer** fixes
+which (`Suite::at`):
+
+- **A64**, §1–§5, at layers 0 to 255: an app's block and every recursion node
+  ([proof.md](proof.md) §2). Poseidon2-A64-C5 over `Fp`.
+- **P2BN254**, §6, at layer 256, the wrap's, whose transcripts a pairing circuit over BN254
+  evaluates. Poseidon2 over BN254's scalar field, three lanes packed into each element.
+
+Under the layer's suite run every sponge of the proof's own stream: the global transcript G1–G9,
+the three sponges of the `io_digest` G6 absorbs, each shard transcript and so its digest (S5), and
+each batch transcript with the opening in it ([proof.md](proof.md) §2, §4, §5.2). A key's own digests, its identity and circuit digests
+([program.md](program.md) §8), are A64's at every layer: a key is built before any layer is
+chosen, and G5 absorbs its identity's 8 lanes under either suite. RX runs only A64, so a node
+evaluates the hash its children were proved under: no node verifies a layer-256 proof, and the
+global sponge a node's records carry is an A64 sponge ([proof.md](proof.md) §10.1). G1's message,
+`[PROTOCOL_VERSION, layer]`, names the format and the layer; the `PROTOCOL_ID` separates the suites.
 
 ## 1. Poseidon2-A64-C5
 
@@ -75,7 +84,7 @@ absorb(x):  if a = 8: permute, a ← 0;   state[a] ← x; a ← a + 1;   s ← 8
 squeeze():  if s = 8: permute, s ← 0;   a ← 0;   s ← s + 1; return state[s − 1]
 ```
 
-`PROTOCOL_ID = "apogee-vm/transcript-a64-c5/v1"`, 30 bytes in lanes 8–12. This is Chiesa and
+`PROTOCOL_ID = "apogee-vm/transcript-a64-c5/v1"`, 30 bytes in lanes 8–12 (A64's; P2BN254's is §6.2's). This is Chiesa and
 Orrù's duplex sponge [CO25, Construction 3.3], as spongefish implements it in `DuplexSponge`:
 
 - Absorption overwrites the rate lanes in order, which the duplex makes as secure as adding into
@@ -124,7 +133,8 @@ tag of two kinds would make `append_bytes(T, b"")` and `append_scalars(T, [])` t
 
 `snapshot()` captures the state and both positions, and `Transcript::restore` resumes the same
 stream. Its serde form is `([Fp; 16], a: u8, s: u8)`, each lane in `Fp`'s 8 canonical bytes, so a
-snapshot is a fixed 130 bytes under `postcard`. Decoding refuses a lane at or above `p` and
+snapshot is a fixed 130 bytes under `postcard`; a P2BN254 snapshot has none, and serializing one
+fails. Decoding refuses a lane at or above `p` and
 the positions the duplex never reaches: `a > 8`, `s` outside `1..=8`, or `a > 0` with `s < 8`. A
 shard transcript, and a batch transcript too, is no restored global sponge but a fresh one whose
 first message carries the global state digest ([proof.md](proof.md) §4, §5.2).
@@ -249,6 +259,104 @@ matrix, so the generation itself has to be verifiable [JLS26].
   absorbs the proof's layer, and a recursion node, which evaluates this hash, verifies only proofs
   of lower layers, so it never computes a challenge of its own proof's stream
   ([proof.md](proof.md) §2).
+
+## 6. The suite P2BN254
+
+The wrap's suite: §3's typed messages and §4's tags, the same lanes in the same order, absorbed into
+a Poseidon2 sponge over `Fr`, BN254's scalar field, which a pairing circuit over BN254 computes in
+its native field. Implementation: `crates/transcript/src/p2bn254.rs`, over `field::Fr`
+([primitives.md](primitives.md) §1).
+
+### 6.1 The permutation
+
+| | |
+| --- | --- |
+| field | `Fr`: the integers mod `r = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001`, BN254's group order, a 254-bit prime |
+| width | `t = 3`: rate 2, capacity 1 |
+| S-box | `x^5`, a permutation of `Fr` because `5 ∤ r − 1` |
+| rounds | `R_F = 8` full rounds, 4 before and 4 after `R_P = 56` partial rounds |
+| external layer | `M_E = circ(2, 1, 1)` |
+| internal layer | `M_I = [[2,1,1],[1,2,1],[1,1,3]] = J + diag(1, 1, 2)` |
+| constants | 64 rows of 3 round constants, `RC3` |
+
+```text
+E(s): s_i ← s_i + (s_0 + s_1 + s_2)                              = M_E · s
+I(s): s_2 ← 2·s_2, then s_i ← s_i + (s_0 + s_1 + s_2), the sum before the doubling   = M_I · s
+
+poseidon2_bn254_permute(s):
+  s ← E(s)
+  rows 0–3:    s_i ← (s_i + c_{r,i})^5, every lane;   s ← E(s)
+  rows 4–59:   s_0 ← (s_0 + c_{r,0})^5;               s ← I(s)
+  rows 60–63:  s_i ← (s_i + c_{r,i})^5, every lane;   s ← E(s)
+
+poseidon2_bn254_permute([0, 1, 2]) = [
+  0x0bb61d24daca55eebcb1929a82650f328134334da98ea4f847f760054f4a3033,
+  0x303b6f7c86d043bfcbcc80214f26a30277a15d3f74ca654992defe7ff8d03570,
+  0x1ed25194542b12eef8617361c3ba7c52e660b145994427cc86296242cf766ec8 ]
+```
+
+**Every parameter is HorizenLabs'.** This is the Poseidon2 authors' reference instance for BN254,
+`POSEIDON2_BN256_PARAMS` (`t = 3`, `d = 5`, 8 full and 56 partial rounds) in
+`plain_implementations/src/poseidon2/poseidon2_instance_bn256.rs` of
+`github.com/HorizenLabs/poseidon2` at commit `055bde3f4782731ba5f5ce5888a440a94327eaf3`, the commit
+§1.2's generator is taken at. `M_E` and `M_I` are its `t = 3` layers, `MAT_DIAG3_M_1 = [1, 1, 2]`,
+and `c_{r,i}` its `RC3[r][i]`, whose partial rows 4–59 are zero at lanes 1 and 2. `p2bn254.rs` holds
+the 80 others value for value, in its order, as it prints them; `tests/permutation.rs` holds the
+permutation to the reference's own answer above, `kats()` of its `poseidon2_tests_bn256`, which
+every constant reaches. Nothing is re-derived here.
+
+### 6.2 The sponge
+
+```text
+state [Fr; 3]: lanes 0–1 the rate, 2 the capacity; held: the lanes absorbed since the last Fr, 0 to 2
+
+new():         rate ← 0; capacity ← PROTOCOL_ID, its 31 bytes read as one little-endian integer;
+               a ← 0; s ← 2; nothing held
+absorb(x):     x an Fp lane of §3. Hold it; at a third, x_2, with x_0 and x_1 held:
+               absorb_fr(x_0 + x_1·2^64 + x_2·2^128), nothing held
+absorb_fr(y):  if a = 2: permute, a ← 0;   state[a] ← y; a ← a + 1;   s ← 2
+squeeze():     if one or two lanes are held: absorb_fr of them as above, a missing x_i 0, nothing held;
+               if s = 2: permute, s ← 0;   a ← 0;   s ← s + 1;   y ← state[s − 1]
+               return (y mod 2^127) mod p, then ⌊y / 2^127⌋ mod p
+```
+
+`PROTOCOL_ID = "apogee-vm/transcript-p2bn254/v1"`, `P2BN254_PROTOCOL_ID`: 31 bytes, so the capacity
+starts below `2^248 < r`. `absorb_fr` and the squeeze are §2's duplex over `Fr` at rate 2. Each `x_i`
+is a canonical `Fp` lane (§3), so a packed value is below `2^192 < r`, canonical; `y` is canonical,
+below `r < 2^254`, so both halves are below `2^127` and a `u128` reduction takes each.
+
+§3's typed layer runs over these unchanged: its lanes, framing, tags and order, and
+
+```text
+challenge(tag):  absorb(tag); (c0, c1) ← squeeze(); return Fp2 { c0, c1 }
+digest():        the 8 lanes of four squeezes in order, squeeze i giving lanes 2i and 2i + 1
+```
+
+So a challenge is one `Fr`, its low half `c0`; a digest is four, and keeps A64's 8 lanes, so
+`Digest`, G5, G6, O2 and every other digest message has one width under both suites.
+
+**Packing** runs across message boundaries: a lane is held only until the third arrives or a
+squeeze comes, and only a squeeze absorbs a partial `Fr`. Its zero lanes are never read as a
+message: the last lane before a challenge's squeeze is that challenge's tag, which is not 0 (§4),
+and the last before a digest's ends a framed message, past which a zero lane would have to be a
+tag. So the packed stream decodes to §3's lane stream, and §2's conditions for [CO25] carry over.
+
+`snapshot()` captures the three `Fr`, both positions and the held lanes, and `Transcript::restore`
+resumes the same stream; a P2BN254 snapshot has no wire form (§3).
+
+### 6.3 Claims
+
+- **Classical only.** The suite serves a pairing proof, which no quantum claim covers; §5.1's
+  quantum figures are A64's.
+- **Sponge and digests.** The capacity is one `Fr`, about 254 bits: an inner collision, and so a
+  digest collision, takes about `2^127` permutation calls.
+- **Challenges.** A uniform `y` gives no challenge value a probability above `(1 + 2^−63.2)/p^2`
+  (each half takes every residue at most `⌈2^127/p⌉` or `⌈(r/2^127)/p⌉` times), so a draw costs a
+  bad set of density `ε` at most `ε·(1 + 2^−63.2)`: every soundness term of the wrap's proof is
+  A64's, to that factor.
+- **Not claimed.** The rounds are the reference's for 128 bits at `t = 3` [GKS23]; §5.2's four extra
+  full rounds answer [MR26] for A64's `M_E` and are not applied here, and how [MR26] reaches
+  `M_E = circ(2, 1, 1)`, which fixes every state of zero sum, is not examined.
 
 ### References
 

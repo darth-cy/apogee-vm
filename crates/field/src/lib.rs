@@ -1,13 +1,19 @@
 #![no_std]
-//! The A64-C5 field and its quadratic extension, specified in
-//! `docs/spec/primitives.md` §1:
+//! The A64-C5 field, its quadratic extension and BN254's scalar field,
+//! specified in `docs/spec/primitives.md` §1:
 //!
 //! - [`Fp`], the integers mod `p = 2^64 − 59`: the base field, every witness
 //!   value and every gate literal;
 //! - [`Fp2`], `F_p[x]/(x^2 − 2)`: the challenge field, every transcript
-//!   challenge and every value a challenge reaches.
+//!   challenge and every value a challenge reaches;
+//! - [`Fr`], BN254's scalar field: the lanes of the wrap's transcript suite,
+//!   P2BN254.
 //!
 //! `#![no_std]`, so guests and the no_std verifier core can link it.
+
+mod fr;
+
+pub use fr::Fr;
 
 use core::ops::{Add, AddAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 

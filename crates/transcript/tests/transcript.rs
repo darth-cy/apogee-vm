@@ -7,12 +7,24 @@ use constants::transcript_tags::{
     PUBLIC_INPUTS, PUBLIC_INPUT_STREAM, PUBLIC_OUTPUT_STREAM, SUMCHECK_CHALLENGE, SUMCHECK_ROUND,
     WITNESS_DIGEST,
 };
-use field::{Fp, Fp2, A64_C5};
+use field::{Fp, Fp2, Fr, A64_C5};
 use test_support::Rng;
 use transcript::{
-    initial_state, io_digest, io_digest_of, poseidon2_permute, string_digest, Transcript,
-    TranscriptEvent, TranscriptSnapshot, PROTOCOL_ID, RATE, WIDTH,
+    initial_state, io_digest, io_digest_of, poseidon2_bn254_permute, poseidon2_permute,
+    string_digest, Suite, Transcript, TranscriptEvent, TranscriptSnapshot, P2BN254_PROTOCOL_ID,
+    PROTOCOL_ID, RATE, WIDTH,
 };
+
+/// A suite's sponge as a reference writes it, absorbing and squeezing lanes.
+trait Model {
+    fn absorb(&mut self, input: &[Fp]);
+    fn squeeze(&mut self, output: &mut [Fp]);
+
+    fn message(&mut self, tag: u64, n: usize, payload: &[Fp]) {
+        self.absorb(&[Fp::from_u64(tag), Fp::from_u64(n as u64)]);
+        self.absorb(payload);
+    }
+}
 
 /// Chiesa–Orrù's duplex as spongefish writes it (`DuplexSponge`: slice absorb
 /// and squeeze over `absorb_pos` and `squeeze_pos`), started from §2's state
@@ -37,7 +49,9 @@ impl Co25 {
             squeeze_pos: RATE,
         }
     }
+}
 
+impl Model for Co25 {
     fn absorb(&mut self, mut input: &[Fp]) {
         if input.is_empty() {
             return;
@@ -73,10 +87,77 @@ impl Co25 {
             output = rest;
         }
     }
+}
 
-    fn message(&mut self, tag: u64, n: usize, payload: &[Fp]) {
-        self.absorb(&[Fp::from_u64(tag), Fp::from_u64(n as u64)]);
-        self.absorb(payload);
+/// P2BN254 as `docs/spec/transcript.md`'s Suites write it: §3's lanes three
+/// to an `Fr`, `x_0 + x_1·2^64 + x_2·2^128`, a partial one zero-filled before
+/// a squeeze, into spongefish's duplex over `Fr` at rate 2, the protocol
+/// identifier in the capacity; each `Fr` squeezed split into its two 127-bit
+/// halves, each mod `p` by Rust's own remainder. Shares the permutation and
+/// `Fr` with the crate.
+struct P2 {
+    held: Vec<Fp>,
+    state: [Fr; 3],
+    absorb_pos: usize,
+    squeeze_pos: usize,
+}
+
+impl P2 {
+    fn new() -> P2 {
+        let mut id = [0u8; 32];
+        id[..31].copy_from_slice(P2BN254_PROTOCOL_ID);
+        let id = Fr::from_bytes(&id).unwrap();
+        P2 {
+            held: Vec::new(),
+            state: [Fr::ZERO, Fr::ZERO, id],
+            absorb_pos: 0,
+            squeeze_pos: 2,
+        }
+    }
+
+    fn pack(&mut self) {
+        self.held.resize(3, Fp::ZERO);
+        let lanes = self.held.drain(..).map(Fp::to_u64).collect::<Vec<_>>();
+        self.squeeze_pos = 2;
+        if self.absorb_pos == 2 {
+            poseidon2_bn254_permute(&mut self.state);
+            self.absorb_pos = 0;
+        }
+        self.state[self.absorb_pos] =
+            Fr::from_canonical([lanes[0], lanes[1], lanes[2], 0]).unwrap();
+        self.absorb_pos += 1;
+    }
+}
+
+impl Model for P2 {
+    fn absorb(&mut self, input: &[Fp]) {
+        for &x in input {
+            self.held.push(x);
+            if self.held.len() == 3 {
+                self.pack();
+            }
+        }
+    }
+
+    fn squeeze(&mut self, output: &mut [Fp]) {
+        if !self.held.is_empty() {
+            self.pack();
+        }
+        self.absorb_pos = 0;
+        for pair in output.chunks_mut(2) {
+            if self.squeeze_pos == 2 {
+                poseidon2_bn254_permute(&mut self.state);
+                self.squeeze_pos = 0;
+            }
+            let y = self.state[self.squeeze_pos].to_bytes();
+            self.squeeze_pos += 1;
+            let low = u128::from_le_bytes(y[..16].try_into().unwrap());
+            let high = u128::from_le_bytes(y[16..].try_into().unwrap());
+            let halves = [low % (1 << 127), high << 1 | low >> 127];
+            for (lane, half) in pair.iter_mut().zip(halves) {
+                *lane = Fp::from_canonical((half % A64_C5 as u128) as u64).unwrap();
+            }
+        }
     }
 }
 
@@ -84,9 +165,21 @@ impl Co25 {
 /// closing digest agree on seeded scripts whose messages straddle the rate.
 #[test]
 fn the_duplex_is_chiesa_orrus() {
+    conforms(Suite::A64, Co25::new);
+}
+
+/// P2BN254 is the same messages packed three lanes an `Fr`, each challenge
+/// one `Fr`'s halves and the digest four `Fr`'s, on the same scripts, which
+/// end messages and squeeze at every offset of the packing and the rate.
+#[test]
+fn p2bn254_packs_three_lanes_an_fr_and_splits_each_fr_in_two() {
+    conforms(Suite::P2BN254, P2::new);
+}
+
+fn conforms<M: Model>(suite: Suite, new: fn() -> M) {
     let mut rng = Rng::new(20261107);
     for _ in 0..64 {
-        let (mut t, mut model) = (Transcript::new(), Co25::new());
+        let (mut t, mut model) = (Transcript::of(suite), new());
         for _ in 0..(rng.next_u64() % 24) {
             let len = (rng.next_u64() % 19) as usize;
             match rng.next_u64() % 4 {
@@ -333,4 +426,27 @@ fn the_initial_state_is_the_fresh_sponges() {
     let mut permuted = state;
     poseidon2_permute(&mut permuted);
     assert_eq!(Transcript::new().digest()[..], permuted[..RATE]);
+}
+
+/// Under P2BN254 a snapshot resumes the stream too, the lanes held for the
+/// next `Fr` among it, though it has no wire form; and the layer fixes the
+/// suite, A64 to 255 and P2BN254 at 256.
+#[test]
+fn a_p2bn254_snapshot_resumes_and_the_layer_fixes_the_suite() {
+    for cut in 0..12 {
+        let mut original = Transcript::of(Suite::P2BN254);
+        for i in 0..cut {
+            let _ = step(&mut original, i);
+        }
+        let snapshot = original.snapshot();
+        assert_eq!(snapshot.suite(), Suite::P2BN254);
+        assert!(postcard::to_slice(&snapshot, &mut [0u8; 256]).is_err());
+        let mut resumed = Transcript::restore(&snapshot);
+        for i in cut..12 {
+            assert_eq!(step(&mut original, i), step(&mut resumed, i), "cut {cut}");
+        }
+        assert_eq!(original.digest(), resumed.digest(), "cut {cut}");
+    }
+    let suites = [0, 1, 255, 256].map(Suite::at);
+    assert_eq!(suites, [Suite::A64, Suite::A64, Suite::A64, Suite::P2BN254]);
 }
