@@ -163,11 +163,13 @@ pub fn verify_block(
 /// Verify a **final proof** (`docs/spec/proof.md` §10.4): the block of the
 /// top node of a recursion tree, `block` under `vk` with statement `public`,
 /// and `claim`, the one block claim under it: a final proof covers one
-/// block. `admitted` is the verifier's list of admitted identities, from a
-/// channel the prover does not control, as a block's identity is
-/// (`docs/spec/proof.md` §1). The final verifier accepts the whole final
-/// proof or nothing: no part of it, and no proof below its top, is an
-/// answer.
+/// block. `admitted` is the verifier's list of admitted identities, the
+/// leaf's and the join's, from a channel the prover does not control, as a
+/// block's identity is (`docs/spec/proof.md` §1): whoever accepts the final
+/// proof pins it, and on Ethereum that is the app's verifier contract, which
+/// holds the list's digest `fam` for its core release. The final verifier
+/// accepts the whole final proof or nothing: no part of it, and no proof
+/// below its top, is an answer.
 ///
 /// It refuses, in order, with the first that fails:
 ///
@@ -197,8 +199,6 @@ pub fn verify_final(
     public: &PublicInputs,
     claim: &BlockClaim,
 ) -> Result<(), VerifyError> {
-    // TODO: the Ethereum wrapper will fix `admitted`, the leaf's and the
-    // join's identities; until then the caller passes them.
     let statement = VerifyError::Statement;
     // F1. The top proof is of an admitted program.
     if !admitted.contains(&vk.identity) {

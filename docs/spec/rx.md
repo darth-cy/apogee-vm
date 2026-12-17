@@ -23,10 +23,9 @@ its data mode (§5.4), a `CHECK` whose coordinate a port carries, which the recu
 opening draws with ([recursion.md](recursion.md) §5.1), among them: `rx_check` pairs its port, the
 executor draws at it, and `recursion::Builder::chal_eval_at` emits it.
 
-**Not here.** `SETUP_EVAL`, family 33, serves only the Groth16 wrap and waits for that pathway's
-decision. The sampler `RX_CHAL` proves, the paper's own unranking of a uniform index into the whole
-shell drawn from three lanes (§2.4), is specified with Akita-R in [pcs.md](pcs.md) §2 (R8), and
-`pcs_verify::sample::Shell` draws it natively (§9).
+**Not here.** The sampler `RX_CHAL` proves, the paper's own unranking of a uniform index into the
+whole shell drawn from three lanes (§2.4), is specified with Akita-R in [pcs.md](pcs.md) §2 (R8),
+and `pcs_verify::sample::Shell` draws it natively (§9).
 
 ## 1. The call and its families
 
@@ -805,6 +804,3 @@ the `RX_ARITH` ops that compute its coordinate and its `OUT1`.
   a nonce at which any coordinate's `N` reaches `K·|C_0|`. These rows could not have checked that
   shuffle: its positions are read from an array every earlier draw swapped, and RX's stores are
   written once.
-- **`SETUP_EVAL`**, family 33, waits for the Groth16 decision, and with it the building of the
-  virtual table with challenge parameters and the sum over halving lists, `EqChallenges` and
-  `TreeSum`, which [gkr.md](gkr.md) §2.1 and §3 specify for it.
