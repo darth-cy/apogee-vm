@@ -284,12 +284,12 @@ fn a_block_s_openings_are_the_specs_layout() {
         at += 4 + opening.len();
     }
     assert_eq!(b.len(), at);
-    // The empty opening: no fold, then the terminal — its tensor's partials
-    // and rounds, its partials, nonce, response (its encoding's byte and an
-    // empty Rice code), quotients and scan, and its merge's rounds and `s*`.
+    // The empty opening: no prefix value or fold, then the terminal — its
+    // tensor's partials and rounds, its partials, nonce, response (a byte and
+    // an empty Rice code), quotients and scan, and its merge's rounds and `s*`.
     assert_eq!(
         opening_bytes(&Opening::default()).len(),
-        4 + (2 * 16 + 4) + 4 + 4 + (1 + 4) + 4 + (16 + 4 + 16) + (4 + 16)
+        4 + 4 + (2 * 16 + 4) + 4 + 4 + (1 + 4) + 4 + (16 + 4 + 16) + (4 + 16)
     );
 }
 
@@ -598,11 +598,11 @@ fn an_opening_of_two_slices_round_trips() {
     let proof = one_fold_opening();
     let b = opening_bytes(&proof);
     let u32_at = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
-    // The fold count and the tensor's presence byte, then the opening: its
-    // payload count, then each payload's count and lanes.
-    assert_eq!(u32_at(0), 1);
-    assert_eq!(u32_at(5), 2, "two opening payloads");
-    for (at, lane) in [(9, 1), (9 + 4 + 16 * 8, 2)] {
+    // No prefix value, the fold count and the tensor's presence byte, then
+    // the opening: its payload count, then each payload's count and lanes.
+    assert_eq!((u32_at(0), u32_at(4)), (0, 1));
+    assert_eq!(u32_at(9), 2, "two opening payloads");
+    for (at, lane) in [(13, 1), (13 + 4 + 16 * 8, 2)] {
         assert_eq!(u32_at(at), 16);
         assert_eq!(&b[at + 4..at + 12], &Fp::from_u64(lane).to_bytes());
     }

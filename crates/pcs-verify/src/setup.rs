@@ -15,7 +15,8 @@
 //! `σ_S = Σ_p S[p]·ω(p)`, `ω(p)` the sum over every use of coefficient `p`, at
 //! `ℓ` into its entry, of the entry's column weight times `α^ℓ`. `ω` is fixed
 //! by `τ₁`, `α`, `r₂` and the layout, and lies in the first
-//! [`crate::params::SETUP_LEN`] coefficients (§5).
+//! [`crate::params::SETUP_LEN`] coefficients (§5). Akita-G's verifier reads
+//! the setup and computes `σ_S` itself ([`sigma_direct`], §9).
 //!
 //! The verifier takes `σ_S` from the prover, absorbs it, holds the fused
 //! check to it, and runs the scan: [`SETUP_VARS`] rounds of degree 2 for
@@ -44,7 +45,7 @@ use transcript::Transcript;
 use crate::params::{SETUP_LEN, SETUP_VARS};
 use crate::proof::{Merge, Scan};
 use crate::relation::{terms, Kind, Public};
-use crate::ring::powers;
+use crate::ring::{eval, powers};
 use crate::verify::{absorb_rounds, check, replay, Contraction, Error};
 
 /// A setup claim (`docs/spec/pcs.md` §7.3): `S̃(ρ) = s`, `S̃` the setup
@@ -67,6 +68,41 @@ pub struct SetupClaim<const N: usize = SETUP_VARS> {
 /// [`terms`] maps it, `p·δ̂ + u` for column `p·δ + u`. Reads no setup: the
 /// reference every evaluation of `ω̃` is held to.
 pub fn weight_dense(p: &Public, eq_rows: &[Fp2], r2: &[Fp2]) -> Vec<Fp2> {
+    let views = columns(p, eq_rows, r2);
+    let len = views.iter().map(|((n, m, d), _)| n * m * d).max();
+    let alpha = powers(p.alpha, views.iter().map(|(k, _)| k.2).max().unwrap_or(0));
+    let mut omega = vec![Fp2::ZERO; len.unwrap_or(0)];
+    for ((_, _, d), columns) in &views {
+        for (e, &c) in columns.iter().enumerate() {
+            if c != Fp2::ZERO {
+                for (o, &a) in omega[e * d..(e + 1) * d].iter_mut().zip(&alpha) {
+                    *o += c * a;
+                }
+            }
+        }
+    }
+    omega
+}
+
+/// `σ_S` read from the setup, `p.setup` (Akita-G's direct mode,
+/// `docs/spec/pcs.md` §9): each view entry at `α`, once a distinct view,
+/// against its column weight, the weights [`weight_dense`] spreads.
+pub fn sigma_direct(p: &Public, eq_rows: &[Fp2], r2: &[Fp2]) -> Fp2 {
+    let views = columns(p, eq_rows, r2);
+    let alpha = powers(p.alpha, views.iter().map(|(k, _)| k.2).max().unwrap_or(0));
+    let mut sigma = Fp2::ZERO;
+    for ((_, _, d), columns) in &views {
+        for (e, &c) in columns.iter().enumerate().filter(|(_, &c)| c != Fp2::ZERO) {
+            sigma += c * eval(&p.setup[e * d..(e + 1) * d], &alpha);
+        }
+    }
+    sigma
+}
+
+/// Per distinct setup view `(rows, width, d)`, every entry's column weight:
+/// each setup term of [`terms`], its scale times its chunk's pattern against
+/// `eq(r₂, ·)` under its row's weight, summed into its entry.
+fn columns(p: &Public, eq_rows: &[Fp2], r2: &[Fp2]) -> Vec<((usize, usize, usize), Vec<Fp2>)> {
     // Each chunk under its pattern at r₂, as the walk weighs it.
     let chunks = Contraction::new(p, None, r2);
     // Per distinct view, `(rows, width, d)`: every entry's column weight.
@@ -84,19 +120,7 @@ pub fn weight_dense(p: &Public, eq_rows: &[Fp2], r2: &[Fp2]) -> Vec<Fp2> {
             views[v].1[e.index()] += eq_rows[row] * w * chunks.at(chunk, pat);
         }
     });
-    let len = views.iter().map(|((n, m, d), _)| n * m * d).max();
-    let alpha = powers(p.alpha, views.iter().map(|(k, _)| k.2).max().unwrap_or(0));
-    let mut omega = vec![Fp2::ZERO; len.unwrap_or(0)];
-    for ((_, _, d), columns) in &views {
-        for (e, &c) in columns.iter().enumerate() {
-            if c != Fp2::ZERO {
-                for (o, &a) in omega[e * d..(e + 1) * d].iter_mut().zip(&alpha) {
-                    *o += c * a;
-                }
-            }
-        }
-    }
-    omega
+    views
 }
 
 mod weight;

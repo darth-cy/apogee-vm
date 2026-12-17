@@ -28,7 +28,7 @@ use alloc::vec::Vec;
 use core::ops::Range;
 
 use crate::budget::{Ledger, Refusal};
-use crate::relation::{setup_len, Layout, CHUNK};
+use crate::relation::{open_width, setup_len, slice_width, Layout, CHUNK};
 use crate::ring::{digit_top, full_digits};
 use crate::sample::Family;
 use crate::table::{L2_64, LINF};
@@ -76,6 +76,45 @@ pub const FAMILY_64: Family = Family {
     ones: 31,
     twos: 10,
 };
+
+/// The profile a batch is planned under (`docs/spec/pcs.md` §5, §9): Akita-R,
+/// whose verifier reads no setup, or Akita-G, the wrap layer's, whose
+/// verifier reads the setup and whose circuit pays for each setup ring
+/// element it scans.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Profile {
+    #[default]
+    R,
+    G,
+}
+
+impl Profile {
+    /// Blocks per outer slice after the root, and per opening slice: 32 and
+    /// [`OPEN_SLICE`] under Akita-R, 4 and 4 under Akita-G (§9).
+    pub fn slices(self) -> (usize, usize) {
+        match self {
+            Profile::R => (32, OPEN_SLICE),
+            Profile::G => (4, 4),
+        }
+    }
+
+    /// What the tail weighs a fold by: its bytes, or its circuit's
+    /// constraints.
+    fn fold(self, l: &Level) -> usize {
+        match self {
+            Profile::R => level_bytes(l),
+            Profile::G => Work::fold(&[(l, vec![l.blocks])]).constraints,
+        }
+    }
+
+    /// What the tail weighs a terminal over `len` entries by.
+    fn terminal(self, t: &Terminal, len: usize) -> usize {
+        match self {
+            Profile::R => terminal_bytes(t, len),
+            Profile::G => Work::terminal(t, len).constraints,
+        }
+    }
+}
 
 /// Nonces a response stage may try before the prover gives up.
 pub const NONCES: u32 = 1 << 8;
@@ -224,9 +263,10 @@ pub struct Group {
 
 /// Every parameter of one opening batch (`docs/spec/pcs.md` §5): the root's
 /// groups, each under its shard's root level, then every later fold and the
-/// terminal.
+/// terminal, under its profile.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Schedule {
+    pub profile: Profile,
     /// The batch's shards' shapes, in order.
     pub shapes: Vec<Shape>,
     /// The root, level 0: a group a shard, in the batch's order.
@@ -330,6 +370,7 @@ impl Shape {
                 src,
                 log_b,
                 true,
+                Profile::R,
             )
         })
     }
@@ -418,13 +459,19 @@ impl Schedule {
     /// plan needs that no row covers — and with its ledger for a schedule
     /// past either bound.
     pub fn plan(shapes: &[Shape]) -> Result<Schedule, Refusal> {
-        let s = Schedule::tabled(shapes).ok_or(Refusal::Unplanned)?;
+        Schedule::plan_in(Profile::R, shapes)
+    }
+
+    /// [`Schedule::plan`] under `profile`: the root's groups and commitments
+    /// as under Akita-R, the slices and the tail the profile's (§9).
+    pub fn plan_in(profile: Profile, shapes: &[Shape]) -> Result<Schedule, Refusal> {
+        let s = Schedule::tabled(profile, shapes).ok_or(Refusal::Unplanned)?;
         Ledger::of(&s).check()?;
         Ok(s)
     }
 
     /// The schedule the tables plan, before the budget is held to it.
-    fn tabled(shapes: &[Shape]) -> Option<Schedule> {
+    fn tabled(profile: Profile, shapes: &[Shape]) -> Option<Schedule> {
         // A root level is its shape's alone: found once a distinct shape.
         let mut roots: Vec<(&Shape, Level)> = Vec::new();
         let mut groups = Vec::new();
@@ -454,7 +501,7 @@ impl Schedule {
         // the first group's fields are every group's.
         let first = &groups.first()?.level;
         let blocks: usize = groups.iter().map(|g| g.level.blocks).sum();
-        let open_blocks = blocks.min(OPEN_SLICE);
+        let open_blocks = blocks.min(profile.slices().1);
         let eta = (1 << first.log_b) - 1;
         let n_d = try_linf_rank(
             D_C,
@@ -469,8 +516,9 @@ impl Schedule {
         // class alone, each later level's input its predecessor's whole
         // witness, padding included (R10).
         let len = Layout::new(&root_parts(shapes, &groups)).class();
-        let (levels, terminal) = tail(len)?;
+        let (levels, terminal) = tail(len, profile)?;
         let s = Schedule {
+            profile,
             shapes: shapes.to_vec(),
             groups,
             levels,
@@ -532,22 +580,23 @@ pub fn tail_of(len: usize) -> Option<(Vec<Level>, Terminal)> {
     if !len.is_power_of_two() {
         return None;
     }
-    tail(len)
+    tail(len, Profile::R)
 }
 
 /// Every fold after the root, and the terminal, from the root successor's
 /// class `len = 2^μ` alone (`docs/spec/pcs.md` §5, R10): level 1 packs, every
 /// later level traces, over packed sources of twice the digit bound, each
 /// level's input its predecessor's class, and another fold is taken while it
-/// costs less than the terminal bytes it saves. `None` if a level or a
-/// terminal it weighs has no admitted candidate.
-fn tail(mut len: usize) -> Option<(Vec<Level>, Terminal)> {
+/// costs less than the terminal it saves — in bytes, or under Akita-G in its
+/// circuit's constraints (§9). `None` if a level or a terminal it weighs has
+/// no admitted candidate.
+fn tail(mut len: usize, profile: Profile) -> Option<(Vec<Level>, Terminal)> {
     debug_assert!(len.is_power_of_two(), "a class");
     let mut levels: Vec<Level> = Vec::new();
     let mut src = 1u128 << (ROOT_LOG_B - 1);
     loop {
         let packed = 2 * src;
-        let here = terminal(len, packed)?;
+        let here = terminal(len, packed, profile)?;
         // The root compresses; compression stops at most once.
         let compress = levels.last().is_none_or(|l| l.compress) && len > 1 << 19;
         let next = if levels.is_empty() {
@@ -563,6 +612,7 @@ fn tail(mut len: usize) -> Option<(Vec<Level>, Terminal)> {
                     src,
                     log_b,
                     compress,
+                    profile,
                 )
             })
         } else {
@@ -578,13 +628,15 @@ fn tail(mut len: usize) -> Option<(Vec<Level>, Terminal)> {
                     packed,
                     log_b,
                     compress,
+                    profile,
                 )
             })
         }?;
         let next_len = successor_len(&next);
         let next_src = 1u128 << next.log_b;
-        let later = terminal(next_len, next_src)?;
-        if level_bytes(&next) + terminal_bytes(&later, next_len) >= terminal_bytes(&here, len) {
+        let later = terminal(next_len, next_src, profile)?;
+        if profile.fold(&next) + profile.terminal(&later, next_len) >= profile.terminal(&here, len)
+        {
             return Some((levels, here));
         }
         src = 1u128 << (next.log_b - 1);
@@ -628,6 +680,7 @@ fn level(
     src: u128,
     log_b: u32,
     compress: bool,
+    profile: Profile,
 ) -> Option<Level> {
     let blocks = len.div_ceil(d_a * m);
     let coefs = m * src_digits * d_a;
@@ -645,7 +698,8 @@ fn level(
             (try_l2_rank(collision_sq(family, s_max), m)?, Some(s_max))
         }
     };
-    let slice_blocks = blocks.min(32);
+    let (outer, open) = profile.slices();
+    let slice_blocks = blocks.min(outer);
     let b_width = slice_blocks * n_a * open_digits * d_a / D_C;
     let d_op = match method {
         Method::Pack => EXT * family.dim,
@@ -653,7 +707,7 @@ fn level(
     };
     // Every opening slice is its own instance of the opening map, so `n_d`,
     // like `n_b`, is ranked at one slice's width (`docs/spec/pcs.md` §6).
-    let open_blocks = blocks.min(OPEN_SLICE);
+    let open_blocks = blocks.min(open);
     let d_width = open_blocks * d_op * open_digits / D_C;
     let eta_bd = (1u64 << log_b) - 1;
     Some(Level {
@@ -714,9 +768,9 @@ pub fn lanes(s_max: u128) -> (u32, usize) {
 }
 
 /// The terminal over `len` entries of packed magnitude at most `src`: the
-/// admitted block length that minimizes its bytes, a tie going to the
-/// smaller; `None` if none is admitted.
-fn terminal(len: usize, src: u128) -> Option<Terminal> {
+/// admitted block length that minimizes its bytes, or under Akita-G its
+/// constraints, a tie going to the smaller; `None` if none is admitted.
+fn terminal(len: usize, src: u128, profile: Profile) -> Option<Terminal> {
     let s_max = euclid_cap(FAMILY_64, len, src);
     (0..13)
         .map(|j| 1usize << j)
@@ -731,7 +785,7 @@ fn terminal(len: usize, src: u128) -> Option<Terminal> {
             })
         })
         .filter(|t| t.n_a * t.m * t.d_a <= SETUP_LEN)
-        .min_by_key(|t| terminal_bytes(t, len))
+        .min_by_key(|t| profile.terminal(t, len))
 }
 
 /// The terminal's bytes over `len` entries (`docs/spec/pcs.md` §5, §7.2):
@@ -773,4 +827,125 @@ fn level_bytes(l: &Level) -> usize {
     };
     let setup = 2 + 2 * SETUP_VARS;
     16 * (mu as usize * (range + 3) + tensor + setup) + 8 * payload
+}
+
+// ---------------------------------------------------------------------------
+// Akita-G's measure (`docs/spec/pcs.md` §9.3)
+// ---------------------------------------------------------------------------
+
+/// R1CS constraints, plain, of the circuit's unit operations (DA2 §3): a
+/// reduced `F_{p^2}` product; a proof lane absorbed canonical, with its sixth
+/// of a 276-constraint P2BN254 permutation; a challenge's 254-bit split and
+/// two halves; a folding coordinate's permutation, split and unranking check
+/// (5,000, DA1's estimate: DA2 prices no unranking).
+pub const PRODUCT: usize = 270;
+pub const LANE: usize = 176;
+pub const CHALLENGE: usize = 900;
+pub const COORDINATE: usize = 276 + 508 + 5_000;
+
+/// What Akita-G's circuit checks of one fold or of the terminal: the counts
+/// the planner weighs, and their constraints at [`PRODUCT`]'s prices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    /// Setup ring elements its rows scan, a reduced product each: per ring
+    /// dimension its views' most entries, for every view is a prefix of the
+    /// setup.
+    pub scanned: usize,
+    pub rounds: usize,
+    pub coordinates: usize,
+    /// The terminal's response coefficients, each range-checked.
+    pub coefficients: usize,
+    pub constraints: usize,
+}
+
+impl Work {
+    /// `n` sumcheck rounds of degree `degree`: each its lanes, its challenge
+    /// and its evaluation at it.
+    fn rounds(&mut self, n: usize, degree: usize) {
+        self.rounds += n;
+        self.constraints += n * (2 * degree * LANE + CHALLENGE + (degree + 1) * PRODUCT);
+    }
+
+    /// Fold `parts`' work, as [`Schedule::parts`] gives a fold's input: its
+    /// scans, its tensor reduction on the trace route, range stages and fused
+    /// sumcheck, its coordinates and other challenges, its opening payloads
+    /// and, after the root, its input's, the fold before's successor.
+    pub fn fold(parts: &[(&Level, Vec<usize>)]) -> Work {
+        let l = parts[0].0;
+        let lay = Layout::new(parts);
+        let (mu, rows) = (lay.vars(), usize::BITS - lay.rows().leading_zeros());
+        let views = parts.iter().flat_map(|(g, _)| {
+            let f1 = l.compress.then_some((g.n_b * 128, D_F1));
+            [
+                (g.n_a * g.m * g.src_digits, g.d_a),
+                (g.n_b * slice_width(g), D_C),
+            ]
+            .into_iter()
+            .chain(f1)
+        });
+        let f = l.compress.then_some([(l.n_d * 128, D_F1), (128, D_F2)]);
+        let scanned = by_ring(
+            views
+                .chain([(l.n_d * open_width(l), D_C)])
+                .chain(f.into_iter().flatten()),
+        );
+        let mut w = Work {
+            scanned,
+            coordinates: lay.blocks,
+            constraints: PRODUCT * scanned + COORDINATE * lay.blocks,
+            ..Work::default()
+        };
+        if l.method == Method::Trace {
+            w.rounds(l.input_len.trailing_zeros() as usize - 1, 2);
+        }
+        for &fan in &crate::verify::tree(l.log_b) {
+            w.rounds(mu, (fan + 1).max(2));
+        }
+        w.rounds(mu, 3);
+        let each = |n_b| if l.compress { D_F2 } else { n_b * D_C };
+        let input = if l.src_log == 0 {
+            lay.slices.len() * each(l.n_b)
+        } else {
+            0
+        };
+        w.constraints += LANE * (input + lay.opens.len() * each(l.n_d) + 8)
+            + CHALLENGE * (mu + rows as usize + 8);
+        w
+    }
+
+    /// The terminal's work over `len` entries: its tensor reduction and
+    /// coordinates; every inner image, the final fold's successor, and every
+    /// partial absorbed and times its challenge, `d²` products each; the
+    /// response's lanes; each response coefficient range-checked at its lane
+    /// width.
+    pub fn terminal(t: &Terminal, len: usize) -> Work {
+        let blocks = len.div_ceil(t.d_a * t.m);
+        let (width, k) = lanes(t.s_max);
+        let (coefficients, ring) = (t.m * t.d_a, blocks * (t.n_a + 1));
+        let lanes = ring * t.d_a + coefficients.div_ceil(k) + 5;
+        let mut w = Work {
+            coordinates: blocks,
+            coefficients,
+            constraints: COORDINATE * blocks
+                + LANE * lanes
+                + 2 * CHALLENGE
+                + (width as usize + 1) * coefficients
+                + ring * t.d_a * t.d_a,
+            ..Work::default()
+        };
+        w.rounds(len.trailing_zeros() as usize - 1, 2);
+        w
+    }
+}
+
+/// `Σ_d max n` over views of `(n entries, ring dimension d)`.
+fn by_ring(views: impl Iterator<Item = (usize, usize)>) -> usize {
+    let mut most: Vec<(usize, usize)> = Vec::new();
+    for (n, d) in views {
+        match most.iter_mut().find(|m| m.0 == d) {
+            Some(m) => m.1 = m.1.max(n),
+            None => most.push((d, n)),
+        }
+    }
+    most.iter().map(|m| m.1).sum()
 }

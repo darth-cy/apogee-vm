@@ -42,6 +42,9 @@ scans in the verifier (packet §3e); chunked folds; and the planner's search ove
 transcript site grinds a proof of work. Every schedule is held, as it is planned, to Def. 9.2's
 Fiat–Shamir budget, (219) and (172) (§5.1).
 
+At layer 256 the opening is **Akita-G** (§9), a profile of this scheme for the wrap's pairing
+circuit: it reads the setup, checks its terminal exactly, and leaves no setup claim.
+
 ## 1. The ring
 
 `R_d = F_q[X]/(X^d + 1)`, `q = p = 2^64 − 59`, `d` a power of two; an element is its `d`
@@ -52,7 +55,7 @@ every difference of two folding challenges is one.
 - **Digits.** A full-field value is `⌈64/b⌉` balanced base-`2^b` digits of its centered lift
   (`full_digits`, `lift`, `digits`).
 - **`E` in the ring.** `F_{p^2} = F_p[x]/(x² − 2)` ([primitives.md](primitives.md) §1) embeds as
-  `x ↦ e₁ = X^{d/4} − X^{3d/4}`, `e₁² = 2` (`embed_mul`, `embed_eval`).
+  `x ↦ e₁ = X^{d/4} − X^{3d/4}`, `e₁² = 2` (`psi`, `embed_eval`).
 - **Trace packing** (§3.7): `d` base values pack into one ring element whose product with a
   partial's packing has the `E`-evaluation as its trace (`trace_pack`, `trace_weights`).
 
@@ -568,3 +571,81 @@ entries with each column's witness weight from `eq(r₂, ·)`'s half tables, and
 `2^22`, and the merge's over `S` and `W̃_ζ`, `J` eq tables summed: about 0.1 s a proof (design
 §4.4). The terminal's quotients are the high halves of exact products, as a fold's are, and its
 response is packed and Rice-coded from one vector of coefficients.
+
+## 9. Akita-G
+
+**Akita-G** opens every batch at layer 256, the wrap's, whose proof a pairing circuit over BN254
+verifies ([transcript.md](transcript.md) §6; design §4.5). It is a profile of this scheme
+(`params::Profile::G`), not a second one: R1–R3 and R6–R10 stand. Its verifier runs natively and
+in the circuit, never in the VM, so it reads the setup and forms ring products, which Akita-R's
+may not. `pcs::open_g(t, setup, shards, prefix)` proves and `pcs_verify::verify_g(t, setup,
+shards, prefix, proof)` checks, `setup` the key's prefix (§2) and `t` the batch's transcript,
+P2BN254's at 256. No setup claim leaves it. Step 11 and the prover's `open_batch` pick it by the
+suite ([proof.md](proof.md) §6).
+
+### 9.1 Its departures from Akita-R
+
+| # | change | | argued |
+| --- | --- | --- | --- |
+| G1 | **direct mode**: a fold's `σ_S = Σ_p S[p]·ω(p)` computed by the verifier from the setup (`setup::sigma_direct`); no setup sumcheck, scan claim or merge (R4 and C4 do not apply) | in | the paper's verifier (§4.1, Def. 9.2) |
+| G2 | the **exact terminal**: (159) `A_term·z = Σ_i c_i·t_i` in `R_64^{n_A}` and (160) `Σ_i c_i·e_i = Σ_x ψ(a_x)·(Gz)_x` in `R_64`, both linear in `z`, `A_term` read from the setup; `‖z‖² ≤ S_max`; (161) as §7.2; no quotient, `α_T` or `τ_T` (R5 does not apply) | in | §8.2, no field error (p. 100); packet C5's fallback |
+| G3 | slices of 4 blocks: a later level's outer and opening slices and the root's opening slices; the root's outer slices stay its commitments' (§3) | new | R3's argument, packet C2 and Lemma 2.1, which fix no width |
+| G4 | the terminal, and when to stop folding, chosen by the circuit's cost (§9.3), not bytes; each level's block length still the shortest successor's | in | §5: a choice among admitted candidates, ranks fixed by §6 |
+| G5 | challenges from P2BN254 (two halves of one `Fr`); coordinate `i` from lane 0, `y`, of one permutation of `[c₀ + 2^64·c₁ + 2^128·nonce, i, CHALLENGE_DOMAIN]`: accepted if `⌊y/\|C_0\|⌋ < ⌊r/\|C_0\|⌋`, index `y mod \|C_0\|` | in | coordinates exactly uniform, refused with probability `(r mod \|C_0\|)/r`, `2^−126.1` or `2^−126.6`; a challenge at most `1 + 2^−63.2` times uniform (transcript.md §6.3), every term over `\|E\|` charged at `1 + 2^−63` |
+| G6 | W's setup prefix as two fixed `2^21` columns (W5), one more group, opened at `ρ*`'s first 21 coordinates; the verifier holds `(1 − ρ*_21)·v₀ + ρ*_21·v₁ = s*` | in | R1 (Lemma 10.22); `S̃` is multilinear in its last variable |
+| G7 | the prefix values `v₀, v₁` sent first, absorbed under `PCS_MESSAGE` | enc | |
+
+G3 is new only as R3 is: its argument holds at any width. With a prefix group the opening checks
+`S̃(ρ*) = s*` itself, discharging the claim it is given, and it makes none.
+
+**The proof.** `Proof.prefix` holds `v₀, v₁`, empty without a prefix group and under Akita-R. A
+fold's `setup` and the terminal's `quotients`, `setup` and `merge` are empty, and the verifier
+refuses them otherwise.
+
+### 9.2 Soundness at W's size
+
+W's batch, at the heights DA1 measured: 10 shards, 724 columns and `2^28.1` entries, then the
+prefix group. `Schedule::plan_in(Profile::G, …)` plans three folds (the root over 11 groups and
+1,117 blocks, a packing level at `d = 256`, a trace level) and the exact terminal at `2^21`. Its
+ledger, the bias included: `ε_int = 2^−115.22`. (219) holds with 11.22 bits to spare, so
+`(Q_max + 1)·ε_int = 2^−51.2`, and (172) with 3,038. Direct mode and the exact terminal add no
+setup term, merge or terminal field error. The knowledge error is `(Q + 1)·ε_int`, the setup's
+distance from uniform, and the Module-SIS advantages of the views, whose ranks are §6's at 128
+bits of quantum Core-SVP. DA1 estimated `2^−112.7`, Akita-R's format worst; Akita-R's ledger on
+the same batch gives `2^−114.96`.
+
+### 9.3 The circuit's counts at W's size
+
+The planner weighs a fold and the terminal by `params::Work`. Each setup ring element a fold's rows
+scan is one reduced product: per ring dimension, the most entries of a view of it, since every view
+is a prefix of the setup. Then come its coordinates, sumcheck rounds, payload lanes and challenges,
+and at the terminal its range-checked response coefficients. At W's size:
+
+| | scanned ring elements | sumcheck rounds | coordinates |
+| --- | --- | --- | --- |
+| root: 11 groups, `d_A = 2048`, `m = 16` | 46,464 | 56 | 1,117 |
+| fold 1: packing, `d_A = 256`, `m = 4096` | 14,208 | 72 | 256 |
+| fold 2: trace, `d_A = 64`, `m = 4096`, `n_A = 10` | 41,344 | 86 | 64 |
+| terminal: `m = 1024`, `n_A = 10`, 65,536 coefficients | — | 20 | 32 |
+| **total** | **102,016** | **234** | **1,469** |
+
+The prices are DA2 §3's plain figures: a reduced `F_{p²}` product 270; a proof lane absorbed
+canonical 176 (130, and a sixth of a 276-constraint permutation); a challenge 900; a coordinate
+5,784 (a permutation, the 254-bit split's 508, and DA1's 5,000 for the unranking); a `w`-bit range
+check `w + 1`.
+
+| part | constraints |
+| --- | --- |
+| scans, 102,016 × 270 | 27.5M |
+| coordinates, 1,469 × 5,784 | 8.5M |
+| terminal: 22,528 image and 21,846 response lanes absorbed | 7.8M |
+| terminal: 65,536 coefficients at 20 bits; 352 images times their challenges | 2.8M |
+| sumcheck rounds, fold payloads and challenges | 2.2M |
+| **the opening** | **48.8M** |
+
+This replaces the design's estimate of 27–36M. The root's outer slices stay 32 blocks wide, since
+the shards' and the key's commitments fix them. They are 46,320 of the root's scanned elements,
+12.5M; slices of 4 blocks would cut about 10.9M, but they need commitments shaped for layer 256.
+The coordinates cost 5,784 here against the design's 4,500. The design also left the terminal's
+lanes uncounted. Akita-R's schedule on the same batch costs 56.7M under the same prices.
+

@@ -2,9 +2,10 @@
 //! gadget digits, the embedding of `E = F_{q^2}` in it, and Hachi's trace
 //! packing. `docs/spec/pcs.md` §1.
 //!
-//! The verifier evaluates ring elements at points of `E` and never multiplies
-//! two (R5): every ring product is the prover's, in `crates/pcs`. A ring
-//! element is its `d` coefficients, lowest first. `q ≡ 5 (mod 8)`, so
+//! Akita-R's verifier evaluates ring elements at points of `E` and never
+//! multiplies two (R5); Akita-G's exact terminal does ([`mul_acc`],
+//! `docs/spec/pcs.md` §9). A ring element is its `d` coefficients, lowest
+//! first. `q ≡ 5 (mod 8)`, so
 //! `X^d + 1` splits into two irreducible factors and every nonzero element of
 //! infinity norm below `√q/√2 ≈ 2^31.5` is a unit (paper §3.1).
 
@@ -56,6 +57,40 @@ impl Sparse {
     pub fn l1(&self) -> u64 {
         self.coef.iter().map(|c| c.unsigned_abs() as u64).sum()
     }
+
+    /// Its `d` coefficients.
+    pub fn dense(&self, d: usize) -> Vec<Fp> {
+        let mut out = vec![Fp::ZERO; d];
+        for (&p, &c) in self.pos.iter().zip(&self.coef) {
+            out[p as usize] = fp(c as i64);
+        }
+        out
+    }
+}
+
+/// `acc += a·b` in `R_d`, `d = acc.len()`, where `X^d = −1`: schoolbook, a
+/// zero coefficient of `a` passed over.
+pub fn mul_acc(acc: &mut [Fp], a: &[Fp], b: &[Fp]) {
+    let d = acc.len();
+    for (i, &x) in a.iter().enumerate().filter(|(_, &x)| x != Fp::ZERO) {
+        for (j, &y) in b.iter().enumerate() {
+            match i + j {
+                k if k < d => acc[k] += x * y,
+                k => acc[k - d] -= x * y,
+            }
+        }
+    }
+}
+
+/// `λ ∈ E` in `R_d`, `ψ(λ) = λ.c0 + λ.c1·(X^(d/4) − X^(3d/4))`, the
+/// ring-subfield basis element `X^(d/4) − X^(3d/4)` squaring to 2
+/// ([`embed_eval`] evaluates it). Requires `d ≥ 4`.
+pub fn psi(lambda: Fp2, d: usize) -> Vec<Fp> {
+    let mut out = vec![Fp::ZERO; d];
+    out[0] = lambda.c0;
+    out[d / 4] = lambda.c1;
+    out[3 * d / 4] = -lambda.c1;
+    out
 }
 
 /// `1, β, …, β^(n−1)`.

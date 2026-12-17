@@ -16,6 +16,7 @@ use pcs_verify::ring::powers;
 use pcs_verify::sample::{binomial, Family, Member, Shell, Stream, CHALLENGE_DOMAIN, U192};
 use program::rx::IoLane;
 use trace::{CycleProfile, FamilyTraces, MemoryEventLog, TraceArchive};
+use transcript::Suite::A64;
 use transcript::Transcript;
 
 mod whole;
@@ -1788,7 +1789,7 @@ fn a_challenge_draws_the_native_member_and_sends_c_alpha() {
         let sparse = member.sparse();
         assert_eq!(
             Some(sparse.clone()),
-            Shell::new(f).coordinate(root, nonce as u32, coordinate as usize),
+            Shell::new(f).coordinate(A64, root, nonce as u32, coordinate as usize),
             "{f:?}: the native verifier's coordinate"
         );
 

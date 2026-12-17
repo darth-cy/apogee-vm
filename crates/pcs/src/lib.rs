@@ -9,4 +9,4 @@ mod sumcheck;
 
 pub use commit::{commit, Opener, Source};
 pub use pcs_verify::*;
-pub use prove::{open, terminal, terminal_images, ShardOpener};
+pub use prove::{open, open_g, prefix_columns, terminal, terminal_images, ShardOpener};

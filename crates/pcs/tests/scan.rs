@@ -22,7 +22,7 @@ use pcs_verify::setup::{
 };
 use pcs_verify::SETUP_VARS;
 use poly::eq_table;
-use transcript::Transcript;
+use transcript::{Suite, Transcript};
 
 fn fp2(rng: &mut test_support::Rng) -> Fp2 {
     Fp2 {
@@ -202,7 +202,7 @@ fn a_scan_against_a_weight_without_a_slice_or_a_map_is_refused() {
         (2, 1, 3),
         "two outer slices, one opening slice, three chains"
     );
-    let challenges = fold_challenges(fp2(&mut rng), 0, l.family, lay.blocks)
+    let challenges = fold_challenges(Suite::A64, fp2(&mut rng), 0, l.family, lay.blocks)
         .expect("a coordinate refuses below 2^-62");
     // The tensor reduction leaves a point one shorter than its claim's.
     let lp = (l.d_a / 2).trailing_zeros() as usize;

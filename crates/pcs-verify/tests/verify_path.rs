@@ -1,7 +1,9 @@
 //! Stage B's acceptance check on the opening verifier, read off its source
 //! (`docs/spec/pcs.md` §4.1, §4.2, §7.2, §7.3; `docs/spec/proof.md` §6): the
 //! path of `pcs_verify::verify` reads no setup view and forms no ring
-//! product.
+//! product. Akita-G's, `verify_g` (§9), does both, but only in its exact
+//! terminal `exact`, which alone reads a view and alone calls `ring::mul_acc`,
+//! and in `setup::sigma_direct`: code Akita-R's path never runs.
 //!
 //! Every setup coefficient a fold's or the terminal's rows weigh is the
 //! prover's, reduced by a scan to a claim that the merge folds into the one
@@ -172,7 +174,7 @@ fn parameters<'a>(code: &'a str, head: &str) -> &'a str {
 fn a_setup_view_is_read_by_the_walk_alone_and_nothing_in_the_crate_walks() {
     let files = sources();
     assert!(files.len() >= 10, "the crate's sources: {}", files.len());
-    for (name, code) in &files {
+    for (name, code) in &akita_r(&files) {
         let (view, view_at) = (calls(code, "view"), calls(code, "view_at"));
         if name == "relation.rs" {
             assert_eq!((view, view_at), (1, 1), "{name}: one call of each");
@@ -197,38 +199,53 @@ fn a_setup_view_is_read_by_the_walk_alone_and_nothing_in_the_crate_walks() {
     );
 }
 
-/// **Nothing on the verifier's path takes a setup**: `verify`, a fold and the
-/// terminal have no setup parameter — no prefix of base-field coefficients,
-/// no `Setup` — and the one `Public` the verifier builds, a fold's, gives an
-/// empty setup.
+/// **Nothing on Akita-R's path takes a setup**: `verify` and the terminal
+/// have no setup parameter — no prefix of base-field coefficients, no
+/// `Setup` — and both hand their batch or terminal none, so a fold's one
+/// `Public` gives an empty setup. Only `verify_g` passes one.
 #[test]
 fn the_verifier_takes_no_setup_and_its_folds_give_none() {
     let files = sources();
     let verify = file(&files, "verify.rs");
-    for head in ["pub fn verify(", "fn fold(", "pub fn terminal("] {
+    for head in ["pub fn verify(", "pub fn terminal("] {
         let p = parameters(verify, head);
         for word in ["setup", "Setup", "[Fp]"] {
             assert!(!p.contains(word), "`{head}` takes `{word}`: ({p})");
         }
+        assert!(item(verify, head).contains("None)"), "`{head}` passes none");
     }
-    let built = verify.matches("Public {").count();
-    assert!(built >= 1, "a fold's public inputs");
     assert_eq!(
-        verify.matches("setup: &[],").count(),
-        built,
-        "every public input the verifier builds gives an empty setup"
+        verify.matches("Public {").count(),
+        1,
+        "a fold's public inputs"
     );
+    assert_eq!(verify.matches("setup.unwrap_or(&[])").count(), 1);
 }
 
-/// **The crate defines no ring product**: no function of `ring.rs` is a
-/// product — none is named for a multiplication, a convolution or an NTT —
+/// The crate's sources with Akita-G's exact terminal and its one product,
+/// `ring::mul_acc`, taken out (§9).
+fn akita_r(files: &[(String, String)]) -> Vec<(String, String)> {
+    let cut = |code: &str, head| code.replace(item(code, head), "");
+    files
+        .iter()
+        .map(|(name, code)| match name.as_str() {
+            "verify.rs" => (name.clone(), cut(code, "fn exact(")),
+            "ring.rs" => (name.clone(), cut(code, "pub fn mul_acc(")),
+            _ => (name.clone(), code.clone()),
+        })
+        .collect()
+}
+
+/// **The crate defines no ring product but Akita-G's**: no function of
+/// `ring.rs` but `mul_acc` is a product — none is named for a multiplication,
+/// a convolution or an NTT —
 /// and no file names `ring::mul`, `embed_mul` or `mul_acc`, the products the
 /// verifier formed before its terminal was evaluated (`docs/spec/pcs.md`
 /// §7.2), or a negacyclic one. A ring element is evaluated (`ring::eval`,
 /// `Sparse::eval`, `embed_eval`), never multiplied.
 #[test]
 fn the_crate_defines_no_ring_product() {
-    let files = sources();
+    let files = akita_r(&sources());
     let ring = file(&files, "ring.rs");
     let names: Vec<&str> = ring
         .match_indices("fn ")

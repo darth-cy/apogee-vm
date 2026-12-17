@@ -22,6 +22,7 @@ use recursion::programs::opening::generic::{
 use recursion::programs::opening::terms::{profile, profile_len, Open};
 use recursion::programs::opening::{Kind, Plan};
 use recursion::{Builder, Native, Tape};
+use transcript::Suite::A64;
 
 /// SplitMix64.
 struct Rng(u64);
@@ -265,7 +266,7 @@ fn check_terms(kinds: &[Kind], rng: &mut Rng) -> bool {
     let tau1 = rng.fp2s(t);
     let rho = rng.fp2s(pcs_verify::SETUP_VARS);
     let eq_rows = eq_table(&tau1);
-    let Some(chal) = fold_challenges(rng.fp2(), 0, l.family, lay.blocks) else {
+    let Some(chal) = fold_challenges(A64, rng.fp2(), 0, l.family, lay.blocks) else {
         return false;
     };
     let payloads: Vec<Vec<Fp>> = (0..lay.chains())

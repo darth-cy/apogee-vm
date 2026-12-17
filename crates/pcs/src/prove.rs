@@ -6,20 +6,22 @@ use core::ops::Range;
 use constants::transcript_tags::{PCS_CHALLENGE, PCS_MESSAGE};
 use field::{Fp, Fp2};
 use pcs_verify::params::{
-    Level, Method, Schedule, Shape, Terminal as TerminalParams, D_F1, D_F2, NONCES,
+    Level, Method, Profile, Schedule, Shape, Terminal as TerminalParams, D_F1, D_F2, NONCES,
 };
-use pcs_verify::proof::{Fold, Merge, Proof, Stage, Tensor, Terminal};
+use pcs_verify::proof::{Fold, Merge, Proof, Scan, Stage, Tensor, Terminal};
 use pcs_verify::relation::{
     norm_binding, open_width, relation, view, Layout, Opening, Patterns, Public, Seg, CHUNK,
 };
-use pcs_verify::ring::{digit_top, digits, eval, fp, full_digits, lift, powers, Sparse};
+use pcs_verify::ring::{
+    digit_top, digits, eval, fp, full_digits, lift, mul_acc, powers, psi, Sparse,
+};
 use pcs_verify::sample::fold_challenges;
-use pcs_verify::setup::{setup_eval, weight_dense, SetupClaim};
+use pcs_verify::setup::{setup_eval, sigma_direct, weight_dense, SetupClaim};
 use pcs_verify::verify::{
     batch_weights, challenges, eq_at, leaves, levels, log2_ceil, node_sum, pack_claims, pack_lanes,
     rice_encode, rice_k, successor_shape, terminal_weight, tree,
 };
-use poly::eq_table;
+use poly::{eq_table, MultilinearPoly, PolyBacking};
 use rayon::prelude::*;
 use transcript::Transcript;
 
@@ -62,6 +64,51 @@ impl ShardOpener<'_> {
 /// caller's live transcript `t`, which has absorbed everything that fixes the
 /// batch: every shard's commitments, point and claims.
 pub fn open(t: &mut Transcript, setup: &[Fp], shards: &[ShardOpener]) -> Proof {
+    open_in(Profile::R, t, setup, shards)
+}
+
+/// The setup prefix's first `2^n` coefficients as two columns of `2^(n−1)`,
+/// its halves under `S̃`'s top variable: what W's key commits under its root
+/// level, the shape `(n − 1, [2])`, for Akita-G's prefix group (W5,
+/// `docs/spec/pcs.md` §9.1).
+pub fn prefix_columns(setup: &[Fp], n: usize) -> [MultilinearPoly; 2] {
+    let half = 1 << (n - 1);
+    core::array::from_fn(|c| {
+        MultilinearPoly::new(PolyBacking::Fp(setup[c * half..(c + 1) * half].to_vec()))
+    })
+}
+
+/// Open an Akita-G batch (`docs/spec/pcs.md` §9), `pcs_verify::verify_g`'s:
+/// with `prefix`, the opener of [`prefix_columns`]`(setup, N)` and the setup
+/// claim `(ρ*, s*)` it discharges, the two columns' values at `ρ*`'s first
+/// `N − 1` coordinates absorbed first and the columns the batch's last group.
+pub fn open_g<const N: usize>(
+    t: &mut Transcript,
+    setup: &[Fp],
+    shards: &[ShardOpener],
+    prefix: Option<(&Opener, &SetupClaim<N>)>,
+) -> Proof {
+    let Some((opener, claim)) = prefix else {
+        return open_in(Profile::G, t, setup, shards);
+    };
+    let columns = prefix_columns(setup, N);
+    let refs: Vec<&MultilinearPoly> = columns.iter().collect();
+    let point = &claim.rho[..N - 1];
+    let values: Vec<Fp2> = columns.iter().map(|c| c.evaluate(point)).collect();
+    t.append_ext(PCS_MESSAGE, &values);
+    let mut all = shards.to_vec();
+    all.push(ShardOpener {
+        commitments: vec![(opener, Source::Columns(&refs))],
+        point,
+        values: &values,
+    });
+    let mut proof = open_in(Profile::G, t, setup, &all);
+    proof.prefix = values;
+    proof
+}
+
+/// [`open`] under `profile`.
+fn open_in(profile: Profile, t: &mut Transcript, setup: &[Fp], shards: &[ShardOpener]) -> Proof {
     assert!(!shards.is_empty(), "an opening batch has a shard");
     let shapes: Vec<Shape> = shards.iter().map(ShardOpener::shape).collect();
     for (sh, shape) in shards.iter().zip(&shapes) {
@@ -71,7 +118,7 @@ pub fn open(t: &mut Transcript, setup: &[Fp], shards: &[ShardOpener]) -> Proof {
             "a shard has one value per column"
         );
     }
-    let s = Schedule::plan(&shapes).unwrap_or_else(|r| panic!("{r}"));
+    let s = Schedule::plan_in(profile, &shapes).unwrap_or_else(|r| panic!("{r}"));
     // The root's claims, one entry a group: its shard's point, and its column
     // groups' openers, sources and values.
     let root: Vec<Input> = s
@@ -110,7 +157,7 @@ pub fn open(t: &mut Transcript, setup: &[Fp], shards: &[ShardOpener]) -> Proof {
             }
         };
         folds.push(next.proof);
-        claims.push(next.claim);
+        claims.extend(next.claim);
         (point, value) = (next.point, next.value);
         match next.successor {
             Successor::Commit(o) => owned = Some((o, next.witness)),
@@ -120,7 +167,14 @@ pub fn open(t: &mut Transcript, setup: &[Fp], shards: &[ShardOpener]) -> Proof {
     let w = last.expect("the final fold binds the terminal state");
     // The final fold's successor is every terminal block's inner image (R6).
     let images = &folds.last().expect("a schedule has a fold").successor;
-    let (mut terminal, claim) = terminal(t, setup, &s.terminal, &point, images, &w);
+    let (mut terminal, claim) = terminal_in(profile, t, setup, &s.terminal, &point, images, &w);
+    let Some(claim) = claim else {
+        return Proof {
+            prefix: Vec::new(),
+            folds,
+            terminal,
+        };
+    };
     claims.push(claim);
     // The merge (`docs/spec/pcs.md` §7.3): every claim, in transcript order —
     // each fold's, then the terminal's — into the one the verifier returns.
@@ -133,7 +187,11 @@ pub fn open(t: &mut Transcript, setup: &[Fp], shards: &[ShardOpener]) -> Proof {
         "every setup claim holds, the merged one too"
     );
     terminal.merge = merge;
-    Proof { folds, terminal }
+    Proof {
+        prefix: Vec::new(),
+        folds,
+        terminal,
+    }
 }
 
 /// One group's claims entering a fold, as the prover holds them: its
@@ -164,8 +222,8 @@ struct Next {
     proof: Fold,
     point: Vec<Fp2>,
     value: Fp2,
-    /// The fold's setup claim, which its scan leaves.
-    claim: SetupClaim,
+    /// Akita-R's setup claim, which the fold's scan leaves.
+    claim: Option<SetupClaim>,
     witness: Vec<i8>,
     successor: Successor,
 }
@@ -363,9 +421,7 @@ fn fold(t: &mut Transcript, setup: &[Fp], s: &Schedule, h: usize, groups: &[Inpu
                     let mut e = vec![Fp::ZERO; gl.d_a];
                     for (x, &a) in eq_pos.iter().enumerate() {
                         let v = c.source.values(gl, b * gl.m + x);
-                        for (o, v) in e.iter_mut().zip(embed_mul(a, &v)) {
-                            *o += v;
-                        }
+                        mul_acc(&mut e, &psi(a, gl.d_a), &v);
                     }
                     e
                 }
@@ -464,7 +520,8 @@ fn fold(t: &mut Transcript, setup: &[Fp], s: &Schedule, h: usize, groups: &[Inpu
             tt.append_scalar(PCS_MESSAGE, Fp::from_u64(nonce as u64));
             // A nonce at which a coordinate refuses is passed over
             // (`docs/spec/pcs.md` §2).
-            let chal = fold_challenges(tt.challenge(PCS_CHALLENGE), nonce, l.family, lay.blocks)?;
+            let root = tt.challenge(PCS_CHALLENGE);
+            let chal = fold_challenges(tt.suite(), root, nonce, l.family, lay.blocks)?;
             // One nonce for every group: taken only if every group's
             // response lies in its own digits' interval, the first
             // coefficient outside one ending the try (`docs/spec/pcs.md` §7.2).
@@ -811,19 +868,30 @@ fn fold(t: &mut Transcript, setup: &[Fp], s: &Schedule, h: usize, groups: &[Inpu
     });
     let value = tables[0].get(0);
     t.append_ext(PCS_MESSAGE, &[value]);
-    // 8. `σ_S`, the setup's part of the weight at r₂, and its scan
+    // 8. Akita-R's `σ_S`, the setup's part of the weight at r₂, and its scan
     // (`docs/spec/pcs.md` §4.1): `ω` from the rows' public inputs, then the
-    // sumcheck over the prefix and `ω`.
-    let omega = weight_dense(&public, &eq_rows, &r2);
-    let (scan, claim) = crate::setup::scan(t, setup, omega);
+    // sumcheck over the prefix and `ω`. Akita-G's verifier reads the setup
+    // (§9).
+    let (scan, claim) = match s.profile {
+        Profile::R => {
+            let omega = weight_dense(&public, &eq_rows, &r2);
+            let (scan, claim) = crate::setup::scan(t, setup, omega);
+            (scan, Some(claim))
+        }
+        Profile::G => (Scan::default(), None),
+    };
     // A debug build holds `m_local + σ_S` to the walk's weight at r₂: the
     // dense table every term of the relation filled, bound there.
     #[cfg(debug_assertions)]
     {
         let binding = l.s_max.map(|_| (eta_norm, r_virt.as_slice()));
         let (local, _) = pcs_verify::contract::contract(&public, &eq_rows, &r2, binding);
+        let sigma = match s.profile {
+            Profile::R => scan.sigma,
+            Profile::G => sigma_direct(&public, &eq_rows, &r2),
+        };
         assert_eq!(
-            local + scan.sigma,
+            local + sigma,
             tables[1].get(0),
             "m_local + σ_S is the walk's weight at r₂"
         );
@@ -1039,29 +1107,6 @@ fn terminal_level(tm: &TerminalParams, len: usize) -> Level {
     }
 }
 
-/// `λ·a` in `R_d` for `λ ∈ E`, embedded as `λ.c0 + λ.c1·e_1` with
-/// `e_1 = X^(d/4) − X^(3d/4)`, the ring-subfield basis element whose square
-/// is 2 (`pcs_verify::ring::embed_eval` evaluates it). Requires `d ≥ 4`.
-fn embed_mul(lambda: Fp2, a: &[Fp]) -> Vec<Fp> {
-    let d = a.len();
-    let m = d / 4;
-    let mut out: Vec<Fp> = a.iter().map(|&x| lambda.c0 * x).collect();
-    if lambda.c1 != Fp::ZERO {
-        for (shift, sign) in [(m, Fp::ONE), (3 * m, -Fp::ONE)] {
-            let c = lambda.c1 * sign;
-            for (j, &x) in a.iter().enumerate() {
-                let k = j + shift;
-                if k < d {
-                    out[k] += c * x;
-                } else {
-                    out[k - d] -= c * x;
-                }
-            }
-        }
-    }
-    out
-}
-
 /// `acc += s·c̃·x` in `F_p[X]`, unreduced: a shifted copy of `x` for each
 /// coefficient of `c`, into `acc` of at least `2d − 1` coefficients.
 fn sparse_full(c: &Sparse, x: &[Fp], s: Fp, acc: &mut [Fp]) {
@@ -1173,6 +1218,21 @@ pub fn terminal(
     images: &[Vec<Fp>],
     w: &[i8],
 ) -> (Terminal, SetupClaim) {
+    let (terminal, claim) = terminal_in(Profile::R, t, setup, tm, point, images, w);
+    (terminal, claim.expect("Akita-R's terminal scans"))
+}
+
+/// [`terminal`] under `profile`: Akita-G's exact terminal stops at the
+/// response, its verifier checking (159) and (160) in `R_d` (§9).
+fn terminal_in(
+    profile: Profile,
+    t: &mut Transcript,
+    setup: &[Fp],
+    tm: &TerminalParams,
+    point: &[Fp2],
+    images: &[Vec<Fp>],
+    w: &[i8],
+) -> (Terminal, Option<SetupClaim>) {
     let l = terminal_level(tm, w.len());
     let d = tm.d_a;
     let (tensor_proof, rho, _, _) = tensor(t, w, point);
@@ -1184,12 +1244,7 @@ pub fn terminal(
         .map(|lam| {
             let mut e = vec![Fp::ZERO; d];
             for (x, &a) in eq_pos.iter().enumerate() {
-                for (o, v) in e
-                    .iter_mut()
-                    .zip(embed_mul(a, &src.values(&l, lam * tm.m + x)))
-                {
-                    *o += v;
-                }
+                mul_acc(&mut e, &psi(a, d), &src.values(&l, lam * tm.m + x));
             }
             e
         })
@@ -1203,7 +1258,8 @@ pub fn terminal(
             let mut tt = Transcript::restore(&snap);
             tt.append_scalar(PCS_MESSAGE, Fp::from_u64(nonce as u64));
             // A nonce at which a coordinate refuses is passed over.
-            let chal = fold_challenges(tt.challenge(PCS_CHALLENGE), nonce, tm.family, l.blocks)?;
+            let root = tt.challenge(PCS_CHALLENGE);
+            let chal = fold_challenges(tt.suite(), root, nonce, tm.family, l.blocks)?;
             let z: Vec<i64> = (0..tm.m)
                 .into_par_iter()
                 .flat_map(|x| {
@@ -1225,7 +1281,19 @@ pub fn terminal(
     t.append_scalar(PCS_MESSAGE, Fp::from_u64(nonce as u64));
     let _ = t.challenge(PCS_CHALLENGE);
     t.append_scalars(PCS_MESSAGE, &pack_lanes(&z, tm.s_max));
-    let quotients = quotients(setup, tm, &chal, images, &partials, &eq_pos, &z);
+    let mut terminal = Terminal {
+        tensor: tensor_proof,
+        partials,
+        nonce,
+        response: rice_encode(&z, rice_k(tm)),
+        quotients: Vec::new(),
+        setup: Scan::default(),
+        merge: Merge::default(),
+    };
+    if profile == Profile::G {
+        return (terminal, None);
+    }
+    let quotients = quotients(setup, tm, &chal, images, &terminal.partials, &eq_pos, &z);
     for r in &quotients {
         t.append_scalars(PCS_MESSAGE, r);
     }
@@ -1236,14 +1304,6 @@ pub fn terminal(
     let zf: Vec<Fp> = z.iter().map(|&v| fp(v)).collect();
     let za: Vec<Fp2> = zf.chunks(d).map(|zj| eval(zj, &pows)).collect();
     let (scan, claim) = crate::setup::scan(t, setup, terminal_weight(tm, alpha, &rows, &za));
-    let terminal = Terminal {
-        tensor: tensor_proof,
-        partials,
-        nonce,
-        response: rice_encode(&z, rice_k(tm)),
-        quotients,
-        setup: scan,
-        merge: Merge::default(),
-    };
-    (terminal, claim)
+    (terminal.quotients, terminal.setup) = (quotients, scan);
+    (terminal, Some(claim))
 }

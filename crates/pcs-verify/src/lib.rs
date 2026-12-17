@@ -18,7 +18,8 @@
 //! - [`setup`]: the setup's part, its weight, its scan, the setup claim, the
 //!   merge of a proof's claims and a claim's check;
 //! - [`proof`]: the messages;
-//! - [`verify`]: the verifier of an opening batch.
+//! - [`verify`]: the verifier of an opening batch, Akita-R's and Akita-G's,
+//!   the wrap layer's profile (`docs/spec/pcs.md` §9).
 //!
 //! `#![no_std]` + `alloc`, and on a hosted target `std`'s threads and
 //! `OnceLock`: a process expands the one setup once, on every core
@@ -44,8 +45,8 @@ mod table;
 pub mod verify;
 
 pub use budget::{Ledger, Refusal};
-pub use params::{Schedule, Shape, SETUP_LEN, SETUP_VARS};
+pub use params::{Profile, Schedule, Shape, SETUP_LEN, SETUP_VARS};
 pub use proof::{Commitment, Proof};
 pub use sample::Setup;
 pub use setup::{check_claim, setup_eval, SetupClaim};
-pub use verify::{setup_need, verify, Error, Shard};
+pub use verify::{setup_need, verify, verify_g, Error, Prefix, Shard};

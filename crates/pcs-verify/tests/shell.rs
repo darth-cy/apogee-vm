@@ -14,6 +14,7 @@ use pcs_verify::ring::Sparse;
 use pcs_verify::sample::{
     binomial, fold_challenges, Family, Member, Shell, Stream, CHALLENGE_DOMAIN, U192,
 };
+use transcript::Suite::A64;
 
 const FAMILIES: [Family; 2] = [FAMILY_128, FAMILY_64];
 
@@ -469,7 +470,7 @@ fn coordinate_i_is_lanes_0_to_2_of_its_streams_block_0() {
     };
     for f in FAMILIES {
         let shell = Shell::new(f);
-        let chal = fold_challenges(root, 7, f, 5).expect("a coordinate refuses below 2^-62");
+        let chal = fold_challenges(A64, root, 7, f, 5).expect("a coordinate refuses below 2^-62");
         assert_eq!(chal.len(), 5);
         for (i, c) in chal.iter().enumerate() {
             let key = [root.c0, root.c1, Fp::from_u64(7), Fp::from_u64(i as u64)];
@@ -478,7 +479,7 @@ fn coordinate_i_is_lanes_0_to_2_of_its_streams_block_0() {
                 .draw([block[0], block[1], block[2]])
                 .expect("accepted, as fold_challenges was");
             assert_eq!(*c, m.sparse(), "{f:?}: coordinate {i}");
-            assert_eq!(Some(c.clone()), shell.coordinate(root, 7, i));
+            assert_eq!(Some(c.clone()), shell.coordinate(A64, root, 7, i));
         }
     }
 }

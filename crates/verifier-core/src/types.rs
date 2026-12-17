@@ -376,11 +376,13 @@ fn read_response(r: &mut Reader) -> Read<Vec<u8>> {
 /// proof, named for what it is to a block.
 pub type Opening = pcs_verify::Proof;
 
-/// An opening on the wire, `docs/spec/proof.md` §9: per fold its messages in
-/// transcript order, each optional one after a presence byte, then the
-/// terminal's. Every length is the schedule's, which the opening's verifier
-/// checks; the reader holds a count to the bytes left and nothing more.
+/// An opening on the wire, `docs/spec/proof.md` §9: Akita-G's prefix values,
+/// then per fold its messages in transcript order, each optional one after a
+/// presence byte, then the terminal's. Every length is the schedule's, which
+/// the opening's verifier checks; the reader holds a count to the bytes left
+/// and nothing more.
 pub fn write_opening(w: &mut Writer, p: &Opening) {
+    w.fp2s(&p.prefix);
     w.count(p.folds.len());
     for f in &p.folds {
         w.flag(f.tensor.is_some());
@@ -418,6 +420,7 @@ pub fn write_opening(w: &mut Writer, p: &Opening) {
 pub fn read_opening(r: &mut Reader) -> Read<Opening> {
     // A fold's fixed part: two presence bytes, five counts, the nonce, the
     // value, and its scan's `σ` and `s`.
+    let prefix = r.fp2s()?;
     let n = r.count(2 + 5 * 4 + 4 + 3 * 16)?;
     let mut folds = Vec::new();
     for _ in 0..n {
@@ -466,7 +469,11 @@ pub fn read_opening(r: &mut Reader) -> Read<Opening> {
             s: r.fp2()?,
         },
     };
-    Ok(Opening { folds, terminal })
+    Ok(Opening {
+        prefix,
+        folds,
+        terminal,
+    })
 }
 
 // ---------------------------------------------------------------------------

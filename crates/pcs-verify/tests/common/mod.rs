@@ -29,6 +29,7 @@ use pcs_verify::setup::{extension, weight_at, weight_dense, weights, Use};
 use pcs_verify::verify::{kappa_at, log2_ceil, pack_claims, Contraction};
 use pcs_verify::{setup_need, Schedule, SETUP_VARS};
 use poly::eq_table;
+use transcript::Suite::A64;
 
 /// SplitMix64, for test randomness without a dependency.
 pub struct Rng(pub u64);
@@ -556,7 +557,7 @@ pub fn check_fold_weights(
     check_aligned(parts, &lay);
     let data = Data::new(parts, &lay);
     let l = parts[0].0;
-    let challenges = fold_challenges(rng.fp2(), rng.u64() as u32 % 256, l.family, lay.blocks)
+    let challenges = fold_challenges(A64, rng.fp2(), rng.u64() as u32 % 256, l.family, lay.blocks)
         .expect("a coordinate refuses below 2^-62");
     let opening = match (l.method, claims) {
         (Method::Pack, Claims::Root(groups)) => {

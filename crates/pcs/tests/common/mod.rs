@@ -293,6 +293,13 @@ pub fn batch(seed: u64, shapes: &[(u32, &[usize])], keys: &[(usize, usize)]) -> 
 
 /// The batch's opening, in a fresh transcript.
 pub fn open(b: &Batch) -> Proof {
+    open_with(b, |shards| {
+        pcs::open(&mut Transcript::new(), b.setup.prefix(), shards)
+    })
+}
+
+/// The batch's shards as the prover holds them, handed to `open`.
+pub fn open_with(b: &Batch, open: impl FnOnce(&[ShardOpener]) -> Proof) -> Proof {
     let refs: Vec<Vec<&MultilinearPoly>> = b
         .commitments
         .iter()
@@ -311,7 +318,7 @@ pub fn open(b: &Batch) -> Proof {
             values: &sh.values,
         })
         .collect();
-    pcs::open(&mut Transcript::new(), b.setup.prefix(), &shards)
+    open(&shards)
 }
 
 /// The batch's shards as the verifier is given them.

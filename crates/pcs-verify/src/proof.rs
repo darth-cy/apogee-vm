@@ -122,6 +122,10 @@ pub struct Terminal {
 /// An opening proof.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Proof {
+    /// Akita-G's prefix values `(v₀, v₁)`, its fixed prefix columns at the
+    /// setup claim's point (`docs/spec/pcs.md` §9.1), absorbed first; empty
+    /// otherwise.
+    pub prefix: Vec<Fp2>,
     pub folds: Vec<Fold>,
     pub terminal: Terminal,
 }
@@ -131,6 +135,7 @@ pub struct Proof {
 impl Default for Proof {
     fn default() -> Proof {
         Proof {
+            prefix: Vec::new(),
             folds: Vec::new(),
             terminal: Terminal {
                 tensor: Tensor {

@@ -463,7 +463,7 @@ ShardProof     family u32, shard_index u32, global_digest Fp2,
                gkr list<(rounds list<Fp2[4]>, final_evals list<Fp2>)>     transition 0 first
 
 Commitment     list<list<Fp>>                      one payload per outer slice
-Opening        folds list<Fold>, terminal Terminal                         pcs.md §7
+Opening        prefix list<Fp2>, folds list<Fold>, terminal Terminal       pcs.md §7, §9
 Fold           tensor opt<Tensor>, opening list<list<Fp>>, nonce u32, successor list<list<Fp>>,
                norm opt<Fp>, range list<(rounds Rounds, claims list<Fp2>)>,
                fused Rounds, value Fp2, setup Setup
@@ -502,7 +502,8 @@ before its `n` halving ones, that is
 which [circuits.md](circuits.md) §1 tabulates per family. The witness commitment adds
 `4 + s·(4 + 8ℓ)` bytes for its schedule's `s` payloads of `ℓ` lanes. A statement's `order` is
 `4 + 4n` bytes for `n` positions. A block's `openings` are a 4-byte count, then per batch 12
-bytes and its `Opening`: [pcs.md](pcs.md) §7's messages in transcript order, a fold's `opening` one
+bytes and its `Opening`: its `prefix`, empty but for an Akita-G batch that opens the setup prefix
+([pcs.md](pcs.md) §9), then [pcs.md](pcs.md) §7's messages in transcript order, a fold's `opening` one
 payload an opening slice, every length the batch's schedule's but the Rice-coded response's. Every
 kind a batch's schedule is sized from is a registry circuit's, read from the key by the positions'
 families, never from the proof (§5.1).

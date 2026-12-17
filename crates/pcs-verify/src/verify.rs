@@ -10,12 +10,12 @@ use poly::{eq_eval, eq_table};
 use transcript::Transcript;
 
 use crate::contract::kappa;
-use crate::params::{lanes, Level, Method, Schedule, Shape, Terminal, D_C, D_F2};
-use crate::proof::{Commitment, Fold, Proof, Round, Tensor};
-use crate::relation::{Claim, Layout, Opening, PackGroup, Pat, Patterns, Public, CHUNK};
-use crate::ring::{embed_eval, eval, fp, powers, trace_weights};
+use crate::params::{lanes, Level, Method, Profile, Schedule, Shape, Terminal, D_C, D_F2};
+use crate::proof::{Commitment, Fold, Merge, Proof, Round, Scan, Tensor};
+use crate::relation::{view, Claim, Layout, Opening, PackGroup, Pat, Patterns, Public, CHUNK};
+use crate::ring::{embed_eval, eval, fp, mul_acc, powers, psi, trace_weights};
 use crate::sample::fold_challenges;
-use crate::setup::{merge, scan, sigma, weight_at, SetupClaim};
+use crate::setup::{merge, scan, sigma, sigma_direct, weight_at, SetupClaim};
 
 /// Why an opening was refused: the check that failed.
 pub type Error = &'static str;
@@ -417,16 +417,17 @@ pub fn kappa_at(lay: &Layout, r_virt: &[Fp2], r2: &[Fp2], gamma: Fp2, zeta: Fp2)
 }
 
 /// Verify fold `h`, whose groups' claims are `inc`, one a part of
-/// [`Schedule::parts`]`(h)`, reading no setup; returns the claim it passes
-/// on, `(r₂, w̃(r₂))`, and its setup claim, unchecked
-/// (`docs/spec/pcs.md` §4.1).
+/// [`Schedule::parts`]`(h)`; returns the claim it passes on, `(r₂, w̃(r₂))`,
+/// and Akita-R's setup claim, unchecked (`docs/spec/pcs.md` §4.1). Akita-R
+/// reads no setup, and `setup` is empty; Akita-G reads `setup` (§9).
 fn fold(
     t: &mut Transcript,
     s: &Schedule,
     h: usize,
     inc: &[Incoming],
     f: &Fold,
-) -> Result<(Vec<Fp2>, Fp2, SetupClaim), Error> {
+    setup: &[Fp],
+) -> Result<(Vec<Fp2>, Fp2, Option<SetupClaim>), Error> {
     let parts = s.parts(h);
     // Every field the fold's groups share is the first's.
     let l = parts[0].0;
@@ -501,7 +502,7 @@ fn fold(
     check(f.nonce < crate::params::NONCES, "the nonce is out of range")?;
     t.append_scalar(PCS_MESSAGE, Fp::from_u64(f.nonce as u64));
     let root = t.challenge(PCS_CHALLENGE);
-    let chal = fold_challenges(root, f.nonce, l.family, lay.blocks)
+    let chal = fold_challenges(t.suite(), root, f.nonce, l.family, lay.blocks)
         .ok_or("a challenge coordinate refuses the nonce")?;
     // 3. The successor: its class, padding included, is the next input.
     let (count, each) = successor_shape(s, h, lay.class());
@@ -540,12 +541,12 @@ fn fold(
         .flat_map(|g| g.payloads.iter().map(|p| p.to_vec()))
         .collect();
     payloads.extend(f.opening.iter().cloned());
-    // The verifier reads no setup: the rows' setup part is the prover's `σ_S`,
-    // proved by the scan (`docs/spec/pcs.md` §4.1).
+    // Akita-R's verifier reads no setup: the rows' setup part is the
+    // prover's `σ_S`, proved by the scan (`docs/spec/pcs.md` §4.1).
     let public = Public {
         parts: &parts,
         layout: &lay,
-        setup: &[],
+        setup,
         challenges: &chal,
         alpha,
         opening: &opening,
@@ -560,10 +561,17 @@ fn fold(
     )?;
     let r2 = absorb_rounds(t, &f.fused, 3)?;
     t.append_ext(PCS_MESSAGE, &[f.value]);
-    // 5. `σ_S`, absorbed before the check that reads it and before the scan's
-    // first challenge (§4.1).
-    let sigma_s = sigma(t, &f.setup);
+    // 5. `σ_S`: Akita-R's the prover's, absorbed before the check that reads
+    // it and before the scan's first challenge (§4.1); Akita-G's read from
+    // the setup, the fold sending no scan (§9).
     let eq_rows = eq_table(&tau1);
+    let sigma_s = match s.profile {
+        Profile::R => sigma(t, &f.setup),
+        Profile::G => {
+            check(f.setup == Scan::default(), "an Akita-G fold carries a scan")?;
+            sigma_direct(&public, &eq_rows, &r2)
+        }
+    };
     let norm = l.s_max.map(|_| (eta_norm, rg.point.as_slice()));
     let m_local = crate::local::local(&public, &eq_rows, &r2, norm);
     let (local, targets) = (m_local.value(), m_local.targets);
@@ -605,9 +613,14 @@ fn fold(
         fin == v * (local + sigma_s) + kappa * v * (v + Fp2::ONE),
         "the fused sumcheck does not close",
     )?;
-    // 6. The scan: `σ_S = Σ_p S[p]·ω(p)` to the setup claim `S̃(ρ) = s`, `ω̃`
-    // at `ρ` from the rows' public inputs alone.
-    let setup_claim = scan(t, &f.setup, |rho| weight_at(&public, &eq_rows, &r2, rho))?;
+    // 6. Akita-R's scan: `σ_S = Σ_p S[p]·ω(p)` to the setup claim
+    // `S̃(ρ) = s`, `ω̃` at `ρ` from the rows' public inputs alone.
+    let setup_claim = match s.profile {
+        Profile::R => Some(scan(t, &f.setup, |rho| {
+            weight_at(&public, &eq_rows, &r2, rho)
+        })?),
+        Profile::G => None,
+    };
     Ok((r2, v, setup_claim))
 }
 
@@ -839,6 +852,24 @@ pub fn terminal(
     images: &[Vec<Fp>],
     p: &crate::proof::Terminal,
 ) -> Result<SetupClaim, Error> {
+    let claim = terminal_at(t, tm, point, value, len, images, p, None)?;
+    Ok(claim.expect("Akita-R's terminal leaves its scan's claim"))
+}
+
+/// [`terminal`], or with `setup` Akita-G's exact terminal (§9): no quotient,
+/// no `α_T` and no scan; (159) and (160) checked in `R_d`, `A_term` read from
+/// `setup`; no claim.
+#[allow(clippy::too_many_arguments)]
+fn terminal_at(
+    t: &mut Transcript,
+    tm: &Terminal,
+    point: &[Fp2],
+    value: Fp2,
+    len: usize,
+    images: &[Vec<Fp>],
+    p: &crate::proof::Terminal,
+    setup: Option<&[Fp]>,
+) -> Result<Option<SetupClaim>, Error> {
     let d = tm.d_a;
     let blocks = len.div_ceil(d * tm.m);
     check(
@@ -863,11 +894,98 @@ pub fn terminal(
     check(p.nonce < crate::params::NONCES, "the nonce is out of range")?;
     t.append_scalar(PCS_MESSAGE, Fp::from_u64(p.nonce as u64));
     let root = t.challenge(PCS_CHALLENGE);
-    let chal = fold_challenges(root, p.nonce, tm.family, blocks)
+    let chal = fold_challenges(t.suite(), root, p.nonce, tm.family, blocks)
         .ok_or("a challenge coordinate refuses the nonce")?;
     // 4. The response within its bound, absorbed as its lanes (R7).
     let (z, packed) = response(tm, &p.response)?;
     t.append_scalars(PCS_MESSAGE, &packed);
+    let lp = (d / 2).trailing_zeros() as usize;
+    let log_m = tm.m.trailing_zeros() as usize;
+    let eq_pos = eq_table(&rho[lp..lp + log_m]);
+    let zf: Vec<Fp> = z.iter().map(|&x| fp(x)).collect();
+    let scanned = match setup {
+        Some(setup) => {
+            check(
+                p.quotients.is_empty() && p.setup == Scan::default(),
+                "an Akita-G terminal carries a quotient or a scan",
+            )?;
+            exact(setup, tm, images, &p.partials, &chal, &zf, &eq_pos)?;
+            None
+        }
+        None => Some(evaluated(t, tm, images, p, &chal, &zf, &eq_pos)?),
+    };
+    // (161): `θ·Σ_i eq(ρ_blk, i)·T(e_i)` is the tensor reduction's value.
+    let weights = trace_weights(&eq_table(&rho[..lp]));
+    let eq_blk = eq_table(&rho[lp + log_m..]);
+    let sum = p
+        .partials
+        .iter()
+        .zip(&eq_blk)
+        .fold(Fp2::ZERO, |acc, (e, &b)| {
+            acc + b * e
+                .iter()
+                .zip(&weights)
+                .fold(Fp2::ZERO, |a, (&x, &wt)| a + wt * x)
+        });
+    check(theta * sum == fin, "the terminal evaluation does not match")?;
+    // 8. Akita-R's scan: `σ_T = Σ_p S[p]·ω_T(p)` to the setup claim
+    // `S̃(ρ_T) = s_T`, `ω̃_T(ρ_T)` from its three axes.
+    match scanned {
+        Some((alpha, w, za)) => {
+            scan(t, &p.setup, |r| terminal_weight_at(tm, alpha, &w, &za, r)).map(Some)
+        }
+        None => Ok(None),
+    }
+}
+
+/// Akita-G's (159) and (160) in `R_d` (§9): `A_term·z = Σ_i c_i·t_i` row by
+/// row, `A_term` read from `setup`, and `Σ_i c_i·e_i = Σ_x ψ(a_x)·z_x`.
+fn exact(
+    setup: &[Fp],
+    tm: &Terminal,
+    images: &[Vec<Fp>],
+    partials: &[Vec<Fp>],
+    chal: &[crate::ring::Sparse],
+    z: &[Fp],
+    eq_pos: &[Fp2],
+) -> Result<(), Error> {
+    let d = tm.d_a;
+    let zero = || alloc::vec![Fp::ZERO; d];
+    let c: Vec<Vec<Fp>> = chal.iter().map(|c| c.dense(d)).collect();
+    for k in 0..tm.n_a {
+        let (mut az, mut ct) = (zero(), zero());
+        for (j, zj) in z.chunks(d).enumerate() {
+            mul_acc(&mut az, zj, view(setup, tm.m, d, k, j));
+        }
+        for (ci, image) in c.iter().zip(images) {
+            mul_acc(&mut ct, ci, &image[k * d..(k + 1) * d]);
+        }
+        check(az == ct, "the terminal's inner images do not hold")?;
+    }
+    let (mut ce, mut az) = (zero(), zero());
+    for (ci, e) in c.iter().zip(partials) {
+        mul_acc(&mut ce, ci, e);
+    }
+    for (zx, &a) in z.chunks(d).zip(eq_pos) {
+        mul_acc(&mut az, &psi(a, d), zx);
+    }
+    check(ce == az, "the terminal's partials do not hold")
+}
+
+/// Akita-R's (159) and (160) at `α_T` (R5): the quotients absorbed, `α_T`
+/// and the row weights drawn, `σ_T` absorbed, both rows checked. Returns
+/// `α_T`, the row weights and `z̃_j(α_T)`, which the scan's weight reads.
+#[allow(clippy::type_complexity)]
+fn evaluated(
+    t: &mut Transcript,
+    tm: &Terminal,
+    images: &[Vec<Fp>],
+    p: &crate::proof::Terminal,
+    chal: &[crate::ring::Sparse],
+    zf: &[Fp],
+    eq_pos: &[Fp2],
+) -> Result<(Fp2, Vec<Fp2>, Vec<Fp2>), Error> {
+    let d = tm.d_a;
     // 5. The quotients, `r_k` for each row of (159) then `r_e`, each of
     // `d − 1` coefficients: every one is absorbed before `α_T`.
     check(
@@ -894,7 +1012,6 @@ pub fn terminal(
     let pows = powers(alpha, d + 1);
     let wrap = pows[d] + Fp2::ONE;
     let c: Vec<Fp2> = chal.iter().map(|c| c.eval(&pows)).collect();
-    let zf: Vec<Fp> = z.iter().map(|&x| fp(x)).collect();
     let za: Vec<Fp2> = zf.chunks(d).map(|zj| eval(zj, &pows)).collect();
     // (159) at `α_T`: `σ_T = Σ_k w_k·(Σ_i c̃_i·t̃_{i,k} + (α_T^d + 1)·r_k)`.
     let rows = w
@@ -913,9 +1030,6 @@ pub fn terminal(
     )?;
     // (160) at `α_T`: `Σ_i c̃_i·ẽ_i = Σ_x ψ̃(a_x)·z̃_x + (α_T^d + 1)·r_e`, each
     // `a_x = eq(ρ_pos, x) ∈ E` the ring element `ψ(a_x)`, never the scalar.
-    let lp = (d / 2).trailing_zeros() as usize;
-    let log_m = tm.m.trailing_zeros() as usize;
-    let eq_pos = eq_table(&rho[lp..lp + log_m]);
     let partials = p
         .partials
         .iter()
@@ -929,23 +1043,7 @@ pub fn terminal(
         partials == embedded + wrap * eval(&p.quotients[tm.n_a], &pows),
         "the terminal's partials do not hold at α_T",
     )?;
-    // (161): `θ·Σ_i eq(ρ_blk, i)·T(e_i)` is the tensor reduction's value.
-    let weights = trace_weights(&eq_table(&rho[..lp]));
-    let eq_blk = eq_table(&rho[lp + log_m..]);
-    let sum = p
-        .partials
-        .iter()
-        .zip(&eq_blk)
-        .fold(Fp2::ZERO, |acc, (e, &b)| {
-            acc + b * e
-                .iter()
-                .zip(&weights)
-                .fold(Fp2::ZERO, |a, (&x, &wt)| a + wt * x)
-        });
-    check(theta * sum == fin, "the terminal evaluation does not match")?;
-    // 8. The scan: `σ_T = Σ_p S[p]·ω_T(p)` to the setup claim
-    // `S̃(ρ_T) = s_T`, `ω̃_T(ρ_T)` from its three axes.
-    scan(t, &p.setup, |r| terminal_weight_at(tm, alpha, &w, &za, r))
+    Ok((alpha, w, za))
 }
 
 /// `⌊√n⌋`.
@@ -989,6 +1087,71 @@ pub struct Shard<'a> {
 /// returned unchecked: the opening is accepted only once
 /// [`check_claim`](crate::setup::check_claim) holds it to the prefix.
 pub fn verify(t: &mut Transcript, shards: &[Shard], proof: &Proof) -> Result<SetupClaim, Error> {
+    check(
+        proof.prefix.is_empty(),
+        "an Akita-R opening has prefix values",
+    )?;
+    let claim = batch(t, shards, proof, None)?;
+    Ok(claim.expect("Akita-R leaves its merged claim"))
+}
+
+/// The setup prefix's two fixed columns an Akita-G batch opens (W5;
+/// `docs/spec/pcs.md` §9.1): their commitment, its columns the prefix's
+/// first and second `2^(N−1)` coefficients, and the setup claim
+/// `S̃(ρ*) = s*` they discharge.
+#[derive(Clone, Copy, Debug)]
+pub struct Prefix<'a, const N: usize = { crate::params::SETUP_VARS }> {
+    pub commitment: &'a Commitment,
+    pub claim: &'a SetupClaim<N>,
+}
+
+/// Verify an Akita-G opening batch (`docs/spec/pcs.md` §9): [`verify`]'s
+/// batch in direct mode, reading `setup`, at least the schedule's
+/// [`setup_need`], with the exact terminal, leaving no claim. With `prefix`,
+/// the proof's two prefix values `v₀, v₁` are absorbed first and held to
+/// `(1 − ρ*_{N−1})·v₀ + ρ*_{N−1}·v₁ = s*`, and the batch opens the prefix
+/// columns at `ρ*`'s first `N − 1` coordinates to them, its last group: so
+/// it checks `S̃(ρ*) = s*`. `t` has absorbed every shard's commitments,
+/// point and claims, and the claim `(ρ*, s*)`.
+pub fn verify_g<const N: usize>(
+    t: &mut Transcript,
+    setup: &[Fp],
+    shards: &[Shard],
+    prefix: Option<Prefix<N>>,
+    proof: &Proof,
+) -> Result<(), Error> {
+    let mut all = shards.to_vec();
+    match prefix {
+        Some(Prefix { commitment, claim }) => {
+            check(
+                proof.prefix.len() == 2,
+                "the opening has not two prefix values",
+            )?;
+            t.append_ext(PCS_MESSAGE, &proof.prefix);
+            let top = claim.rho[N - 1];
+            check(
+                (Fp2::ONE - top) * proof.prefix[0] + top * proof.prefix[1] == claim.s,
+                "the prefix values do not give the setup claim",
+            )?;
+            all.push(Shard {
+                commitments: vec![(commitment, 2)],
+                point: &claim.rho[..N - 1],
+                values: &proof.prefix,
+            });
+        }
+        None => check(proof.prefix.is_empty(), "the opening has prefix values")?,
+    }
+    batch(t, &all, proof, Some(setup)).map(|_| ())
+}
+
+/// The batch's verifier under Akita-R, or with `setup` under Akita-G: its
+/// merged setup claim, or none.
+fn batch(
+    t: &mut Transcript,
+    shards: &[Shard],
+    proof: &Proof,
+    setup: Option<&[Fp]>,
+) -> Result<Option<SetupClaim>, Error> {
     // The refusals of `docs/spec/pcs.md` §7.2, in its order, each over every
     // shard, and every one before any message is read.
     check(!shards.is_empty(), "an opening batch has no shard")?;
@@ -1038,7 +1201,12 @@ pub fn verify(t: &mut Transcript, shards: &[Shard], proof: &Proof) -> Result<Set
             "a commitment is not of its root level's shape",
         )?;
     }
-    let s = Schedule::plan(&shapes).map_err(|r| r.message())?;
+    let profile = setup.map_or(Profile::R, |_| Profile::G);
+    let s = Schedule::plan_in(profile, &shapes).map_err(|r| r.message())?;
+    check(
+        setup.is_none_or(|x| x.len() >= setup_need(&s)),
+        "the setup is shorter than the schedule's views",
+    )?;
     check(
         proof.folds.len() == s.folds(),
         "the proof has the wrong folds",
@@ -1064,12 +1232,12 @@ pub fn verify(t: &mut Transcript, shards: &[Shard], proof: &Proof) -> Result<Set
         })
         .collect();
     // Every scan's setup claim, in transcript order: each fold's, then the
-    // terminal's (`docs/spec/pcs.md` §7.3).
+    // terminal's (`docs/spec/pcs.md` §7.3); none under Akita-G.
     let mut claims = Vec::with_capacity(proof.folds.len() + 1);
     let mut len = 0;
     for (h, f) in proof.folds.iter().enumerate() {
-        let (r2, v, claim) = fold(t, &s, h, &inc, f)?;
-        claims.push(claim);
+        let (r2, v, claim) = fold(t, &s, h, &inc, f, setup.unwrap_or(&[]))?;
+        claims.extend(claim);
         len = Layout::new(&s.parts(h)).class();
         inc = vec![Incoming {
             point: r2,
@@ -1081,7 +1249,7 @@ pub fn verify(t: &mut Transcript, shards: &[Shard], proof: &Proof) -> Result<Set
         .folds
         .last()
         .ok_or("an opening has at least one fold")?;
-    claims.push(terminal(
+    claims.extend(terminal_at(
         t,
         &s.terminal,
         &inc[0].point,
@@ -1089,10 +1257,18 @@ pub fn verify(t: &mut Transcript, shards: &[Shard], proof: &Proof) -> Result<Set
         len,
         &last.successor,
         &proof.terminal,
+        setup,
     )?);
     // The merge (§7.3): every claim, in transcript order — each fold's, then
     // the terminal's — into the one the caller's acceptance checks.
-    merge(t, &claims, &proof.terminal.merge)
+    if setup.is_some() {
+        check(
+            proof.terminal.merge == Merge::default(),
+            "an Akita-G opening carries a merge",
+        )?;
+        return Ok(None);
+    }
+    merge(t, &claims, &proof.terminal.merge).map(Some)
 }
 
 /// The setup prefix every view of a schedule reads: its root groups', with

@@ -13,7 +13,7 @@ use pcs_verify::sample::Shell;
 use recursion::native::chal_value;
 use recursion::{At, Builder, Fail, Lane, Ledger, Native, Tape};
 use test_support::Rng;
-use transcript::Transcript;
+use transcript::{Suite, Transcript};
 use verifier_core::VerifyError;
 
 /// The class the tests' assertions name, where any would do.
@@ -552,7 +552,7 @@ fn chal_eval_is_the_samplers_member_at_alpha() {
             let want: Vec<Fp2> = (0..4usize)
                 .map(|i| {
                     shell
-                        .coordinate(root, nonce, i)
+                        .coordinate(Suite::A64, root, nonce, i)
                         .expect("a coordinate refuses with probability below 2^-62")
                         .eval(&pows)
                 })

@@ -14,7 +14,9 @@ use core::fmt;
 
 use field::A64_C5;
 
-use crate::params::{Method, Schedule, D_C, LAMBDA_FS, Q_MAX, SETUP_LEN, SETUP_VARS, TREE_DEGREE};
+use crate::params::{
+    Method, Profile, Schedule, D_C, LAMBDA_FS, Q_MAX, SETUP_LEN, SETUP_VARS, TREE_DEGREE,
+};
 use crate::relation::Layout;
 use crate::sample::{Family, U192};
 use crate::verify::{levels, log2_ceil, tree};
@@ -114,8 +116,12 @@ pub struct Ledger {
     /// reduction, row batching, range tree, norm, binariness, relation and
     /// setup sumchecks, and each evaluation-trace receiver's tensor
     /// reduction ((213)–(217)); the terminal's tensor reduction, evaluated
-    /// rows (R5) and scan, and the merge (R4, C4).
+    /// rows (R5) and scan, and the merge (R4, C4). Akita-G has no setup
+    /// sumcheck, no merge and the exact terminal, which adds none (§9).
     pub over_e: u128,
+    /// Under Akita-G, whose transcript is P2BN254's: each draw's probability
+    /// is at most `1 + 2^−63.2` times uniform's ([`Ledger::error`]).
+    pub biased: bool,
     /// The fold challenges ((212), (206)): per family, the coordinates drawn
     /// from it, each over its `|C_0|`.
     pub over_shell: Vec<(Family, u128)>,
@@ -319,9 +325,11 @@ impl Ledger {
                 t.round(1 + mu, 2);
             }
             t.round(1, 2);
-            // 7. The fused sumcheck, then the scan.
+            // 7. The fused sumcheck, then Akita-R's scan.
             t.sumcheck(mu, 3);
-            t.scan();
+            if s.profile == Profile::R {
+                t.scan();
+            }
             class = lay.class();
             explicit += class as u128;
         }
@@ -330,19 +338,22 @@ impl Ledger {
         let tm = &s.terminal;
         t.tensor(class.trailing_zeros() as usize);
         t.fold(tm.family, class.div_ceil(tm.d_a * tm.m));
-        // `α_T` and `τ_T`: (159) and (160) at one point, `2d + ⌈log₂ n_A⌉`
-        // (R5, packet (C5.1)).
-        t.round(2 * tm.d_a, 2 * tm.d_a);
-        t.point(log2_ceil(tm.n_a));
-        t.scan();
-        // The merge of the proof's `J = F + 1` claims (C4.1): `ζ` of degree
-        // `J − 1`, then its rounds.
-        let claims = s.folds() + 1;
-        t.round(claims - 1, claims);
-        t.scan();
+        // Akita-R's `α_T` and `τ_T`: (159) and (160) at one point,
+        // `2d + ⌈log₂ n_A⌉` (R5, packet (C5.1)), and its scan; then the merge
+        // of the proof's `J = F + 1` claims (C4.1): `ζ` of degree `J − 1`,
+        // then its rounds.
+        if s.profile == Profile::R {
+            t.round(2 * tm.d_a, 2 * tm.d_a);
+            t.point(log2_ceil(tm.n_a));
+            t.scan();
+            let claims = s.folds() + 1;
+            t.round(claims - 1, claims);
+            t.scan();
+        }
 
         Ledger {
             over_e: t.over_e,
+            biased: s.profile == Profile::G,
             over_shell: t.over_shell,
             tree: t.tree,
             explicit,
@@ -350,9 +361,14 @@ impl Ledger {
     }
 
     /// `ε_int` in units of `2^−191`, rounded up; `None` from `2^128` units,
-    /// `2^−63`, past every budget.
+    /// `2^−63`, past every budget. Biased, the terms over `|E|` are raised by
+    /// `2^−63`, above P2BN254's `2^−63.2` (`docs/spec/transcript.md` §6.3);
+    /// its coordinates are exactly uniform (§2).
     pub fn error(&self) -> Option<u128> {
-        let e = self.over_e.checked_mul(per_unit(field_size())?)?;
+        let mut e = self.over_e.checked_mul(per_unit(field_size())?)?;
+        if self.biased {
+            e += (e >> 63) + 1;
+        }
         self.over_shell.iter().try_fold(e, |acc, (f, n)| {
             acc.checked_add(n.checked_mul(per_unit(f.size())?)?)
         })
@@ -393,11 +409,11 @@ impl Ledger {
                 acc * 18_446_744_073_709_551_616.0 + limb as f64
             })
         };
-        self.over_shell
-            .iter()
-            .fold(self.over_e as f64 / float(field_size()), |acc, (f, n)| {
-                acc + *n as f64 / float(f.size())
-            })
+        let bias = 1.0 + f64::from(u8::from(self.biased)) / 9_223_372_036_854_775_808.0;
+        self.over_shell.iter().fold(
+            bias * self.over_e as f64 / float(field_size()),
+            |acc, (f, n)| acc + *n as f64 / float(f.size()),
+        )
     }
 
     /// `−log₂ ε_int`, for reports.

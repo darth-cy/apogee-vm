@@ -8,6 +8,8 @@
 //! challenge coordinate reads its own (paper §10.1, "coordinate streams"):
 //! lanes 0–2 of its block 0 are a uniform index into its family's whole
 //! shell, which a [`Shell`] unranks (R8, the paper's sampler of p. 86).
+//! Under the P2BN254 suite (Akita-G, `docs/spec/pcs.md` §9) the index is one
+//! `Fr` of one Poseidon2-BN254 permutation instead.
 
 use alloc::sync::Arc;
 use alloc::vec;
@@ -15,8 +17,8 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 use core::ops::Shr;
 
-use field::{Fp, Fp2, A64_C5};
-use transcript::{poseidon2_permute, RATE, WIDTH};
+use field::{Fp, Fp2, Fr, A64_C5};
+use transcript::{poseidon2_bn254_permute, poseidon2_permute, Suite, RATE, WIDTH};
 
 use crate::params::SETUP_LEN;
 use crate::ring::Sparse;
@@ -421,6 +423,8 @@ pub struct Shell {
     family: Family,
     size: U192,
     k: U192,
+    /// `K_r = ⌊r/|C_0|⌋`, `r` BN254's group order: P2BN254's `K`.
+    k_r: U192,
     /// `C(n, j)` at `n·(s + 1) + j` for `n ≤ dim`, `j ≤ s`: Pascal's
     /// triangle, zero where `j > n`.
     binomials: Vec<u128>,
@@ -445,12 +449,18 @@ impl Shell {
                     .expect("a family's binomials are below 2^128");
             }
         }
-        Shell {
+        let mut shell = Shell {
             family,
             size: family.size(),
             k: family.k(),
+            k_r: U192::ZERO,
             binomials,
-        }
+        };
+        // `⌊(r − 1)/|C_0|⌋ = ⌊r/|C_0|⌋`, for the prime `r` is no multiple of
+        // `|C_0|`.
+        let one = Fr::from_canonical([1, 0, 0, 0]).expect("1 is below r");
+        shell.k_r = shell.div_wide((Fr::ZERO - one).to_canonical()).0;
+        shell
     }
 
     pub fn family(&self) -> Family {
@@ -554,30 +564,80 @@ impl Shell {
         Some(self.unrank(index))
     }
 
-    /// Coordinate `i`'s challenge at a fold's `root` and `nonce`:
-    /// [`Shell::draw`] of lanes 0–2 of block 0 of the domain-2 stream keyed
-    /// `[root.c0, root.c1, nonce, i]`; `None` where it refuses the nonce.
-    pub fn coordinate(&self, root: Fp2, nonce: u32, i: usize) -> Option<Sparse> {
-        let key = [
-            root.c0,
-            root.c1,
-            Fp::from_u64(nonce as u64),
-            Fp::from_u64(i as u64),
-        ];
-        let block = Stream::block(key, CHALLENGE_DOMAIN, 0);
-        self.draw([block[0], block[1], block[2]])
-            .map(|m| m.sparse())
+    /// The member an `Fr` names (P2BN254): [`Shell::unrank`] of
+    /// `N mod |C_0|`, `N < r` its canonical value; `None` where
+    /// `N ≥ K_r·|C_0|`, `K_r = ⌊r/|C_0|⌋`. Exactly uniform on the shell for
+    /// a uniform `Fr`, refusing with probability below `|C_0|/r`.
+    pub fn draw_fr(&self, y: Fr) -> Option<Member> {
+        let (q, index) = self.div_wide(y.to_canonical());
+        (q < self.k_r).then(|| self.unrank(index))
+    }
+
+    /// `(⌊N/|C_0|⌋, N mod |C_0|)` for `N` of four limbs, least significant
+    /// first: long division 32 bits a step, each step's dividend below
+    /// `|C_0|·2^32 < 2^162`. The quotient, below `2^126` for a family's
+    /// shell, saturates for a smaller one.
+    fn div_wide(&self, n: [u64; 4]) -> (U192, U192) {
+        let (mut q, mut rem) = (U192::ZERO, U192::ZERO);
+        for j in (0..8).rev() {
+            let chunk = (n[j / 2] >> (32 * (j % 2))) & 0xffff_ffff;
+            let (d, r) = rem
+                .mul_add(1 << 32, chunk)
+                .expect("below 2^162")
+                .div_rem(self.size);
+            q = q.mul_add(1 << 32, d.0[0]).unwrap_or(U192([u64::MAX; 3]));
+            rem = r;
+        }
+        (q, rem)
+    }
+
+    /// Coordinate `i`'s challenge at a fold's `root` and `nonce` under the
+    /// transcript's `suite`: under A64, [`Shell::draw`] of lanes 0–2 of block
+    /// 0 of the domain-2 stream keyed `[root.c0, root.c1, nonce, i]`; under
+    /// P2BN254, [`Shell::draw_fr`] of lane 0 of one Poseidon2-BN254
+    /// permutation of `[root.c0 + 2^64·root.c1 + 2^128·nonce, i, 2]`. `None`
+    /// where it refuses the nonce.
+    pub fn coordinate(&self, suite: Suite, root: Fp2, nonce: u32, i: usize) -> Option<Sparse> {
+        let member = match suite {
+            Suite::A64 => {
+                let key = [
+                    root.c0,
+                    root.c1,
+                    Fp::from_u64(nonce as u64),
+                    Fp::from_u64(i as u64),
+                ];
+                let block = Stream::block(key, CHALLENGE_DOMAIN, 0);
+                self.draw([block[0], block[1], block[2]])
+            }
+            Suite::P2BN254 => {
+                let fr = |x| Fr::from_canonical(x).expect("below 2^192 < r");
+                let mut s = [
+                    fr([root.c0.to_u64(), root.c1.to_u64(), nonce as u64, 0]),
+                    fr([i as u64, 0, 0, 0]),
+                    fr([CHALLENGE_DOMAIN, 0, 0, 0]),
+                ];
+                poseidon2_bn254_permute(&mut s);
+                self.draw_fr(s[0])
+            }
+        };
+        member.map(|m| m.sparse())
     }
 }
 
-/// The folding challenges of one round, coordinate `i` from its own stream
-/// ([`Shell::coordinate`]); `None` if any coordinate refuses the nonce, which
-/// the prover then passes over and the verifier refuses
+/// The folding challenges of one round under `suite`, coordinate `i` from its
+/// own stream ([`Shell::coordinate`]); `None` if any coordinate refuses the
+/// nonce, which the prover then passes over and the verifier refuses
 /// (`docs/spec/pcs.md` §7.2).
-pub fn fold_challenges(root: Fp2, nonce: u32, family: Family, count: usize) -> Option<Vec<Sparse>> {
+pub fn fold_challenges(
+    suite: Suite,
+    root: Fp2,
+    nonce: u32,
+    family: Family,
+    count: usize,
+) -> Option<Vec<Sparse>> {
     let shell = Shell::new(family);
     (0..count)
-        .map(|i| shell.coordinate(root, nonce, i))
+        .map(|i| shell.coordinate(suite, root, nonce, i))
         .collect()
 }
 
