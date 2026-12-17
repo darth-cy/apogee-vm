@@ -24,6 +24,7 @@ use verifier_core::wrap::{FIXED_LANES, INPUT_LANES, IN_LANES, JOURNAL_LANES, OUT
 
 use crate::builder::{At, Builder, Class, Lane, Ledger, Saved, LANE_BYTES};
 
+mod sample;
 pub mod statement;
 
 /// A wire: the value an op defines, numbered from 0 in the list's order.
@@ -32,7 +33,7 @@ pub type Wire = u32;
 /// An op. Op `i` defines [`Op::outs`] wires, numbered on from those the ops
 /// before it define; an operand names an earlier wire. A check refuses the
 /// witness where it fails; a hint is a value the ops after it hold.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Op {
     /// The constant `k`.
     Const(Fr),
@@ -58,6 +59,8 @@ pub enum Op {
     /// `a mod 2^127` and `⌊a/2^127⌋`: two wires, checked their sum
     /// `lo + 2^127·hi` is `a` and below `r`, each below `2^127`.
     Halves(Wire),
+    /// `Σ k·a` over its terms `(a, k)`, each `k` a constant below `2^64`.
+    Lin(Vec<(Wire, u64)>),
 }
 
 impl Op {
@@ -74,7 +77,7 @@ impl Op {
     /// Its code and operands: equal for equal ops but constants.
     fn key(&self) -> [u32; 4] {
         match *self {
-            Op::Const(_) | Op::Input(_) | Op::Record(_) => [u32::MAX; 4],
+            Op::Const(_) | Op::Input(_) | Op::Record(_) | Op::Lin(_) => [u32::MAX; 4],
             Op::Add(a, b) => [3, a, b, 0],
             Op::Sub(a, b) => [4, a, b, 0],
             Op::Mul(a, b) => [5, a, b, 0],
@@ -89,6 +92,9 @@ impl Op {
 
     /// The wires it reads.
     fn operands(&self) -> Vec<Wire> {
+        if let Op::Lin(terms) = self {
+            return terms.iter().map(|t| t.0).collect();
+        }
         match self.key() {
             [8, a, ..] | [7 | 11, a, ..] => vec![a],
             [10, a, b, c] => vec![a, b, c],
@@ -102,11 +108,21 @@ impl Op {
 pub const MAGIC: &[u8; 16] = b"apogee-ops/v1\0\0\0";
 
 /// The list's file: [`MAGIC`], the op count, then each op as its code
-/// byte, its `u32` operands and its constant, little-endian.
+/// byte, its `u32` operands and its constant, little-endian; a `LIN` as its
+/// code, 12, its term count, a `u32`, and each term's wire and constant, a
+/// `u32` and a `u64`.
 pub fn encode(ops: &[Op]) -> Vec<u8> {
     let mut out = MAGIC.to_vec();
     out.extend((ops.len() as u32).to_le_bytes());
     for op in ops {
+        if let Op::Lin(terms) = op {
+            out.push(12);
+            out.extend((terms.len() as u32).to_le_bytes());
+            for &(w, k) in terms {
+                out.extend(w.to_le_bytes().into_iter().chain(k.to_le_bytes()));
+            }
+            continue;
+        }
         let (code, words, k) = match *op {
             Op::Const(k) => (0u8, vec![], Some(k)),
             Op::Input(j) => (1, vec![j], None),
@@ -120,6 +136,7 @@ pub fn encode(ops: &[Op]) -> Vec<u8> {
             Op::Equal(a, b) => (9, vec![a, b], None),
             Op::Perm(a, b, c) => (10, vec![a, b, c], None),
             Op::Halves(a) => (11, vec![a], None),
+            Op::Lin(_) => unreachable!("a LIN is written above"),
         };
         out.push(code);
         out.extend(words.iter().flat_map(|w| w.to_le_bytes()));
@@ -143,6 +160,23 @@ pub fn decode(bytes: &[u8]) -> Option<Vec<Op>> {
     let (mut ops, mut wires, mut small) = (Vec::new(), 0u32, BTreeSet::new());
     for _ in 0..count {
         let code = take(1)?[0];
+        if code == 12 {
+            let n = word(take(4)?) as usize;
+            let terms: Vec<(Wire, u64)> = (take(12 * n)?.chunks(12))
+                .map(|t| {
+                    (
+                        word(&t[..4]),
+                        u64::from_le_bytes(t[4..].try_into().expect("8")),
+                    )
+                })
+                .collect();
+            if terms.iter().any(|t| t.0 >= wires) {
+                return None;
+            }
+            wires += 1;
+            ops.push(Op::Lin(terms));
+            continue;
+        }
         let n = [0usize, 1, 1, 2, 2, 2, 2, 1, 2, 2, 3, 1].get(code as usize)?;
         let w: Vec<u32> = take(4 * n)?.chunks(4).map(word).collect();
         let op = match code {
@@ -252,6 +286,12 @@ pub struct Ops {
     ledger: Vec<X>,
     /// Each sponge saved, by its lanes: what restoring them restores.
     parked: BTreeMap<Vec<Wire>, Sponge>,
+    /// W's record lanes the list is built over ([`Ops::solve_over`]).
+    record: Vec<u64>,
+    /// The ops solved so far and their wires' values ([`Ops::solve`]).
+    solved: (usize, Vec<Fr>),
+    /// Each coordinate's member, by its root's, nonce's and index's wires.
+    members: BTreeMap<(Wire, Wire, Wire, u32), Vec<Wire>>,
 }
 
 impl Default for Ops {
@@ -275,9 +315,37 @@ impl Ops {
             data: Vec::new(),
             ledger: Vec::new(),
             parked: BTreeMap::new(),
+            record: Vec::new(),
+            solved: (0, Vec::new()),
+            members: BTreeMap::new(),
         };
         o.konst(Fr::ZERO);
         o
+    }
+
+    /// W's record lanes, which the list's hints taken from the data tape are
+    /// solved over: a list's ops are its class's, whatever they are.
+    pub fn solve_over(&mut self, record: Vec<u64>) {
+        self.record = record;
+    }
+
+    /// `w`'s value over the data tape so far and the record, as [`eval`]
+    /// computes it, a check that fails passed over: what a hint the data
+    /// tape holds is computed from.
+    fn solve(&mut self, w: Wire) -> Fr {
+        let (ops, data, record) = (&self.ops, &self.data, &self.record);
+        let (next, vals) = &mut self.solved;
+        while vals.len() <= w as usize {
+            let lane = |xs: &[u64], j: u32| fr(xs.get(j as usize).copied().unwrap_or(0).into());
+            let out = match ops[*next] {
+                Op::Input(j) => vec![lane(data, j)],
+                Op::Record(j) => vec![lane(record, j)],
+                ref op => apply(op, |x| vals[x as usize]).unwrap_or_default(),
+            };
+            vals.extend(out);
+            *next += 1;
+        }
+        vals[w as usize]
     }
 
     /// The list.
@@ -296,19 +364,21 @@ impl Ops {
                 None => debug_assert_eq!(op.outs(), 0, "only a check refuses"),
             }
         }
-        if let Some(ws) = self.memo.get(&op.key()) {
+        let (key, outs) = (op.key(), op.outs());
+        let memo = key != [u32::MAX; 4];
+        if let Some(ws) = self.memo.get(&key).filter(|_| memo) {
             return ws.clone();
         }
         let w = self.bits.len() as Wire;
         let bits = u8::try_from(bits).expect("a bound below 2^255");
-        for _ in 0..op.outs() {
+        for _ in 0..outs {
             self.bits.push(bits);
             self.canon.push(canon);
         }
         self.ops.push(op);
-        let ws: Vec<Wire> = (w..w + op.outs()).collect();
-        if !args.is_empty() {
-            self.memo.insert(op.key(), ws.clone());
+        let ws: Vec<Wire> = (w..w + outs).collect();
+        if memo {
+            self.memo.insert(key, ws.clone());
         }
         ws
     }
@@ -642,6 +712,63 @@ impl Ops {
         self.canonical(w)
     }
 
+    /// The data tape's next lane, `x`, a hint held below `2^bits` and by the
+    /// checks after it.
+    fn tape_small(&mut self, x: u64, bits: u32) -> Wire {
+        let w = self.push(Op::Input(self.data.len() as u32), u32::from(FR), false);
+        self.data.push(x);
+        self.below(w, bits);
+        w
+    }
+
+    /// `Σ k_j·x_j` of the constants `k`: a `LIN` a coordinate, each term held
+    /// below [`LIMIT`] with the rest.
+    pub(crate) fn dot(&mut self, k: &[Fp], xs: &[X]) -> X {
+        let log = 64 - (k.len() as u64).leading_zeros();
+        X([0, 1].map(|c| {
+            let (mut terms, mut top) = (Vec::new(), 0);
+            for (&k, x) in k.iter().zip(xs) {
+                let (k, mut w) = (k.to_u64(), x.0[c]);
+                if k == 0 || w == ZERO {
+                    continue;
+                }
+                if self.bits(w) + 64 + log > LIMIT {
+                    w = self.red(w);
+                }
+                top = top.max(self.bits(w) + 64 - k.leading_zeros());
+                terms.push((w, k));
+            }
+            match terms.is_empty() {
+                true => ZERO,
+                false => self.push(Op::Lin(terms), top + log, false),
+            }
+        }))
+    }
+
+    /// `Σ k·a` in `Fr` over `terms`: a `LIN` a limb of their constants.
+    fn fr_lin(&mut self, terms: &[(Wire, Fr)]) -> Wire {
+        let mut acc = ZERO;
+        for limb in 0..4 {
+            let ts: Vec<(Wire, u64)> = (terms.iter())
+                .map(|&(w, k)| (w, k.to_canonical()[limb]))
+                .filter(|t| t.1 != 0 && t.0 != ZERO)
+                .collect();
+            if ts.is_empty() {
+                continue;
+            }
+            let mut x = self.push(Op::Lin(ts), u32::from(FR), false);
+            if limb > 0 {
+                let k = self.konst(pow2(64 * limb as u32));
+                x = self.push(Op::Mul(x, k), u32::from(FR), false);
+            }
+            acc = match acc {
+                ZERO => x,
+                _ => self.push(Op::Add(acc, x), u32::from(FR), false),
+            };
+        }
+        acc
+    }
+
     /// The data tape: the witness's lanes [`Ops::tape`] took, in order.
     pub fn data(&self) -> &[u64] {
         &self.data
@@ -717,7 +844,7 @@ impl Builder for Ops {
     type V = X;
     type Sponge = Sponge;
     type Block = Vec<X>;
-    type Powers = ();
+    type Powers = sample::Powers;
 
     fn constant(&mut self, x: Fp2) -> X {
         X([self.lane(x.c0), self.lane(x.c1)])
@@ -957,16 +1084,19 @@ impl Builder for Ops {
         (self.restore(&saved), saved)
     }
 
-    fn chal_powers(&mut self, _: Family, _: X) {
-        unimplemented!("Akita-G's folding challenges: V4's handoff")
+    fn chal_powers(&mut self, family: Family, alpha: X) -> sample::Powers {
+        self.powers(family, alpha)
     }
 
-    fn chal_eval(&mut self, _: X, _: X, _: u32, _: &(), _: Class) -> X {
-        unimplemented!("Akita-G's folding challenges: V4's handoff")
+    /// `c(α)` of the member [`Ops::member`] holds to coordinate `i`'s index:
+    /// one that refuses the nonce has none, and the list refuses.
+    fn chal_eval(&mut self, root: X, nonce: X, i: u32, p: &sample::Powers, _: Class) -> X {
+        let e = self.member(root, nonce, i, p.family);
+        self.at_powers(&e, p)
     }
 
-    fn chal_eval_at(&mut self, _: X, _: X, _: X, _: &(), _: Class) -> X {
-        unimplemented!("Akita-G's folding challenges: V4's handoff")
+    fn chal_eval_at(&mut self, _: X, _: X, _: X, _: &sample::Powers, _: Class) -> X {
+        unimplemented!("W's coordinates are constants of its list")
     }
 
     fn key_digest(&mut self, sp: Sponge) -> [X; RATE] {
@@ -1241,6 +1371,9 @@ fn apply(op: &Op, v: impl Fn(Wire) -> Fr) -> Option<Vec<Fr>> {
             let mut s = [v(a), v(b), v(c)];
             poseidon2_bn254_permute(&mut s);
             s.to_vec()
+        }
+        Op::Lin(ref terms) => {
+            vec![(terms.iter()).fold(Fr::ZERO, |acc, &(a, k)| acc + v(a) * fr(k.into()))]
         }
         Op::Halves(a) => {
             let l = v(a).to_canonical();

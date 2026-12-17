@@ -477,6 +477,11 @@ impl Shell {
         self.k
     }
 
+    /// `K_r = ⌊r/|C_0|⌋`, P2BN254's `K`.
+    pub fn k_r(&self) -> U192 {
+        self.k_r
+    }
+
     /// `C(n, j)` for `n ≤ dim` and `j ≤ s`.
     pub fn binomial(&self, n: usize, j: usize) -> u128 {
         let s = self.family.s();
@@ -577,7 +582,7 @@ impl Shell {
     /// first: long division 32 bits a step, each step's dividend below
     /// `|C_0|·2^32 < 2^162`. The quotient, below `2^126` for a family's
     /// shell, saturates for a smaller one.
-    fn div_wide(&self, n: [u64; 4]) -> (U192, U192) {
+    pub fn div_wide(&self, n: [u64; 4]) -> (U192, U192) {
         let (mut q, mut rem) = (U192::ZERO, U192::ZERO);
         for j in (0..8).rev() {
             let chunk = (n[j / 2] >> (32 * (j % 2))) & 0xffff_ffff;
