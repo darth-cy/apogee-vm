@@ -4,7 +4,8 @@
 //! witnesses, the honest one first, then twins `ops::eval` refuses, each a
 //! `u32` count and its `u64` data lanes, then the record's alike; and
 //! `<name>.want`, wires and the values `eval` gives them, a `u32` and 32
-//! bytes each, which the circuit's solver must reproduce.
+//! bytes each, which the circuit's solver must reproduce. The test fails
+//! where the committed files differ; `APOGEE_GO_FIXTURES=write` rewrites them.
 
 use constraints::{family_circuit, Coeff, PolyAddress};
 use field::{Fp, Fp2, A64_C5};
@@ -21,8 +22,8 @@ use verifier_core::VerifyError;
 
 type Witness = (Vec<u64>, Vec<u64>);
 
-/// Writes `name`'s three files, holding the honest witness accepted and the
-/// twins refused.
+/// Holds `name`'s three files to the list, the witnesses and the wanted
+/// wires, or writes them; and the honest witness accepted, the twins refused.
 fn write(name: &str, list: &[Op], wits: &[Witness], want: &[X]) {
     let w = ops::eval(list, &wits[0].0, &wits[0].1).expect("the honest witness");
     for twin in &wits[1..] {
@@ -44,9 +45,15 @@ fn write(name: &str, list: &[Op], wits: &[Witness], want: &[X]) {
         .flat_map(|j| [j.to_le_bytes().to_vec(), w[j as usize].to_bytes().to_vec()].concat())
         .collect();
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../wrap/testdata");
-    std::fs::create_dir_all(dir).expect("the directory");
+    let rewrite = std::env::var("APOGEE_GO_FIXTURES").is_ok_and(|v| v == "write");
     for (ext, bytes) in [("ops", ops::encode(list)), ("wit", wit), ("want", wires)] {
-        std::fs::write(format!("{dir}/{name}.{ext}"), bytes).expect("written");
+        let path = format!("{dir}/{name}.{ext}");
+        if rewrite {
+            std::fs::write(&path, bytes).expect("written");
+        } else {
+            let stale = "stale: rerun with APOGEE_GO_FIXTURES=write";
+            assert!(std::fs::read(&path).ok() == Some(bytes), "{path} {stale}");
+        }
     }
 }
 
