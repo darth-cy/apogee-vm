@@ -595,7 +595,7 @@ pub fn identity<B: Builder>(b: &mut B, ledger: &Ledger, c: &Circuit, at: u8) -> 
     );
     let mut sp = b.fresh();
     b.append_scalars(&mut sp, tags::SETUP_COMMITMENT, &payload);
-    let d_s = b.digest(sp);
+    let d_s = b.key_digest(sp);
     let l = b.base(c.memory_lanes as u64);
     let mut entry = vec![f, h, l];
     entry.extend_from_slice(&d_s);
@@ -665,11 +665,11 @@ pub fn admit<B: Builder>(b: &mut B, ledger: &Ledger, kind: u64, m: usize, at: u8
         b.append_scalars(&mut id, tags::CIRCUIT_DIGEST, d);
     }
     b.assert_all_eq(&circ, &work.digest(w::CIRC), ORDER);
-    let identity = b.digest(id);
+    let identity = b.key_digest(id);
 
     let mut sp = b.fresh();
     b.append_scalars(&mut sp, tags::ADMITTED, &list);
-    let admitted = b.digest(sp);
+    let admitted = b.key_digest(sp);
     b.assert_all_eq(&admitted, fam, BLOB);
     if kind == BASE {
         for (slot, &hint) in hints.iter().enumerate() {

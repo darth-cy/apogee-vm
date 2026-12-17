@@ -405,6 +405,21 @@ pub trait Builder {
         self.digest(sp)
     }
 
+    /// The `digest()` of a sponge that stays A64 at every layer (W13): a
+    /// key's identity and setup commitments' digests, and `fam` over
+    /// identities. A back end under another suite computes it natively from
+    /// the constant lanes absorbed.
+    fn key_digest(&mut self, sp: Self::Sponge) -> [Self::V; RATE] {
+        self.digest(sp)
+    }
+
+    /// [`Builder::seal`] of constant lanes, as constants: an A64 back end's
+    /// computed natively.
+    fn sealed(&mut self, kind: u64, lanes: &[Fp]) -> [Self::V; RATE] {
+        let d = verifier_core::seal(kind, lanes);
+        core::array::from_fn(|j| self.base(d[j].to_u64()))
+    }
+
     /// The ledger's load (L1, L2): `Σ`, the eight lanes at `LEDGER_IN`. A
     /// phase program's and `FINISH`'s op 0.
     fn ledger_load(&mut self, ledger: &Ledger) -> [Self::V; RATE] {

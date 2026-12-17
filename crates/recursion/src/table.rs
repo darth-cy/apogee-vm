@@ -561,7 +561,7 @@ pub fn table(leaf: &Leaf) -> Result<Table, TableError> {
     for string in [INPUT_STRING, OUTPUT_STRING] {
         for (n, last) in every_piece() {
             t.add(names::words(string, n, last), &phase, |b| {
-                shard::words(b, &ledger, string, n, last);
+                shard::words(b, &ledger, string, n, last, shard::STRING_AT);
             })?;
         }
     }

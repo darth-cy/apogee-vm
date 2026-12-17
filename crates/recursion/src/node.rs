@@ -407,12 +407,6 @@ pub(crate) fn running_claim<B: Builder>(b: &mut B, node: &Node<B::V>) -> Vec<B::
 
 // -- CLOSE ---------------------------------------------------------------------------
 
-/// The empty cursor's seal, `w_0` (`docs/spec/proof.md` §10.1): what a
-/// block's merged segment starts from.
-pub fn zero_cursor_seal() -> transcript::Digest {
-    verifier_core::Cursor::ZERO.seal()
-}
-
 /// `CLOSE(1, BASE, first)` (`docs/spec/recursion.md` §4.4,
 /// `docs/spec/proof.md` §10.3). Its data: `R`, `ctx1`'s lanes, the node
 /// blob, then — for the node's first claim — `h_start`, the claims chain
@@ -488,10 +482,8 @@ pub(crate) fn closing<B: Builder>(
     b.assert_zero(seg.a, closing::RANGE);
     b.assert_eq(seg.b, ctx.n, closing::RANGE);
     b.assert_all_eq(&seg.g_a, &ctx.g_0, closing::START);
-    let w_0: Vec<B::V> = zero_cursor_seal()
-        .iter()
-        .map(|x| b.base(x.to_u64()))
-        .collect();
+    // w_0, the empty cursor's seal (`docs/spec/proof.md` §10.1).
+    let w_0 = b.sealed(seal::CURSOR, &verifier_core::Cursor::ZERO.lanes());
     b.assert_all_eq(&seg.w_a, &w_0, closing::ZERO_CURSOR);
     b.assert_all_eq(&seg.w_b, &ctx.w_n, closing::END_CURSOR);
     b.assert_all_eq(&seg.glob, &ctx.glob, closing::GLOB);

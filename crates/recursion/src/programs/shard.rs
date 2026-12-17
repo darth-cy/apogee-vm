@@ -1420,12 +1420,14 @@ fn eq_table<B: Builder>(b: &mut B, lit: &mut Literals<B::V>, us: &[B::V]) -> Vec
 /// sum, its weight `E_hi[i >> 6]·E_lo[i & 63]`. The last piece takes the
 /// string's digest, holds the sum to the claim `v` (step 10c), and records
 /// the digest as the batch's string; any other leaves the walk pending.
+/// The string's sponge is at `at`: [`STRING_AT`] under A64.
 pub fn words<B: Builder>(
     b: &mut B,
     ledger: &Ledger,
     string: u64,
     n: usize,
     last: bool,
+    at: u8,
 ) -> Left<B::V> {
     let class = match string {
         INPUT_STRING => INPUT,
@@ -1440,7 +1442,7 @@ pub fn words<B: Builder>(
     let sealed = seal_lanes(b, seal::BATCH, &p.lanes());
     b.assert_all_eq(&sealed, &batch.pending, BLOB);
     assert_is(b, p.string, string, ORDER);
-    let mut sp = resume(b, &p.sponge, STRING_AT);
+    let mut sp = resume(b, &p.sponge, at);
 
     // The weights' two tables, then each word's.
     let half = PUBLIC_VARS / 2;

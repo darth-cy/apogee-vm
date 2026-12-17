@@ -19,7 +19,7 @@ use verifier_core::{
 
 use super::{
     piece_words, public as public_window, shard, shard_end, statement, words, Batch, Left, Shape,
-    Shard, KEY_DEPTH,
+    Shard, KEY_DEPTH, STRING_AT,
 };
 use crate::builder::{Builder, Ledger};
 use crate::programs::frame::Record;
@@ -345,6 +345,6 @@ pub fn exec<B: Builder>(
             lanes,
             last,
             ..
-        } => (words(b, ledger, *string, *lanes, *last), None),
+        } => (words(b, ledger, *string, *lanes, *last, STRING_AT), None),
     }
 }
