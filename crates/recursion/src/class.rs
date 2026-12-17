@@ -102,44 +102,99 @@ pub const LIMITS: Limits = Limits {
     perms: HEIGHTS.rounds / 16,
 };
 
-/// The R-profile at its heights, the config a node image derives
-/// (`docs/spec/recursion.md` §2.1): the window families, the compact
-/// `ADD_SUB_LUI_AUIPC`, the public pair and the four RX families,
-/// ascending.
-pub fn config() -> Vec<(u32, u32)> {
-    let mut families = vec![
-        (family::INIT_TEARDOWN, WINDOW_HEIGHT),
-        (family::ZERO_WINDOWS, WINDOW_HEIGHT),
-        (family::PUBLIC_INPUT, family::PUBLIC_WINDOW_HEIGHT),
-        (family::PUBLIC_OUTPUT, family::PUBLIC_WINDOW_HEIGHT),
-        (family::ADVICE_WINDOWS, WINDOW_HEIGHT),
-        (family::ADD_SUB_LUI_AUIPC, family::ADD_SUB_COMPACT_HEIGHT),
-        (family::RX_IO, HEIGHTS.io as u32),
-        (family::RX_ARITH, HEIGHTS.arith as u32),
-        (family::RX_CHAL, HEIGHTS.chal as u32),
-        (family::RX_ROUNDS, HEIGHTS.rounds as u32),
-    ];
-    families.sort_unstable();
-    families
+/// A class's own numbers: its RX families' heights and its advice windows
+/// `k`. The tree's one class, [`NODE`], and W's, [`WRAP`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Class {
+    pub heights: Rows,
+    pub windows: u32,
 }
 
-/// The node's statement as a profile (`docs/spec/orchestration.md` §1.1,
-/// §1.2): one shard of every family but `ADVICE_WINDOWS`, `k` of it, and
-/// `ZERO_WINDOWS`, at 0, as a profile names a family of no shard: the
-/// config at a node's shard counts.
+/// The tree's class, `N22`.
+pub const NODE: Class = Class {
+    heights: HEIGHTS,
+    windows: WINDOWS,
+};
+
+/// W's class (`docs/spec/recursion.md` §4.7), from its table and its worst
+/// run (`tests/capacity.rs`), each on the menu: `RX_IO` and `RX_CHAL` at
+/// `2^18`, `RX_ARITH` and `RX_ROUNDS` at `2^22`; four advice windows.
+pub const WRAP: Class = Class {
+    heights: Rows {
+        io: 1 << 18,
+        arith: 1 << 22,
+        chal: 1 << 18,
+        rounds: 1 << 22,
+    },
+    windows: 4,
+};
+
+impl Class {
+    /// The R-profile at its heights, the config its image derives
+    /// (`docs/spec/recursion.md` §2.1): the window families, the compact
+    /// `ADD_SUB_LUI_AUIPC`, the public pair and the four RX families,
+    /// ascending.
+    pub fn config(&self) -> Vec<(u32, u32)> {
+        let h = self.heights;
+        let mut families = vec![
+            (family::INIT_TEARDOWN, WINDOW_HEIGHT),
+            (family::ZERO_WINDOWS, WINDOW_HEIGHT),
+            (family::PUBLIC_INPUT, family::PUBLIC_WINDOW_HEIGHT),
+            (family::PUBLIC_OUTPUT, family::PUBLIC_WINDOW_HEIGHT),
+            (family::ADVICE_WINDOWS, WINDOW_HEIGHT),
+            (family::ADD_SUB_LUI_AUIPC, family::ADD_SUB_COMPACT_HEIGHT),
+            (family::RX_IO, h.io as u32),
+            (family::RX_ARITH, h.arith as u32),
+            (family::RX_CHAL, h.chal as u32),
+            (family::RX_ROUNDS, h.rounds as u32),
+        ];
+        families.sort_unstable();
+        families
+    }
+
+    /// Its statement as a profile (`docs/spec/orchestration.md` §1.1,
+    /// §1.2): one shard of every family but `ADVICE_WINDOWS`, `k` of it,
+    /// and `ZERO_WINDOWS`, at 0, as a profile names a family of no shard.
+    pub fn profile(&self) -> Profile {
+        let families = self
+            .config()
+            .into_iter()
+            .map(|(f, h)| {
+                let count = match f {
+                    family::ADVICE_WINDOWS => self.windows,
+                    family::ZERO_WINDOWS => 0,
+                    _ => 1,
+                };
+                (f, h, count)
+            })
+            .collect();
+        Profile { families }
+    }
+
+    /// What derivation takes besides the image (`program::decode_program`):
+    /// the defaults, each R-profile family at its height.
+    pub fn params(&self) -> ProgramParams {
+        let mut params = ProgramParams::defaults();
+        for (f, h) in self.config() {
+            params.heights[f as usize] = h;
+        }
+        params
+    }
+
+    /// The advice's bytes at most, as [`ADVICE_BYTES`] is the tree's.
+    pub fn advice_bytes(&self) -> u64 {
+        4 * (u64::from(self.windows) * u64::from(WINDOW_HEIGHT) - 1)
+    }
+}
+
+/// [`NODE`]'s config.
+pub fn config() -> Vec<(u32, u32)> {
+    NODE.config()
+}
+
+/// [`NODE`]'s profile.
 pub fn profile() -> Profile {
-    let families = config()
-        .into_iter()
-        .map(|(f, h)| {
-            let count = match f {
-                family::ADVICE_WINDOWS => WINDOWS,
-                family::ZERO_WINDOWS => 0,
-                _ => 1,
-            };
-            (f, h, count)
-        })
-        .collect();
-    Profile { families }
+    NODE.profile()
 }
 
 /// `𝔫`, the node shape: the profile's statement order, each position its
@@ -149,12 +204,7 @@ pub fn shape() -> Option<Vec<Kind>> {
     profile().shape()
 }
 
-/// What derivation takes besides the image (`program::decode_program`):
-/// the defaults, each R-profile family at its height.
+/// [`NODE`]'s derivation parameters.
 pub fn params() -> ProgramParams {
-    let mut params = ProgramParams::defaults();
-    for (f, h) in config() {
-        params.heights[f as usize] = h;
-    }
-    params
+    NODE.params()
 }

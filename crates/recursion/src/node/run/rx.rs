@@ -293,7 +293,7 @@ pub fn native_stores(vm: &Vm, plan: &Plan, s: usize, finish: bool) -> (String, B
             c.program.clone()
         }
         s if s == k - 1 && finish => {
-            let words = public_io_words(&plan.run.journal.to_bytes());
+            let words = public_io_words(&plan.run.journal.as_ref().unwrap().to_bytes());
             for (w, &x) in words.iter().take(2 * JOURNAL_LANES).enumerate() {
                 want.insert(PUBLIC_OUTPUT_ORIGIN + 4 * w as u32, x);
             }
@@ -454,7 +454,7 @@ pub fn lay_calls(vm: &Vm, input: &NodeInput, calls: &[Call]) -> Plan {
         });
     }
     let run = Run {
-        journal: placeholder(),
+        journal: Some(placeholder()),
         lists: NodeLists::default(),
         calls: run,
     };
@@ -499,7 +499,7 @@ pub fn differential(
             let (rx, execution) = vm.trace(input, &plan.advice, true);
             assert_eq!(
                 execution.io.output,
-                plan.run.journal.to_bytes(),
+                plan.run.journal.as_ref().unwrap().to_bytes(),
                 "the journal in RX, against the native one"
             );
             let kinds = hold(vm, &plan, &rx, true);

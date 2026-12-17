@@ -139,6 +139,10 @@ fn a_leafs_rx_run_is_its_native_run() {
         4 * u64::from(class::SLOTS),
     )
     .unwrap_or_else(|e| panic!("the leaf's execution: {e}"));
-    assert_eq!(report.journal, plan.run.journal.to_bytes(), "the journal");
+    assert_eq!(
+        report.journal,
+        plan.run.journal.as_ref().unwrap().to_bytes(),
+        "the journal"
+    );
     println!("{} cycles, {} shards checked", report.cycles, report.shards);
 }

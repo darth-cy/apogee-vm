@@ -240,7 +240,7 @@ fn synthetic(phases: &[(String, usize)]) -> Run {
     let finish = Record::<Fp>::LANES + NODE_LANES + CLAIM_LANES;
     calls.push(call(names::FINISH, vec![Fp::from_u64(7); finish]));
     Run {
-        journal: journal(),
+        journal: Some(journal()),
         lists: NodeLists::default(),
         calls,
     }

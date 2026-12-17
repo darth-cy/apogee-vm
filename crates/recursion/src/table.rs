@@ -298,6 +298,8 @@ pub struct Table {
     /// Where the image puts the frames and the ledger
     /// ([`crate::image::layout`]), which the programs address.
     pub layout: Layout,
+    /// The class its node is proved in: W's for [`wrap_table`]'s.
+    pub class: crate::class::Class,
     pub entries: Vec<Entry>,
     /// `IDENTITY`'s and `POSITION`'s constants of each `(f, h)` of the
     /// configs the table opens, the circuit digest among them.
@@ -606,6 +608,10 @@ pub fn table(leaf: &Leaf) -> Result<Table, TableError> {
     Ok(Table {
         leaf: leaf.clone(),
         layout,
+        class: match leaf.wrap {
+            true => crate::class::WRAP,
+            false => crate::class::NODE,
+        },
         entries: t.entries,
         circuits: t.circuits,
         index: t.index,

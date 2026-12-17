@@ -18,6 +18,7 @@
 
 pub mod proof_archive;
 
+use verifier_core::wrap::Record;
 use verifier_core::{
     check_claim, check_setup_claim, derive_global_phase, verify_global_memory,
     verify_opening_batch, verify_shard_local,
@@ -55,6 +56,26 @@ pub fn verify_shard(
     layer: u32,
 ) -> Result<Option<SetupClaim>, VerifyError> {
     verifier_core::reduce_shard(vk, proof, opening, public, layer)
+}
+
+/// Verify W's proof (`docs/spec/proof.md` §10.5): its block at layer 256
+/// under W's key `vk`, which holds the prefix group's commitment, its
+/// statement `public` — [`verify_block`], whose step 11 opens the prefix
+/// group at the record's setup claim — and answer the record its windows
+/// hold: `fam`, the top claim's identity, the app's input and journal, for
+/// the caller to hold to what it pins (on Ethereum, the app's verifier
+/// contract, through `d`). The reference for the op list a circuit runs.
+pub fn verify_wrap(
+    vk: &VerifyingKey,
+    block: &BlockProof,
+    public: &PublicInputs,
+) -> Result<Record, VerifyError> {
+    let statement = VerifyError::Statement;
+    if vk.prefix.is_none() {
+        return Err(statement("the key is not W's: it has no prefix group"));
+    }
+    verify_block(vk, block, public, constants::MAX_LAYER)?;
+    Record::read(&public.input, &public.output).ok_or(statement("W's statement is not a record"))
 }
 
 /// Verify a whole block: **the one block verification path**, and the same

@@ -134,7 +134,11 @@ fn a_joins_rx_run_is_its_native_run() {
     let (verdict, kinds, plan) = differential(&vm, &input, &items, &closings, None, true);
     assert_eq!(verdict, Verdict::Accepted, "the honest join");
     let plan = plan.expect("an accepted run's plan");
-    assert_eq!(plan.run.journal.nblocks, 1, "the join closed the block");
+    assert_eq!(
+        plan.run.journal.as_ref().unwrap().nblocks,
+        1,
+        "the join closed the block"
+    );
     let called: BTreeSet<&str> = plan
         .run
         .calls
@@ -173,7 +177,11 @@ fn a_joins_rx_run_is_its_native_run() {
         4 * u64::from(class::SLOTS),
     )
     .unwrap_or_else(|e| panic!("the join's execution: {e}"));
-    assert_eq!(report.journal, plan.run.journal.to_bytes(), "the journal");
+    assert_eq!(
+        report.journal,
+        plan.run.journal.as_ref().unwrap().to_bytes(),
+        "the journal"
+    );
     println!(
         "{} leaves, {} cycles, {} shards checked",
         leaves.len(),

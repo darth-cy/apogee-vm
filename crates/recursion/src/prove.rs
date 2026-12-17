@@ -17,11 +17,12 @@
 
 use std::fmt;
 
-use constants::K;
+use constants::{K, MAX_LAYER};
 use emulator::GuestIo;
 use loader::LoaderError;
 use program::ProgramError;
 use prover::{Program, ProverError, ProverSetup, StreamingReport};
+use verifier_core::wrap::Record;
 use verifier_core::{
     BlockClaim, BlockProof, ClosingInputs, Kind, NodeInput, ProgramIdentity, PublicInputs,
     SetupClaim, VerifyError, VerifyingKey, ZERO_DIGEST,
@@ -32,9 +33,9 @@ use crate::class::{self, Rows};
 use crate::classes::standard_pairs;
 use crate::fixed::{FixedTree, Proof};
 use crate::node::run::{Child, Closing, Item, LeafBatch};
-use crate::plan::{plan, Plan, PlanError};
+use crate::plan::{plan, plan_wrap, Plan, PlanError};
 use crate::programs::frame::{BASE, NODE};
-use crate::table::{join_table, Leaf, Table};
+use crate::table::{join_table, wrap_table, Leaf, Table};
 
 /// A class's node as it is proved (`docs/spec/orchestration.md` §2.1 step
 /// 2), built once a class: its table at its menu, where the plan finds each
@@ -55,12 +56,13 @@ impl NodeSetup {
     /// commits every setup column of the image.
     pub fn new(table: Table) -> Result<NodeSetup, ProveError> {
         let image = loader::load_elf(&crate::image::image(&table)).map_err(ProveError::Load)?;
+        let class = table.class;
         let (tables, config) =
-            program::decode_program(&image, &class::params()).map_err(ProveError::Derive)?;
-        if config.families != class::config() {
+            program::decode_program(&image, &class.params()).map_err(ProveError::Derive)?;
+        if config.families != class.config() {
             return Err(ProveError::Config);
         }
-        let shape = class::shape().ok_or(ProveError::Config)?;
+        let shape = class.profile().shape().ok_or(ProveError::Config)?;
         let setup = ProverSetup::new(Program {
             image,
             tables,
@@ -177,7 +179,15 @@ impl std::error::Error for ProveError {}
 /// its statement counts `k` `ADVICE_WINDOWS` shards whatever the node reads.
 /// The executor writes word 0, the payload's length, itself.
 pub fn io(input: &NodeInput, plan: &Plan) -> GuestIo {
-    let full = usize::try_from(class::ADVICE_BYTES).expect("the advice fits memory");
+    GuestIo {
+        input: input.to_bytes(),
+        advice: padded(plan, class::ADVICE_BYTES),
+    }
+}
+
+/// `plan`'s advice padded to `bytes`, its class's windows.
+fn padded(plan: &Plan, bytes: u64) -> Vec<u8> {
+    let full = usize::try_from(bytes).expect("the advice fits memory");
     assert!(
         plan.advice.len() <= full,
         "a plan's advice is within the class's windows"
@@ -185,10 +195,7 @@ pub fn io(input: &NodeInput, plan: &Plan) -> GuestIo {
     let mut advice = Vec::with_capacity(full);
     advice.extend_from_slice(&plan.advice);
     advice.resize(full, 0);
-    GuestIo {
-        input: input.to_bytes(),
-        advice,
-    }
+    advice
 }
 
 /// The node of `node`'s class under `input` over `items`, proved
@@ -249,7 +256,7 @@ fn prove_planned(
     let report = summary.report;
     let journal =
         NodeJournal::from_bytes(&block.statement().output).map_err(|_| ProveError::Journal)?;
-    if journal != plan.run.journal {
+    if Some(&journal) != plan.run.journal.as_ref() {
         return Err(ProveError::Journal);
     }
     Ok(NodeProof {
@@ -371,6 +378,68 @@ pub fn prove_final(setup: &ProverSetup, io: &GuestIo) -> Result<FinalProof, Prov
         block: top.block,
         claim,
     })
+}
+
+/// W's setup (`docs/spec/recursion.md` §4.7): its table over the node
+/// statement, its image derived at W's class, its key's prefix group
+/// committed. Heavy.
+pub fn wrap_setup() -> Result<NodeSetup, ProveError> {
+    let shape = class::shape().ok_or(ProveError::Config)?;
+    let nodes = Leaf::new(&class::config(), shape.len()).expect("the node statement's leaf");
+    let w = NodeSetup::new(wrap_table(&nodes).expect("W's table"))?;
+    Ok(NodeSetup {
+        setup: w.setup.with_prefix(),
+        ..w
+    })
+}
+
+/// W's proof of the final proof `top` for its claim's strings `input` and
+/// `journal` (`docs/spec/proof.md` §10.5): W planned over the top as its one
+/// child, its image run over the record's windows and the plan's advice,
+/// proved at layer 256, then held to `verifier::verify_wrap`. Its block and
+/// its record.
+pub fn prove_wrap(
+    w: &NodeSetup,
+    top: &FinalProof,
+    input: &[u8],
+    journal: &[u8],
+    max_in_flight: usize,
+) -> Result<(BlockProof, Record), ProveError> {
+    let refused = |why| ProveError::Verify(VerifyError::Statement(why));
+    let public = top.block.statement();
+    let node = NodeJournal::from_bytes(&public.output).map_err(|_| ProveError::Journal)?;
+    let item = Item::Child(Child {
+        batch: LeafBatch::of_node(&top.vk, &top.block, node.layer).map_err(ProveError::Verify)?,
+        closing: ClosingInputs::of(public),
+        input: NodeInput::from_bytes(&public.input).map_err(refused)?,
+        journal: node.clone(),
+        segments: Vec::new(),
+    });
+    let record = Record {
+        fam: node.fam,
+        identity: top.claim.identity,
+        claim: node.setup,
+        input: input.to_vec(),
+        journal: journal.to_vec(),
+    };
+    let (plan, record) = plan_wrap(&w.table, &record, &item).map_err(ProveError::Plan)?;
+    let [input, output] = record
+        .windows()
+        .ok_or(refused("a string runs past W's record"))?;
+    let io = GuestIo {
+        input,
+        advice: padded(&plan, w.table.class.advice_bytes()),
+    };
+    let mut batches = prover::Collect::default();
+    let summary =
+        prover::prove_block_streaming(&w.setup, &io, max_in_flight, &mut batches, MAX_LAYER)
+            .map_err(ProveError::Prover)?;
+    let block = batches.into_block(&summary);
+    if block.statement().output != output {
+        return Err(ProveError::Journal);
+    }
+    verifier::verify_wrap(w.vk(), &block, block.statement()).map_err(ProveError::Verify)?;
+    Ok((block, record))
 }
 
 /// The leaf's and the join's tables, which [`prove_final`] sets up

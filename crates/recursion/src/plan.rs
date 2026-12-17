@@ -23,11 +23,12 @@
 //! ([`crate::table::names`]).
 
 use field::Fp;
+use verifier_core::wrap::Record;
 use verifier_core::NodeInput;
 
-use crate::class::{Rows, ADVICE_BYTES, HEIGHTS, SLOTS};
+use crate::class::{Rows, SLOTS};
 use crate::image::{FINISH_DATA, FRAME_BYTES, START_DATA};
-use crate::node::run::{run_in, run_join_in, Closing, Item, Refusal, Run};
+use crate::node::run::{run_in, run_join_in, run_wrap_in, Closing, Item, Refusal, Run};
 use crate::table::{names, Table};
 
 /// A prover slot's frame: the program it runs (`None` past the last call)
@@ -91,6 +92,15 @@ pub enum PlanError {
 pub fn plan(table: &Table, input: &NodeInput, items: &[Item]) -> Result<Plan, PlanError> {
     let run = run_in(table.layout, input, &table.leaf, items).map_err(PlanError::Refused)?;
     lay(table, run)
+}
+
+/// [`plan`] of W over its one child `top` (`docs/spec/recursion.md` §4.7)
+/// against its table (`table::wrap_table`): the plan, and `record` with the
+/// claim the run merged.
+pub fn plan_wrap(table: &Table, record: &Record, top: &Item) -> Result<(Plan, Record), PlanError> {
+    let (run, record) =
+        run_wrap_in(table.layout, record, &table.leaf, top).map_err(PlanError::Refused)?;
+    Ok((lay(table, run)?, record))
 }
 
 /// [`plan`] of a join over its children `items`, closing the blocks of
@@ -161,7 +171,7 @@ pub fn lay(table: &Table, run: Run) -> Result<Plan, PlanError> {
                 u32::try_from(at).map_err(|_| PlanError::Capacity {
                     what: "advice bytes",
                     needs: at,
-                    has: ADVICE_BYTES,
+                    has: table.class.advice_bytes(),
                 })?
             }
         };
@@ -184,16 +194,18 @@ pub fn lay(table: &Table, run: Run) -> Result<Plan, PlanError> {
 
     // The capacity: the payload and its length word in the k windows, and
     // every slot's call, a frame row of RX_IO's whether it runs or not,
-    // within one shard of each RX family.
-    if len > ADVICE_BYTES {
+    // within one shard of each RX family, at the table's class.
+    let has = table.class.advice_bytes();
+    if len > has {
         return Err(PlanError::Capacity {
             what: "advice bytes",
             needs: len,
-            has: ADVICE_BYTES,
+            has,
         });
     }
     rows.io += u64::from(SLOTS);
-    for ((what, needs), (_, has)) in rows.named().into_iter().zip(HEIGHTS.named()) {
+    let heights = table.class.heights.named();
+    for ((what, needs), (_, has)) in rows.named().into_iter().zip(heights) {
         if needs > has {
             return Err(PlanError::Capacity { what, needs, has });
         }

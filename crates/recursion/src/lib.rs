@@ -43,6 +43,7 @@ pub use image::image;
 pub use native::{Duplex, Fail, Native, Powers, Tape};
 pub use plan::{lay, plan, Plan, PlanError};
 pub use prove::{
-    prove_final, prove_join, prove_leaf, FinalProof, NodeProof, NodeSetup, ProveError,
+    prove_final, prove_join, prove_leaf, prove_wrap, wrap_setup, FinalProof, NodeProof, NodeSetup,
+    ProveError,
 };
 pub use table::{table, Table, TableError};

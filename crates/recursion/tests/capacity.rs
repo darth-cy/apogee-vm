@@ -300,3 +300,41 @@ fn the_leaf_at_k_fits_n22() {
         "a node's statement is one batch"
     );
 }
+
+/// **W fits its class** (`docs/spec/recursion.md` §4.7): its table keeps a
+/// `−1` row below each program-table height of `class::WRAP`, and its worst
+/// run — its child's batch at its worst, every closing program of its table
+/// once, `START` and `FINISH`, a bound for a top proved under the node
+/// shape — passes none of W's limits.
+#[test]
+fn w_fits_its_class() {
+    let w = class::WRAP;
+    assert!(w.profile().shape().is_some(), "W's families have circuits");
+    let shape = class::shape().expect("the node shape");
+    let nodes = Leaf::new(&class::config(), shape.len()).expect("the node statement's leaf");
+    let t = recursion::table::wrap_table(&nodes).expect("W's table");
+    let mut calls = worst_calls(&nodes, &t);
+    let node = (recursion::programs::frame::NODE, nodes.pairs.len());
+    let closing = recursion::table::closing_programs(&nodes.pairs, &[node]).expect("closing");
+    calls.extend(closing.into_iter().map(|(name, _)| name));
+    let c = estimate(&t, &calls).unwrap_or_else(|e| panic!("{e:?}"));
+    println!(
+        "W: table {:?}, run {:?}, {} calls, {} advice bytes",
+        t.rows(),
+        c.rows,
+        c.calls,
+        c.advice
+    );
+    let (h, tr) = (w.heights, t.rows());
+    assert!(c.calls <= u64::from(SLOTS) - 2 && c.advice <= w.advice_bytes());
+    for ((what, n), (_, height)) in c.rows.named().into_iter().zip(h.named()) {
+        assert!(n <= height, "W's run: {n} {what} rows, above {height}");
+    }
+    for (n, height) in [(tr.io, h.io), (tr.arith, h.arith), (tr.chal, h.chal)] {
+        assert!(n < height, "W's table: {n} rows, at or above {height}");
+    }
+    let img = loader::load_elf(&recursion::image(&t)).expect("W's image loads");
+    let (_, config) =
+        program::decode_program(&img, &w.params()).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(config.families, w.config(), "W's image derives its class");
+}

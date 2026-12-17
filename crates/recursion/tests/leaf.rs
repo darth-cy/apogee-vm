@@ -80,7 +80,7 @@ fn synthetic(phases: &[(String, usize)]) -> Run {
     }
     calls.push(call(names::FINISH, vec![Fp::from_u64(7); FINISH_LANES]));
     Run {
-        journal: journal(),
+        journal: Some(journal()),
         lists: NodeLists::default(),
         calls,
     }

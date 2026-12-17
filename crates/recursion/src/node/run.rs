@@ -36,10 +36,12 @@
 use std::sync::Arc;
 
 use constants::guest_memory::{ADVICE_ORIGIN, PUBLIC_INPUT_ORIGIN, PUBLIC_OUTPUT_ORIGIN};
+use constants::MAX_LAYER;
 use field::{Fp, Fp2};
 use pcs_verify::params::SETUP_VARS;
 use pcs_verify::SetupClaim;
-use transcript::{Digest, Suite};
+use transcript::{Digest, Suite, RATE};
+use verifier_core::wrap::Record as WrapRecord;
 use verifier_core::{
     committed_groups, derive_global_phase, global_commit_bounded, key_root, public_io_words,
     BlockProof, BoundaryState, ClosingInputs, GlobalChallenges, NodeInput, NodeJournal, NodeLists,
@@ -49,7 +51,7 @@ use verifier_core::{
 use super::batch as steps;
 use super::take::{self, Seg};
 use super::{
-    claim_lanes, finish, flip, start, Blob, Layout, Left, Sink, CLAIM_LANES, INPUT_LANES,
+    claim_lanes, finish, flip, start, wrap, Blob, Layout, Left, Sink, CLAIM_LANES, INPUT_LANES,
     JOURNAL_LANES,
 };
 use crate::builder::LANE_BYTES;
@@ -230,7 +232,8 @@ pub struct Call {
 /// the lists beside it, and every call in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Run {
-    pub journal: NodeJournal,
+    /// `None` for W's, whose output is its record's tail.
+    pub journal: Option<NodeJournal>,
     pub lists: NodeLists,
     pub calls: Vec<Call>,
 }
@@ -258,6 +261,65 @@ pub fn run_join_in(
     closings: &[Closing],
 ) -> Result<Run, Refusal> {
     Runner::new(layout, input, children).run(input, leaf, children, closings)
+}
+
+/// W's run (`docs/spec/recursion.md` §4.7), natively, in `layout`: its
+/// `START` over `record`'s windows, its one child `top`'s calls as a join
+/// makes them, then its `FINISH` over `record` with the claim they merged,
+/// which it answers beside the run.
+pub fn run_wrap_in(
+    layout: Layout,
+    record: &WrapRecord,
+    leaf: &Leaf,
+    top: &Item,
+) -> Result<(Run, WrapRecord), Refusal> {
+    let Item::Child(child) = top else {
+        panic!("W's one item is a child");
+    };
+    let input = NodeInput {
+        layer: MAX_LAYER,
+        admitted: child.input.admitted.clone(),
+    };
+    let mut runner = Runner::new(layout, &input, core::slice::from_ref(top));
+    runner.wrap_windows(record);
+    runner.start_with(wrap::start)?;
+    runner.child(leaf, &input, child, &[])?;
+    let claim = runner.claim.expect("a child's claims merged");
+    let record = WrapRecord {
+        claim,
+        ..record.clone()
+    };
+    runner.wrap_windows(&record);
+    let [_, output] = record.windows().expect("a record within its windows");
+    let mut data = runner.record.lanes();
+    data.extend_from_slice(&runner.node);
+    data.extend(claim_lanes(&claim));
+    data.extend(
+        output[4..]
+            .chunks(8)
+            .map(|c| u(u64::from_le_bytes(c.try_into().unwrap()))),
+    );
+    for len in [record.input.len(), record.journal.len()] {
+        let lanes = 2 + len.div_ceil(7);
+        let m = (lanes - 1) / RATE;
+        data.extend([u(m as u64), u((lanes - RATE * m) as u64)]);
+    }
+    let ledger = layout.ledger;
+    runner.exec(names::FINISH, &data, |b| wrap::finish(b, &ledger))?;
+    let data = runner.ran_on(data);
+    runner.calls.push(Call {
+        program: names::FINISH.into(),
+        data,
+        record: runner.record,
+    });
+    let run = Run {
+        journal: None,
+        lists: NodeLists {
+            segments: runner.segments,
+        },
+        calls: runner.calls,
+    };
+    Ok((run, record))
 }
 
 fn bytes_of(lanes: &[Fp]) -> Vec<u8> {
@@ -377,7 +439,7 @@ impl Runner {
             }
         }
         self.pass()?;
-        let journal = self.finish()?;
+        let journal = Some(self.finish()?);
         Ok(Run {
             journal,
             lists: NodeLists {
@@ -497,6 +559,11 @@ impl Runner {
         for (i, &word) in words.iter().enumerate().take(2 * INPUT_LANES) {
             self.native.poke(PUBLIC_INPUT_ORIGIN + 4 * i as u32, word);
         }
+        self.start_with(start)
+    }
+
+    /// The `START` program `body` over the frames, its input window poked.
+    fn start_with(&mut self, body: fn(&mut Native, &Layout)) -> Result<(), Refusal> {
         let frames = vec![Fp::ZERO; self.layout.prover_lanes()];
         let mut advice = ((4 + LANE_BYTES as usize * frames.len()) as u32)
             .to_le_bytes()
@@ -505,7 +572,7 @@ impl Runner {
         self.native.tape_mut().advice = advice;
         let layout = self.layout;
         self.native
-            .call(names::START, ADVICE_ORIGIN + 4, |b| start(b, &layout))
+            .call(names::START, ADVICE_ORIGIN + 4, |b| body(b, &layout))
             .map_err(Refusal::Call)?;
         self.calls.push(Call {
             program: names::START.into(),
@@ -513,6 +580,14 @@ impl Runner {
             record: self.record,
         });
         Ok(())
+    }
+
+    /// W's input window, `record`'s.
+    fn wrap_windows(&mut self, record: &WrapRecord) {
+        let [input, _] = record.windows().expect("a record within its windows");
+        for (i, word) in public_io_words(&input).into_iter().enumerate() {
+            self.native.poke(PUBLIC_INPUT_ORIGIN + 4 * i as u32, word);
+        }
     }
 
     /// `FINISH`, then the journal it wrote, read back from the public output
