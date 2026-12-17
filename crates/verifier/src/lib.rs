@@ -53,7 +53,7 @@ pub fn verify_shard(
     opening: &Opening,
     public: &PublicInputs,
     layer: u32,
-) -> Result<SetupClaim, VerifyError> {
+) -> Result<Option<SetupClaim>, VerifyError> {
     verifier_core::reduce_shard(vk, proof, opening, public, layer)
 }
 
@@ -106,7 +106,8 @@ pub fn verify_shard(
 ///    is refused here, never accepted.
 ///
 /// Accepted, the answer is the batches' setup claims in batch order, each one
-/// B7 has held.
+/// B7 has held: none at layer 256, whose openings, Akita-G's, read the setup
+/// (`docs/spec/pcs.md` §9).
 ///
 /// A family in the config with zero shards this execution is valid and has no
 /// position; omitting a shard whose cycles ran is caught by B5, because its
@@ -147,7 +148,7 @@ pub fn verify_block(
             .iter()
             .map(|shard| verify_shard_local(vk, &global, shard, public))
             .collect::<Result<Vec<_>, _>>()?;
-        setup_claims.push(verify_opening_batch(
+        setup_claims.extend(verify_opening_batch(
             vk, &global, public, shards, &claims, batch,
         )?);
     }

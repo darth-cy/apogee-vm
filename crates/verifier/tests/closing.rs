@@ -48,7 +48,7 @@ fn segment_of_batch(
     claims: &[ColumnClaims],
     batch: &OpeningBatch,
     start: &BoundaryState,
-) -> Result<(Segment, SetupClaim), VerifyError> {
+) -> Result<(Segment, Option<SetupClaim>), VerifyError> {
     let claim = verify_opening_batch(vk, global, public, shards, claims, batch)?;
     let statement = VerifyError::Statement;
     if start.position != batch.start || start.seal != start.cursor.seal() {
@@ -134,7 +134,7 @@ fn close_block(
         let (segment, claim) =
             segment_of_batch(vk, &global, public, shards, &claims, batch, start)?;
         segments.push(segment);
-        setup.push(claim);
+        setup.extend(claim);
     }
     let (claim, record) = close_segments(admitted, vk, &ClosingInputs::of(public), &segments)?;
     assert_eq!(record, global.digest, "the record is the statement's");

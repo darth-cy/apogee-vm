@@ -221,10 +221,11 @@ fn a_false_setup_claim_is_refused_at_step_12_and_nowhere_before() {
             .collect::<Result<Vec<ColumnClaims>, _>>()
             .unwrap_or_else(|e| panic!("steps 4–10c read no setup: {e}"));
         let claim = verify_opening_batch(vk, &global, public, shards, &local, o)
-            .unwrap_or_else(|e| panic!("step 11 of [{}, {}): {e}", o.start, o.end));
+            .unwrap_or_else(|e| panic!("step 11 of [{}, {}): {e}", o.start, o.end))
+            .expect("an A64 opening's claim");
         assert_eq!(
             verify_opening_batch(&short, &global, public, shards, &local, o),
-            Ok(claim),
+            Ok(Some(claim)),
             "step 11 of [{}, {}) reads no setup",
             o.start,
             o.end

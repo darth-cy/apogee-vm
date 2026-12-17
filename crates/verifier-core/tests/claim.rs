@@ -269,7 +269,9 @@ fn step_11_returns_a_batch_s_claim_unchecked_and_step_12_alone_refuses_a_false_o
     };
 
     let honest = vk();
-    let claim = step_11(&honest, &batch).unwrap_or_else(|e| panic!("step 11: {e}"));
+    let claim = step_11(&honest, &batch)
+        .unwrap_or_else(|e| panic!("step 11: {e}"))
+        .unwrap();
     assert_eq!(
         claim.s, batch.opening.terminal.merge.s,
         "the claim is the merge's"
@@ -290,7 +292,7 @@ fn step_11_returns_a_batch_s_claim_unchecked_and_step_12_alone_refuses_a_false_o
     let short = short(64);
     assert_eq!(
         step_11(&short, &batch),
-        Ok(claim),
+        Ok(Some(claim)),
         "a short setup: step 11 reads no setup"
     );
     assert_eq!(
@@ -326,7 +328,9 @@ fn an_opening_made_at_one_layer_is_refused_at_step_11_at_any_other() {
             &o.batch,
         )
     };
-    let claim = step_11(&o.global).unwrap_or_else(|e| panic!("step 11 at layer 0: {e}"));
+    let claim = step_11(&o.global)
+        .unwrap_or_else(|e| panic!("step 11 at layer 0: {e}"))
+        .unwrap();
     assert_eq!(check_setup_claim(&key, &claim), Ok(()));
     for layer in [1, 2, 255, constants::MAX_LAYER] {
         let global = derive_global_phase(&key, &o.public, layer).expect("a layer of at most 256");

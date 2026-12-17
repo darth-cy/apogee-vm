@@ -36,7 +36,7 @@ use constraints::PolyAddress;
 use field::Fp2;
 use gkr::{forward, prove, BaseLayer};
 use loader::ProgramImage;
-use pcs::{Commitment, Opener, Source};
+use pcs::{Commitment, Opener, Source, SETUP_VARS};
 use poly::{MultilinearPoly, PolyBacking};
 use program::{setup_commitment, setup_openers, DecodedTables, FamilyId};
 use rayon::prelude::*;
@@ -81,10 +81,6 @@ pub enum ProverError {
     /// (`docs/spec/proof.md` §2, §6 step 1), so the prover refuses before any
     /// work.
     Layer { layer: u32 },
-    /// The layer is 256, the wrap's, whose opening is not built
-    /// (`verifier_core::NO_WRAP_OPENING`): no proof made at it is accepted,
-    /// so the prover refuses it before any work.
-    Wrap,
     /// The statement has more than `verifier_core::MAX_STATEMENT_ROWS`,
     /// `2^32`, rows (`docs/spec/proof.md` §1.1): no verifier accepts it, so
     /// the prover refuses it as soon as the rows pass the cap — pass 1 before
@@ -117,7 +113,6 @@ impl std::fmt::Display for ProverError {
                 "the layer {layer} is above {}: no proof is made at it",
                 constants::MAX_LAYER
             ),
-            ProverError::Wrap => f.write_str(verifier_core::NO_WRAP_OPENING),
             ProverError::Rows { rows } => write!(
                 f,
                 "the statement has {rows} rows, more than 2^32: no verifier accepts it"
@@ -127,14 +122,10 @@ impl std::fmt::Display for ProverError {
 }
 
 /// `layer`, if a proof is made at it: at most `constants::MAX_LAYER`, 256
-/// (`docs/spec/proof.md` §2), and not 256 itself while its opening is not
-/// built. The streaming prover checks it before any work.
+/// (`docs/spec/proof.md` §2). The streaming prover checks it before any work.
 pub(crate) fn check_layer(layer: u32) -> Result<(), ProverError> {
     if layer > constants::MAX_LAYER {
         return Err(ProverError::Layer { layer });
-    }
-    if layer == constants::MAX_LAYER {
-        return Err(ProverError::Wrap);
     }
     Ok(())
 }
@@ -901,9 +892,10 @@ pub fn open_batch(
         })
         .collect();
     // The suite picks the opening, as the verifier's step 11 does.
+    let setup = ctx.setup.vk.pcs.prefix();
     let opening = match suite {
-        Suite::A64 => pcs::open(&mut t, ctx.setup.vk.pcs.prefix(), &openers),
-        Suite::P2BN254 => panic!("{}", verifier_core::NO_WRAP_OPENING),
+        Suite::A64 => pcs::open(&mut t, setup, &openers),
+        Suite::P2BN254 => pcs::open_g::<SETUP_VARS>(&mut t, setup, &openers, None),
     };
     let batch = OpeningBatch {
         start,

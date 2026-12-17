@@ -315,6 +315,34 @@ fn a_snapshot_resumes_the_stream() {
     }
 }
 
+/// A P2BN254 snapshot records its sponge as a boundary state holds it
+/// (§6.2): each `Fr`'s four base-`p` digits, the held lanes, and `3a + h`,
+/// at every offset of the packing and the rate.
+#[test]
+fn a_p2bn254_snapshot_records_each_fr_in_base_p_digits() {
+    let fr = |d: u64| Fr::from_canonical([d, 0, 0, 0]).unwrap();
+    let (mut t, mut model) = (Transcript::of(Suite::P2BN254), P2::new());
+    for i in 0..24 {
+        let (lanes, at) = (t.snapshot().lanes(), t.snapshot().absorbed());
+        for (digits, x) in lanes.chunks(4).zip(model.state) {
+            let y = digits
+                .iter()
+                .rev()
+                .fold(Fr::ZERO, |y, d| y * fr(A64_C5) + fr(d.to_u64()));
+            assert_eq!(y, x);
+        }
+        let mut held = model.held.clone();
+        held.resize(4, Fp::ZERO);
+        assert_eq!(
+            (&lanes[12..], at),
+            (&held[..], 3 * model.absorb_pos + model.held.len())
+        );
+        let xs: Vec<Fp> = (0..i % 4).map(|j| Fp::from_u64(u64::MAX - j)).collect();
+        t.append_scalars(SUMCHECK_ROUND, &xs);
+        model.message(SUMCHECK_ROUND, xs.len(), &xs);
+    }
+}
+
 /// Decoding refuses a lane at or above `p` and duplex positions no operation
 /// sequence reaches; it accepts the positions one does.
 #[test]

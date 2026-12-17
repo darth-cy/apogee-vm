@@ -21,14 +21,14 @@ each batch transcript with the opening in it ([proof.md](proof.md) §2, §4, §5
 `verifier_core`, `global_head` takes the layer and `shard_transcript` and `batch_transcript` its
 suite, which `GlobalChallenges` carries from the global phase to every shard and batch; G6's
 digest is `transcript::io_digest_in`. The two opening sites, the prover's `open_batch` and step 11,
-open by the suite's scheme: Akita under A64; under P2BN254 Akita-G, which is not built, so step 11
-refuses every opening at 256 as `NO_WRAP_OPENING`, and the prover refuses the layer before any
-work (`ProverError::Wrap`). A key's own digests, its identity and circuit digests
+open by the suite's scheme: Akita-R under A64, Akita-G under P2BN254 ([pcs.md](pcs.md) §9). A
+key's own digests, its identity and circuit digests
 ([program.md](program.md) §8), are A64's at every layer: a key is built before any layer is
 chosen, and G5 absorbs its identity's 8 lanes under either suite. RX runs only A64, so a node
 evaluates the hash its children were proved under: no node verifies a layer-256 proof (the leaf's
 `LeafBatch` refuses one), and the global sponge a node's records carry is an A64 sponge
-([proof.md](proof.md) §10.1). G1's message, `[PROTOCOL_VERSION, layer]`, names the format and the
+([proof.md](proof.md) §10.1); a layer-256 proof's boundary states record a P2BN254 sponge (§6.2).
+G1's message, `[PROTOCOL_VERSION, layer]`, names the format and the
 layer; the `PROTOCOL_ID` separates the suites.
 
 ## 1. Poseidon2-A64-C5
@@ -355,7 +355,10 @@ and the last before a digest's ends a framed message, past which a zero lane wou
 tag. So the packed stream decodes to §3's lane stream, and §2's conditions for [CO25] carry over.
 
 `snapshot()` captures the three `Fr`, both positions and the held lanes, and `Transcript::restore`
-resumes the same stream; a P2BN254 snapshot has no wire form (§3).
+resumes the same stream; a P2BN254 snapshot has no wire form (§3). A boundary state
+([proof.md](proof.md) §10.1) records one as 16 lanes, each `Fr`'s four base-`p` digits, low
+first, then the held lanes, zero past those, and two zeros; and its absorb position as `3a + h`,
+the duplex's `a` and the `h` lanes held. No node resumes one.
 
 ### 6.3 Claims
 

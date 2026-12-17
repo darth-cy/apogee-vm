@@ -660,7 +660,7 @@ pub fn walk_positions(
 /// cursor seal at `a`, the walk's at `b` ([`walk_positions`]), the products
 /// of the batch's proofs' read and of their write roots, and the digest of
 /// each public string whose window shard the range holds. It answers with
-/// the segment and the batch's setup claim, **unchecked**: a caller that
+/// the segment and the batch's setup claim, none at layer 256, **unchecked**: a caller that
 /// accepts the batch merges it into a claim the final verifier checks, or
 /// checks it itself (step 12), as `verify_block` does at B7.
 ///
@@ -691,7 +691,7 @@ pub(crate) fn segment_of_batch(
     claims: &[crate::reduce::ColumnClaims],
     batch: &crate::block::OpeningBatch,
     start: &BoundaryState,
-) -> Result<(Segment, SetupClaim), VerifyError> {
+) -> Result<(Segment, Option<SetupClaim>), VerifyError> {
     // 11. Past it, the batch is `[a, b)` with `0 < b − a`, within the
     //     statement, and `shards` are its positions' proofs in order.
     let claim = crate::reduce::verify_opening_batch(vk, global, public, shards, claims, batch)?;
@@ -1667,7 +1667,7 @@ mod tests {
             Ok(setup),
             "the claim is step 11's"
         );
-        assert_eq!(check_setup_claim(&vk, &setup), Ok(()));
+        assert_eq!(check_setup_claim(&vk, &setup.expect("A64's claim")), Ok(()));
         assert_eq!(segment, walked(&vk, public, &roots, [start, end]));
         assert_eq!([segment.read, segment.write], roots[position]);
         assert_eq!(

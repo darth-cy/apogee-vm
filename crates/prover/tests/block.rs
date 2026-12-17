@@ -455,12 +455,11 @@ fn a_block_verifies_at_the_layer_it_was_proved_at_and_no_other() {
     );
 }
 
-/// **The prover refuses a layer above 256, 256 itself, and no shard in
-/// flight, before any work** (`docs/spec/proof.md` §2,
-/// `docs/spec/streaming.md` §1): no verifier accepts a proof made at such a
-/// layer, nor at 256 while its opening is not built, so it answers
-/// `ProverError::Layer`, `ProverError::Wrap` or `ProverError::Batch` before
-/// it runs the guest, and hands no batch over. It proves nothing, so it is the one test here CI
+/// **The prover refuses a layer above 256, and no shard in flight, before
+/// any work** (`docs/spec/proof.md` §2, `docs/spec/streaming.md` §1): no
+/// verifier accepts a proof made at such a layer, so it answers
+/// `ProverError::Layer` or `ProverError::Batch` before it runs the guest,
+/// and hands no batch over. It proves nothing, so it is the one test here CI
 /// runs, over the tiny guest's key, `addsub`'s.
 #[test]
 fn a_layer_above_256_or_no_shard_in_flight_is_refused_before_any_work() {
@@ -474,8 +473,6 @@ fn a_layer_above_256_or_no_shard_in_flight_is_refused_before_any_work() {
             common::IN_FLIGHT,
         ));
     }
-    let wrap = constants::MAX_LAYER;
-    refusals.push((prover::ProverError::Wrap, wrap, common::IN_FLIGHT));
     refusals.push((
         prover::ProverError::Batch("max_in_flight is at least 1, not 0".into()),
         0,

@@ -301,8 +301,8 @@ proof does not hold the others', so only `verify_block` runs 10b (B5).
 | 10a | — | retired: the statement lists no roots to compare a proof's with; a shard's roots are its proof's outputs, which 10b reads |
 | 10c | `MemoryArgument` | a `PUBLIC_INPUT` or `PUBLIC_OUTPUT` shard's value column is the statement's string ([public-values.md](public-values.md) §5) |
 | 10b | `MemoryArgument` | every boundary timestamp below `2^38`; `v_10 = exit_status`; `gkr_verify::reconciles` over every shard's roots, its proof's first two outputs, and `boundary_factors(challenges, vk.entry_pc, boundary)` ([memory.md](memory.md) §4.2); `verify_block`'s alone (B5) |
-| 11 | `Opening` | the batch's opening of its column claims: O1–O3 (§5.2), which returns the batch's setup claim `(ρ*, s*)` unchecked ([pcs.md](pcs.md) §7.3); at layer 256, whose opening is Akita-G under P2BN254 and not built, refused as `NO_WRAP_OPENING` |
-| 12 | `Opening` | the setup claim holds: `S̃(ρ*) = s*` over the key's setup prefix |
+| 11 | `Opening` | the batch's opening of its column claims: O1–O3 (§5.2), which returns the batch's setup claim `(ρ*, s*)` unchecked ([pcs.md](pcs.md) §7.3); at layer 256, under P2BN254, Akita-G, which reads the key's setup prefix and returns no claim ([pcs.md](pcs.md) §9) |
+| 12 | `Opening` | the setup claim, where step 11 returns one, holds: `S̃(ρ*) = s*` over the key's setup prefix |
 
 **Only an execution that exits 0 has a proof.** Any other status is a failed execution: a panic
 (101), a journal past its window (70), an exhausted heap (71), any `exit(n)` with `n ≠ 0`
@@ -357,7 +357,7 @@ claim and the node proof's own.
 | B2 | `NonzeroExit`, `Statement` | `derive_global_phase` at `layer`, once |
 | B3 | `Statement`, `Malformed` | `BlockProof::shape` (§1.3): shard-set exactness under the occurrence rule, the runs of `K` (§5.1), and each proof's outputs at its circuit's count, its two roots among them (`Malformed`), before B5 reads them |
 | B5 | `MemoryArgument` | `verify_global_memory` over every proof's two root outputs, once |
-| B6 | as `verify_shard` | per batch, in order: `verify_shard_local` on each of its shards in statement order, then `verify_opening_batch`, its setup claim kept |
+| B6 | as `verify_shard` | per batch, in order: `verify_shard_local` on each of its shards in statement order, then `verify_opening_batch`, its setup claim, if any, kept |
 | B7 | `Opening` | every batch's setup claim, in batch order: `check_setup_claim` |
 
 B6 refuses at the first batch that fails: at one of its shards' steps 4–9 and 10c or, those

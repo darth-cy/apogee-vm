@@ -743,7 +743,8 @@ pub(crate) fn global_tail(mut t: Transcript, boundary: &BoundaryFinals) -> Globa
 
 /// The **global sponge** `g_p` at statement position `p`
 /// (`docs/spec/proof.md` §10.1): the global transcript after G6 and the G6a
-/// messages of positions `0 … p − 1`, its 16 lanes and its absorb position.
+/// messages of positions `0 … p − 1`, its 16 lanes and its absorb position,
+/// under the layer's suite (`docs/spec/transcript.md` §6.2 for P2BN254's).
 /// From G1 to G7 the sponge only absorbs, so its squeeze position is the
 /// rate's throughout and is not carried.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

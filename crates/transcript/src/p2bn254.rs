@@ -4,7 +4,7 @@
 //! sponge, the duplex of §2 over `Fr` at rate 2, which packs the typed layer's
 //! `Fp` lanes three to an `Fr` and splits each `Fr` it squeezes into two lanes.
 
-use field::{Fp, Fr};
+use field::{Fp, Fr, A64_C5};
 
 use crate::Duplex;
 
@@ -92,6 +92,34 @@ impl Packed {
         let x = Fr::from_canonical([x0, x1, third.to_u64(), 0]).expect("below 2^192 < r");
         self.duplex.absorb(x, poseidon2_bn254_permute);
         (self.pending, self.held) = ([Fp::ZERO; 2], 0);
+    }
+
+    /// Its 16 lanes as a boundary state records them: each `Fr`'s four
+    /// base-`p` digits, low first (`r < p^4`), then the held lanes and two
+    /// zeros.
+    pub(crate) fn lanes(&self) -> [Fp; 16] {
+        let mut out = [Fp::ZERO; 16];
+        for (digits, x) in out.chunks_mut(4).zip(self.duplex.state) {
+            let mut limbs = x.to_canonical();
+            for digit in digits {
+                // One long division by `p`, high limb first: each remainder
+                // is below `p`, so `rem·2^64 + limb` fits a `u128`.
+                let mut rem = 0u128;
+                for limb in limbs.iter_mut().rev() {
+                    let n = rem << 64 | u128::from(*limb);
+                    (*limb, rem) = ((n / u128::from(A64_C5)) as u64, n % u128::from(A64_C5));
+                }
+                *digit = Fp::from_u128(rem);
+            }
+        }
+        out[12..14].copy_from_slice(&self.pending);
+        out
+    }
+
+    /// Its absorb position, `3a + h`: the duplex's `a`, and the `h` lanes
+    /// held.
+    pub(crate) fn absorbed(&self) -> usize {
+        3 * usize::from(self.duplex.absorbed) + usize::from(self.held)
     }
 
     /// The next `Fr`'s two halves, `y mod 2^127` and `⌊y / 2^127⌋`, each

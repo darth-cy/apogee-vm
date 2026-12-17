@@ -12,11 +12,11 @@ use common::{memory_zeros, vk, ADD, INIT, PIN, POUT, PUB_VARS, ZERO};
 use constants::recursion::seal as kind;
 use constants::{family, transcript_tags as tags};
 use field::Fp;
-use transcript::Transcript;
+use transcript::{io_digest_in, Suite, Transcript};
 use verifier_core::{
     absorb_commitment, absorb_statement_descriptor, check_memory_windows, check_order,
-    global_commit, global_commit_bounded, io_digest, position_window, runs_of, seal,
-    statement_shards, BoundaryState, Cursor, GlobalSponge, PublicInputs, VerifyingKey,
+    global_commit, global_commit_bounded, position_window, runs_of, seal, statement_shards,
+    BoundaryState, Cursor, GlobalSponge, PublicInputs, VerifyingKey,
 };
 
 /// The synthetic key's statement with three add/sub shards and two zero
@@ -40,10 +40,11 @@ fn interleaved() -> PublicInputs {
     s
 }
 
-/// `g_p`, replayed by hand from a fresh sponge: G1, G2–G3, G5, G6, then G6a
-/// for positions `0 … p − 1` — and nothing of the statement's after.
+/// `g_p`, replayed by hand from a fresh sponge under the layer's suite: G1,
+/// G2–G3, G5, G6, then G6a for positions `0 … p − 1` — and nothing of the
+/// statement's after.
 fn sponge_at(vk: &VerifyingKey, public: &PublicInputs, layer: u32, p: usize) -> GlobalSponge {
-    let mut t = Transcript::new();
+    let mut t = Transcript::of(Suite::at(layer));
     t.append_scalars(
         tags::PROTOCOL_SUITE,
         &[
@@ -55,7 +56,7 @@ fn sponge_at(vk: &VerifyingKey, public: &PublicInputs, layer: u32, p: usize) -> 
     t.append_scalars(tags::PROGRAM_IDENTITY, &vk.identity.0);
     t.append_scalars(
         tags::PUBLIC_INPUTS,
-        &io_digest(&public.input, &public.output),
+        &io_digest_in(Suite::at(layer), &public.input, &public.output),
     );
     let shards = statement_shards(&vk.config, public);
     for (&(f, i), c) in shards.iter().zip(&public.memory_commitments).take(p) {
@@ -101,7 +102,7 @@ fn recomputed(vk: &VerifyingKey, public: &PublicInputs, layer: u32, p: usize) ->
 /// at the last three — each batch's first position — a nonfirst batch's
 /// among them, mid-statement, past a zero window — and at the statement's
 /// end, `z_n` the last zero window's id; and the pass's challenges and digest
-/// are `global_commit`'s, at every layer.
+/// are `global_commit`'s, at layers 0, 7 and 256, the last's sponge P2BN254's.
 #[test]
 fn every_batch_boundary_state_is_a_recomputation_of_it() {
     let key = vk();
@@ -115,7 +116,7 @@ fn every_batch_boundary_state_is_a_recomputation_of_it() {
         Ok(())
     );
     let n = public.order.len() as u32;
-    for layer in [0, 7] {
+    for layer in [0, 7, 256] {
         for k in [1, 3, 7, 8, 9] {
             let (global, boundaries) = global_commit_bounded(&key, &public, layer, k);
             let plain = global_commit(&key, &public, layer);

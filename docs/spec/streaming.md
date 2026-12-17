@@ -19,9 +19,9 @@ explicitly: `prover::Collect`, a hook that keeps every `BatchReady` it is handed
 `Collect::into_block(summary)`, the `BlockProof` of the header, the batches' positions in batch
 order, which spell the statement's order, windows and memory commitments, their proofs and their
 openings. `host::prove` is the two at layer 0, over the `ProverSetup` that `host::setup` builds
-from an ELF, and returns the block. A layer above 256 is refused as `ProverError::Layer`, 256
-itself as `ProverError::Wrap` while its opening is not built ([transcript.md](transcript.md),
-Suites), and a `max_in_flight` of 0, before any work. The `StreamingReport` holds each pass's wall clock and the
+from an ELF, and returns the block. A layer above 256 is refused as `ProverError::Layer`, and a
+`max_in_flight` of 0, before any work; at 256 the block runs under P2BN254, its openings Akita-G's
+([transcript.md](transcript.md), Suites). The `StreamingReport` holds each pass's wall clock and the
 executor's time inside it, the cycle and shard counts, each pass's bound on the shards in flight and
 the most worked at once, the batches' count, the most proved shards held at once, the openings' wall
 clock and the part of it after the last shard was proved, and the claims the pause rule held back

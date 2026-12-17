@@ -25,7 +25,7 @@ use gkr_verify::{
     boundary_factors, channel_holds, reconciles, verify, BoundaryFinals, ExternalChallenges,
     GkrError,
 };
-use pcs_verify::SetupClaim;
+use pcs_verify::{SetupClaim, SETUP_VARS};
 use poly::{MultilinearPoly, PolyBacking};
 use transcript::{Digest, Suite};
 
@@ -56,11 +56,6 @@ pub struct GlobalChallenges {
     pub digest: Fp2,
     pub suite: Suite,
 }
-
-/// Step 11's refusal of every opening at layer 256: the wrap's opening is
-/// Akita-G under P2BN254, which is not built yet, so no proof made at the
-/// wrap's layer is accepted.
-pub const NO_WRAP_OPENING: &str = "layer 256's opening, Akita-G under P2BN254, is not built";
 
 /// The statement's checks and the global transcript, `docs/spec/proof.md`
 /// §6 steps 0 to 3 and §2: the statement's exit status is 0, the layer is at
@@ -377,7 +372,8 @@ pub fn verify_shard_local(
 /// column claim of the batch's shards, opened by `batch.opening` in the batch
 /// transcript — O1 the global digest and the range, O2 each shard's digest,
 /// O3 the opening — and the batch's setup claim `(ρ*, s*)` it leaves, returned
-/// **unchecked**. A batch is opened as its shards stand, any sequence of
+/// **unchecked**; at layer 256 Akita-G reads the setup and leaves none
+/// (`docs/spec/pcs.md` §9). A batch is opened as its shards stand, any sequence of
 /// kinds: its groups and schedule are a function of its shards' kinds in
 /// order (`docs/spec/proof.md` §5.1), each its family's circuit's in the key.
 ///
@@ -406,7 +402,7 @@ pub fn verify_opening_batch(
     shards: &[ShardProof],
     claims: &[ColumnClaims],
     batch: &OpeningBatch,
-) -> Result<SetupClaim, VerifyError> {
+) -> Result<Option<SetupClaim>, VerifyError> {
     open_batch(
         vk,
         global,
@@ -428,7 +424,7 @@ fn open_batch(
     claims: &[ColumnClaims],
     [start, end]: [u32; 2],
     opening: &Opening,
-) -> Result<SetupClaim, VerifyError> {
+) -> Result<Option<SetupClaim>, VerifyError> {
     let statement = VerifyError::Statement;
     // The batch holds 1 to `K` shards, and the proofs and claims are its
     // shards', in its order: refused rather than indexed by.
@@ -483,14 +479,19 @@ fn open_batch(
 
     // O1 and O2, then O3 in the batch transcript: the merge of every scan's
     // setup claim, its last message, is what the opening leaves. The suite
-    // picks the opening: Akita under A64, and under P2BN254 Akita-G, which is
-    // not built.
+    // picks the opening: Akita-R under A64; under P2BN254 Akita-G, which
+    // reads the key's setup and leaves no claim (`docs/spec/pcs.md` §9). No
+    // statement carries a setup claim for its prefix group to discharge yet.
     let digests: Vec<Digest> = claims.iter().map(|c| c.digest).collect();
     let mut t = batch_transcript(global.suite, global.digest, start, end, &digests);
+    let setup = vk.pcs.prefix();
     match global.suite {
-        Suite::A64 => pcs_verify::verify(&mut t, &opened, opening).map_err(VerifyError::Opening),
-        Suite::P2BN254 => Err(VerifyError::Opening(NO_WRAP_OPENING)),
+        Suite::A64 => pcs_verify::verify(&mut t, &opened, opening).map(Some),
+        Suite::P2BN254 => {
+            pcs_verify::verify_g::<SETUP_VARS>(&mut t, setup, &opened, None, opening).map(|()| None)
+        }
     }
+    .map_err(VerifyError::Opening)
 }
 
 /// Step 12, `docs/spec/proof.md` §6: `claim` holds over the key's setup,
@@ -632,7 +633,7 @@ pub fn reduce_shard(
     opening: &Opening,
     public: &PublicInputs,
     layer: u32,
-) -> Result<SetupClaim, VerifyError> {
+) -> Result<Option<SetupClaim>, VerifyError> {
     let global = derive_global_phase(vk, public, layer)?;
     let claims = verify_shard_local(vk, &global, proof, public)?;
     // 11. The batch `[p, p + 1)`, its setup claim unchecked.
@@ -652,6 +653,8 @@ pub fn reduce_shard(
         opening,
     )?;
     // 12. The setup claim, last.
-    check_setup_claim(vk, &claim)?;
+    if let Some(claim) = &claim {
+        check_setup_claim(vk, claim)?;
+    }
     Ok(claim)
 }

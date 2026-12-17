@@ -265,31 +265,35 @@ impl TranscriptSnapshot {
         self.0.suite()
     }
 
-    /// Its A64 duplex. RX resumes and records only A64 sponges
-    /// (`docs/spec/transcript.md`, Suites): a P2BN254 snapshot asked for its
-    /// lanes is a caller error and panics.
-    fn a64(&self) -> &Duplex<Fp, WIDTH, RATE> {
+    /// The sponge's 16 lanes, the rate's 8 first; under P2BN254 its three
+    /// `Fr` as four base-`p` digits each, low first, then the held lanes and
+    /// two zeros (§6.2), what a boundary state records.
+    pub fn lanes(&self) -> [Fp; WIDTH] {
         match &self.0 {
-            Sponge::A64(d) => d,
-            Sponge::P2BN254(_) => panic!("a P2BN254 sponge has no A64 lanes: RX runs only A64"),
+            Sponge::A64(d) => d.state,
+            Sponge::P2BN254(s) => s.lanes(),
         }
     }
 
-    /// The sponge's 16 lanes, the rate's 8 first.
-    pub fn lanes(&self) -> [Fp; WIDTH] {
-        self.a64().state
-    }
-
     /// Its absorb position: the rate lanes written since the last permutation
-    /// or squeeze, 0 to [`RATE`].
+    /// or squeeze, 0 to [`RATE`]; under P2BN254 `3a + h`, the duplex's `a`
+    /// and the `h` lanes held, 0 to 8.
     pub fn absorbed(&self) -> usize {
-        self.a64().absorbed as usize
+        match &self.0 {
+            Sponge::A64(d) => d.absorbed as usize,
+            Sponge::P2BN254(s) => s.absorbed(),
+        }
     }
 
     /// Its squeeze position: the rate lanes read since the last permutation,
-    /// [`RATE`] when none is left, as after any absorb.
+    /// [`RATE`] when none is left, as after any absorb. Only A64's: RX
+    /// resumes only A64 sponges (§1, Suites), and a P2BN254 snapshot asked
+    /// for it is a caller error and panics.
     pub fn squeezed(&self) -> usize {
-        self.a64().squeezed as usize
+        match &self.0 {
+            Sponge::A64(d) => d.squeezed as usize,
+            Sponge::P2BN254(_) => panic!("a P2BN254 sponge is not resumed: RX runs only A64"),
+        }
     }
 
     /// The snapshot of a sponge that has only absorbed since its last

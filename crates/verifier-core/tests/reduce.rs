@@ -19,7 +19,7 @@ use verifier_core::{
     check_statement_rows, committed_groups, derive_global_phase, global_commit, identity_digest,
     memory_slots, reduce_shard, shard_challenges, shard_transcript, statement_rows,
     statement_shards, verify_global_memory, verify_opening_batch, BlockProof, ColumnClaims,
-    Commitment, Opening, OpeningBatch, VerifyError, VmConfig, MAX_STATEMENT_ROWS, NO_WRAP_OPENING,
+    Commitment, Opening, OpeningBatch, VerifyError, VmConfig, MAX_STATEMENT_ROWS,
 };
 
 fn refusal(
@@ -972,7 +972,8 @@ fn four_shard_batch() -> (
 /// proof's `W` and key's `S` commitment, its column counts, point and values,
 /// in order. Four shards of three heights, every commitment the shape of its
 /// shard's root level, plan as one batch; the empty opening is refused for its
-/// fold count, which only a planned batch has, and at 256 by name. A short
+/// fold count, which only a planned batch has, and prefix values by the
+/// scheme the layer's suite picks, Akita-R at 0 and Akita-G at 256. A short
 /// point, a missing value or a commitment of another family, in any shard, is
 /// refused by the opening before that.
 #[test]
@@ -988,8 +989,15 @@ fn an_opening_batch_hands_the_opening_every_shard() {
         Err(VerifyError::Opening("the proof has the wrong folds"))
     );
     let wrap = derive_global_phase(&key, &public, 256).expect("the statement is the key's");
-    let refused = verify_opening_batch(&key, &wrap, &public, &shards, &claims, &batch);
-    assert_eq!(refused, Err(VerifyError::Opening(NO_WRAP_OPENING)));
+    let mut prefixed = batch.clone();
+    prefixed.opening.prefix = vec![Fp2::ZERO; 2];
+    for (global, refused) in [
+        (&global, "an Akita-R opening has prefix values"),
+        (&wrap, "the opening has prefix values"),
+    ] {
+        let got = verify_opening_batch(&key, global, &public, &shards, &claims, &prefixed);
+        assert_eq!(got, Err(VerifyError::Opening(refused)));
+    }
     for i in 0..4 {
         let mut c = claims.clone();
         c[i].point.truncate(11);
