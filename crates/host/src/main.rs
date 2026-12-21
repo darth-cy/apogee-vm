@@ -12,9 +12,9 @@
 //! server's. The input is the vault's 308 bytes, which alone the circuit
 //! takes.
 //!
-//! `json` reads `<dir>`'s `w.export`, what `wrap export` printed, and
-//! `w.record` and `w.proof`, `wrap prove`'s proof of it, and writes
-//! `<out>/verifier.json` and `<out>/vector.json`.
+//! `json` reads `<dir>`'s `w.export`, what `wrap export` printed, its key's
+//! 28 words, and `w.record` and `w.proof`, `wrap prove`'s proof of it, 384
+//! bytes, and writes `<out>/verifier.json` and `<out>/vector.json`.
 //!
 //! Exit 1 on a failure, named; 2 on a usage error.
 
@@ -67,8 +67,8 @@ fn list(elf: &str, input: &str, advice: &str, dir: &Path) -> Result<(), String> 
 
 fn json(dir: &Path, out: &Path) -> Result<(), String> {
     let record = eth::record(&read(dir.join("w.record"))?).ok_or("w.record: not W's record")?;
-    let proof: [u8; 256] = (read(dir.join("w.proof"))?.try_into())
-        .map_err(|p: Vec<u8>| format!("w.proof: {} bytes, not 256", p.len()))?;
+    let proof: [u8; eth::PROOF_BYTES] = (read(dir.join("w.proof"))?.try_into())
+        .map_err(|p: Vec<u8>| format!("w.proof: {} bytes, not {}", p.len(), eth::PROOF_BYTES))?;
     let export = String::from_utf8(read(dir.join("w.export"))?).map_err(|e| e.to_string())?;
     let fam = ProgramIdentity(record.fam).to_bytes();
     let key = eth::verifier_json(&export, &fam).map_err(|e| format!("w.export: {e}"))?;

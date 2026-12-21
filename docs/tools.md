@@ -258,11 +258,15 @@ cargo test --release -p verifier --test final_proof --test cli -- --include-igno
 A core release carries two files in `wrap/`, beside the Go module: `verifier.json`, its key,
 `{"vk", "fam", "circuit", "proving_key"}`, and `vector.json`, a statement that key accepts,
 `{"identity", "input", "journal", "proof"}`, every value `0x` and lowercase hex. `vk` is
-`ApogeeVerifier.Key.vk`'s 18 words in EIP-197's order (α, β, γ, δ, IC0, IC1, each G2 coordinate's
-imaginary part first), `fam` the 64 bytes of the digest of the admitted identities, `circuit` and
-`proving_key` the SHA-256 of the compiled circuit and of the proving key. A Prover Host proves a
-batch through `host::eth::prove` ([proof.md](spec/proof.md) §10.5): W over its final proof, W's
-check as an op list, then the Go prover, `wrap prove`, a subprocess, 256 bytes out.
+`ApogeeVerifier.Key.vk`'s 28 words in EIP-197's order, each G2 coordinate's imaginary part first:
+α, β, γ, δ, IC0, IC1 and IC2, then G and GσNeg, the key of the circuit's one commitment, to the
+values its lookups check ([proof.md](spec/proof.md) §10.5). `fam` is the 64 bytes of the digest of
+the admitted identities, `circuit` and `proving_key` the SHA-256 of the compiled circuit and of the
+proving key. A Prover Host proves a batch through `host::eth::prove` ([proof.md](spec/proof.md)
+§10.5): W over its final proof, W's check as an op list, then the Go prover, `wrap prove`, a
+subprocess, 384 bytes out, A ‖ B ‖ C ‖ D ‖ PoK: Groth16's three points, then the commitment and its
+proof of knowledge. `host json` refuses the form from before the range checks were lookups, a key
+of 18 words and a proof of 256 bytes.
 
 The steps, in order, on the dev server, from the repository's root, in a working directory `$W`,
 an absolute path:
@@ -308,7 +312,9 @@ an absolute path:
    ```
 
    `p2-verify` checks each contribution against the one before; `p2-final` verifies them again
-   and seals the last with `<beacon>`, hex, public randomness fixed before it is known. Costs,
+   and seals the last with `<beacon>`, hex, public randomness fixed before it is known. Each
+   contribution updates the commitment key's secret σ as it updates δ (gnark's `mpcsetup`), so the
+   commands are the same with the lookups. Costs,
    measured at 224k constraints and taken linearly to W's size: `p2-init`, `p2-verify` and
    `p2-final` each run gnark's single-threaded initialization, about 9 hours each; a contribution
    took 1 s. The phase-1 points at 2^27 take about 48 GB. A proof at W's size is estimated at 1 to
@@ -323,11 +329,11 @@ an absolute path:
    cargo run --release -p host -- json "$W" wrap
    ```
 
-   `prove` prints d. `json` writes `wrap/verifier.json`, the export's words and hashes and the
-   record's `fam`, and `wrap/vector.json`, the record's identity, input and journal and the proof;
-   it refuses an export not of `wrap export`'s form, a record that does not read and a proof of
-   another length. `host list` exits 1 on a failure and `host json` too; either exits 2 on a usage
-   error.
+   `prove` prints d. `json` writes `wrap/verifier.json`, the export's 28 words and its hashes and
+   the record's `fam`, and `wrap/vector.json`, the record's identity, input and journal and the
+   proof's 384 bytes; it refuses an export not of `wrap export`'s form with 28 words, a record that
+   does not read and a proof of another length. `host list` exits 1 on a failure and `host json`
+   too; either exits 2 on a usage error.
 
 6. **In the tag's tree**: commit `wrap/verifier.json` and `wrap/vector.json`, then make the
    annotated tag at that commit. The Suite reads `wrap/verifier.json` from its copy of the tag

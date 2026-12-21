@@ -39,9 +39,11 @@ fn hex(bytes: &[u8]) -> String {
 
 /// **The Go prover is a subprocess over files that are removed**: a fake
 /// `wrap prove` writing its ops, record and data files run together as the
-/// proof is answered with them at 256 bytes, refused at 248; one exiting 1
-/// is refused with its stderr. Each was given the circuit and the key, and
-/// four files in a temporary directory of their own, gone after the call.
+/// proof is answered with them at 384 bytes, A ‖ B ‖ C ‖ D ‖ PoK's length;
+/// refused at 376, and at 256, a proof without the lookups' commitment; one
+/// exiting 1 is refused with its stderr. Each was given the circuit and the
+/// key, and four files in a temporary directory of their own, gone after
+/// the call.
 #[test]
 fn the_go_prover_is_a_subprocess_over_files_it_removes() {
     let _one = SPAWNS.lock().unwrap();
@@ -67,12 +69,14 @@ fn the_go_prover_is_a_subprocess_over_files_it_removes() {
         data: (0..data).collect(),
         record: (1..9).collect(),
     };
-    let whole = listed(23);
+    // The list's 8 bytes and the record's 8 lanes, then 39 data lanes: 384.
+    let whole = listed(39);
     let proof = [whole.ops.clone(), lanes(&whole.record), lanes(&whole.data)].concat();
     let cases = [
         (&joins, whole, Ok(proof)),
-        (&joins, listed(22), Err("proof is 248 bytes, not 256")),
-        (&fails, listed(23), Err("exit status: 1: wrap: unsatisfied")),
+        (&joins, listed(38), Err("proof is 376 bytes, not 384")),
+        (&joins, listed(23), Err("proof is 256 bytes, not 384")),
+        (&fails, listed(39), Err("exit status: 1: wrap: unsatisfied")),
     ];
     for (prover, listed, want) in cases {
         match (eth::groth16(prover, listed), want) {
@@ -115,12 +119,14 @@ fn object(dir: &Path, name: &str, keys: &str) -> Value {
 }
 
 /// **The release files are the plan's, as the Suite reads them**: `host
-/// json` writes `verifier.json`, the export's 18 words in its order
-/// (EIP-197's, the Go export's), the record's `fam`, the two hashes; and
-/// `vector.json`, the record's identity, input and journal and the proof:
-/// `0x` and lowercase hex, 64 digits a word or hash. Refused: an export of
-/// 17 or 19 words, an uppercase or long word, a renamed field, a string
-/// past it; a record cut or a lane past `2^56`; a proof cut.
+/// json` writes `verifier.json`, the export's 28 words in its order
+/// (EIP-197's, the Go export's: α to IC2, then G and GσNeg), the record's
+/// `fam`, the two hashes; and `vector.json`, the record's identity, input
+/// and journal and the proof's 384 bytes: `0x` and lowercase hex, 64 digits
+/// a word or hash. Refused: an export of 27 or 29 words, or of 18, a key
+/// without the lookups' commitment; an uppercase or long word, a renamed
+/// field, a string past it; a record cut or a lane past `2^56`; a proof cut,
+/// or of 256 bytes, A ‖ B ‖ C alone.
 #[test]
 fn the_release_files_are_the_suites() {
     let _one = SPAWNS.lock().unwrap();
@@ -136,17 +142,18 @@ fn the_release_files_are_the_suites() {
         input: (0..308).map(|i| i as u8).collect(),
         journal: b"a journal of the vault's".to_vec(),
     };
-    let proof: [u8; 256] = std::array::from_fn(|i| 255 - i as u8);
+    // Of period 251, so no two of the proof's five points have equal bytes.
+    let proof: [u8; 384] = std::array::from_fn(|i| (i % 251) as u8);
     let bytes = lanes(&record.lanes().unwrap());
     fs::write(dir.join("w.record"), &bytes).unwrap();
     fs::write(dir.join("w.proof"), proof).unwrap();
-    fs::write(dir.join("w.export"), export(18)).unwrap();
+    fs::write(dir.join("w.export"), export(28)).unwrap();
     let host = || Command::new(env!("CARGO_BIN_EXE_host"));
     let json_ok = || host().arg("json").args([&dir, &dir]).status().unwrap();
     assert!(json_ok().success());
 
     let key = object(&dir, "verifier.json", "vk fam circuit proving_key");
-    let words: Vec<String> = (1..=18).map(|i| format!("0x{i:064x}")).collect();
+    let words: Vec<String> = (1..=28).map(|i| format!("0x{i:064x}")).collect();
     assert_eq!(key["vk"], json!(words));
     assert_eq!(key["fam"], hex(&ProgramIdentity(record.fam).to_bytes()));
     assert_eq!(key["circuit"], format!("0x{}", "c1".repeat(32)));
@@ -158,12 +165,13 @@ fn the_release_files_are_the_suites() {
     assert_eq!(vector["proof"], hex(&proof));
 
     let bad = [
-        export(17),
-        export(19),
-        export(18).replace("0x00", "0X00"),
-        export(18).replace("\"0x", "\"0x0"),
-        export(18).replace("proving_key", "key"),
-        export(18) + "\"0x\"",
+        export(27),
+        export(29),
+        export(18),
+        export(28).replace("0x00", "0X00"),
+        export(28).replace("\"0x", "\"0x0"),
+        export(28).replace("proving_key", "key"),
+        export(28) + "\"0x\"",
     ];
     assert!(bad.iter().all(|e| eth::verifier_json(e, &[0; 64]).is_err()));
     let mut high = bytes.clone();
@@ -171,6 +179,11 @@ fn the_release_files_are_the_suites() {
     for record in [&bytes[8..], &high] {
         assert_eq!(eth::record(record), None);
     }
-    fs::write(dir.join("w.proof"), &proof[1..]).unwrap();
-    assert_eq!(json_ok().code(), Some(1), "a proof of 255 bytes");
+    for (cut, why) in [
+        (&proof[1..], "383 bytes"),
+        (&proof[..256], "A ‖ B ‖ C alone"),
+    ] {
+        fs::write(dir.join("w.proof"), cut).unwrap();
+        assert_eq!(json_ok().code(), Some(1), "a proof of {why}");
+    }
 }

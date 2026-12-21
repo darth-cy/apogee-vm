@@ -54,9 +54,9 @@
 //! # The Ethereum proof
 //!
 //! [`eth::prove`] wraps a batch's final proof for Ethereum: W over it, W's
-//! check as an op list, and the Go prover run as a subprocess, 256 bytes out
-//! (`docs/tools.md` §11). `host`'s binary writes a core release's files
-//! with it.
+//! check as an op list, and the Go prover run as a subprocess, 384 bytes out
+//! ([`eth::PROOF_BYTES`], `docs/tools.md` §11). `host`'s binary writes a
+//! core release's files with it.
 
 pub use check::{check, CheckFailure, CheckReport};
 pub use prover::DEFAULT_MAX_IN_FLIGHT;

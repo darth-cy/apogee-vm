@@ -1,14 +1,16 @@
 //! The Ethereum proof (`docs/spec/proof.md` §10.5, `docs/tools.md` §11): a
 //! batch's final proof wrapped by W at layer 256, W's whole check as one op
 //! list over W's record, and the list proved by the Go prover, `wrap
-//! prove`, run as a subprocess: 256 bytes, A ‖ B ‖ C in EIP-197's order, the
-//! proof an app's verifier takes, `IApogeeVerifier.verify(identity, input,
-//! journal, proof)`. `cargo build` stays pure Rust: the Go module, `wrap/`,
-//! is built apart.
+//! prove`, run as a subprocess: [`PROOF_BYTES`], 384, A ‖ B ‖ C ‖ D ‖ PoK in
+//! EIP-197's order, Groth16's three points, then D, the circuit's one
+//! commitment, to the values its lookups check, and PoK, D's proof of
+//! knowledge. It is the proof an app's verifier takes,
+//! `IApogeeVerifier.verify(identity, input, journal, proof)`. `cargo build`
+//! stays pure Rust: the Go module, `wrap/`, is built apart.
 //!
 //! Beside it, the two files a core release carries in `wrap/`, which
-//! `host`'s binary writes: `verifier.json`, the release's key, and
-//! `vector.json`, a statement that key accepts.
+//! `host`'s binary writes: `verifier.json`, the release's key, its `vk`
+//! [`VK_WORDS`] words, and `vector.json`, a statement that key accepts.
 
 use std::fs;
 use std::io;
@@ -23,8 +25,22 @@ use verifier_core::wrap::{Record, IN_LANES, OUT_LANES};
 
 pub use recursion::{prove_final, FinalProof};
 
+/// The Ethereum proof's length: A, B and C, then D, the commitment to the
+/// values the circuit's lookups check, from which their challenge is drawn,
+/// and PoK, D's proof of knowledge; each point in EIP-197's 32-byte words
+/// (`docs/spec/proof.md` §10.5). The first 256 bytes are A ‖ B ‖ C, the
+/// whole proof before the lookups.
+pub const PROOF_BYTES: usize = 384;
+
+/// The words of a release's key, `ApogeeVerifier.Key.vk`, as `wrap export`
+/// writes them: α, β, γ, δ, IC0, IC1 and IC2, then the commitment's key, G
+/// and GσNeg (`docs/spec/proof.md` §10.5).
+pub const VK_WORDS: usize = 28;
+
 /// The Go prover's binary, built from a release's `wrap/`, and the two files
-/// it proves with: the compiled circuit and the proving key.
+/// it proves with: the compiled circuit and the proving key. A binary built
+/// from another release's `wrap/` may write a proof of another length, which
+/// [`groth16`] refuses.
 #[derive(Clone, Debug)]
 pub struct Prover {
     pub binary: PathBuf,
@@ -64,8 +80,8 @@ pub fn setup() -> Result<&'static NodeSetup, String> {
 
 /// **The Ethereum proof** of `top`, a batch's final proof ([`prove_final`]),
 /// whose claim's strings are `input`, the vault's 308 bytes, the one length
-/// the circuit takes, and `journal`: [`list`], then [`groth16`]. Exactly 256
-/// bytes, or why not.
+/// the circuit takes, and `journal`: [`list`], then [`groth16`]. Exactly
+/// [`PROOF_BYTES`] bytes, or why not.
 ///
 /// **The caller vouches for `prover`'s files**: the binary is built from
 /// the release's `wrap/`, and the circuit's and the proving key's SHA-256
@@ -79,7 +95,7 @@ pub fn prove(
     journal: &[u8],
     prover: &Prover,
     max_in_flight: usize,
-) -> Result<[u8; 256], String> {
+) -> Result<[u8; PROOF_BYTES], String> {
     groth16(prover, list(top, input, journal, max_in_flight)?)
 }
 
@@ -109,16 +125,17 @@ pub fn list(
 }
 
 /// The Go prover, `wrap prove <circuit> <proving key> <ops> <data> <record>
-/// <proof>`, over `listed`'s files: the proof it writes, exactly 256 bytes.
-/// Refused: a binary that does not run, an exit other than 0, its stderr
-/// quoted, or a proof of another length.
+/// <proof>`, over `listed`'s files: the proof it writes, exactly
+/// [`PROOF_BYTES`] bytes. Refused: a binary that does not run, an exit
+/// other than 0, its stderr quoted, or a proof of another length, such as
+/// the 256 bytes of a binary built from a release before the lookups.
 ///
 /// The files are written to a directory of their own under
 /// `std::env::temp_dir()`, removed on every path out, a panic's included.
 /// They are large at W's size, its list alone hundreds of megabytes, so
 /// `TMPDIR` should name a disk, not memory. `listed` is dropped before the
 /// Go prover starts.
-pub fn groth16(prover: &Prover, listed: Listed) -> Result<[u8; 256], String> {
+pub fn groth16(prover: &Prover, listed: Listed) -> Result<[u8; PROOF_BYTES], String> {
     let dir = Scratch::new().map_err(|e| format!("a temporary directory: {e}"))?;
     listed
         .write(&dir.0)
@@ -136,9 +153,10 @@ pub fn groth16(prover: &Prover, listed: Listed) -> Result<[u8; 256], String> {
         return Err(format!("the Go prover, {}: {}", out.status, why.trim()));
     }
     let proof = fs::read(file("w.proof")).map_err(|e| format!("the Go prover's proof: {e}"))?;
-    proof
-        .try_into()
-        .map_err(|p: Vec<u8>| format!("the Go prover's proof is {} bytes, not 256", p.len()))
+    proof.try_into().map_err(|p: Vec<u8>| {
+        let n = p.len();
+        format!("the Go prover's proof is {n} bytes, not {PROOF_BYTES}")
+    })
 }
 
 /// A directory of its own under `std::env::temp_dir()`, removed with what
@@ -174,13 +192,15 @@ pub fn record(bytes: &[u8]) -> Option<Record> {
 }
 
 /// `wrap/verifier.json`, a core release's key: `{"vk", "fam", "circuit",
-/// "proving_key"}`. `vk` is `wrap export`'s 18 words, in the order it
-/// writes them, EIP-197's (α, β, γ, δ, IC0, IC1, each G2 coordinate's
-/// imaginary part first); `fam` is the record's, the 64 bytes
+/// "proving_key"}`. `vk` is `wrap export`'s [`VK_WORDS`] words, in the
+/// order it writes them, EIP-197's: α, β, γ, δ, IC0, IC1 and IC2, then the
+/// commitment's key, G and GσNeg, each G2 coordinate's imaginary part first
+/// (`docs/spec/proof.md` §10.5); `fam` is the record's, the 64 bytes
 /// `ProgramIdentity(fam).to_bytes()` gives; `circuit` and `proving_key` are
 /// the export's SHA-256 of the compiled circuit and of the proving key.
-/// Refused: an `export` not of that command's form, its 18 words and two
-/// hashes each 32 bytes as `0x` and 64 lowercase hex digits.
+/// Refused: an `export` not of that command's form, its [`VK_WORDS`] words
+/// and two hashes each 32 bytes as `0x` and 64 lowercase hex digits; so a
+/// key of the 18 words before the lookups is refused too.
 pub fn verifier_json(export: &str, fam: &[u8; 64]) -> Result<String, String> {
     let parts = export.split('"');
     let outside = (parts.clone().step_by(2)).all(|p| p.chars().all(|c| "{}[]:, \n".contains(c)));
@@ -189,26 +209,29 @@ pub fn verifier_json(export: &str, fam: &[u8; 64]) -> Result<String, String> {
         let digits = |d: &str| d.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
         w.len() == 66 && w.strip_prefix("0x").is_some_and(digits)
     };
+    // "vk", its words, then "circuit" and "proving_key", each with its hash.
+    let n = VK_WORDS;
     let form = outside
-        && s.len() == 23
-        && [s[0], s[19], s[21]] == ["vk", "circuit", "proving_key"]
-        && s[1..19].iter().chain([&s[20], &s[22]]).all(word);
+        && s.len() == n + 5
+        && [s[0], s[n + 1], s[n + 3]] == ["vk", "circuit", "proving_key"]
+        && s[1..=n].iter().chain([&s[n + 2], &s[n + 4]]).all(word);
     if !form {
         return Err("not `wrap export`'s output".into());
     }
-    let words: Vec<String> = s[1..19].iter().map(|w| format!("\n    \"{w}\"")).collect();
+    let words: Vec<String> = s[1..=n].iter().map(|w| format!("\n    \"{w}\"")).collect();
     Ok(object(&[
         ("vk", format!("[{}\n  ]", words.join(","))),
         ("fam", format!("\"0x{}\"", hex(fam))),
-        ("circuit", format!("\"{}\"", s[20])),
-        ("proving_key", format!("\"{}\"", s[22])),
+        ("circuit", format!("\"{}\"", s[n + 2])),
+        ("proving_key", format!("\"{}\"", s[n + 4])),
     ]))
 }
 
 /// `wrap/vector.json`, a statement the release's key accepts: `{"identity",
 /// "input", "journal", "proof"}`, `record`'s identity, its 64 bytes, its
-/// input and its journal, and `proof`, each as `0x` and lowercase hex.
-pub fn vector_json(record: &Record, proof: &[u8; 256]) -> String {
+/// input and its journal, and the proof's [`PROOF_BYTES`] bytes, each as
+/// `0x` and lowercase hex.
+pub fn vector_json(record: &Record, proof: &[u8; PROOF_BYTES]) -> String {
     let bytes = |b: &[u8]| format!("\"0x{}\"", hex(b));
     object(&[
         ("identity", bytes(&record.identity.to_bytes())),
