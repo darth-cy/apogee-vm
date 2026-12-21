@@ -290,23 +290,34 @@ fn a_moved_hint_or_lane_is_refused() {
 /// reduces once, where they are made, spare thousands of products a
 /// reduction each: one of them left wide again adds thousands of `DIV`s, or
 /// for a packing level's `α^stride` thousands of range bits, which the
-/// circuit pays for. A change to the builder that moves these counts sets
-/// them anew here, and says why where they grow.
+/// circuit pays for. W's whole list of it (`Ops::whole`) is pinned too: it
+/// is the one the circuit is built from, and a check it stops dropping, or
+/// work it stops skipping, shows here and nowhere else before a full-size
+/// count. A change to the builder that moves these counts sets them anew
+/// here, and says why where they grow.
 #[test]
 fn the_list_keeps_its_size() {
     let g = honest();
-    let (list, _, _) = build(g, &g.proof).unwrap();
-    let divs = list.iter().filter(|op| matches!(op, Op::Div(..))).count();
-    let bits: u64 = (list.iter())
-        .map(|op| match *op {
-            Op::Range(_, k) => u64::from(k),
-            _ => 0,
-        })
-        .sum();
+    let (list, _, whole) = build(g, &g.proof).unwrap();
+    let size = |list: &[Op]| {
+        let divs = list.iter().filter(|op| matches!(op, Op::Div(..))).count();
+        let bits: u64 = (list.iter())
+            .map(|op| match *op {
+                Op::Range(_, k) => u64::from(k),
+                _ => 0,
+            })
+            .sum();
+        (list.len(), divs, bits)
+    };
     assert_eq!(
-        (list.len(), divs, bits),
+        size(&list),
         (3_905_264, 61_884, 15_852_946),
         "ops, DIVs and range bits"
+    );
+    assert_eq!(
+        size(&whole),
+        (3_897_229, 61_554, 15_787_866),
+        "the whole list's ops, DIVs and range bits"
     );
 }
 

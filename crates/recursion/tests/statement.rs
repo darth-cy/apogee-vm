@@ -53,7 +53,7 @@ use recursion::Builder;
 use transcript::Suite;
 use verifier_core::wrap::{IN_LANES, OUT_LANES};
 use verifier_core::{
-    batch_transcript, commitment_digest, derive_global_phase, identity_digest, key_path, key_root,
+    batch_transcript, commitment_digest, derive_global_phase, identity_digest, key_root,
     shard_challenges, shard_transcript, verify_global_memory, verify_shard_local, BlockProof,
     ColumnClaims, OpeningBatch, PublicInputs, ShardProof, VerifyError, VerifyingKey,
 };
@@ -263,26 +263,29 @@ fn a_moved_hint_or_lane_is_refused() {
 /// W's key's: its identity, its root `kt`, or a shard's setup digest or key
 /// path. Closing's comparison of the identity and `kt` with `OPEN`'s, and
 /// each `SHARD`'s check of its path's root against `kt`, fold away on them.
-/// The list built for another key, a setup commitment no shard here reads
-/// moved and so its root and identity, refuses the honest block.
+/// The identity and the setup digests are looked for on the tape by value.
+/// `kt` and the paths cannot be: the list seals its key tree with its own
+/// sponge, so their values differ from `key_root`'s and `key_path`'s. The
+/// tape's length holds them off it instead: `kt` back on the tape adds its
+/// 8 lanes, and a shard's path its 48. The list built for another key, a
+/// setup commitment no shard here reads moved and so its root and
+/// identity, refuses the honest block.
 #[test]
 fn the_keys_lanes_are_constants_not_data() {
     let (vk, block) = fixture(|_| {});
     let (_, data, _) = build(&vk, &block).unwrap();
     let mut key: Vec<Fp> = vk.identity.0.to_vec();
-    key.extend(key_root(&vk));
     for s in &block.shards {
         let j = (vk.config.families.iter()).position(|(f, _)| *f == s.family);
         let setup = &vk.setup_commitments[j.expect("a config family")];
         key.extend(commitment_digest(SETUP_COMMITMENT, setup));
-        let path = key_path(&vk, s.family).expect("a key slot");
-        key.extend(path.iter().flatten());
     }
     let tape: BTreeSet<u64> = data.iter().copied().collect();
     let taped: Vec<&Fp> = (key.iter())
         .filter(|x| **x != Fp::ZERO && tape.contains(&x.to_u64()))
         .collect();
     assert!(taped.is_empty(), "W's key's lanes on the tape: {taped:?}");
+    assert_eq!(data.len(), 2_908, "the data tape's lanes");
 
     let families = &vk.config.families;
     let unread = |j: &usize| block.shards.iter().all(|s| s.family != families[*j].0);
