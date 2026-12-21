@@ -144,6 +144,45 @@ fn response(p: &mut Proof, f: fn(&mut Vec<i64>, i64)) {
 
 type Twin = (&'static str, fn(&mut Proof));
 
+/// The wires `op` reads.
+fn reads(op: &Op) -> Vec<u32> {
+    match op {
+        Op::Const(_) | Op::Input(_) | Op::Record(_) => Vec::new(),
+        Op::Inv(a) | Op::Range(a, _) | Op::Halves(a) => vec![*a],
+        Op::Add(a, b) | Op::Sub(a, b) | Op::Mul(a, b) | Op::Div(a, b) | Op::Equal(a, b) => {
+            vec![*a, *b]
+        }
+        Op::Perm(a, b, c) => vec![*a, *b, *c],
+        Op::Lin(terms) => terms.iter().map(|t| t.0).collect(),
+    }
+}
+
+/// **The response is not absorbed.** `verify_g` absorbs the terminal's
+/// response after drawing its last challenge, the root, and draws nothing
+/// after it; the list does not absorb it, so every permutation's state is
+/// read by an op after it: a squeeze, the next permutation or a member's
+/// check.
+#[test]
+fn every_permutation_is_read() {
+    let g = honest();
+    let list = build(g, &g.proof).unwrap().0;
+    let (mut read, mut perms) = (Vec::new(), Vec::new());
+    for (i, op) in list.iter().enumerate() {
+        for w in reads(op) {
+            read[w as usize] = true;
+        }
+        if matches!(op, Op::Perm(..)) {
+            perms.push((i, read.len()));
+        }
+        read.extend(std::iter::repeat_n(false, op.outs() as usize));
+    }
+    let dead: Vec<usize> = (perms.iter())
+        .filter(|&&(_, w)| !read[w..w + 3].contains(&true))
+        .map(|p| p.0)
+        .collect();
+    assert!(!perms.is_empty() && dead.is_empty(), "no op reads {dead:?}");
+}
+
 /// **Akita-G's list is `verify_g`.** The honest batch is accepted by both;
 /// each twin — the prefix values, every kind of fold message, the terminal's
 /// and its response, within and past its bound — is refused by both, the
