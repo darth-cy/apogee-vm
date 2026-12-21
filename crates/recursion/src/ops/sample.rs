@@ -40,6 +40,12 @@ impl Ops {
         let mut pows = vec![self.one()];
         for j in 1..family.dim {
             let x = self.mul(pows[j - 1], alpha);
+            // Each power reduced once, here, below `2^64`: every block's
+            // `c(α)` takes it times a coefficient below `2^3`, and the
+            // `LIN` holds those products whole. A power left wide would
+            // carry its products past the `LIN`'s budget, each reduced on
+            // its own, every block again.
+            let x = self.reduce(x);
             pows.push(x);
         }
         let sum = self.dot(&vec![Fp::ONE; family.dim], &pows);

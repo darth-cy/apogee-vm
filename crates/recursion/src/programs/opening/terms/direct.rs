@@ -80,6 +80,10 @@ impl Weigh<'_, X> {
         let mut pows = vec![o.one()];
         for j in 1..l.d_a.max(1 << CH) {
             let x = o.mul(pows[j - 1], alpha);
+            // Each power reduced once, here, below `2^64`: one left wide
+            // widens every `S_e(α)` it enters, each then reduced more often,
+            // and over more bits, at the products that weigh it.
+            let x = o.reduce(x);
             pows.push(x);
         }
         let mut sigma = o.zero();
@@ -116,7 +120,14 @@ impl Weigh<'_, X> {
             let ys = eq_table(o, &r2[CH + lp..top]);
             let mut u = Vec::with_capacity(ys.len() * delta);
             for y in ys {
-                u.extend(wu[..delta].iter().map(|&w| o.mul(y, w)));
+                // Each weight reduced once, here, below `2^64`: a profile's
+                // `sdot`s take every one, row by row and key by key, and a
+                // wide weight widens each product or `LIN` it enters, each
+                // then reduced on its own.
+                u.extend(wu[..delta].iter().map(|&w| {
+                    let x = o.mul(y, w);
+                    o.reduce(x)
+                }));
             }
             u
         };

@@ -74,8 +74,13 @@ fn fold(o: &mut Ops, plan: &Plan, sp: &mut Sponge, ins: &[In], setup: &[Fp]) -> 
     let h = head(o, plan, sp, &mut cur, (&ins[0].point, ins[0].values[0]));
     let t = tail(o, plan, sp, &mut cur);
     let family = (l.family, l.method, l.stride());
-    let chal = block_challenges(o, family, t.alpha, h.root, h.nonce, 0, plan.layout.blocks);
-    let mut w = Weigh::new(o, plan, t.alpha, &t.r2, &t.tau1, &[]);
+    // `α` reduced once, here, below `2^64`: its powers, its ladder's base
+    // and the weights' Horner steps take it in product after product, and
+    // at its drawn width, near `2^127`, each product would be wider,
+    // reduced more often and over more bits.
+    let alpha = o.reduce(t.alpha);
+    let chal = block_challenges(o, family, alpha, h.root, h.nonce, 0, plan.layout.blocks);
+    let mut w = Weigh::new(o, plan, alpha, &t.r2, &t.tau1, &[]);
     let zero = o.zero();
     let (mut local, mut target, mut trace) = (zero, zero, None);
     for (g, gi) in ins.iter().enumerate() {

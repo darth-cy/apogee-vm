@@ -1246,7 +1246,11 @@ holds (`2^64 − p = 59`); `a ≡ 0 (mod p)` is `EQUAL a 0` for a canonical `a`,
 `q` a held quotient. An inverse is `m = INV(n)`, `RANGE m 64`, `n·m − 1 ≡ 0`. A data lane is held
 below `2^64`, then canonical; a record lane below `2^56`. The sponge is P2BN254's duplex over
 wires: three canonical lanes `x₀ + 2^64·x₁ + 2^128·x₂` an absorbed element, a squeezed element's
-`HALVES` a challenge's `c0` and `c1`, reduced where they are used.
+`HALVES` a challenge's `c0` and `c1`, reduced where they are used. Values that many products take
+are reduced once, where they are made, rather than leaving each product they enter to be reduced:
+a fold's `α` as soon as the fold draws it; the powers of `α`, and at a packing level of
+`α^stride`, that the blocks' challenges and `σ_S` read; and the witness weights at `r₂` by which
+`σ_S` reads the `B` and `D` views ([pcs.md](pcs.md) §4.1).
 
 **The record.** `Ops::record` holds `Record::read`'s checks over W's 2,456 record lanes: each below
 `2^56`; the 504 fixed bytes as 63 words of eight, a lane cut where a word starts, words 0–61 below

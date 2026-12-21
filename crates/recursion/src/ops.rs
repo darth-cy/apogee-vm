@@ -722,6 +722,13 @@ impl Ops {
         w
     }
 
+    /// `x` reduced, each coordinate below `2^64` ([`Ops::red`]): for a value
+    /// many products take, reduced once where it is made rather than with
+    /// each product again.
+    pub(crate) fn reduce(&mut self, x: X) -> X {
+        X(x.0.map(|c| self.red(c)))
+    }
+
     /// `Σ k_j·x_j` of the constants `k`: a `LIN` a coordinate, each term held
     /// below [`LIMIT`] with the rest.
     pub(crate) fn dot(&mut self, k: &[Fp], xs: &[X]) -> X {
