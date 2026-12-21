@@ -285,8 +285,7 @@ an absolute path:
 
    `list` writes W's op list, `w.ops`, the same for every batch, and the batch's data tape and
    record, `w.data` and `w.record`; it prints `fam`. `compile` prints the circuit file's SHA-256,
-   the same on every run, so anyone can rebuild both and compare it with `circuit`. W's circuit is
-   about 86.8M constraints, its domain 2^27; its compile takes about 45 GB.
+   the same on every run, so anyone can rebuild both and compare it with `circuit`.
 
 3. **A dev setup**, for tests, Sepolia and 31337: one machine, its toxic waste known, so never
    Production's (W4). A 7.5M-constraint setup took 72 s and 8.5 GB; linearly, W's takes about 15
@@ -328,6 +327,17 @@ an absolute path:
    it refuses an export not of `wrap export`'s form, a record that does not read and a proof of
    another length. `host list` exits 1 on a failure and `host json` too; either exits 2 on a usage
    error.
+
+   The circuit's range checks, `RANGE`'s and `HALVES`'s, are lookups of each value's limbs, a table
+   of small integers for each limb width, whose challenge is drawn from the circuit's one
+   commitment, D, to private wires alone. `compile` refuses a circuit of any other number of
+   commitments, or one committing a public wire, and `prove` one without its commitment; `prove`
+   hashes D into `h` by SHA-256 ([proof.md](spec/proof.md) §10.5), as every check of the proof must.
+   `export` prints one JSON object, `{"vk", "circuit", "proving_key"}`, each value `0x` and
+   lowercase hex: `vk` the key's words, 32 bytes each, in `ApogeeVerifier.Key.vk`'s order, and
+   `circuit` and `proving_key` the SHA-256 of the circuit's file and of the proving key's file; it
+   refuses a key of any other shape than one public input, `d`, and one commitment, to no public
+   wire.
 
 6. **In the tag's tree**: commit `wrap/verifier.json` and `wrap/vector.json`, then make the
    annotated tag at that commit. The Suite reads `wrap/verifier.json` from its copy of the tag
