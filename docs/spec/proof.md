@@ -908,8 +908,11 @@ pathway's error is `ε_tree + ε_W`, beside the Groth16 proof's own (§10.5). Th
 Groth16's and BSB22's assumptions, and adds two terms far below these: its lookups' check at a
 challenge drawn from `h`, est. below `2^−200` for each D a prover hashes (basis: a log-derivative
 check's bad challenges are at most a small multiple of its lookups and table entries, est. about
-`2^25` here from the op list's 3.6M range checks, out of `r` ≈ `2^253.6`); and, where its two
-pairing checks are made as one, `2^−253.4` for each `ρ` a prover hashes.
+`2^24` here, out of `r` ≈ `2^253.6`: 14.7M lookups for the op list's 2.6M range checks of two bits
+or more and d's 72,096 bytes, and 0.65M for d's SHA-256's chunks and spreads, into 0.42M table
+entries; d's pairs, a value and its spread compressed by a second challenge drawn from the first,
+meet a row by chance below `2^−218` more, 0.43M pairs against at most 65,536 rows each); and,
+where its two pairing checks are made as one, `2^−253.4` for each `ρ` a prover hashes.
 
 **What dominates.** In every tree measured so far the memory argument led, then LogUp's `g`, then
 its `β`, about 2 bits apart, and GKR, Akita and the merges each 11 bits or more below a total. A

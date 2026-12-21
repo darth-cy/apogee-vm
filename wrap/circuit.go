@@ -116,7 +116,7 @@ func (c *Circuit) Define(api frontend.API) error {
 }
 
 func init() {
-	solver.RegisterHint(divHint, invHint, bitsHint, halvesHint, prefixHint, lastHint, limbsHint, countsHint)
+	solver.RegisterHint(divHint, invHint, halvesHint, prefixHint, lastHint, limbsHint, countsHint)
 }
 
 var (
@@ -136,14 +136,6 @@ func divHint(_ *big.Int, in, out []*big.Int) error {
 func invHint(_ *big.Int, in, out []*big.Int) error {
 	if out[0].ModInverse(new(big.Int).Mod(in[0], p64), p64) == nil {
 		out[0].SetUint64(0)
-	}
-	return nil
-}
-
-// bitsHint is A's low bits, least first.
-func bitsHint(_ *big.Int, in, out []*big.Int) error {
-	for i := range out {
-		out[i].SetUint64(uint64(in[0].Bit(i)))
 	}
 	return nil
 }
@@ -180,26 +172,6 @@ func sum(api frontend.API, xs ...frontend.Variable) frontend.Variable {
 
 // pow2 is 2^i.
 func pow2(i int) *big.Int { return new(big.Int).Lsh(big.NewInt(1), uint(i)) }
-
-// bitsOf holds v below 2^k, k below 254, by its k bits, least first, which it returns: k + 1 constraints, none for a
-// constant. It is for a value whose bits are used; a bound alone is rangeCheck's, a few constraints.
-func bitsOf(api frontend.API, v frontend.Variable, k int) []frontend.Variable {
-	b := make([]frontend.Variable, k)
-	if c, ok := api.Compiler().ConstantValue(v); ok {
-		for i := range b {
-			b[i] = c.Bit(i)
-		}
-	} else if k > 0 {
-		b = hint(api, bitsHint, k, v)
-	}
-	terms := make([]frontend.Variable, k)
-	for i := range b {
-		api.AssertIsBoolean(b[i])
-		terms[i] = api.Mul(b[i], pow2(i))
-	}
-	api.AssertIsEqual(sum(api, terms...), v)
-	return b
-}
 
 // halves is HALVES: lo and hi below 2^127, lo + 2^127·hi = A, and that sum below r as integers, r − 1 − A being
 // y·2^127 + x for x and y below 2^127 and a borrow bit c: x = rLo − 1 − lo + 2^127·c, y = rHi − hi − c. Its four

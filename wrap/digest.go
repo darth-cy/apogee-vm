@@ -142,15 +142,12 @@ func splitHint(_ *big.Int, in, out []*big.Int) error {
 	return nil
 }
 
-// The tables other than the pair tables, as countHint numbers them.
-const (
-	spreadTable = 32
-	byteTable   = 33
-)
+// The spread table's number, as countHint takes it beside the pair tables' widths.
+const spreadTable = 32
 
 // countHint is a table's multiplicities, each row's count among the queries in[1:]: in[0] is the table, a pair
-// table's width w (a query its x, the rows x below 2^w), spreadTable (a query a spread, its row the value spread) or
-// byteTable. A query off its table is an error.
+// table's width w (a query its x, the rows x below 2^w) or spreadTable (a query a spread, its row the value spread).
+// A query off its table is an error.
 func countHint(_ *big.Int, in, out []*big.Int) error {
 	m := make([]uint64, len(out))
 	for _, q := range in[1:] {
@@ -193,14 +190,14 @@ func compact(s uint64) (x uint64) {
 	return x
 }
 
-// tables collects the digest's lookups: pairs[w], for w from 2 to 16, the queries (x, s) of the table of rows
-// (x, spread(x)) for x below 2^w; spread those of the rows spread(y) for y below 2^16; bytes those of the rows 0 to
-// 255. build proves them once the circuit is defined.
+// tables collects the digest's lookups of a value with its spread: pairs[w], for w from 2 to 16, the queries (x, s)
+// of the table of rows (x, spread(x)) for x below 2^w; spread those of the rows spread(y) for y below 2^16. build
+// proves them once the circuit is defined. A bound alone, a byte's, is not here but the circuit's one range checker's
+// (sha.byte).
 type tables struct {
 	api    frontend.API
 	pairs  [17][2][]frontend.Variable
 	spread []frontend.Variable
-	bytes  []frontend.Variable
 }
 
 func newTables(api frontend.API) *tables {
@@ -247,15 +244,6 @@ func (t *tables) spread16(s frontend.Variable) {
 	}
 }
 
-// byte holds b below 2^8.
-func (t *tables) byte(b frontend.Variable) {
-	if c, ok := t.constant(b); !ok {
-		t.bytes = append(t.bytes, b)
-	} else if c >= 256 {
-		panic("a constant byte off its table")
-	}
-}
-
 // build proves the lookups, a log-derivative argument a table (Haböck, ePrint 2022/1530). The queries' wires and each
 // table's multiplicities m, from countHint, are committed, in the circuit's one commitment, through multicommit; with
 // α the challenge it gives and β = MiMC(α), Σ_x m_x/(α − row_x) = Σ_q 1/(α − q) for each table, a pair compressed as
@@ -279,9 +267,6 @@ func (t *tables) build(api frontend.API) error {
 	if len(t.spread) > 0 {
 		all = append(all, table{kind: spreadTable, rows: 1 << 16, x: t.spread})
 	}
-	if len(t.bytes) > 0 {
-		all = append(all, table{kind: byteTable, rows: 256, x: t.bytes})
-	}
 	if len(all) == 0 {
 		return nil
 	}
@@ -299,11 +284,8 @@ func (t *tables) build(api frontend.API) error {
 		beta := h.Sum()
 		for _, tb := range all {
 			row := func(x int) frontend.Variable {
-				switch tb.kind {
-				case spreadTable:
+				if tb.kind == spreadTable {
 					return spread(uint64(x))
-				case byteTable:
-					return x
 				}
 				return api.Add(x, api.Mul(beta, spread(uint64(x))))
 			}
@@ -380,6 +362,10 @@ func (g *sha) constant(x frontend.Variable) (uint64, bool) {
 	return c.Uint64(), true
 }
 
+// byte holds b below 2^8 by the circuit's one range checker, the op list's RANGE's (circuit.go's rangeCheck): its
+// lookups and the digest's tables are drawn from the circuit's one commitment.
+func (g *sha) byte(b frontend.Variable) { rangeCheck(g.api, b, 8) }
+
 // over is the field's 1/2^k.
 var over = func() (o [49]*big.Int) {
 	for k := range o {
@@ -446,9 +432,9 @@ func (g *sha) split(S frontend.Variable, want int) frontend.Variable {
 
 // word is X mod 2^32 with its chunks at at, or, for at nil, only its value, by its bytes: X a sum of values below
 // 2^32, below 256·2^32 with carry, below 2^32 without. Each chunk is in the pair table of its width with its spread,
-// a 1-bit chunk a bit, a byte in the byte table. With carry, c = (X − w)/2^32 is in the byte table, w the chunks'
-// sum: X = w + 2^32·c over the integers, both sides below 2^41, so w is X mod 2^32. Without, the top chunk is X less
-// the rest over 2^at: X = w over the integers, so the chunks are X's.
+// a 1-bit chunk a bit, a byte held below 2^8 (byte). With carry, c = (X − w)/2^32 is held below 2^8 too, w the
+// chunks' sum: X = w + 2^32·c over the integers, both sides below 2^41, so w is X mod 2^32. Without, the top chunk is
+// X less the rest over 2^at: X = w over the integers, so the chunks are X's.
 func (g *sha) word(X frontend.Variable, at []int, carry bool) word {
 	api := g.api
 	if c, ok := g.constant(X); ok {
@@ -492,14 +478,14 @@ func (g *sha) word(X frontend.Variable, at []int, carry bool) word {
 	w := sum(api, terms...)
 	if carry {
 		x.v = w
-		g.t.byte(api.Mul(api.Sub(X, w), over[32]))
+		g.byte(api.Mul(api.Sub(X, w), over[32]))
 	} else {
 		x.v = X
 		x.d = append(x.d, api.Mul(api.Sub(X, w), over[at[values]]))
 	}
 	if bytes {
 		for _, b := range x.d {
-			g.t.byte(b)
+			g.byte(b)
 		}
 		return word{v: x.v}
 	}
@@ -575,7 +561,7 @@ func (g *sha) compress(h [8]word, m [16]word) [8]word {
 	return h
 }
 
-// digest is d in the circuit, from the record's lanes: each lane's seven bytes in the byte table, the seventh the
+// digest is d in the circuit, from the record's lanes: each lane's seven bytes held below 2^8 (byte), the seventh the
 // lane less the rest over 2^48, which holds the lane below 2^56; |input| held to 308; the message's bytes with the
 // journal's length n from the record, its bytes past n zeroed, 0x80 at its end and its bit length in the last word
 // of the block where it ends; SHA-256 over every block it may reach, and the state after the last selected, its top
@@ -587,11 +573,11 @@ func digest(api frontend.API, record []frontend.Variable) frontend.Variable {
 		b := hint(api, bytesHint, 6, lane)
 		t := make([]frontend.Variable, 6)
 		for j := range 6 {
-			g.t.byte(b[j])
+			g.byte(b[j])
 			t[j] = api.Mul(b[j], pow2(8*j))
 		}
 		b = append(b, api.Mul(api.Sub(lane, sum(api, t...)), over[48]))
-		g.t.byte(b[6])
+		g.byte(b[6])
 		bytes = append(bytes, b...)
 	}
 	number := func(at int) frontend.Variable { // the u32 at byte `at`, little-endian

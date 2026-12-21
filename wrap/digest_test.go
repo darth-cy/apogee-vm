@@ -17,7 +17,6 @@ import (
 	"github.com/consensys/gnark/constraint/solver"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/frontend/cs/r1cs"
-	"github.com/consensys/gnark/std/rangecheck"
 )
 
 // vectors are d by Python's hashlib, as ApogeeVerifier.verify computes it, sha256(abi.encodePacked(TAG, f0, f1,
@@ -129,9 +128,10 @@ func TestDigestVectors(t *testing.T) {
 }
 
 // Each lookup's hint moved, its outputs still summing as the circuit sums them, is refused by the constraints, the
-// multiplicities counting only the queries on their tables: a lane's or a word's first byte 256 more and its second
-// 1 less; a word's first chunk 2^width more and its second 1 less; a split's halves swapped; a table's first
-// multiplicity 1 more. And the honest hints solve.
+// multiplicities, the digest's tables' and the range checker's (forge's), counting only the queries on their tables:
+// a lane's or a word's first byte 256 more and its second 1 less, which the range checker's table refuses; a word's
+// first chunk 2^width more and its second 1 less; a split's halves swapped; a table's first multiplicity 1 more. And
+// the honest hints solve.
 func TestDigestLookups(t *testing.T) {
 	const lanes = 20
 	list, ccs := digestCircuit(t, lanes)
@@ -147,12 +147,12 @@ func TestDigestLookups(t *testing.T) {
 		if id == solver.GetHintID(countHint) {
 			g = lenientCount
 		}
-		return []solver.Option{solver.OverrideHint(solver.GetHintID(countHint), lenientCount),
+		return append(forge(t), solver.OverrideHint(solver.GetHintID(countHint), lenientCount),
 			solver.OverrideHint(id, func(m *big.Int, in, out []*big.Int) error { // the later override stands
 				err := g(m, in, out)
 				move(in, out)
 				return err
-			})}
+			}))
 	}
 	for name, o := range map[string][]solver.Option{
 		"bytes": moved(bytesHint, func(in, out []*big.Int) {
@@ -182,9 +182,9 @@ func TestDigestLookups(t *testing.T) {
 	}
 }
 
-// The digest's lookups are the circuit's one commitment, no public wire committed; gnark's range checker, one a
-// circuit however often asked for, joins it; and no wire moves alone but the commitment's random mask, its one
-// constraint mask·1 = mask.
+// The digest's lookups are the circuit's one commitment, no public wire committed; the circuit's one range checker,
+// the same however often asked for, holds the digest's bytes and another value in it; and no wire moves alone but
+// the commitment's random mask, its one constraint mask·1 = mask.
 func TestDigestCommitment(t *testing.T) {
 	const lanes = 20
 	list, ccs := digestCircuit(t, lanes)
@@ -242,7 +242,7 @@ func lenientCount(_ *big.Int, in, out []*big.Int) error {
 	return nil
 }
 
-// beside is d beside a value gnark's range checker holds below 2^20.
+// beside is d beside a value the circuit's one range checker holds below 2^20.
 type beside struct {
 	Record []frontend.Variable
 	D      frontend.Variable `gnark:",public"`
@@ -250,8 +250,8 @@ type beside struct {
 }
 
 func (c *beside) Define(api frontend.API) error {
-	rc := rangecheck.New(api)
-	if rc != rangecheck.New(api) {
+	rc := checker(api)
+	if rc != checker(api) {
 		return errors.New("a second range checker")
 	}
 	rc.Check(c.X, 20)
