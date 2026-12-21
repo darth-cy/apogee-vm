@@ -780,6 +780,51 @@ its journal's, so no setup claim is left to evaluate. `verifier::verify_wrap` is
 at 256 under that key, answering the record: the verifier that accepts it pins `fam` and the claim
 it holds, on Ethereum the app's verifier contract, through `d` (W6).
 
+**The Ethereum proof** is the Groth16 proof, on BN254, of the circuit that verifies W's proof
+(`wrap/`, [tools.md](../tools.md) §11): `w.proof`, 384 bytes. Each point is EIP-197's 32-byte
+big-endian words: a G1 point's x and y; a G2 point's x and y, each imaginary part first. Its key,
+`ApogeeVerifier.Key.vk`, is 28 such words:
+
+```text
+w.proof   A G1, B G2, C G1, D G1 at byte 0x100, PoK G1 at byte 0x140           384 bytes
+Key.vk    α G1, β G2, γ G2, δ G2, IC0 G1, IC1 G1, IC2 G1, G G2, GσNeg G2        28 words
+```
+
+A, B and C are Groth16's; β, γ and δ are as the setup stores them, not negated. D is the circuit's
+one commitment, gnark's Pedersen commitment (BSB22) to the values its lookups check and their
+counts, and PoK is D's proof of knowledge. G and GσNeg = −σ·G are the commitment's key, σ its
+secret. The circuit's public inputs are, in order:
+
+- `d`, the statement digest: SHA-256 of `apogee-vm/eth/v1` ‖ `fam` ‖ the identity ‖ the input's
+  length, 308, as a big-endian `u32` ‖ the input ‖ the journal, `fam` and the identity 64 bytes
+  each, with its top three bits cleared (`wrap/digest.go`);
+- `h = SHA-256(D) mod r`, over D's 64 bytes, x then y (64 zero bytes for the point at infinity),
+  `r` the order of BN254's scalar field. The lookups' challenge is drawn from `h` inside the
+  circuit, so D fixes what they check before it is drawn. A verifier computes `h` itself; no
+  caller supplies it. The Go prover hashes D the same way, by gnark's
+  `WithProverHashToFieldFunction(sha256.New())`, not by gnark's default hash to field.
+
+With `L = IC0 + d·IC1 + h·IC2 + D`, a verifier accepts when both checks hold:
+
+```text
+e(−A, B)·e(α, β)·e(L, γ)·e(C, δ) = 1        Groth16's check, D in L
+e(D, GσNeg)·e(PoK, G) = 1                   PoK = σ·D
+```
+
+The second holds, under BSB22's knowledge assumption, only for a D made from the committed wires'
+bases in the proving key: it binds D, and the challenge drawn from it, to the wires the circuit
+checks. The two checks are two pairing calls, as gnark's own exported verifier makes them, or one
+with a random `ρ`: `ρ` is SHA-256 of the 384 bytes and `d`, mod `r`, drawn after every point is
+fixed, and the verifier accepts when `E₁·E₂^ρ = 1`, `E₁` and `E₂` the two products. The pairing's
+target group has prime order `r`, so where `E₂ ≠ 1` exactly one `ρ` below `r` passes, which `q`
+hashes find with probability at most `q·2^−253.4` (random oracle); where `E₂ = 1` the check is
+`E₁ = 1`. Multiplied without `ρ`, the two are unsound: where `G = γ`, as in every key the ceremony
+seals, PoK + (d′ − d)·IC1 in place of PoK moves an honest proof for `d′` to any `d`. `wrap export`
+refuses a key of other than one commitment, three IC points and no public input committed; `host
+json` refuses a key of other than 28 words and a proof of other than 384 bytes. Before the range
+checks were lookups the proof was A ‖ B ‖ C, 256 bytes, the key α to IC1, 18 words, and the check
+the first alone, with `L = IC0 + d·IC1`.
+
 ## 11. The soundness error
 
 A check that draws a challenge passes a false statement only when the draw lands in a bad set; its
@@ -859,7 +904,12 @@ its leaves, and its joins and merges as its tree has them at `F`, counted level 
 **W** (§10.5) adds its own block's error, Akita-G's terms in place of the batches' `ε_int`
 ([pcs.md](pcs.md) §9), and 45 over `|E|` a merge, one a claim it takes but the first: each of the
 top's batches' and its journal's. Its `(ρ*, s*)` is opened, not evaluated, so the Ethereum
-pathway's error is `ε_tree + ε_W`.
+pathway's error is `ε_tree + ε_W`, beside the Groth16 proof's own (§10.5). That proof rests on
+Groth16's and BSB22's assumptions, and adds two terms far below these: its lookups' check at a
+challenge drawn from `h`, est. below `2^−200` for each D a prover hashes (basis: a log-derivative
+check's bad challenges are at most a small multiple of its lookups and table entries, est. about
+`2^25` here from the op list's 3.6M range checks, out of `r` ≈ `2^253.6`); and, where its two
+pairing checks are made as one, `2^−253.4` for each `ρ` a prover hashes.
 
 **What dominates.** In every tree measured so far the memory argument led, then LogUp's `g`, then
 its `β`, about 2 bits apart, and GKR, Akita and the merges each 11 bits or more below a total. A
