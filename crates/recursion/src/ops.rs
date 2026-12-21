@@ -93,6 +93,23 @@ impl Op {
         }
     }
 
+    /// The op over `f` of each wire it reads.
+    fn map(self, f: impl Fn(Wire) -> Wire) -> Op {
+        match self {
+            Op::Add(a, b) => Op::Add(f(a), f(b)),
+            Op::Sub(a, b) => Op::Sub(f(a), f(b)),
+            Op::Mul(a, b) => Op::Mul(f(a), f(b)),
+            Op::Div(a, b) => Op::Div(f(a), f(b)),
+            Op::Inv(a) => Op::Inv(f(a)),
+            Op::Range(a, bits) => Op::Range(f(a), bits),
+            Op::Equal(a, b) => Op::Equal(f(a), f(b)),
+            Op::Perm(a, b, c) => Op::Perm(f(a), f(b), f(c)),
+            Op::Halves(a) => Op::Halves(f(a)),
+            Op::Lin(terms) => Op::Lin(terms.into_iter().map(|(a, k)| (f(a), k)).collect()),
+            op @ (Op::Const(_) | Op::Input(_) | Op::Record(_)) => op,
+        }
+    }
+
     /// The wires it reads.
     fn operands(&self) -> Vec<Wire> {
         if let Op::Lin(terms) = self {
@@ -304,6 +321,13 @@ pub struct Ops {
     solved: (usize, Vec<Fr>),
     /// Each coordinate's member, by its root's, nonce's and index's wires.
     members: BTreeMap<(Wire, Wire, Wire, u32), Vec<Wire>>,
+    /// Each reduction's input and quotient, by its output ([`Ops::red`]).
+    reduced: BTreeMap<Wire, (Wire, Wire)>,
+    /// A reduction's own checks, by [`Op::key`]: each the reduction's
+    /// quotient, whose readers need them ([`Ops::whole`]).
+    tags: BTreeMap<[u32; 4], Wire>,
+    /// Whether [`Ops::finish`] drops what no check needs ([`Ops::whole`]).
+    whole: bool,
 }
 
 impl Default for Ops {
@@ -330,6 +354,9 @@ impl Ops {
             record: Vec::new(),
             solved: (0, Vec::new()),
             members: BTreeMap::new(),
+            reduced: BTreeMap::new(),
+            tags: BTreeMap::new(),
+            whole: false,
         };
         o.konst(Fr::ZERO);
         o
@@ -360,9 +387,33 @@ impl Ops {
         vals[w as usize]
     }
 
-    /// The list.
+    /// The list: after [`Ops::whole`], only what its checks need.
     pub fn finish(self) -> Vec<Op> {
-        self.ops
+        match self.whole {
+            true => needed(self.ops, &self.tags),
+            false => self.ops,
+        }
+    }
+
+    /// The ops recorded so far, all of them: after [`Ops::whole`], the list
+    /// [`Ops::finish`] keeps what its checks need of.
+    pub fn recorded(&self) -> &[Op] {
+        &self.ops
+    }
+
+    /// Marks the list W's whole check ([`akita::wrap`]): [`Ops::finish`]
+    /// then drops every op no check needs. An op is kept where it is the
+    /// constant 0, a lane of the data or the record, or a check, with every
+    /// op it reads; but a reduction's own checks, which hold its quotient
+    /// and remainder to what its input makes them, are kept only where a
+    /// kept op reads its quotient, as every op that reads its remainder or
+    /// `q·p` does. Dropped are values nothing kept reads, and the checks of
+    /// reductions nothing kept reads: each holds for every value of the
+    /// wires kept, its wires given their honest values, so the list accepts
+    /// what it did. Its wires are numbered anew, so a wire named before
+    /// `finish` names no wire of it.
+    pub fn whole(&mut self) {
+        self.whole = true;
     }
 
     /// Records `op`, its wires each below `2^bits`: an op over constants as
@@ -410,8 +461,22 @@ impl Ops {
     }
 
     fn check(&mut self, op: Op) {
+        self.check_for(op, None);
+    }
+
+    /// [`Ops::check`], a reduction's own check where `anchor` is its
+    /// quotient: what [`Ops::whole`] drops where no op kept reads `anchor`. A
+    /// check also recorded for another reason, or of a constant, is kept.
+    fn check_for(&mut self, op: Op, anchor: Option<Wire>) {
         debug_assert_eq!(op.outs(), 0, "a check defines no wire");
+        let key = op.key();
+        let first = !self.memo.contains_key(&key);
         self.emit(op, 0, false);
+        match anchor.filter(|a| !self.values.contains_key(a)) {
+            Some(a) if first => self.tags.insert(key, a),
+            Some(a) if self.tags.get(&key) == Some(&a) => None,
+            _ => self.tags.remove(&key),
+        };
     }
 
     fn bits(&self, w: Wire) -> u32 {
@@ -420,7 +485,13 @@ impl Ops {
 
     /// Holds `x < 2^bits`, which the ops after it may rely on.
     fn below(&mut self, x: Wire, bits: u32) {
-        self.check(Op::Range(x, bits));
+        self.below_for(x, bits, None);
+    }
+
+    /// [`Ops::below`], a reduction's own check where `anchor` is its
+    /// quotient ([`Ops::check_for`]).
+    fn below_for(&mut self, x: Wire, bits: u32, anchor: Option<Wire>) {
+        self.check_for(Op::Range(x, bits), anchor);
         if bits < self.bits(x) {
             self.bits[x as usize] = bits as u8;
         }
@@ -459,7 +530,11 @@ impl Ops {
     }
 
     /// `a` reduced, below `2^64`: `a = q·p + r`, `q` held below `a`'s bound
-    /// over `p` and `r` below `2^64`, the bound at most [`REDUCIBLE`] bits.
+    /// over `p` and `r` below `2^64`. `a`'s bound is at most [`REDUCIBLE`]
+    /// bits, so `q·p + r` stays below BN254's modulus: the checks hold
+    /// `a = q·p + r` over the integers, and so `r ≡ a (mod p)`. They are the
+    /// quotient's ([`Ops::check_for`]): an op that reads `r` or `q·p` reads
+    /// `q`, and one that reads `q` needs `r`'s check, which holds `q`.
     fn red(&mut self, a: Wire) -> Wire {
         let n = self.bits(a);
         assert!(n <= REDUCIBLE, "a reduced wire is below 2^252");
@@ -468,10 +543,11 @@ impl Ops {
         }
         let p = self.konst(fr(P.into()));
         let q = self.push(Op::Div(a, p), n - 63, false);
-        self.below(q, n - 63);
+        self.below_for(q, n - 63, Some(q));
         let qp = self.push(Op::Mul(q, p), n, false);
         let r = self.push(Op::Sub(a, qp), 64, false);
-        self.below(r, 64);
+        self.below_for(r, 64, Some(q));
+        self.reduced.insert(r, (a, q));
         r
     }
 
@@ -483,7 +559,8 @@ impl Ops {
         let r = self.red(a);
         let k = self.konst(fr((1u128 << 64) - u128::from(P)));
         let s = self.push(Op::Add(r, k), 65, false);
-        self.check(Op::Range(s, 64));
+        let own = self.reduced.get(&r).map(|&(_, q)| q);
+        self.check_for(Op::Range(s, 64), own);
         self.canon[r as usize] = true;
         r
     }
@@ -881,6 +958,13 @@ impl Builder for Ops {
         X([self.sub_w(a.0[0], b.0[0]), self.sub_w(a.0[1], b.0[1])])
     }
 
+    /// `x^p = x₀ − x₁u`: the list reads a value's coordinates, so the
+    /// Frobenius is one subtraction, where the default takes 122 products
+    /// (63 squarings and 59 multiplications).
+    fn conj(&mut self, x: X) -> X {
+        X([x.0[0], self.sub_w(ZERO, x.0[1])])
+    }
+
     /// `(a₀ + a₁u)(b₀ + b₁u) = a₀b₀ + 2a₁b₁ + (a₀b₁ + a₁b₀)u`.
     fn mul(&mut self, a: X, b: X) -> X {
         let ([a0, a1], [b0, b1]) = (a.0, b.0);
@@ -925,10 +1009,13 @@ impl Builder for Ops {
         X([self.mul_w(a0, m), c1])
     }
 
+    /// Each coordinate's difference held to 0, but where one is the
+    /// other's reduction, which its own checks hold to it (`a = q·p + r`).
     fn assert_eq(&mut self, a: X, b: X, _: Class) -> X {
-        for j in 0..2 {
-            if a.0[j] != b.0[j] {
-                let d = self.sub_w(a.0[j], b.0[j]);
+        for (x, y) in a.0.into_iter().zip(b.0) {
+            let reduction = |u, v| self.reduced.get(&u).is_some_and(|&(a, _)| a == v);
+            if x != y && !reduction(x, y) && !reduction(y, x) {
+                let d = self.sub_w(x, y);
                 self.hold_zero(d);
             }
         }
@@ -1330,6 +1417,54 @@ fn div_small(x: Fr, d: u64) -> ([u64; 4], u64) {
         rem = n % u128::from(d);
     }
     (q, rem as u64)
+}
+
+/// `ops` but what no check needs ([`Ops::whole`]), its wires numbered
+/// anew: the constant 0, every lane of the data and the record, every check
+/// `tags` does not name, and a check it names where a kept op reads its
+/// reduction's quotient, each with every op it reads.
+fn needed(ops: Vec<Op>, tags: &BTreeMap<[u32; 4], Wire>) -> Vec<Op> {
+    let mut def = Vec::new();
+    for (i, op) in ops.iter().enumerate() {
+        def.extend(std::iter::repeat_n(i, op.outs() as usize));
+    }
+    let (mut todo, mut waiting) = (vec![0], BTreeMap::<Wire, Vec<usize>>::new());
+    for (i, op) in ops.iter().enumerate() {
+        match (op, tags.get(&op.key())) {
+            (Op::Range(..) | Op::Equal(..), Some(&w)) => waiting.entry(w).or_default().push(i),
+            (Op::Range(..) | Op::Equal(..) | Op::Input(_) | Op::Record(_), _) => todo.push(i),
+            _ => {}
+        }
+    }
+    let (mut kept, mut read) = (vec![false; ops.len()], vec![false; def.len()]);
+    while let Some(i) = todo.pop() {
+        if std::mem::replace(&mut kept[i], true) {
+            continue;
+        }
+        for w in ops[i].operands() {
+            if !std::mem::replace(&mut read[w as usize], true) {
+                todo.push(def[w as usize]);
+                todo.extend(waiting.remove(&w).unwrap_or_default());
+            }
+        }
+    }
+    let (mut to, mut out) = (vec![Wire::MAX; def.len()], Vec::new());
+    let (mut old, mut new) = (0, 0);
+    for (op, kept) in ops.into_iter().zip(kept) {
+        let outs = op.outs();
+        if kept {
+            out.push(op.map(|w| {
+                assert!(to[w as usize] != Wire::MAX, "a kept op reads a kept wire");
+                to[w as usize]
+            }));
+            for k in 0..outs {
+                to[(old + k) as usize] = new + k;
+            }
+            new += outs;
+        }
+        old += outs;
+    }
+    out
 }
 
 /// Every wire the list `ops` defines over the proof's data lanes `data` and

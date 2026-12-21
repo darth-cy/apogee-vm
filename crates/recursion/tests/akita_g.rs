@@ -4,6 +4,7 @@
 
 #[path = "../../pcs/tests/common/mod.rs"]
 mod common;
+mod whole;
 
 use std::sync::OnceLock;
 
@@ -83,9 +84,12 @@ fn native(g: &G, proof: &Proof) -> Result<(), pcs::Error> {
     pcs::verify_g(&mut fresh(), setup, &sh, prefix, proof)
 }
 
-/// The list of `proof`'s check and its data tape, the claims on it first,
-/// or its plan's refusal.
-fn build(g: &G, proof: &Proof) -> Result<(Vec<Op>, Vec<u64>), String> {
+/// A list, its data tape and W's whole list of it.
+type Built = (Vec<Op>, Vec<u64>, Vec<Op>);
+
+/// The list of `proof`'s check, its data tape, the claims on it first, and
+/// W's whole list of it (`Ops::whole`); or the plan's refusal.
+fn build(g: &G, proof: &Proof) -> Result<Built, String> {
     let mut o = Ops::new();
     let sp = o.fresh();
     let ext = |o: &mut Ops, xs: &[Fp2]| -> Vec<X> {
@@ -116,14 +120,22 @@ fn build(g: &G, proof: &Proof) -> Result<(Vec<Op>, Vec<u64>), String> {
     verify_g(&mut o, sp, setup, &sh, claims, Some((&rho, s)), proof)
         .map_err(|e| format!("plan: {e:?}"))?;
     let data = o.data().to_vec();
-    Ok((o.finish(), data))
+    let mut whole = o.clone();
+    whole.whole();
+    Ok((o.finish(), data, whole.finish()))
 }
 
-fn listed(g: &G, proof: &Proof) -> Result<(), String> {
-    let (list, data) = build(g, proof)?;
-    ops::eval(&list, &data, &[])
-        .map(|_| ())
-        .map_err(|r| format!("{r:?}"))
+/// The list and W's whole list over their data tape: each `()`, or where
+/// it refuses.
+fn listed(g: &G, proof: &Proof) -> [Result<(), String>; 2] {
+    match build(g, proof) {
+        Ok((list, data, whole)) => [list, whole].map(|list| {
+            ops::eval(&list, &data, &[])
+                .map(|_| ())
+                .map_err(|r| format!("{r:?}"))
+        }),
+        Err(e) => [Err(e.clone()), Err(e)],
+    }
 }
 
 /// The response moved: `f` of its coefficients, re-encoded.
@@ -144,15 +156,54 @@ fn response(p: &mut Proof, f: fn(&mut Vec<i64>, i64)) {
 
 type Twin = (&'static str, fn(&mut Proof));
 
+/// The wires `op` reads.
+fn reads(op: &Op) -> Vec<u32> {
+    match op {
+        Op::Const(_) | Op::Input(_) | Op::Record(_) => Vec::new(),
+        Op::Inv(a) | Op::Range(a, _) | Op::Halves(a) => vec![*a],
+        Op::Add(a, b) | Op::Sub(a, b) | Op::Mul(a, b) | Op::Div(a, b) | Op::Equal(a, b) => {
+            vec![*a, *b]
+        }
+        Op::Perm(a, b, c) => vec![*a, *b, *c],
+        Op::Lin(terms) => terms.iter().map(|t| t.0).collect(),
+    }
+}
+
+/// **The response is not absorbed.** `verify_g` absorbs the terminal's
+/// response after drawing its last challenge, the root, and draws nothing
+/// after it; the list does not absorb it, so every permutation's state is
+/// read by an op after it: a squeeze, the next permutation or a member's
+/// check.
+#[test]
+fn every_permutation_is_read() {
+    let g = honest();
+    let list = build(g, &g.proof).unwrap().0;
+    let (mut read, mut perms) = (Vec::new(), Vec::new());
+    for (i, op) in list.iter().enumerate() {
+        for w in reads(op) {
+            read[w as usize] = true;
+        }
+        if matches!(op, Op::Perm(..)) {
+            perms.push((i, read.len()));
+        }
+        read.extend(std::iter::repeat_n(false, op.outs() as usize));
+    }
+    let dead: Vec<usize> = (perms.iter())
+        .filter(|&&(_, w)| !read[w..w + 3].contains(&true))
+        .map(|p| p.0)
+        .collect();
+    assert!(!perms.is_empty() && dead.is_empty(), "no op reads {dead:?}");
+}
+
 /// **Akita-G's list is `verify_g`.** The honest batch is accepted by both;
 /// each twin — the prefix values, every kind of fold message, the terminal's
 /// and its response, within and past its bound — is refused by both, the
-/// list at its plan or at an op.
+/// list at its plan or at an op, and W's whole list as well.
 #[test]
 fn akita_gs_list_accepts_and_refuses_as_verify_g() {
     let g = honest();
     assert_eq!(native(g, &g.proof), Ok(()));
-    assert_eq!(listed(g, &g.proof), Ok(()));
+    assert_eq!(listed(g, &g.proof), [Ok(()), Ok(())]);
     let twins: [Twin; 14] = [
         ("v₀", |p| p.prefix[0] += Fp2::ONE),
         ("an opening payload", |p| {
@@ -184,10 +235,10 @@ fn akita_gs_list_accepts_and_refuses_as_verify_g() {
     for (name, tamper) in twins {
         let mut twin = g.proof.clone();
         tamper(&mut twin);
-        let (native, listed) = (native(g, &twin), listed(g, &twin));
+        let (native, [listed, whole]) = (native(g, &twin), listed(g, &twin));
         assert!(
-            native.is_err() && listed.is_err(),
-            "{name}: {native:?}, {listed:?}"
+            native.is_err() && listed.is_err() && whole.is_err(),
+            "{name}: {native:?}, {listed:?}, {whole:?}"
         );
     }
 }
@@ -198,9 +249,13 @@ fn akita_gs_list_accepts_and_refuses_as_verify_g() {
 #[test]
 fn two_batches_of_a_class_give_one_list() {
     let (a, b) = (honest(), g(8));
-    let ((la, da), (lb, db)) = (build(a, &a.proof).unwrap(), build(&b, &b.proof).unwrap());
+    let ((la, da, wa), (lb, db, wb)) = (build(a, &a.proof).unwrap(), build(&b, &b.proof).unwrap());
     let file = ops::encode(&la);
     assert!(file == ops::encode(&lb), "the lists' files differ");
+    assert!(
+        ops::encode(&wa) == ops::encode(&wb),
+        "the whole lists' files differ"
+    );
     assert_eq!(ops::decode(&file).as_ref(), Some(&la));
     assert!(da.len() == db.len() && da != db);
     assert!(ops::eval(&lb, &db, &[]).is_ok());
@@ -208,22 +263,24 @@ fn two_batches_of_a_class_give_one_list() {
 
 /// **The list holds every hint and every lane it takes.** The honest
 /// witness with one hint, a quotient or an inverse, or one data lane moved
-/// by one is refused: a spread of each.
+/// by one is refused: a spread of each, by the list and by W's whole list.
 #[test]
 fn a_moved_hint_or_lane_is_refused() {
     let g = honest();
-    let (list, data) = build(g, &g.proof).unwrap();
-    let hints: Vec<usize> = (0..list.len())
-        .filter(|&i| matches!(list[i], Op::Div(..) | Op::Inv(_)))
-        .collect();
-    for &i in hints.iter().step_by(hints.len() / 24) {
-        let moved = ops::eval_with(&list, &data, &[], Some(i));
-        assert!(moved.is_err(), "hint {i}, {:?}", list[i]);
-    }
-    for j in (0..data.len()).step_by(data.len() / 24) {
-        let mut moved = data.clone();
-        moved[j] += 1;
-        assert!(ops::eval(&list, &moved, &[]).is_err(), "lane {j}");
+    let (list, data, whole) = build(g, &g.proof).unwrap();
+    for list in [&list, &whole] {
+        let hints: Vec<usize> = (0..list.len())
+            .filter(|&i| matches!(list[i], Op::Div(..) | Op::Inv(_)))
+            .collect();
+        for &i in hints.iter().step_by(hints.len() / 24) {
+            let moved = ops::eval_with(list, &data, &[], Some(i));
+            assert!(moved.is_err(), "hint {i}, {:?}", list[i]);
+        }
+        for j in (0..data.len()).step_by(data.len() / 24) {
+            let mut moved = data.clone();
+            moved[j] += 1;
+            assert!(ops::eval(list, &moved, &[]).is_err(), "lane {j}");
+        }
     }
 }
 
@@ -238,7 +295,7 @@ fn a_moved_hint_or_lane_is_refused() {
 #[test]
 fn the_list_keeps_its_size() {
     let g = honest();
-    let (list, _) = build(g, &g.proof).unwrap();
+    let (list, _, _) = build(g, &g.proof).unwrap();
     let divs = list.iter().filter(|op| matches!(op, Op::Div(..))).count();
     let bits: u64 = (list.iter())
         .map(|op| match *op {
@@ -248,7 +305,28 @@ fn the_list_keeps_its_size() {
         .sum();
     assert_eq!(
         (list.len(), divs, bits),
-        (4_038_704, 74_379, 17_894_374),
+        (3_905_264, 61_884, 15_852_946),
         "ops, DIVs and range bits"
     );
+}
+
+/// **W's whole list drops only what no check needs** (`Ops::whole`): it
+/// keeps every equality and every lane, drops the reductions no check
+/// reads but holds every quotient it reads, round-trips its file and
+/// accepts the honest batch.
+#[test]
+fn the_whole_list_drops_only_what_no_check_needs() {
+    let g = honest();
+    let (list, data, whole) = build(g, &g.proof).unwrap();
+    let count = |l: &[Op], f: fn(&Op) -> bool| l.iter().filter(|&op| f(op)).count();
+    let equal: fn(&Op) -> bool = |op| matches!(op, Op::Equal(..));
+    let lane: fn(&Op) -> bool = |op| matches!(op, Op::Input(_) | Op::Record(_));
+    let range: fn(&Op) -> bool = |op| matches!(op, Op::Range(..));
+    assert_eq!(count(&whole, equal), count(&list, equal), "every equality");
+    assert_eq!(count(&whole, lane), count(&list, lane), "every lane");
+    assert!(count(&whole, range) < count(&list, range), "reductions");
+    let held = whole::quotients_held(&whole);
+    assert!(held.as_ref().is_ok_and(|&n| n > 0), "{held:?}");
+    assert_eq!(ops::decode(&ops::encode(&whole)).as_ref(), Some(&whole));
+    assert!(ops::eval(&whole, &data, &[]).is_ok());
 }

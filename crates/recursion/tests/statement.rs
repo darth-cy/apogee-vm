@@ -37,8 +37,10 @@ fn the_leaf_and_join_images_are_mains() {
 #[path = "../../verifier-core/tests/common/mod.rs"]
 mod vc;
 
+use std::collections::BTreeSet;
+
 use constants::memory::HALT_PC;
-use constants::transcript_tags::OPENING_BATCH;
+use constants::transcript_tags::{OPENING_BATCH, SETUP_COMMITMENT};
 use constants::MAX_LAYER;
 use constraints::PolyAddress;
 use field::{Fp, Fp2};
@@ -51,9 +53,9 @@ use recursion::Builder;
 use transcript::Suite;
 use verifier_core::wrap::{IN_LANES, OUT_LANES};
 use verifier_core::{
-    batch_transcript, derive_global_phase, identity_digest, shard_challenges, shard_transcript,
-    verify_global_memory, verify_shard_local, BlockProof, ColumnClaims, OpeningBatch, PublicInputs,
-    ShardProof, VerifyError, VerifyingKey,
+    batch_transcript, commitment_digest, derive_global_phase, identity_digest, key_path, key_root,
+    shard_challenges, shard_transcript, verify_global_memory, verify_shard_local, BlockProof,
+    ColumnClaims, OpeningBatch, PublicInputs, ShardProof, VerifyError, VerifyingKey,
 };
 
 /// Each shard's claims: its point and values.
@@ -115,10 +117,21 @@ fn fixture(moved: fn(&mut PublicInputs)) -> (VerifyingKey, BlockProof) {
         reg_values: [0; 31],
     };
     moved(&mut public);
-    let glob = derive_global_phase(&vk, &public, MAX_LAYER).expect("the fixture is a statement");
+    let block = block(&vk, public, |c| vc::zeros(c, 1));
+    (vk, block)
+}
+
+/// `public`'s block at 256 under `vk`: a padded shard a position, proved
+/// honestly, its witness commitment `witness` of its circuit.
+fn block(
+    vk: &VerifyingKey,
+    public: PublicInputs,
+    witness: impl Fn(&FamilyCircuit) -> Commitment,
+) -> BlockProof {
+    let glob = derive_global_phase(vk, &public, MAX_LAYER).expect("the fixture is a statement");
     let shard = |&f: &u32| {
         let c = vk.circuit(f).unwrap();
-        let (a, witness) = (&c.artifact, vc::zeros(c, 1));
+        let (a, witness) = (&c.artifact, witness(c));
         let column = |(addr, &x)| {
             (
                 addr,
@@ -154,19 +167,15 @@ fn fixture(moved: fn(&mut PublicInputs)) -> (VerifyingKey, BlockProof) {
     let shards = public.order.iter().map(shard).collect();
     let openings = vec![OpeningBatch {
         start: 0,
-        end: 3,
+        end: public.order.len() as u32,
         opening: Default::default(),
     }];
-    let config = vk.config.clone();
-    (
-        vk,
-        BlockProof {
-            config,
-            statement: public,
-            shards,
-            openings,
-        },
-    )
+    BlockProof {
+        config: vk.config.clone(),
+        statement: public,
+        shards,
+        openings,
+    }
 }
 
 /// **An honest block's check is `verify_block`'s up to its opening.** The
@@ -196,7 +205,8 @@ type Twin = (&'static str, fn(&mut BlockProof));
 
 /// **Tamper twins are refused alike.** Each twin of the honest block, a
 /// lane of a proof or of the statement moved, is refused by the native path
-/// and by the list, at its plan or at an op.
+/// and by the list, at its plan or at an op, as W's whole list keeps it
+/// (`read`) as well.
 #[test]
 fn tamper_twins_are_refused_by_both() {
     let (vk, honest) = fixture(|_| {});
@@ -221,10 +231,12 @@ fn tamper_twins_are_refused_by_both() {
             native.is_err() && listed.is_err(),
             "{name}: {native:?}, {listed:?}"
         );
+        assert!(whole(&vk, &twin).is_err(), "{name}: the whole list");
     }
     let (_, twin) = fixture(|p| p.boundary.reg_values[0] = 1);
     assert!(native(&vk, &twin).is_err(), "B5 alone, re-proved");
     assert!(listed(&vk, &twin).is_err(), "B5 alone, re-proved");
+    assert!(whole(&vk, &twin).is_err(), "B5 alone, the whole list");
 }
 
 /// **The list holds every hint and every lane it takes.** The honest
@@ -247,6 +259,48 @@ fn a_moved_hint_or_lane_is_refused() {
     }
 }
 
+/// **W's key is the list's constants.** No lane of the data tape is one of
+/// W's key's: its identity, its root `kt`, or a shard's setup digest or key
+/// path. Closing's comparison of the identity and `kt` with `OPEN`'s, and
+/// each `SHARD`'s check of its path's root against `kt`, fold away on them.
+/// The list built for another key, a setup commitment no shard here reads
+/// moved and so its root and identity, refuses the honest block.
+#[test]
+fn the_keys_lanes_are_constants_not_data() {
+    let (vk, block) = fixture(|_| {});
+    let (_, data, _) = build(&vk, &block).unwrap();
+    let mut key: Vec<Fp> = vk.identity.0.to_vec();
+    key.extend(key_root(&vk));
+    for s in &block.shards {
+        let j = (vk.config.families.iter()).position(|(f, _)| *f == s.family);
+        let setup = &vk.setup_commitments[j.expect("a config family")];
+        key.extend(commitment_digest(SETUP_COMMITMENT, setup));
+        let path = key_path(&vk, s.family).expect("a key slot");
+        key.extend(path.iter().flatten());
+    }
+    let tape: BTreeSet<u64> = data.iter().copied().collect();
+    let taped: Vec<&Fp> = (key.iter())
+        .filter(|x| **x != Fp::ZERO && tape.contains(&x.to_u64()))
+        .collect();
+    assert!(taped.is_empty(), "W's key's lanes on the tape: {taped:?}");
+
+    let families = &vk.config.families;
+    let unread = |j: &usize| block.shards.iter().all(|s| s.family != families[*j].0);
+    let j = (0..families.len()).filter(unread).find(|&j| {
+        let lanes = vk.setup_commitments[j].0.iter().flatten();
+        lanes.count() > 0
+    });
+    let mut other = vk.clone();
+    other.setup_commitments[j.expect("a family no shard here has")].0[0][0] += Fp::ONE;
+    let (code, c, entry) = (other.code_version, &other.circuits, other.entry_pc);
+    other.identity = identity_digest(code, &other.config, entry, &other.setup_commitments, c);
+    assert!(key_root(&other) != key_root(&vk) && other.identity != vk.identity);
+    assert!(native(&other, &block).is_err(), "the native path");
+    let (list, data, _) = build(&other, &block).expect("the plan for another key");
+    let refused = ops::eval(&list, &data, &RECORD).is_err();
+    assert!(refused, "the list for another key");
+}
+
 /// **The list is the class's.** Two honest blocks, their memory commitments
 /// apart and so every challenge, give one list file; their data tapes alone
 /// differ.
@@ -259,4 +313,187 @@ fn two_blocks_of_a_class_give_one_list() {
     assert_eq!(ops::encode(&la), ops::encode(&lb));
     assert!(da.len() == db.len() && da != db);
     assert!(ops::eval(&lb, &db, &RECORD).is_ok());
+}
+
+// -- W's whole list -----------------------------------------------------------------
+
+mod whole;
+
+use constants::family::POSEIDON2_ROUNDS as ROUNDS;
+use constraints::family_circuit;
+use recursion::ops::X;
+use verifier_core::{Commitment, FamilyCircuit};
+
+/// The list with what Akita-G reads of the statement in W's whole list
+/// standing in as checks every value passes, each read held equal to
+/// itself: the batch transcript's next challenge, each shard's claims and
+/// commitment lanes, and the record's `ρ*` and `s*`; marked W's whole check
+/// (`Ops::whole`) where `whole`. The list and its data tape.
+fn read(
+    vk: &VerifyingKey,
+    block: &BlockProof,
+    whole: bool,
+) -> Result<(Vec<Op>, Vec<u64>), VerifyError> {
+    let mut o = Ops::new();
+    if whole {
+        o.whole();
+    }
+    let mut opening = statement(&mut o, vk, block)?;
+    let mut reads = vec![o.challenge(&mut opening.sponge, OPENING_BATCH)];
+    for s in &opening.shards {
+        reads.extend(s.point.iter().chain(&s.values));
+        reads.extend(s.memory.iter().chain(&s.witness).map(|&w| X([w, 0])));
+    }
+    reads.extend(opening.record.rho.iter().chain([&opening.record.s]));
+    for x in reads {
+        let d = o.sub(x, x);
+        o.assert_zero(d, VerifyError::Malformed("a read"));
+    }
+    let data = o.data().to_vec();
+    Ok((o.finish(), data))
+}
+
+/// `block`'s whole list over its own data tape: `()`, or where it refuses.
+fn whole(vk: &VerifyingKey, block: &BlockProof) -> Result<(), String> {
+    let (list, data) = read(vk, block, true).map_err(|e| format!("plan: {e:?}"))?;
+    ops::eval(&list, &data, &RECORD)
+        .map(|_| ())
+        .map_err(|r| format!("{r:?}"))
+}
+
+/// **W's whole list drops only what no check needs** (`Ops::whole`). With
+/// Akita-G's reads standing in, it keeps every equality and every lane, on
+/// the same data tape; drops blob seals the node programs run again, whose
+/// digests only the record the list holds takes, but holds every quotient
+/// it reads; is its class's; and accepts the honest block, and refuses
+/// every seventh hint and fifth lane moved by one.
+#[test]
+fn the_whole_list_drops_only_what_no_check_needs() {
+    let (vk, block) = fixture(|_| {});
+    let (list, data) = read(&vk, &block, false).unwrap();
+    let (whole, wdata) = read(&vk, &block, true).unwrap();
+    assert_eq!(data, wdata, "one data tape");
+    let count = |l: &[Op], f: fn(&Op) -> bool| l.iter().filter(|&op| f(op)).count();
+    let equal: fn(&Op) -> bool = |op| matches!(op, Op::Equal(..));
+    let lane: fn(&Op) -> bool = |op| matches!(op, Op::Input(_) | Op::Record(_));
+    let perm: fn(&Op) -> bool = |op| matches!(op, Op::Perm(..));
+    assert_eq!(count(&whole, equal), count(&list, equal), "every equality");
+    assert_eq!(count(&whole, lane), count(&list, lane), "every lane");
+    assert!(count(&whole, perm) < count(&list, perm), "seals run again");
+    let held = whole::quotients_held(&whole);
+    assert!(held.as_ref().is_ok_and(|&n| n > 0), "{held:?}");
+    assert_eq!(ops::decode(&ops::encode(&whole)).as_ref(), Some(&whole));
+    assert!(ops::eval(&list, &data, &RECORD).is_ok());
+    assert!(ops::eval(&whole, &data, &RECORD).is_ok());
+
+    let (_, other) = fixture(|p| p.memory_commitments[2].0[0][0] = Fp::ONE);
+    let (other, odata) = read(&vk, &other, true).unwrap();
+    assert_eq!(ops::encode(&other), ops::encode(&whole), "the class's list");
+    assert!(odata != data && ops::eval(&whole, &odata, &RECORD).is_ok());
+
+    let hints = (0..whole.len()).filter(|&i| matches!(whole[i], Op::Div(..) | Op::Inv(_)));
+    for i in hints.step_by(7) {
+        let moved = ops::eval_with(&whole, &data, &RECORD, Some(i));
+        assert!(moved.is_err(), "hint {i}, {:?}", whole[i]);
+    }
+    for j in (0..data.len()).step_by(5) {
+        let mut moved = data.clone();
+        moved[j] += 1;
+        assert!(ops::eval(&whole, &moved, &RECORD).is_err(), "lane {j}");
+    }
+}
+
+/// A commitment of `shape`'s shape, its lanes `from`, `from + 1` and on.
+fn counted(shape: &Commitment, from: u64) -> Commitment {
+    let mut next = from..;
+    let lanes = |s: &Vec<Fp>| {
+        s.iter()
+            .map(|_| Fp::from_u64(next.next().unwrap()))
+            .collect()
+    };
+    Commitment(shape.0.iter().map(lanes).collect())
+}
+
+/// The fixture's statement with a shard of `POSEIDON2_ROUNDS` at `2^12`
+/// rows, which has witness columns and no lookup: four padded shards, the
+/// init window's, the rounds', whose `SHARD` reads witness lanes, and the
+/// two empty public windows'; every memory and witness commitment's lanes
+/// apart from each other and from the rest of the tape.
+fn witnessed() -> (VerifyingKey, BlockProof) {
+    let mut vk = vc::vk();
+    let c = family_circuit(ROUNDS, 12).unwrap();
+    vk.config.families.push((ROUNDS, 1 << 12));
+    vk.setup_commitments.push(vc::zeros(&c, 2));
+    vk.circuits.push(c);
+    vk.entry_pc = HALT_PC;
+    let (code, c) = (vk.code_version, &vk.circuits);
+    vk.identity = identity_digest(code, &vk.config, HALT_PC, &vk.setup_commitments, c);
+    let mut public = vc::statement();
+    public.input.clear();
+    public.shard_counts[0] = 0;
+    public.shard_counts.push(1);
+    public.order[1] = ROUNDS;
+    public.memory_commitments[1] = vc::memory_zeros(ROUNDS, 12);
+    for (i, m) in public.memory_commitments.iter_mut().enumerate() {
+        *m = counted(m, (i as u64 + 1) << 40);
+    }
+    public.boundary = BoundaryFinals {
+        reg_ts: [0; 32],
+        pc_ts: 0,
+        reg_values: [0; 31],
+    };
+    let witness = |c: &FamilyCircuit| counted(&vc::zeros(c, 1), u64::from(c.family + 9) << 40);
+    let block = block(&vk, public, witness);
+    (vk, block)
+}
+
+/// **The commitments' lanes are bound in W's whole list.** With a shard
+/// whose `SHARD` absorbs its witness commitment's lanes before its
+/// GKR pass draws its challenges, and whose digest of them only a seal the
+/// whole list drops takes, Akita-G's reads standing in: the honest block is
+/// accepted by the list and the whole list, which holds every quotient it
+/// reads; and each lane of a witness or memory commitment moved by one is
+/// refused by both.
+#[test]
+fn the_commitments_lanes_are_bound_in_the_whole_list() {
+    let (vk, block) = witnessed();
+    let native = native(&vk, &block);
+    assert!(
+        native.is_ok(),
+        "the native path accepts the block: {native:?}"
+    );
+    let (list, data) = read(&vk, &block, false).unwrap();
+    let (whole, wdata) = read(&vk, &block, true).unwrap();
+    assert_eq!(data, wdata, "one data tape");
+    assert!(ops::eval(&list, &data, &RECORD).is_ok());
+    assert!(ops::eval(&whole, &data, &RECORD).is_ok());
+    let held = whole::quotients_held(&whole);
+    assert!(held.as_ref().is_ok_and(|&n| n > 0), "{held:?}");
+
+    let at = |c: &Commitment| {
+        let lanes: Vec<u64> = c.0.iter().flatten().map(|x| x.to_u64()).collect();
+        match whole::find(&data, &lanes)[..] {
+            [j] => Some(j..j + lanes.len()),
+            _ => None,
+        }
+    };
+    let mut moved = Vec::new();
+    for s in &block.shards {
+        if s.witness_commitment.0.iter().any(|c| !c.is_empty()) {
+            moved.extend(at(&s.witness_commitment).expect("its witness lanes, once"));
+        }
+    }
+    assert!(!moved.is_empty(), "the rounds shard's witness lanes");
+    for c in &block.statement.memory_commitments {
+        moved.extend(at(c).expect("its memory lanes, once"));
+    }
+    for j in moved {
+        let mut data = data.clone();
+        data[j] += 1;
+        assert!(ops::eval(&list, &data, &RECORD).is_err(), "lane {j}");
+        assert!(
+            ops::eval(&whole, &data, &RECORD).is_err(),
+            "lane {j}, the whole list"
+        );
+    }
 }

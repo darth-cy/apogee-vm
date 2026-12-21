@@ -38,8 +38,9 @@ fn run(list: &[Op], data: &[u64], record: &[u64]) -> Result<Vec<field::Fr>, Refu
 
 // -- arithmetic ---------------------------------------------------------------
 
-/// Products chained past the bound, an inverse, a difference, a split and a
-/// range, over four `F_p²` values and two base lanes from the data.
+/// Products chained past the bound, an inverse, a difference, a conjugate,
+/// a split and a range, over four `F_p²` values and two base lanes from the
+/// data.
 fn arith<B: Builder>(b: &mut B) -> Vec<B::V> {
     let xs = b.load_ext(At::Dp(0), 4);
     let base = b.load(At::Dp(64), 2);
@@ -51,12 +52,13 @@ fn arith<B: Builder>(b: &mut B) -> Vec<B::V> {
     let inv = b.inv(acc, CLASS);
     let one = b.mul(inv, acc);
     let d = b.sub(xs[0], xs[3]);
+    let bar = b.conj(acc);
     let hi = b.split(base[0], 20, CLASS);
     let r = b.range(base[1], 30, CLASS);
     let sq = b.mul(base[0], base[0]);
     let unit = b.one();
     b.assert_eq(one, unit, CLASS);
-    vec![acc, inv, one, d, hi, r, sq]
+    vec![acc, inv, one, d, bar, hi, r, sq]
 }
 
 /// `arith` natively over `lanes` and through the op list: each's values, or
@@ -94,6 +96,29 @@ fn arithmetic_is_the_native_back_ends() {
             assert_eq!(both_arith(twin), (None, None), "{twin:?}");
         }
     }
+}
+
+/// The conjugate, `x^p` by squaring natively and in RX, is `(x₀, −x₁)` in
+/// the list: a subtraction, no product and no range.
+#[test]
+fn the_conjugate_is_a_subtraction() {
+    let list = |conj: bool| {
+        let mut o = Ops::new();
+        let x = o.load_ext(At::Dp(0), 1)[0];
+        if conj {
+            o.conj(x);
+        }
+        o.finish()
+    };
+    let (plain, conj) = (list(false), list(true));
+    assert_eq!(conj[..plain.len()], plain[..]);
+    let tail = &conj[plain.len()..];
+    assert!(tail.iter().any(|op| matches!(op, Op::Sub(..))), "{tail:?}");
+    assert!(
+        tail.iter()
+            .all(|op| matches!(op, Op::Const(_) | Op::Sub(..))),
+        "{tail:?}"
+    );
 }
 
 // -- GKR -----------------------------------------------------------------------
@@ -239,6 +264,36 @@ fn a_gkr_pass_is_gkr_verifys_and_refuses_its_twins() {
     }
 }
 
+// -- W's whole list -----------------------------------------------------------
+
+/// **W's whole list keeps a check constants fail.** `Ops::whole` drops only
+/// what no check reads and a reduction's own checks; an equality of two
+/// constants apart is neither, so the whole list refuses every witness, as
+/// the list does: a lane of W's key held to another constant fails closed
+/// in it too. A product no check reads, and its reduction, are dropped.
+#[test]
+fn the_whole_list_keeps_a_check_constants_fail() {
+    let mut o = Ops::new();
+    o.whole();
+    let x = o.load_ext(At::Dp(0), 2);
+    let mut y = x[0];
+    for _ in 0..4 {
+        y = o.mul(y, x[1]);
+    }
+    let (one, two) = (o.constant(Fp2::ONE), o.constant(Fp::from_u64(2).into()));
+    o.assert_eq(one, two, CLASS);
+    let list = o.finish();
+    let has = |f: fn(&Op) -> bool| list.iter().any(f);
+    assert!(has(|op| matches!(op, Op::Equal(..))), "{list:?}");
+    assert!(
+        !has(|op| matches!(op, Op::Mul(..) | Op::Div(..))),
+        "{list:?}"
+    );
+    let mut rng = Rng::new(6);
+    let lanes: Vec<u64> = (0..4).map(|_| rng.next_u64() % A64_C5).collect();
+    assert!(run(&list, &lanes, &[]).is_err());
+}
+
 // -- W's record ---------------------------------------------------------------
 
 /// The record lanes of `fixed`, `input` and `journal`, seven bytes a lane,
@@ -364,5 +419,32 @@ fn the_record_is_record_reads_and_refuses_what_it_refuses() {
     twins.push(("a byte in an empty input", empty));
     for (name, ls) in &twins {
         assert_eq!(both_record(ls), (None, None), "{name}");
+    }
+}
+
+// -- checks over constants ----------------------------------------------------
+
+/// **A check over constants that fails is kept.** One that constants pass
+/// is folded away; one they fail is an op of the list, which refuses every
+/// witness: how a lane of W's key, a constant of the list, held to another
+/// constant fails closed.
+#[test]
+fn a_check_constants_fail_refuses_every_witness() {
+    let list = |k: u64| {
+        let mut o = Ops::new();
+        o.load_ext(At::Dp(0), 1);
+        let (one, k) = (o.constant(Fp2::ONE), o.constant(Fp::from_u64(k).into()));
+        o.assert_eq(one, k, CLASS);
+        o.finish()
+    };
+    let equal = |l: &[Op]| l.iter().filter(|op| matches!(op, Op::Equal(..))).count();
+    let (held, failed) = (list(1), list(2));
+    assert_eq!(equal(&held), 0, "a check constants pass is folded away");
+    assert_eq!(equal(&failed), 1, "one they fail is kept");
+    let mut rng = Rng::new(5);
+    for _ in 0..4 {
+        let lanes = [rng.next_u64() % A64_C5, rng.next_u64() % A64_C5];
+        assert!(run(&held, &lanes, &[]).is_ok());
+        assert!(run(&failed, &lanes, &[]).is_err());
     }
 }

@@ -132,9 +132,10 @@ pub fn pow<B: Builder>(b: &mut B, x: B::V, mut n: u64) -> B::V {
 /// The conjugate `x̄ = x^p`, the Frobenius of `Fp2 = Fp[ι]/(ι² − 2)`, which
 /// sends `ι` to `−ι` as `p ≡ 5 (mod 8)` makes 2 a non-residue. What a native
 /// verifier reads as `(x.c0, −x.c1)`; a program has no op that takes a
-/// value's coordinates.
+/// value's coordinates, so [`Builder::conj`] is `x^p` by squaring, save in
+/// the op list, which reads them.
 pub fn conj<B: Builder>(b: &mut B, x: B::V) -> B::V {
-    pow(b, x, A64_C5)
+    b.conj(x)
 }
 
 /// `Σ_j a_j·x^j` by Horner: `ring::eval` of the lanes `a` at `x`.

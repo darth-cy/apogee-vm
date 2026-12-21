@@ -282,6 +282,17 @@ pub trait Builder {
         self.constant(Fp2::ONE)
     }
 
+    /// The conjugate `x̄ = x^p`, the Frobenius of `Fp2 = Fp[ι]/(ι² − 2)`
+    /// (`programs::opening::arith::conj`): `MUL`s by squaring, as RX has no
+    /// op that takes a value's coordinates. A back end that has one gives
+    /// the same value as `(x.c0, −x.c1)`.
+    fn conj(&mut self, x: Self::V) -> Self::V
+    where
+        Self: Sized,
+    {
+        crate::programs::opening::arith::pow(self, x, field::A64_C5)
+    }
+
     /// The low part of [`Builder::split`]'s `a` at `hi`:
     /// `MULADD(hi, −2^bits, a) = a − 2^bits·hi` (rx.md §2.2).
     fn low(&mut self, a: Self::V, hi: Self::V, bits: u32) -> Self::V {

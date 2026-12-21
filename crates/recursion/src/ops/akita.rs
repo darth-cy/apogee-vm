@@ -147,29 +147,20 @@ fn ring_sum(o: &mut Ops, e: &[Vec<Wire>], v: &[Vec<Wire>], d: usize) -> Vec<X> {
 /// The exact terminal (`verify::terminal_at` with the setup) on the claim
 /// `last` passes on, its messages in its frame: the images, the tensor
 /// reduction, the partials, the nonce and the root; the response's fields
-/// `z + Z` on the data tape, each below `2^w`, absorbed `k` a lane;
-/// `‖z‖² ≤ S_max`, which holds each field to `2Z` as well; (159) row by row
-/// and (160) in `R_d`, `A_term` the setup's; and (161).
+/// `z + Z` on the data tape, each below `2^w`, not absorbed: a native
+/// verifier absorbs them after the last challenge, and no check reads the
+/// sponge after it; `‖z‖² ≤ S_max`, which holds each field to `2Z` as well;
+/// (159) row by row and (160) in `R_d`, `A_term` the setup's; and (161).
 fn terminal(o: &mut Ops, term: &Term, sp: &mut Sponge, last: &Passed<X>, z: &[i64], setup: &[Fp]) {
     let tm = &term.tm;
     let (d, m, blocks) = (tm.d_a, tm.m, term.blocks());
     let pre = before(o, term, sp, last, &mut Cursor(0));
-    let (w, k, _) = term.lanes();
+    let (w, _, _) = term.lanes();
     let top = isqrt(tm.s_max) as i64;
     let f: Vec<Wire> = z
         .iter()
         .map(|&x| o.tape_small((x + top) as u64, w))
         .collect();
-    let lanes: Vec<X> = (f.chunks(k))
-        .map(|c| {
-            let terms = c
-                .iter()
-                .enumerate()
-                .map(|(i, &x)| (x, 1u64 << (w as usize * i)));
-            X([o.push(Op::Lin(terms.collect()), w * k as u32, true), ZERO])
-        })
-        .collect();
-    o.append_scalars(sp, PCS_MESSAGE, &lanes);
     let zw = o.konst(fr(top as u128));
     let squares: Vec<(Wire, Fr)> = (f.iter())
         .map(|&x| {
@@ -369,7 +360,8 @@ pub fn verify_g(
 /// record's lanes: the statement ([`statement::statement`]), then Akita-G
 /// on its shards' claims and the prefix group at the record's `ρ*` and `s*`
 /// (`reduce::open_batch`), in the batch transcript the statement leaves at
-/// O3. A refusal is its plan's, before any op of the opening.
+/// O3; [`Ops::finish`] then keeps only what its checks need
+/// ([`Ops::whole`]). A refusal is its plan's, before any op of the opening.
 pub fn wrap(
     o: &mut Ops,
     vk: &VerifyingKey,
@@ -380,6 +372,7 @@ pub fn wrap(
     let prefix = vk.prefix.as_ref();
     let prefix = prefix.ok_or(statement("the key is not W's: it has no prefix group"))?;
     o.solve_over(record);
+    o.whole();
     let opening = statement::statement(o, vk, block)?;
     let public = &block.statement;
     let r = Record::read(&public.input, &public.output);
