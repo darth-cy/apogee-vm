@@ -7,9 +7,11 @@
 //! is under (`docs/spec/transcript.md` §6). A value is two wires, `c0` and
 //! `c1`. A wire holds an integer below a bound the back end tracks, in bits:
 //! a representative of an `F_p` element, reduced only where a product would
-//! pass [`LIMIT`] bits or a lane must be canonical, absorbed or read as
-//! bytes. The back end decides every reduction and range check, so the
-//! list's reader maps each op to its constraints and decides nothing.
+//! pass [`LIMIT`] bits, where a lane must be canonical, absorbed or read as
+//! bytes, and where a value many products take is made, once rather than at
+//! each product (`Ops::reduce`). The back end decides every reduction and
+//! range check, so the list's reader maps each op to its constraints and
+//! decides nothing.
 //! [`eval`] is the list's reference: every wire a witness gives, or the
 //! first op that refuses it.
 
@@ -218,6 +220,15 @@ pub fn decode(bytes: &[u8]) -> Option<Vec<Op>> {
 /// The bits a product's operands may hold together (DA2 §3): a few such
 /// products summed stay below `r`, above `2^253`.
 pub const LIMIT: u32 = 250;
+
+/// The widest bound, in bits, that [`Ops::red`] and [`Ops::hold_zero`] take.
+/// With the quotient `q` held below `2^(bits − 63)` and the remainder `rem`
+/// below `2^64`, `q·p + rem` stays below `2^253`, under `r`, so `a = q·p +
+/// rem`, checked in `Fr`, holds as integers and `rem ≡ a (mod p)` (a zero
+/// check's `rem` is 0). At 253 bits a hinted `q` could carry `q·p` past `r`
+/// and pass its range check with `rem` of another class. Every `F_p` wire is
+/// below `2^251`: [`LIMIT`], and a bit for a difference.
+const REDUCIBLE: u32 = 252;
 
 /// A sponge lane's bound: an `Fr` element, never a lane.
 const FR: u8 = 255;
@@ -448,9 +459,10 @@ impl Ops {
     }
 
     /// `a` reduced, below `2^64`: `a = q·p + r`, `q` held below `a`'s bound
-    /// over `p` and `r` below `2^64`.
+    /// over `p` and `r` below `2^64`, the bound at most [`REDUCIBLE`] bits.
     fn red(&mut self, a: Wire) -> Wire {
         let n = self.bits(a);
+        assert!(n <= REDUCIBLE, "a reduced wire is below 2^252");
         if n <= 64 {
             return a;
         }
@@ -476,7 +488,8 @@ impl Ops {
         r
     }
 
-    /// Holds `a ≡ 0 (mod p)`: `a = q·p`, `q` below `a`'s bound over `p`.
+    /// Holds `a ≡ 0 (mod p)`: `a = q·p`, `q` below `a`'s bound over `p`, the
+    /// bound at most [`REDUCIBLE`] bits.
     fn hold_zero(&mut self, a: Wire) {
         if a == ZERO {
             return;
@@ -485,6 +498,7 @@ impl Ops {
             return self.check(Op::Equal(a, ZERO));
         }
         let n = self.bits(a);
+        assert!(n <= REDUCIBLE, "a wire held to zero is below 2^252");
         let p = self.konst(fr(P.into()));
         let q = self.push(Op::Div(a, p), n.saturating_sub(63).max(1), false);
         self.below(q, n.saturating_sub(63).max(1));
@@ -720,6 +734,14 @@ impl Ops {
         self.data.push(x);
         self.below(w, bits);
         w
+    }
+
+    /// `x` reduced, each coordinate below `2^64` ([`Ops::red`], each at most
+    /// [`REDUCIBLE`] bits, as every `F_p` wire is): for a value many products
+    /// take, reduced once where it is made rather than with each product
+    /// again.
+    pub(crate) fn reduce(&mut self, x: X) -> X {
+        X(x.0.map(|c| self.red(c)))
     }
 
     /// `Σ k_j·x_j` of the constants `k`: a `LIN` a coordinate, each term held
