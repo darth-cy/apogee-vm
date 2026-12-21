@@ -37,8 +37,10 @@ fn the_leaf_and_join_images_are_mains() {
 #[path = "../../verifier-core/tests/common/mod.rs"]
 mod vc;
 
+use std::collections::BTreeSet;
+
 use constants::memory::HALT_PC;
-use constants::transcript_tags::OPENING_BATCH;
+use constants::transcript_tags::{OPENING_BATCH, SETUP_COMMITMENT};
 use constants::MAX_LAYER;
 use constraints::PolyAddress;
 use field::{Fp, Fp2};
@@ -51,9 +53,9 @@ use recursion::Builder;
 use transcript::Suite;
 use verifier_core::wrap::{IN_LANES, OUT_LANES};
 use verifier_core::{
-    batch_transcript, derive_global_phase, identity_digest, shard_challenges, shard_transcript,
-    verify_global_memory, verify_shard_local, BlockProof, ColumnClaims, OpeningBatch, PublicInputs,
-    ShardProof, VerifyError, VerifyingKey,
+    batch_transcript, commitment_digest, derive_global_phase, identity_digest, key_path, key_root,
+    shard_challenges, shard_transcript, verify_global_memory, verify_shard_local, BlockProof,
+    ColumnClaims, OpeningBatch, PublicInputs, ShardProof, VerifyError, VerifyingKey,
 };
 
 /// Each shard's claims: its point and values.
@@ -245,6 +247,48 @@ fn a_moved_hint_or_lane_is_refused() {
         moved[j] += 1;
         assert!(ops::eval(&list, &moved, &RECORD).is_err(), "lane {j}");
     }
+}
+
+/// **W's key is the list's constants.** No lane of the data tape is one of
+/// W's key's: its identity, its root `kt`, or a shard's setup digest or key
+/// path. Closing's comparison of the identity and `kt` with `OPEN`'s, and
+/// each `SHARD`'s check of its path's root against `kt`, fold away on them.
+/// The list built for another key, a setup commitment no shard here reads
+/// moved and so its root and identity, refuses the honest block.
+#[test]
+fn the_keys_lanes_are_constants_not_data() {
+    let (vk, block) = fixture(|_| {});
+    let (_, data, _) = build(&vk, &block).unwrap();
+    let mut key: Vec<Fp> = vk.identity.0.to_vec();
+    key.extend(key_root(&vk));
+    for s in &block.shards {
+        let j = (vk.config.families.iter()).position(|(f, _)| *f == s.family);
+        let setup = &vk.setup_commitments[j.expect("a config family")];
+        key.extend(commitment_digest(SETUP_COMMITMENT, setup));
+        let path = key_path(&vk, s.family).expect("a key slot");
+        key.extend(path.iter().flatten());
+    }
+    let tape: BTreeSet<u64> = data.iter().copied().collect();
+    let taped: Vec<&Fp> = (key.iter())
+        .filter(|x| **x != Fp::ZERO && tape.contains(&x.to_u64()))
+        .collect();
+    assert!(taped.is_empty(), "W's key's lanes on the tape: {taped:?}");
+
+    let families = &vk.config.families;
+    let unread = |j: &usize| block.shards.iter().all(|s| s.family != families[*j].0);
+    let j = (0..families.len()).filter(unread).find(|&j| {
+        let lanes = vk.setup_commitments[j].0.iter().flatten();
+        lanes.count() > 0
+    });
+    let mut other = vk.clone();
+    other.setup_commitments[j.expect("a family no shard here has")].0[0][0] += Fp::ONE;
+    let (code, c, entry) = (other.code_version, &other.circuits, other.entry_pc);
+    other.identity = identity_digest(code, &other.config, entry, &other.setup_commitments, c);
+    assert!(key_root(&other) != key_root(&vk) && other.identity != vk.identity);
+    assert!(native(&other, &block).is_err(), "the native path");
+    let (list, data, _) = build(&other, &block).expect("the plan for another key");
+    let refused = ops::eval(&list, &data, &RECORD).is_err();
+    assert!(refused, "the list for another key");
 }
 
 /// **The list is the class's.** Two honest blocks, their memory commitments

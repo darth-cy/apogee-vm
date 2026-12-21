@@ -391,3 +391,30 @@ fn the_record_is_record_reads_and_refuses_what_it_refuses() {
         assert_eq!(both_record(ls), (None, None), "{name}");
     }
 }
+
+// -- checks over constants ----------------------------------------------------
+
+/// **A check over constants that fails is kept.** One that constants pass
+/// is folded away; one they fail is an op of the list, which refuses every
+/// witness: how a lane of W's key, a constant of the list, held to another
+/// constant fails closed.
+#[test]
+fn a_check_constants_fail_refuses_every_witness() {
+    let list = |k: u64| {
+        let mut o = Ops::new();
+        o.load_ext(At::Dp(0), 1);
+        let (one, k) = (o.constant(Fp2::ONE), o.constant(Fp::from_u64(k).into()));
+        o.assert_eq(one, k, CLASS);
+        o.finish()
+    };
+    let equal = |l: &[Op]| l.iter().filter(|op| matches!(op, Op::Equal(..))).count();
+    let (held, failed) = (list(1), list(2));
+    assert_eq!(equal(&held), 0, "a check constants pass is folded away");
+    assert_eq!(equal(&failed), 1, "one they fail is kept");
+    let mut rng = Rng::new(5);
+    for _ in 0..4 {
+        let lanes = [rng.next_u64() % A64_C5, rng.next_u64() % A64_C5];
+        assert!(run(&held, &lanes, &[]).is_ok());
+        assert!(run(&failed, &lanes, &[]).is_err());
+    }
+}

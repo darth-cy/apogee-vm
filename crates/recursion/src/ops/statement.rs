@@ -7,8 +7,9 @@
 //!
 //! The list holds `R` between calls and lays each call's data as the run
 //! does: a blob as the wires the call before left, the proof's lanes on the
-//! data tape, W's key's lanes as constants where `OPEN` digests them under
-//! A64 (W13), and W's windows as its record's lanes. The opening is
+//! data tape, W's key's lanes as constants — where `OPEN` digests them under
+//! A64 (W13), `BATCH_BEGIN`'s identity and `kt`, each `SHARD`'s setup
+//! digest and key path — and W's windows as its record's lanes. The opening is
 //! Akita-G's, which [`Opening`] hands on: in its place the batch, every
 //! position verified and no walk pending, moves to `END`, as `MERGE` leaves
 //! it.
@@ -96,19 +97,17 @@ pub fn statement(
         .lanes(),
     );
 
-    // BATCH_BEGIN(K): the block, [0, n), the walk's state at 0.
-    let mut data: Vec<Fp> = vk.identity.0.to_vec();
-    data.extend(levels[KEY_DEPTH][0]);
-    data.extend(
-        glob.memory
-            .iter()
-            .chain([&glob.digest])
-            .flat_map(|g| [g.c0, g.c1]),
-    );
-    data.extend([Fp::ZERO, Fp::from_u64(n.into())]);
-    data.extend(shards::sponge_lanes(&start.global));
-    data.extend(start.cursor.lanes());
-    let data: Vec<Wire> = data.into_iter().map(|x| o.tape(x)).collect();
+    // BATCH_BEGIN(K): the block, [0, n), the walk's state at 0; W's key's
+    // identity and root `kt` constants, the values closing holds them to (C2).
+    let key = vk.identity.0.iter().chain(&levels[KEY_DEPTH][0]);
+    let mut data: Vec<Wire> = key.map(|&x| o.lane(x)).collect();
+    let mut taped: Vec<Fp> = (glob.memory.iter().chain([&glob.digest]))
+        .flat_map(|g| [g.c0, g.c1])
+        .collect();
+    taped.extend([Fp::ZERO, Fp::from_u64(n.into())]);
+    taped.extend(shards::sponge_lanes(&start.global));
+    taped.extend(start.cursor.lanes());
+    data.extend(taped.into_iter().map(|x| o.tape(x)));
     let left = call(o, &[&data], |o| batch::batch_begin(o, &ledger, K as usize));
     bl.node_left(o, &left);
 
@@ -129,7 +128,12 @@ pub fn statement(
                 let f = positions[i].family as usize;
                 let path = (0..KEY_DEPTH).flat_map(|d| levels[d][(f >> d) ^ 1]);
                 data.splice(RATE..RATE * (1 + KEY_DEPTH), path.map(|x| x.to_u64()));
-                let data = tape(o, &data);
+                // W's key's setup digest and path constants: their seals
+                // and the root's check are the list's constants.
+                let (key, rest) = data.split_at(RATE * (1 + KEY_DEPTH));
+                let mut wires: Vec<Wire> = key.iter().map(|&x| o.lane(Fp::from_u64(x))).collect();
+                wires.extend(tape(o, rest));
+                let data = wires;
                 let w = RATE * (1 + KEY_DEPTH) + 2;
                 let lanes = block.shards[i]
                     .witness_commitment
