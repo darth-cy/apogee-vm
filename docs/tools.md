@@ -345,7 +345,8 @@ an absolute path. What each step measured is in the table after them.
    `0x` and lowercase hex: `vk` the key's words, 32 bytes each, in `ApogeeVerifier.Key.vk`'s
    order, and `circuit` and `proving_key` the SHA-256 of the circuit's file and of the proving
    key's file; it refuses a key of any other shape than one public input, `d`, and one
-   commitment, to no public wire.
+   commitment, to no public wire, and a key with a point at infinity, as `d`'s IC1 is when `d`
+   is in no constraint.
 
 6. **In the tag's tree**: commit `wrap/verifier.json` and `wrap/vector.json`, then make the
    annotated tag at that commit. The Suite reads `wrap/verifier.json` from its copy of the tag

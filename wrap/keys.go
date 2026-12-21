@@ -53,7 +53,9 @@ func proofBytes(p *groth16.Proof) ([]byte, error) {
 
 // vkWords is ApogeeVerifier's Key.vk, 28 words in EIP-197's order: α, β, γ and δ; IC0, IC1 and IC2, the constant's,
 // d's and h's, h the commitment's hash; and the commitment's key, G and GσNeg = −σ·G. It refuses a key of any other
-// shape: one public input, d, and one commitment, to no public wire, so that h hashes D alone.
+// shape: one public input, d, and one commitment, to no public wire, so that h hashes D alone. It refuses a key with
+// any of those nine points at infinity, which no sound setup gives but with negligible chance: IC1 is there when d is
+// in no constraint, and then every d passes.
 func vkWords(vk *groth16.VerifyingKey) ([]byte, error) {
 	if len(vk.G1.K) != 3 || len(vk.CommitmentKeys) != 1 || len(vk.PublicAndCommitmentCommitted) != 1 ||
 		len(vk.PublicAndCommitmentCommitted[0]) != 0 {
@@ -61,8 +63,22 @@ func vkWords(vk *groth16.VerifyingKey) ([]byte, error) {
 			len(vk.G1.K)-1, len(vk.CommitmentKeys), vk.PublicAndCommitmentCommitted)
 	}
 	ck := vk.CommitmentKeys[0]
-	return eip197(vk.G1.Alpha, vk.G2.Beta, vk.G2.Gamma, vk.G2.Delta, vk.G1.K[0], vk.G1.K[1], vk.G1.K[2], ck.G,
-		ck.GSigmaNeg), nil
+	points := []any{vk.G1.Alpha, vk.G2.Beta, vk.G2.Gamma, vk.G2.Delta, vk.G1.K[0], vk.G1.K[1], vk.G1.K[2], ck.G,
+		ck.GSigmaNeg}
+	names := []string{"α", "β", "γ", "δ", "IC0", "IC1, d's", "IC2, h's", "G", "GσNeg"}
+	for i, p := range points {
+		var infinity bool
+		switch p := p.(type) {
+		case curve.G1Affine:
+			infinity = p.IsInfinity()
+		case curve.G2Affine:
+			infinity = p.IsInfinity()
+		}
+		if infinity {
+			return nil, fmt.Errorf("a key with its %s at infinity", names[i])
+		}
+	}
+	return eip197(points...), nil
 }
 
 // hashToField is h's hash, SHA-256, D's 64 bytes in, its digest reduced mod r: what the prover and every check of the

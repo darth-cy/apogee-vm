@@ -820,10 +820,11 @@ target group has prime order `r`, so where `E₂ ≠ 1` exactly one `ρ` below `
 hashes find with probability at most `q·2^−253.4` (random oracle); where `E₂ = 1` the check is
 `E₁ = 1`. Multiplied without `ρ`, the two are unsound: where `G = γ`, as in every key the ceremony
 seals, PoK + (d′ − d)·IC1 in place of PoK moves an honest proof for `d′` to any `d`. `wrap export`
-refuses a key of other than one commitment, three IC points and no public input committed; `host
-json` refuses a key of other than 28 words and a proof of other than 384 bytes. Before the range
-checks were lookups the proof was A ‖ B ‖ C, 256 bytes, the key α to IC1, 18 words, and the check
-the first alone, with `L = IC0 + d·IC1`.
+refuses a key of other than one commitment, three IC points and no public input committed, and a
+key with any of its nine points at infinity: IC1 is there when `d` is in no constraint, and then
+every `d` passes. `host json` refuses a key of other than 28 words and a proof of other than 384
+bytes. Before the range checks were lookups the proof was A ‖ B ‖ C, 256 bytes, the key α to IC1,
+18 words, and the check the first alone, with `L = IC0 + d·IC1`.
 
 ## 11. The soundness error
 

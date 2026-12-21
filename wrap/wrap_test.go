@@ -682,22 +682,54 @@ func TestMixed(t *testing.T) {
 	}
 }
 
+// bound is list's circuit without d's SHA-256, d held equal to the data tape's first lane: a circuit whose key must
+// bind d, at the small domain of a circuit that does not hash (the SHA-256's tables alone take 2^18).
+type bound struct{ Circuit }
+
+func (c *bound) Define(api frontend.API) error {
+	api.AssertIsEqual(c.D, c.Data[0])
+	return c.Circuit.Define(api)
+}
+
+// boundOf is bound's circuit of list, without a record, and its witness over data, d data's first lane.
+func boundOf(t *testing.T, list []op, data []uint64) (*cs.R1CS, witness.Witness) {
+	t.Helper()
+	shape, err1 := newCircuit(list, 0, false)
+	c, err2 := newCircuit(list, 0, false)
+	if err := errors.Join(err1, err2); err != nil {
+		t.Fatal(err)
+	}
+	ccs, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &bound{*shape},
+		frontend.IgnoreUnconstrainedInputs())
+	if err == nil {
+		err = c.assign(data, nil, new(big.Int).SetUint64(data[0]))
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := frontend.NewWitness(&bound{*c}, ecc.BN254.ScalarField())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ccs.(*cs.R1CS), w
+}
+
 // The proof's and the key's form refuse every other shape: a circuit, a key and a proof without the lookups'
-// commitment, and a key or a proof of two, or a key that commits a public wire.
+// commitment, a key or a proof of two, a key that commits a public wire, and a key with any of its nine points at
+// infinity, as the key of a circuit that leaves d free has its IC1, under which every d passes.
 func TestShapes(t *testing.T) {
 	plain := []op{{code: opConst, k: new(big.Int)}, {code: opInput}, {code: opMul, a: [3]uint32{1, 1}}}
 	looked := append(slices.Clone(plain), op{code: opRange, a: [3]uint32{2, 64}})
 	for i, list := range [][]op{plain, looked} {
-		ccs := compiled(t, list, 0, false)
-		if oneCommitment(ccs, false) != nil || (oneCommitment(ccs, true) == nil) != (i == 1) {
+		if ccs := compiled(t, list, 0, false); oneCommitment(ccs, false) != nil || (oneCommitment(ccs, true) == nil) != (i == 1) {
 			t.Error("oneCommitment", i)
 		}
+		ccs, w := boundOf(t, list, []uint64{3})
 		pk, vk, err := groth16.Setup(ccs)
 		if err != nil {
 			t.Fatal(err)
 		}
-		proof, err := groth16.Prove(ccs, pk, witnessOf(t, list, 0, false, []uint64{3}, nil, new(big.Int)),
-			backend.WithProverHashToFieldFunction(hashToField()))
+		proof, err := groth16.Prove(ccs, pk, w, backend.WithProverHashToFieldFunction(hashToField()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -722,12 +754,48 @@ func TestShapes(t *testing.T) {
 		if err1 == nil || err2 == nil || err3 == nil {
 			t.Error("two commitments, or one to d")
 		}
+		for j := range 9 { // each of the key's points at infinity in turn, (0, 0) in gnark's affine form
+			at := *k
+			at.G1.K, at.CommitmentKeys = slices.Clone(k.G1.K), slices.Clone(k.CommitmentKeys)
+			ck := &at.CommitmentKeys[0]
+			g1s := []*curve.G1Affine{&at.G1.Alpha, &at.G1.K[0], &at.G1.K[1], &at.G1.K[2]}
+			g2s := []*curve.G2Affine{&at.G2.Beta, &at.G2.Gamma, &at.G2.Delta, &ck.G, &ck.GSigmaNeg}
+			if j < len(g1s) {
+				*g1s[j] = curve.G1Affine{}
+			} else {
+				*g2s[j-len(g1s)] = curve.G2Affine{}
+			}
+			if _, err := vkWords(&at); err == nil {
+				t.Error("a key with its point", j, "at infinity")
+			}
+		}
+		// The circuit as compiled, d in no constraint: the setup leaves d's IC1 at infinity, and every d passes.
+		ccs = compiled(t, list, 0, false)
+		pk, vk, err = groth16.Setup(ccs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proof, err = groth16.Prove(ccs, pk, witnessOf(t, list, 0, false, []uint64{3}, nil, new(big.Int)),
+			backend.WithProverHashToFieldFunction(hashToField()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		free := vk.(*bn254.VerifyingKey)
+		b, _ := proofBytes(proof.(*bn254.Proof))
+		words := eip197(free.G1.Alpha, free.G2.Beta, free.G2.Gamma, free.G2.Delta, free.G1.K[0], free.G1.K[1],
+			free.G1.K[2], free.CommitmentKeys[0].G, free.CommitmentKeys[0].GSigmaNeg)
+		if !free.G1.K[1].IsInfinity() || !ethAccepts(words, b, new(big.Int)) || !ethAccepts(words, b, big.NewInt(1)) {
+			t.Error("a free d: IC1 at infinity, the equations passing any d")
+		}
+		if _, err := vkWords(free); err == nil {
+			t.Error("the export of a key that leaves d free")
+		}
 	}
 }
 
 // The arithmetic fixture with d over a small record, through the CLI: the one-machine setup, the proof, 384 bytes,
 // checked by gnark and by ApogeeVerifier's equations over the exported words (checked), each refusing it altered,
-// and the equations refusing d + 1.
+// and the equations refusing d + 1 and the d of a journal byte flipped.
 // WRAP_VECTOR names a file to write the statement, key and proof to, as the Suite's verifier.json.
 func TestEndToEnd(t *testing.T) {
 	dir := t.TempDir()
@@ -784,8 +852,11 @@ func TestEndToEnd(t *testing.T) {
 	}
 	pub, _ := witnessOf(t, list, len(rec), true, wits[0][0], rec, d).Public()
 	checked(t, vk, words, proof, pub, d)
-	if ethAccepts(words, proof, new(big.Int).Add(d, big.NewInt(1))) {
-		t.Error("the exported key's equations with d + 1")
+	flipped := slices.Clone(journal)
+	flipped[0] ^= 1
+	if ethAccepts(words, proof, new(big.Int).Add(d, big.NewInt(1))) ||
+		ethAccepts(words, proof, statement(slices.Concat(tag, fixed[:128], []byte{0, 0, 1, 52}, input, flipped))) {
+		t.Error("the exported key's equations with d + 1, or with the d of a journal byte flipped")
 	}
 	if h, _ := fileHash(at("circuit")); h != e.Circuit || d.Cmp(statement(slices.Concat(tag, fixed[:128], []byte{0, 0, 1, 52}, input, journal))) != 0 {
 		t.Fatal("the circuit's hash, or d")
@@ -834,14 +905,16 @@ func writePtau(path string, c *mpcsetup.SrsCommons, power uint32) error {
 	return os.WriteFile(path, b.Bytes(), 0o644)
 }
 
-// Phase 2 over a phase-1 file, for a circuit with the lookups' commitment, its σ updated with each contribution:
-// initialised, two contributions, verified (and a chain missing its first refused), sealed; its keys prove, 384 bytes,
-// and the proof is checked as TestEndToEnd's. A phase-1 file with a point moved is refused.
+// Phase 2 over a phase-1 file, for a circuit with the lookups' commitment and d bound (bound), its σ updated with each
+// contribution: initialised, two contributions, verified (and a chain missing its first refused), sealed; its keys
+// prove, 384 bytes, and the proof is checked as TestEndToEnd's, the exported key's equations refusing d + 1. A
+// phase-1 file with a point moved is refused.
 func TestCeremony(t *testing.T) {
 	dir := t.TempDir()
 	at := func(name string) string { return filepath.Join(dir, name) }
 	list, wits, _ := fixture(t, "arith")
-	ccs := compiled(t, list, 0, false)
+	ccs, w := boundOf(t, list, wits[0][0])
+	d := new(big.Int).SetUint64(wits[0][0][0])
 	if err := save(at("circuit"), ccs); err != nil {
 		t.Fatal(err)
 	}
@@ -864,7 +937,6 @@ func TestCeremony(t *testing.T) {
 	if err := errors.Join(load(at("pk"), pk), load(at("vk"), vk)); err != nil {
 		t.Fatal(err)
 	}
-	w := witnessOf(t, list, 0, false, wits[0][0], nil, new(big.Int))
 	pub, _ := w.Public()
 	proof, err := groth16.Prove(ccs, pk, w, backend.WithProverHashToFieldFunction(hashToField()))
 	if err != nil {
@@ -875,7 +947,10 @@ func TestCeremony(t *testing.T) {
 	if err != nil || err2 != nil {
 		t.Fatal(err, err2)
 	}
-	checked(t, vk, words, b, pub, new(big.Int))
+	checked(t, vk, words, b, pub, d)
+	if ethAccepts(words, b, new(big.Int).Add(d, big.NewInt(1))) {
+		t.Error("the ceremony's key's equations with d + 1")
+	}
 	srs.G1.Tau[1] = srs.G1.Tau[2]
 	if writePtau(at("ptau"), &srs, uint32(bits.TrailingZeros64(n))) != nil ||
 		run([]string{"p2-init", at("circuit"), at("ptau"), at("c0")}, io.Discard) == nil {
