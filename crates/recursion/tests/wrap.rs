@@ -5,10 +5,16 @@
 //! accepts under W's key, its record the claim's; another statement, or the
 //! key without its prefix group, refused. W's whole check as one op list
 //! (`recursion::ops::akita::wrap`) accepts and refuses alike, and its files
-//! are written for the Go CLI, in `target/tmp/wrap`. Given `wrap`,
+//! are written for the Go CLI, in `target/tmp/wrap`; the list is held to the
+//! full list it keeps what its checks need of (`Ops::whole`). Given `wrap`,
 //! `w.circuit` and a dev `w.pk` in `$APOGEE_WRAP` (`docs/tools.md` §11), the
 //! batch's Ethereum proof (`host::eth::prove`), `w.proof`, and `vector.json`
 //! are written beside them.
+
+mod whole;
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use emulator::GuestIo;
 use recursion::ops::{self, Op, Ops};
@@ -37,6 +43,89 @@ fn listed(vk: &VerifyingKey, block: &BlockProof) -> Result<Listed, String> {
     let list = o.finish();
     ops::eval(&list, &data, &lanes).map_err(|r| format!("{r:?}"))?;
     Ok((list, data, lanes))
+}
+
+/// Each kind of op `list` holds and how many, by name.
+fn kinds(list: &[Op]) -> std::collections::BTreeMap<String, usize> {
+    let mut counts = std::collections::BTreeMap::new();
+    for op in list {
+        let name = format!("{op:?}");
+        *counts
+            .entry(name.split('(').next().unwrap().to_string())
+            .or_insert(0) += 1;
+    }
+    counts
+}
+
+/// **W's list is the full list but what no check needs** (`Ops::whole`).
+/// Over one data tape and `block`'s record, the full list and W's list each
+/// accept `block`; W's keeps every equality and every lane, and holds every
+/// quotient it reads; and it refuses, moved by one, a spread of its hints
+/// and its data lanes and the first lane of each memory and witness
+/// commitment `block` carries, on the tape where it lies. The full list's
+/// op count and its ops by kind.
+fn whole_holds(vk: &VerifyingKey, block: &BlockProof) -> String {
+    let (mut o, lanes) = (Ops::new(), record(&block.statement));
+    ops::akita::wrap(&mut o, vk, block, lanes.clone()).expect("W's plan");
+    let (data, full) = (o.data().to_vec(), o.recorded().to_vec());
+    let list = o.finish();
+    assert!(ops::eval(&full, &data, &lanes).is_ok(), "the full list");
+    assert!(ops::eval(&list, &data, &lanes).is_ok(), "W's list");
+    let count = |l: &[Op], f: fn(&Op) -> bool| l.iter().filter(|&op| f(op)).count();
+    let equal: fn(&Op) -> bool = |op| matches!(op, Op::Equal(..));
+    let lane: fn(&Op) -> bool = |op| matches!(op, Op::Input(_) | Op::Record(_));
+    assert_eq!(count(&list, equal), count(&full, equal), "every equality");
+    assert_eq!(count(&list, lane), count(&full, lane), "every lane");
+    let held = whole::quotients_held(&list);
+    assert!(held.as_ref().is_ok_and(|&n| n > 0), "{held:?}");
+    let report = format!("full list: ops {}\n{:?}\n", full.len(), kinds(&full));
+    drop(full);
+
+    let commitments = (block.statement.memory_commitments.iter())
+        .chain(block.shards.iter().map(|s| &s.witness_commitment));
+    let mut moved: Vec<usize> = (0..data.len()).step_by(data.len() / 32 + 1).collect();
+    for c in commitments {
+        let run: Vec<u64> = c.0.iter().flatten().map(|x| x.to_u64()).collect();
+        if !run.is_empty() {
+            let at = whole::find(&data, &run);
+            moved.push(*at.first().expect("a commitment's lanes on the tape"));
+        }
+    }
+    let hints: Vec<usize> = (0..list.len())
+        .filter(|&i| matches!(list[i], Op::Div(..) | Op::Inv(_)))
+        .collect();
+    let jobs: Vec<(bool, usize)> = (moved.into_iter().map(|j| (true, j)))
+        .chain(
+            hints
+                .iter()
+                .step_by(hints.len() / 32 + 1)
+                .map(|&i| (false, i)),
+        )
+        .collect();
+    let (next, kept) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| {
+                while let Some(&(lane, at)) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let refused = match lane {
+                        true => {
+                            let mut data = data.clone();
+                            data[at] += 1;
+                            ops::eval(&list, &data, &lanes).is_err()
+                        }
+                        false => ops::eval_with(&list, &data, &lanes, Some(at)).is_err(),
+                    };
+                    if !refused {
+                        kept.lock().unwrap().push((lane, at));
+                    }
+                }
+            });
+        }
+    });
+    let kept = kept.into_inner().unwrap();
+    assert!(kept.is_empty(), "accepted, moved (lane, at): {kept:?}");
+    report
 }
 
 #[test]
@@ -79,12 +168,7 @@ fn a_final_proof_wraps() {
     let dir = concat!(env!("CARGO_TARGET_TMPDIR"), "/wrap");
     std::fs::create_dir_all(dir).unwrap();
     let words = |xs: &[u64]| xs.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
-    let mut counts = std::collections::BTreeMap::new();
-    for op in &list {
-        let name = format!("{op:?}");
-        let name = name.split('(').next().unwrap().to_string();
-        *counts.entry(name).or_insert(0usize) += 1;
-    }
+    let counts = kinds(&list);
     let terms: usize = (list.iter())
         .map(|op| if let Op::Lin(t) = op { t.len() } else { 0 })
         .sum();
@@ -102,6 +186,8 @@ fn a_final_proof_wraps() {
         std::fs::write(format!("{dir}/{name}"), bytes).unwrap();
     }
     drop((list, data, lanes));
+    let full = whole_holds(w.vk(), &block);
+    std::fs::write(format!("{dir}/w.full"), full).unwrap();
     let mut bent = block.clone();
     bent.openings[0].opening.terminal.partials[0][0] += field::Fp::ONE;
     assert!(verifier::verify_wrap(w.vk(), &bent, &bent.statement).is_err());

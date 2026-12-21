@@ -264,6 +264,36 @@ fn a_gkr_pass_is_gkr_verifys_and_refuses_its_twins() {
     }
 }
 
+// -- W's whole list -----------------------------------------------------------
+
+/// **W's whole list keeps a check constants fail.** `Ops::whole` drops only
+/// what no check reads and a reduction's own checks; an equality of two
+/// constants apart is neither, so the whole list refuses every witness, as
+/// the list does: a lane of W's key held to another constant fails closed
+/// in it too. A product no check reads, and its reduction, are dropped.
+#[test]
+fn the_whole_list_keeps_a_check_constants_fail() {
+    let mut o = Ops::new();
+    o.whole();
+    let x = o.load_ext(At::Dp(0), 2);
+    let mut y = x[0];
+    for _ in 0..4 {
+        y = o.mul(y, x[1]);
+    }
+    let (one, two) = (o.constant(Fp2::ONE), o.constant(Fp::from_u64(2).into()));
+    o.assert_eq(one, two, CLASS);
+    let list = o.finish();
+    let has = |f: fn(&Op) -> bool| list.iter().any(f);
+    assert!(has(|op| matches!(op, Op::Equal(..))), "{list:?}");
+    assert!(
+        !has(|op| matches!(op, Op::Mul(..) | Op::Div(..))),
+        "{list:?}"
+    );
+    let mut rng = Rng::new(6);
+    let lanes: Vec<u64> = (0..4).map(|_| rng.next_u64() % A64_C5).collect();
+    assert!(run(&list, &lanes, &[]).is_err());
+}
+
 // -- W's record ---------------------------------------------------------------
 
 /// The record lanes of `fixed`, `input` and `journal`, seven bytes a lane,

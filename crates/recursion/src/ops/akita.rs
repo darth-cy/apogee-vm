@@ -355,7 +355,8 @@ pub fn verify_g(
 /// record's lanes: the statement ([`statement::statement`]), then Akita-G
 /// on its shards' claims and the prefix group at the record's `ρ*` and `s*`
 /// (`reduce::open_batch`), in the batch transcript the statement leaves at
-/// O3. A refusal is its plan's, before any op of the opening.
+/// O3; [`Ops::finish`] then keeps only what its checks need
+/// ([`Ops::whole`]). A refusal is its plan's, before any op of the opening.
 pub fn wrap(
     o: &mut Ops,
     vk: &VerifyingKey,
@@ -366,6 +367,7 @@ pub fn wrap(
     let prefix = vk.prefix.as_ref();
     let prefix = prefix.ok_or(statement("the key is not W's: it has no prefix group"))?;
     o.solve_over(record);
+    o.whole();
     let opening = statement::statement(o, vk, block)?;
     let public = &block.statement;
     let r = Record::read(&public.input, &public.output);
