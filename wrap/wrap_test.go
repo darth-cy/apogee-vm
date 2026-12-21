@@ -21,6 +21,7 @@ import (
 	curve "github.com/consensys/gnark-crypto/ecc/bn254"
 	"github.com/consensys/gnark-crypto/ecc/bn254/fp"
 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
+	"github.com/consensys/gnark/backend"
 	"github.com/consensys/gnark/backend/groth16"
 	bn254 "github.com/consensys/gnark/backend/groth16/bn254"
 	"github.com/consensys/gnark/backend/groth16/bn254/mpcsetup"
@@ -29,6 +30,7 @@ import (
 	cs "github.com/consensys/gnark/constraint/bn254"
 	"github.com/consensys/gnark/constraint/solver"
 	"github.com/consensys/gnark/frontend"
+	"github.com/consensys/gnark/std/rangecheck"
 )
 
 // encode is the list's file, as ops::encode writes it.
@@ -133,7 +135,8 @@ func witnessOf(t *testing.T, list []op, records int, hash bool, data, record []u
 }
 
 // pinned fails t where a wire the constraints define, but no input, can move alone, every constraint it is in still
-// holding at w's solution: a single-wire under-constraint.
+// holding at w's solution: a single-wire under-constraint. A commitment's mask, the random wire gnark's Commit adds
+// to the committed ones to hide them, its one constraint mask·1 = mask, is free by design and passed over.
 func pinned(t *testing.T, ccs *cs.R1CS, w witness.Witness) {
 	sol, err := ccs.Solve(w)
 	if err != nil {
@@ -156,8 +159,15 @@ func pinned(t *testing.T, ccs *cs.R1CS, w witness.Witness) {
 		}
 		return s
 	}
+	mask := map[int]bool{}
+	for _, c := range ccs.CommitmentInfo.(constraint.Groth16Commitments) {
+		mask[slices.Max(c.PrivateCommitted)] = true // Commit makes it last, before the commitment's wire
+	}
 	one, free := fr.One(), 0
 	for v := ccs.GetNbPublicVariables() + ccs.GetNbSecretVariables(); v < len(W); v++ {
+		if mask[v] {
+			continue
+		}
 		W[v].Add(&W[v], &one)
 		if !slices.ContainsFunc(in[v], func(i int) bool {
 			l, r, o := eval(rs[i].L), eval(rs[i].R), eval(rs[i].O)
@@ -219,7 +229,8 @@ func TestFixtures(t *testing.T) {
 }
 
 // Every op, over six data lanes and a record lane; each refused when a hint's value is another (DIV's q ± 1, INV's
-// m + 1, HALVES's decomposition of A + r, a bit flipped) or a lane moves; Poseidon2 at V1b's known answer.
+// m + 1, HALVES's decomposition of A + r, a range check's limb moved) or a lane moves, and HALVES with lo + 2^127
+// and hi − 1, their sum kept, also by the lookups' constraint alone; Poseidon2 at V1b's known answer.
 func TestOps(t *testing.T) {
 	var l lister
 	l.konst(new(big.Int))
@@ -265,19 +276,25 @@ func TestOps(t *testing.T) {
 		return func(_, out []*big.Int) { out[0].Add(out[0], big.NewInt(k)) }
 	}
 	for name, opt := range map[string]solver.Option{
-		"DIV's q + 1": other(divHint, plus(1)),
-		"DIV's q − 1": other(divHint, plus(-1)),
-		"INV's m + 1": other(invHint, plus(1)),
-		"a bit flipped": other(bitsHint, func(_, out []*big.Int) {
-			out[0].Xor(out[0], big.NewInt(1))
-		}),
-		"HALVES's A + r": other(halvesHint, func(in, out []*big.Int) {
-			halvesHint(nil, []*big.Int{new(big.Int).Add(in[0], r)}, out)
-		}),
+		"DIV's q + 1":    other(divHint, plus(1)),
+		"DIV's q − 1":    other(divHint, plus(-1)),
+		"INV's m + 1":    other(invHint, plus(1)),
+		"a limb moved":   other(rangecheck.DecomposeHint, plus(1)),
+		"HALVES's A + r": other(halvesHint, func(in, out []*big.Int) { halvesHint(nil, []*big.Int{new(big.Int).Add(in[0], r)}, out) }),
 	} {
 		if ccs.IsSolved(honest, opt) == nil {
 			t.Error(name)
 		}
+	}
+	if ccs.IsSolved(honest, forge(t)...) != nil {
+		t.Error("the forging hints on honest values")
+	}
+	lo := other(halvesHint, func(_, out []*big.Int) {
+		out[0].Add(out[0], two127)
+		out[1].Sub(out[1], big.NewInt(1)).Mod(out[1], r)
+	})
+	if ccs.IsSolved(honest, lo) == nil || ccs.IsSolved(honest, append(forge(t), lo)...) == nil {
+		t.Error("HALVES's lo + 2^127")
 	}
 	for i, lane := range []int{2, 5, 6} { // x's twin, the permutation's input, the record lane
 		d, rec := slices.Clone(data), slices.Clone(record)
@@ -289,6 +306,98 @@ func TestOps(t *testing.T) {
 		if ccs.IsSolved(witnessOf(t, l.list, 1, false, d, rec, new(big.Int))) == nil {
 			t.Error("lane moved", i)
 		}
+	}
+}
+
+// forge is hints a prover may run in the range checker's place: limbs whose sum is the value, a value at or above
+// 2^k thus putting one outside the table (the honest limbs of A mod 2^(16n), the first moved by A minus their sum),
+// and the lookups' counts of the table's entries over the queries in it, the others left out, so that only the
+// lookups' constraint can refuse a query outside the table. Honest values solve with them.
+func forge(t *testing.T) []solver.Option {
+	t.Helper()
+	var count solver.Hint
+	for _, h := range solver.GetRegisteredHints() {
+		if solver.GetHintName(h) == "github.com/consensys/gnark/std/internal/logderivarg.countHint" {
+			count = h
+		}
+	}
+	if count == nil {
+		t.Fatal("no lookup count hint")
+	}
+	limbs := func(m *big.Int, in, out []*big.Int) error {
+		err := rangecheck.DecomposeHint(m, in, out)
+		s := new(big.Int)
+		for i := len(out) - 1; i >= 0; i-- {
+			s.Lsh(s, uint(in[1].Int64())).Add(s, out[i])
+		}
+		out[0].Add(out[0], s.Sub(in[2], s)).Mod(out[0], m)
+		return err
+	}
+	counts := func(_ *big.Int, in, out []*big.Int) error {
+		n := int(in[0].Int64()) // one column
+		at := map[string]int{}
+		for i, e := range in[2 : 2+n] {
+			at[e.String()] = i
+		}
+		for i := range out {
+			out[i].SetUint64(0)
+		}
+		for _, q := range in[2+n:] {
+			if i, ok := at[q.String()]; ok {
+				out[i].Add(out[i], big.NewInt(1))
+			}
+		}
+		return nil
+	}
+	return []solver.Option{solver.OverrideHint(solver.GetHintID(rangecheck.DecomposeHint), limbs),
+		solver.OverrideHint(solver.GetHintID(count), counts)}
+}
+
+// RANGE through the lookups at widths about the limb's and the list's: A = 0 and 2^k − 1 solve, and A = 2^k and
+// r − 1 are refused, by the honest hints and by forged ones, which leave the lookups' constraint alone to refuse; no
+// wire free. A k = 1 check is one constraint, a constant's and a k ≥ 254 one's none, and a constant at 2^k is refused
+// as the list compiles.
+func TestRange(t *testing.T) {
+	for _, k := range []int{2, 15, 16, 17, 64, 127, 135, 187, 253} {
+		var l lister
+		l.konst(new(big.Int))
+		x := l.op(opAdd, l.op(opInput, 0), l.konst(new(big.Int).Mod(new(big.Int).Sub(pow2(k), big.NewInt(8)), r)))
+		y := l.op(opSub, l.op(opInput, 1), l.konst(big.NewInt(1)))
+		l.op(opRange, x, uint32(k)) // lane 0 + 2^k − 8
+		l.op(opRange, y, uint32(k)) // lane 1 − 1
+		ccs := compiled(t, l.list, 0, false)
+		w := func(a, b uint64) witness.Witness {
+			return witnessOf(t, l.list, 0, false, []uint64{a, b}, nil, new(big.Int))
+		}
+		honest := w(7, 1)
+		if ccs.IsSolved(honest) != nil || ccs.IsSolved(honest, forge(t)...) != nil || ccs.IsSolved(w(6, 2)) != nil {
+			t.Errorf("k = %d: 2^k − 1, or 0", k)
+		}
+		for name, bad := range map[string]witness.Witness{"2^k": w(8, 1), "r − 1": w(7, 0)} {
+			if ccs.IsSolved(bad) == nil || ccs.IsSolved(bad, forge(t)...) == nil {
+				t.Errorf("k = %d: A = %s", k, name)
+			}
+		}
+		pinned(t, ccs, honest)
+	}
+	for _, c := range []struct {
+		k           uint32
+		konst       int64
+		input       bool
+		constraints int
+	}{{1, 0, true, 1}, {0, 0, true, 1}, {254, 0, true, 0}, {300, 0, true, 0}, {3, 7, false, 0}, {253, 1, false, 0}} {
+		var l lister
+		a := l.konst(big.NewInt(c.konst))
+		if c.input {
+			a = l.op(opInput, 0)
+		}
+		l.op(opRange, a, c.k)
+		if n := compiled(t, l.list, 0, false).GetNbConstraints(); n != c.constraints {
+			t.Errorf("RANGE %d over %v: %d constraints", c.k, c.input, n)
+		}
+	}
+	if _, err := compile([]op{{code: opConst, k: big.NewInt(8)}, {code: opRange, a: [3]uint32{0, 3}}}, 0, false); err == nil {
+		t.Error("a constant at 2^k")
 	}
 }
 
@@ -473,9 +582,111 @@ func cli(t *testing.T, args ...string) string {
 	return out.String()
 }
 
-// The arithmetic fixture with d over a small record, through the CLI: the one-machine setup, the proof, gnark's
-// check of its 256 bytes, the export, and ApogeeVerifier's pairing equation over the exported words, which a wrong d
-// fails. WRAP_VECTOR names a file to write the statement, key and proof to, as the Suite's verifier.json.
+// ethAccepts is ApogeeVerifier's check of proof, 384 bytes, for d under Key.vk's 28 words, from them alone
+// (docs/spec/proof.md §10.5): h = SHA-256(D) mod r, D the proof's bytes 256–319; L = IC0 + d·IC1 + h·IC2 + D;
+// e(−A, B)·e(α, β)·e(L, γ)·e(C, δ) = 1 and e(D, GσNeg)·e(PoK, G) = 1.
+func ethAccepts(words, proof []byte, d *big.Int) bool {
+	if len(words) != 28*32 || len(proof) != 384 {
+		return false
+	}
+	sum := sha256.Sum256(proof[256:320])
+	h := new(big.Int).Mod(new(big.Int).SetBytes(sum[:]), r)
+	var l, t, a curve.G1Affine
+	ic0, ic1, ic2, dd := g1(words[448:]), g1(words[512:]), g1(words[576:]), g1(proof[256:])
+	l.Add(&ic0, t.ScalarMultiplication(&ic1, d))
+	l.Add(&l, t.ScalarMultiplication(&ic2, h))
+	l.Add(&l, &dd)
+	a.Neg(&[]curve.G1Affine{g1(proof)}[0])
+	main, err1 := curve.PairingCheck([]curve.G1Affine{a, g1(words), l, g1(proof[192:])},
+		[]curve.G2Affine{g2(proof[64:]), g2(words[64:]), g2(words[192:]), g2(words[320:])})
+	pok, err2 := curve.PairingCheck([]curve.G1Affine{dd, g1(proof[320:])}, []curve.G2Affine{g2(words[768:]), g2(words[640:])})
+	return main && pok && err1 == nil && err2 == nil
+}
+
+// proofOf is the proof proofBytes wrote, as gnark's.
+func proofOf(b []byte) *bn254.Proof {
+	return &bn254.Proof{Ar: g1(b), Bs: g2(b[64:]), Krs: g1(b[192:]), Commitments: []curve.G1Affine{g1(b[256:])},
+		CommitmentPok: g1(b[320:])}
+}
+
+// moved is proof with the G1 point at byte at moved by the generator: still a point, another one.
+func moved(proof []byte, at int) []byte {
+	_, _, gen, _ := curve.Generators()
+	p := g1(proof[at:])
+	p.Add(&p, &gen)
+	return slices.Concat(proof[:at], eip197(p), proof[at+64:])
+}
+
+// checked holds a proof of the circuit vk is the key of: gnark's check accepts it with h by SHA-256, and refuses it
+// with gnark's default hash, with D moved and with PoK moved; its bytes are gnark's MarshalSolidity; ethAccepts takes
+// it under words, and refuses D moved and PoK moved.
+func checked(t *testing.T, vk groth16.VerifyingKey, words, proof []byte, pub witness.Witness, d *big.Int) {
+	t.Helper()
+	sha := backend.WithVerifierHashToFieldFunction(hashToField())
+	if len(proof) != 384 || !bytes.Equal(proof, proofOf(proof).MarshalSolidity()) {
+		t.Fatal("not 384 bytes of gnark's form", len(proof))
+	}
+	if err := groth16.Verify(proofOf(proof), vk, pub, sha); err != nil {
+		t.Fatal(err)
+	}
+	if groth16.Verify(proofOf(proof), vk, pub) == nil {
+		t.Error("gnark's default hash")
+	}
+	if groth16.Verify(proofOf(moved(proof, 256)), vk, pub, sha) == nil || groth16.Verify(proofOf(moved(proof, 320)), vk, pub, sha) == nil {
+		t.Error("gnark's check of D or PoK moved")
+	}
+	if !ethAccepts(words, proof, d) || ethAccepts(words, moved(proof, 256), d) || ethAccepts(words, moved(proof, 320), d) {
+		t.Error("the exported key's pairing equations")
+	}
+}
+
+// The proof's and the key's form refuse every other shape: a circuit, a key and a proof without the lookups'
+// commitment, and a key or a proof of two, or a key that commits a public wire.
+func TestShapes(t *testing.T) {
+	plain := []op{{code: opConst, k: new(big.Int)}, {code: opInput}, {code: opMul, a: [3]uint32{1, 1}}}
+	looked := append(slices.Clone(plain), op{code: opRange, a: [3]uint32{2, 64}})
+	for i, list := range [][]op{plain, looked} {
+		ccs := compiled(t, list, 0, false)
+		if oneCommitment(ccs, false) != nil || (oneCommitment(ccs, true) == nil) != (i == 1) {
+			t.Error("oneCommitment", i)
+		}
+		pk, vk, err := groth16.Setup(ccs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proof, err := groth16.Prove(ccs, pk, witnessOf(t, list, 0, false, []uint64{3}, nil, new(big.Int)),
+			backend.WithProverHashToFieldFunction(hashToField()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, k := proof.(*bn254.Proof), vk.(*bn254.VerifyingKey)
+		_, err1 := proofBytes(p)
+		_, err2 := vkWords(k)
+		if (err1 == nil) != (i == 1) || (err2 == nil) != (i == 1) {
+			t.Error("the form of", i, err1, err2)
+		}
+		if i == 0 {
+			continue
+		}
+		two := *p
+		two.Commitments = append(slices.Clone(p.Commitments), p.Commitments[0])
+		keys, public := *k, *k
+		keys.CommitmentKeys = append(slices.Clone(k.CommitmentKeys), k.CommitmentKeys[0])
+		keys.PublicAndCommitmentCommitted = [][]int{{}, {}}
+		public.PublicAndCommitmentCommitted = [][]int{{1}}
+		_, err1 = proofBytes(&two)
+		_, err2 = vkWords(&keys)
+		_, err3 := vkWords(&public)
+		if err1 == nil || err2 == nil || err3 == nil {
+			t.Error("two commitments, or one to d")
+		}
+	}
+}
+
+// The arithmetic fixture with d over a small record, through the CLI: the one-machine setup, the proof, 384 bytes,
+// checked by gnark and by ApogeeVerifier's equations over the exported words (checked), each refusing it altered,
+// and the equations refusing d + 1.
+// WRAP_VECTOR names a file to write the statement, key and proof to, as the Suite's verifier.json.
 func TestEndToEnd(t *testing.T) {
 	dir := t.TempDir()
 	at := func(name string) string { return filepath.Join(dir, name) }
@@ -513,11 +724,7 @@ func TestEndToEnd(t *testing.T) {
 		at("record"), at("proof")))[2:], 16)
 	proof, _ := os.ReadFile(at("proof"))
 	vk := new(bn254.VerifyingKey)
-	if err := load(at("vk"), vk); err != nil || len(proof) != 256 {
-		t.Fatal(err, len(proof))
-	}
-	pub, _ := witnessOf(t, list, len(rec), true, wits[0][0], rec, d).Public()
-	if err := groth16.Verify(&bn254.Proof{Ar: g1(proof), Bs: g2(proof[64:]), Krs: g1(proof[192:])}, vk, pub); err != nil {
+	if err := load(at("vk"), vk); err != nil {
 		t.Fatal(err)
 	}
 	var e struct {
@@ -525,25 +732,18 @@ func TestEndToEnd(t *testing.T) {
 		Circuit    string   `json:"circuit"`
 		ProvingKey string   `json:"proving_key"`
 	}
-	if err := json.Unmarshal([]byte(cli(t, "export", at("vk"), at("circuit"), at("pk"))), &e); err != nil || len(e.VK) != 18 {
-		t.Fatal(err)
+	if err := json.Unmarshal([]byte(cli(t, "export", at("vk"), at("circuit"), at("pk"))), &e); err != nil || len(e.VK) != 28 {
+		t.Fatal(err, len(e.VK))
 	}
 	var words []byte
 	for _, w := range e.VK {
 		b, _ := hex.DecodeString(w[2:])
 		words = append(words, b...)
 	}
-	accepts := func(d *big.Int) bool { // e(−A, B)·e(α, β)·e(L, γ)·e(C, δ) = 1, L = IC0 + d·IC1
-		var l, a curve.G1Affine
-		ic0, ic1 := g1(words[448:]), g1(words[512:])
-		l.ScalarMultiplication(&ic1, d).Add(&l, &ic0)
-		a.Neg(&[]curve.G1Affine{g1(proof)}[0])
-		ok, err := curve.PairingCheck([]curve.G1Affine{a, g1(words), l, g1(proof[192:])},
-			[]curve.G2Affine{g2(proof[64:]), g2(words[64:]), g2(words[192:]), g2(words[320:])})
-		return ok && err == nil
-	}
-	if !accepts(d) || accepts(new(big.Int).Add(d, big.NewInt(1))) {
-		t.Fatal("the exported key's pairing equation")
+	pub, _ := witnessOf(t, list, len(rec), true, wits[0][0], rec, d).Public()
+	checked(t, vk, words, proof, pub, d)
+	if ethAccepts(words, proof, new(big.Int).Add(d, big.NewInt(1))) {
+		t.Error("the exported key's equations with d + 1")
 	}
 	if h, _ := fileHash(at("circuit")); h != e.Circuit || d.Cmp(statement(slices.Concat(tag, fixed[:128], []byte{0, 0, 1, 52}, input, journal))) != 0 {
 		t.Fatal("the circuit's hash, or d")
@@ -592,8 +792,9 @@ func writePtau(path string, c *mpcsetup.SrsCommons, power uint32) error {
 	return os.WriteFile(path, b.Bytes(), 0o644)
 }
 
-// Phase 2 over a phase-1 file: initialised, two contributions, verified (and a chain missing its first refused),
-// sealed; its keys prove and verify. A phase-1 file with a point moved is refused.
+// Phase 2 over a phase-1 file, for a circuit with the lookups' commitment, its σ updated with each contribution:
+// initialised, two contributions, verified (and a chain missing its first refused), sealed; its keys prove, 384 bytes,
+// and the proof is checked as TestEndToEnd's. A phase-1 file with a point moved is refused.
 func TestCeremony(t *testing.T) {
 	dir := t.TempDir()
 	at := func(name string) string { return filepath.Join(dir, name) }
@@ -623,10 +824,16 @@ func TestCeremony(t *testing.T) {
 	}
 	w := witnessOf(t, list, 0, false, wits[0][0], nil, new(big.Int))
 	pub, _ := w.Public()
-	proof, err := groth16.Prove(ccs, pk, w)
-	if err != nil || groth16.Verify(proof, vk, pub) != nil {
+	proof, err := groth16.Prove(ccs, pk, w, backend.WithProverHashToFieldFunction(hashToField()))
+	if err != nil {
 		t.Fatal("the ceremony's keys", err)
 	}
+	b, err := proofBytes(proof.(*bn254.Proof))
+	words, err2 := vkWords(vk.(*bn254.VerifyingKey))
+	if err != nil || err2 != nil {
+		t.Fatal(err, err2)
+	}
+	checked(t, vk, words, b, pub, new(big.Int))
 	srs.G1.Tau[1] = srs.G1.Tau[2]
 	if writePtau(at("ptau"), &srs, uint32(bits.TrailingZeros64(n))) != nil ||
 		run([]string{"p2-init", at("circuit"), at("ptau"), at("c0")}, io.Discard) == nil {

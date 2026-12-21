@@ -1,6 +1,7 @@
 // Command wrap turns W's op list (docs/spec/recursion.md §6.7) into a Groth16 circuit on BN254 with gnark, and makes
 // its keys and proofs: the circuit's one public input is d, the statement digest the app's verifier contract
-// recomputes from calldata.
+// recomputes from calldata; its range checks' lookups add one BSB22 commitment, D, to the proof, whose hash h the
+// verifier computes itself (docs/spec/proof.md §10.5).
 package main
 
 import (
@@ -15,6 +16,7 @@ import (
 	"os"
 
 	"github.com/consensys/gnark-crypto/ecc"
+	"github.com/consensys/gnark/backend"
 	"github.com/consensys/gnark/backend/groth16"
 	bn254 "github.com/consensys/gnark/backend/groth16/bn254"
 	"github.com/consensys/gnark/backend/groth16/bn254/mpcsetup"
@@ -32,9 +34,9 @@ const usage = `usage: wrap <command> <file>…
   p2-final <circuit> <ptau> <beacon> <pk> <vk> <c>…
                                         verifies, seals with the beacon (hex) and writes the keys
   prove <circuit> <pk> <ops> <data> <record> <proof>
-                                        the 256-byte proof from the data tape's and the record's u64 lanes,
+                                        the 384-byte proof from the data tape's and the record's u64 lanes,
                                         little-endian; prints d
-  export <vk> <circuit> <pk>            Key.vk's 18 words and the circuit's and the proving key's SHA-256, as JSON`
+  export <vk> <circuit> <pk>            Key.vk's 28 words and the circuit's and the proving key's SHA-256, as JSON`
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
@@ -93,7 +95,8 @@ func fileHash(path string) (string, error) {
 	return "0x" + hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// compile is list's circuit over a record of so many lanes.
+// compile is list's circuit over a record of so many lanes, refusing one of more than its lookups' one commitment or
+// one that commits a public wire.
 func compile(list []op, records int, hash bool) (*cs.R1CS, error) {
 	c, err := newCircuit(list, records, hash)
 	if err != nil {
@@ -103,7 +106,7 @@ func compile(list []op, records int, hash bool) (*cs.R1CS, error) {
 	if err != nil {
 		return nil, err
 	}
-	return ccs.(*cs.R1CS), nil
+	return ccs.(*cs.R1CS), oneCommitment(ccs, false)
 }
 
 // prove is the proof of list's circuit ccs over data and record, its record lanes those ccs has, and d.
@@ -124,7 +127,7 @@ func prove(ccs *cs.R1CS, pk groth16.ProvingKey, list []op, data, record []uint64
 	if err != nil {
 		return nil, nil, err
 	}
-	proof, err := groth16.Prove(ccs, pk, w)
+	proof, err := groth16.Prove(ccs, pk, w, backend.WithProverHashToFieldFunction(hashToField()))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -185,6 +188,9 @@ func run(args []string, out io.Writer) (err error) {
 			return err
 		}
 		ccs, err := compile(list, recordLanes, true)
+		if err == nil {
+			err = oneCommitment(ccs, true)
+		}
 		if err != nil {
 			return err
 		}
@@ -269,6 +275,9 @@ func run(args []string, out io.Writer) (err error) {
 		return save(a[4], writeFunc(vk.WriteRawTo))
 	case "prove":
 		ccs, err := circuit()
+		if err == nil {
+			err = oneCommitment(ccs, true)
+		}
 		if err != nil {
 			return err
 		}
@@ -309,6 +318,9 @@ func run(args []string, out io.Writer) (err error) {
 		if err != nil {
 			return err
 		}
+		// One JSON object, each value 0x and lowercase hex (docs/tools.md §11): vk, Key.vk's 28 words, 32 bytes
+		// each, in vkWords's order; circuit and proving_key, the SHA-256 of the circuit's file and of the proving
+		// key's.
 		var e struct {
 			VK         []string `json:"vk"`
 			Circuit    string   `json:"circuit"`

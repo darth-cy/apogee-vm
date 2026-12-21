@@ -2,9 +2,11 @@ package main
 
 import (
 	"bufio"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"runtime"
@@ -16,6 +18,7 @@ import (
 	ratio "github.com/consensys/gnark-crypto/ecc/bn254/mpcsetup"
 	groth16 "github.com/consensys/gnark/backend/groth16/bn254"
 	"github.com/consensys/gnark/backend/groth16/bn254/mpcsetup"
+	"github.com/consensys/gnark/constraint"
 )
 
 // eip197 is points' coordinates in EIP-197's order, 32 bytes big-endian each: a G1 point's x, y; a G2 point's x and
@@ -38,20 +41,47 @@ func eip197(points ...any) []byte {
 	return out
 }
 
-// proofBytes is the proof as the verifier contract takes it, A ‖ B ‖ C, 256 bytes.
+// proofBytes is the proof as the verifier contract takes it, 384 bytes in EIP-197's order (docs/spec/proof.md §10.5):
+// A ‖ B ‖ C, Groth16's, then D, the range checks' BSB22 commitment, and PoK, its proof of knowledge; gnark's
+// MarshalSolidity alike. It refuses a proof of any other number of commitments.
 func proofBytes(p *groth16.Proof) ([]byte, error) {
-	if len(p.Commitments) != 0 {
-		return nil, errors.New("a proof with commitments")
+	if len(p.Commitments) != 1 {
+		return nil, fmt.Errorf("a proof of %d commitments, not 1", len(p.Commitments))
 	}
-	return eip197(p.Ar, p.Bs, p.Krs), nil
+	return eip197(p.Ar, p.Bs, p.Krs, p.Commitments[0], p.CommitmentPok), nil
 }
 
-// vkWords is ApogeeVerifier's Key.vk: α, β, γ, δ, IC0 and IC1, 18 words in EIP-197's order.
+// vkWords is ApogeeVerifier's Key.vk, 28 words in EIP-197's order: α, β, γ and δ; IC0, IC1 and IC2, the constant's,
+// d's and h's, h the commitment's hash; and the commitment's key, G and GσNeg = −σ·G. It refuses a key of any other
+// shape: one public input, d, and one commitment, to no public wire, so that h hashes D alone.
 func vkWords(vk *groth16.VerifyingKey) ([]byte, error) {
-	if len(vk.G1.K) != 2 || len(vk.CommitmentKeys) != 0 {
-		return nil, fmt.Errorf("a key of %d public inputs and %d commitments, not 1 and 0", len(vk.G1.K)-1, len(vk.CommitmentKeys))
+	if len(vk.G1.K) != 3 || len(vk.CommitmentKeys) != 1 || len(vk.PublicAndCommitmentCommitted) != 1 ||
+		len(vk.PublicAndCommitmentCommitted[0]) != 0 {
+		return nil, fmt.Errorf("a key of %d inputs and %d commitments, to %v, not d and h and one, to no public wire",
+			len(vk.G1.K)-1, len(vk.CommitmentKeys), vk.PublicAndCommitmentCommitted)
 	}
-	return eip197(vk.G1.Alpha, vk.G2.Beta, vk.G2.Gamma, vk.G2.Delta, vk.G1.K[0], vk.G1.K[1]), nil
+	ck := vk.CommitmentKeys[0]
+	return eip197(vk.G1.Alpha, vk.G2.Beta, vk.G2.Gamma, vk.G2.Delta, vk.G1.K[0], vk.G1.K[1], vk.G1.K[2], ck.G,
+		ck.GSigmaNeg), nil
+}
+
+// hashToField is h's hash, SHA-256, D's 64 bytes in, its digest reduced mod r: what the prover and every check of the
+// proof use, in place of gnark's default (RFC 9380's, which a contract would need three SHA-256 calls for).
+func hashToField() hash.Hash { return sha256.New() }
+
+// oneCommitment refuses a circuit not of W's shape: its lookups' one commitment, to private wires alone, or, unless
+// one is required, none.
+func oneCommitment(ccs constraint.ConstraintSystem, required bool) error {
+	cm := ccs.GetCommitments().(constraint.Groth16Commitments)
+	switch {
+	case len(cm) > 1:
+		return fmt.Errorf("%d commitments", len(cm))
+	case len(cm) == 1 && len(cm[0].PublicAndCommitmentCommitted) != 0:
+		return errors.New("a commitment to a public wire")
+	case len(cm) == 0 && required:
+		return errors.New("a circuit without its lookups' commitment")
+	}
+	return nil
 }
 
 // readPtau reads phase 1's parameters for a domain of n from a Perpetual Powers of Tau file in snarkjs's ptau

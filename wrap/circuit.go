@@ -7,6 +7,7 @@ import (
 
 	"github.com/consensys/gnark/constraint/solver"
 	"github.com/consensys/gnark/frontend"
+	"github.com/consensys/gnark/std/rangecheck"
 )
 
 // Circuit is an op list's: its wires, each op's value and checks (docs/spec/recursion.md §6.7), over the witness, the
@@ -62,8 +63,10 @@ func (c *Circuit) assign(data, record []uint64, d *big.Int) error {
 }
 
 // Define holds each op to its definition, adding only what that requires: the back end placed every reduction and
-// range check.
+// range check. The circuit's one range checker is made first, so that its lookups join the circuit's one commitment
+// before any other gadget's can close it.
 func (c *Circuit) Define(api frontend.API) error {
+	checker(api)
 	w := make([]frontend.Variable, 0, len(c.list))
 	for _, o := range c.list {
 		x := func(j int) frontend.Variable { return w[o.a[j]] }
@@ -85,10 +88,7 @@ func (c *Circuit) Define(api frontend.API) error {
 		case opInv:
 			w = append(w, hint(api, invHint, 1, x(0))...)
 		case opRange:
-			// A < 2^k by its k bits, unique as 2^k < r; from k = 254 every A is.
-			if k := int(o.a[1]); k < 254 {
-				bitsOf(api, x(0), k)
-			}
+			rangeCheck(api, x(0), int(o.a[1]))
 		case opEqual:
 			api.AssertIsEqual(x(0), x(1))
 		case opPerm:
@@ -180,7 +180,7 @@ func sum(api frontend.API, xs ...frontend.Variable) frontend.Variable {
 func pow2(i int) *big.Int { return new(big.Int).Lsh(big.NewInt(1), uint(i)) }
 
 // bitsOf holds v below 2^k, k below 254, by its k bits, least first, which it returns: k + 1 constraints, none for a
-// constant.
+// constant. It is for a value whose bits are used; a bound alone is rangeCheck's, a few constraints.
 func bitsOf(api frontend.API, v frontend.Variable, k int) []frontend.Variable {
 	b := make([]frontend.Variable, k)
 	if c, ok := api.Compiler().ConstantValue(v); ok {
@@ -200,15 +200,51 @@ func bitsOf(api frontend.API, v frontend.Variable, k int) []frontend.Variable {
 }
 
 // halves is HALVES: lo and hi below 2^127, lo + 2^127·hi = A, and that sum below r as integers, r − 1 − A being
-// y·2^127 + x for x and y below 2^127 and a borrow bit c: x = rLo − 1 − lo + 2^127·c, y = rHi − hi − c.
+// y·2^127 + x for x and y below 2^127 and a borrow bit c: x = rLo − 1 − lo + 2^127·c, y = rHi − hi − c. Its four
+// bounds are the range checker's.
 func halves(api frontend.API, a frontend.Variable) (lo, hi frontend.Variable) {
 	h := hint(api, halvesHint, 3, a)
 	lo, hi, c := h[0], h[1], h[2]
-	bitsOf(api, lo, 127)
-	bitsOf(api, hi, 127)
+	rangeCheck(api, lo, 127)
+	rangeCheck(api, hi, 127)
 	api.AssertIsBoolean(c)
 	api.AssertIsEqual(api.Add(lo, api.Mul(hi, two127)), a)
-	bitsOf(api, api.Add(api.Sub(new(big.Int).Sub(rLo, big.NewInt(1)), lo), api.Mul(c, two127)), 127)
-	bitsOf(api, api.Sub(rHi, hi, c), 127)
+	rangeCheck(api, api.Add(api.Sub(new(big.Int).Sub(rLo, big.NewInt(1)), lo), api.Mul(c, two127)), 127)
+	rangeCheck(api, api.Sub(rHi, hi, c), 127)
 	return lo, hi
+}
+
+// checker is the circuit's one range checker, gnark's lookup argument (std/rangecheck); rangeCheck is the way into it,
+// for the op list's checks and digest.go's alike. A k-bit check splits its value into ⌈k/b⌉ hinted limbs,
+// one constraint holding their sum to the value, and looks each limb up in the table of the integers below 2^b, the
+// top one again times 2^(b⌈k/b⌉ − k) where b does not divide k: one constraint a lookup, one a table entry. The
+// lookups' challenge is the circuit's one BSB22 commitment, to every limb and each entry's count, drawn after Define.
+// b is gnark's choice for the circuit's whole mix of checks, the fewest constraints from 2 to 17: 16 for the full
+// list's mix, as a synthetic list of that mix at a tenth of its size measured.
+// gnark keeps one checker a compile, so each call returns the same one; Define makes it first.
+func checker(api frontend.API) frontend.Rangechecker {
+	return rangecheck.New(api)
+}
+
+// rangeCheck holds v below 2^k, v's canonical value, by the circuit's one checker: nothing from k = 254, every value
+// being below r < 2^254; nothing for a constant, the compile refused for one at or above 2^k; v·(1 − v) = 0 for k = 1,
+// and v = 0 for k = 0; else the checker's lookups.
+func rangeCheck(api frontend.API, v frontend.Variable, k int) {
+	if k >= 254 {
+		return
+	}
+	if c, ok := api.Compiler().ConstantValue(v); ok {
+		if c.BitLen() > k {
+			panic(fmt.Sprintf("a constant %v held below 2^%d", c, k))
+		}
+		return
+	}
+	switch k {
+	case 0:
+		api.AssertIsEqual(v, 0)
+	case 1:
+		api.AssertIsBoolean(v)
+	default:
+		checker(api).Check(v, k)
+	}
 }
