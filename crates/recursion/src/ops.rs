@@ -859,6 +859,13 @@ impl Builder for Ops {
         X([self.sub_w(a.0[0], b.0[0]), self.sub_w(a.0[1], b.0[1])])
     }
 
+    /// `x^p = x₀ − x₁u`: the list reads a value's coordinates, so the
+    /// Frobenius is one subtraction, where the default takes 122 products
+    /// (63 squarings and 59 multiplications).
+    fn conj(&mut self, x: X) -> X {
+        X([x.0[0], self.sub_w(ZERO, x.0[1])])
+    }
+
     /// `(a₀ + a₁u)(b₀ + b₁u) = a₀b₀ + 2a₁b₁ + (a₀b₁ + a₁b₀)u`.
     fn mul(&mut self, a: X, b: X) -> X {
         let ([a0, a1], [b0, b1]) = (a.0, b.0);

@@ -38,8 +38,9 @@ fn run(list: &[Op], data: &[u64], record: &[u64]) -> Result<Vec<field::Fr>, Refu
 
 // -- arithmetic ---------------------------------------------------------------
 
-/// Products chained past the bound, an inverse, a difference, a split and a
-/// range, over four `F_p²` values and two base lanes from the data.
+/// Products chained past the bound, an inverse, a difference, a conjugate,
+/// a split and a range, over four `F_p²` values and two base lanes from the
+/// data.
 fn arith<B: Builder>(b: &mut B) -> Vec<B::V> {
     let xs = b.load_ext(At::Dp(0), 4);
     let base = b.load(At::Dp(64), 2);
@@ -51,12 +52,13 @@ fn arith<B: Builder>(b: &mut B) -> Vec<B::V> {
     let inv = b.inv(acc, CLASS);
     let one = b.mul(inv, acc);
     let d = b.sub(xs[0], xs[3]);
+    let bar = b.conj(acc);
     let hi = b.split(base[0], 20, CLASS);
     let r = b.range(base[1], 30, CLASS);
     let sq = b.mul(base[0], base[0]);
     let unit = b.one();
     b.assert_eq(one, unit, CLASS);
-    vec![acc, inv, one, d, hi, r, sq]
+    vec![acc, inv, one, d, bar, hi, r, sq]
 }
 
 /// `arith` natively over `lanes` and through the op list: each's values, or
@@ -94,6 +96,29 @@ fn arithmetic_is_the_native_back_ends() {
             assert_eq!(both_arith(twin), (None, None), "{twin:?}");
         }
     }
+}
+
+/// The conjugate, `x^p` by squaring natively and in RX, is `(x₀, −x₁)` in
+/// the list: a subtraction, no product and no range.
+#[test]
+fn the_conjugate_is_a_subtraction() {
+    let list = |conj: bool| {
+        let mut o = Ops::new();
+        let x = o.load_ext(At::Dp(0), 1)[0];
+        if conj {
+            o.conj(x);
+        }
+        o.finish()
+    };
+    let (plain, conj) = (list(false), list(true));
+    assert_eq!(conj[..plain.len()], plain[..]);
+    let tail = &conj[plain.len()..];
+    assert!(tail.iter().any(|op| matches!(op, Op::Sub(..))), "{tail:?}");
+    assert!(
+        tail.iter()
+            .all(|op| matches!(op, Op::Const(_) | Op::Sub(..))),
+        "{tail:?}"
+    );
 }
 
 // -- GKR -----------------------------------------------------------------------
