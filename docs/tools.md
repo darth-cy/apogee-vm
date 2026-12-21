@@ -269,7 +269,7 @@ proof of knowledge. `host json` refuses the form from before the range checks we
 of 18 words and a proof of 256 bytes.
 
 The steps, in order, on the dev server, from the repository's root, in a working directory `$W`,
-an absolute path:
+an absolute path. What each step measured is in the table after them.
 
 1. **The Go build**, Go and gnark as `wrap/go.mod` pins them (1.27.5, v0.16.5), static:
 
@@ -289,20 +289,19 @@ an absolute path:
 
    `list` writes W's op list, `w.ops`, the same for every batch, and the batch's data tape and
    record, `w.data` and `w.record`; it prints `fam`. `compile` prints the circuit file's SHA-256,
-   the same on every run, so anyone can rebuild both and compare it with `circuit`. W's circuit is
-   about 86.8M constraints, its domain 2^27; its compile takes about 45 GB.
+   the same on every run, so anyone can rebuild both and compare it with `circuit`.
 
 3. **A dev setup**, for tests, Sepolia and 31337: one machine, its toxic waste known, so never
-   Production's (W4). A 7.5M-constraint setup took 72 s and 8.5 GB; linearly, W's takes about 15
-   minutes and 100 GB.
+   Production's (W4). `GOMEMLIMIT` kept the bits circuit's setup within the dev server's 247 GiB:
 
    ```text
-   "$W/wrap" setup "$W/w.circuit" "$W/w.pk" "$W/w.vk"
+   GOMEMLIMIT=210GiB "$W/wrap" setup "$W/w.circuit" "$W/w.pk" "$W/w.vk"
    ```
 
-4. **Production's phase-2 ceremony**, over Perpetual Powers of Tau's phase-1 file at 2^27,
-   `powersOfTau28_hez_final_27.ptau` as snarkjs's README lists it, its blake2b checked against the
-   published one:
+4. **Production's phase-2 ceremony**, over Perpetual Powers of Tau's phase-1 file at the circuit's
+   domain or above, as snarkjs's README lists them, its blake2b checked against the published
+   one: `powersOfTau28_hez_final_26.ptau` for the lookup circuit's 2^26 (the bits circuit, at
+   2^28, needs the complete `powersOfTau28_hez_final.ptau`, 268,435,456 constraints at most):
 
    ```text
    "$W/wrap" p2-init "$W/w.circuit" <ptau> c0
@@ -314,12 +313,9 @@ an absolute path:
    `p2-verify` checks each contribution against the one before; `p2-final` verifies them again
    and seals the last with `<beacon>`, hex, public randomness fixed before it is known. Each
    contribution updates the commitment key's secret σ as it updates δ (gnark's `mpcsetup`), so the
-   commands are the same with the lookups. Costs,
-   measured at 224k constraints and taken linearly to W's size: `p2-init`, `p2-verify` and
-   `p2-final` each run gnark's single-threaded initialization, about 9 hours each; a contribution
-   took 1 s. The phase-1 points at 2^27 take about 48 GB. A proof at W's size is estimated at 1 to
-   3 minutes and 54 GB (W14); a 7.5M-constraint proof, 5.3 s and 6.1 GB, gives about 70 GB
-   linearly. Operators enable for Production (W10) only a release whose key is the ceremony's.
+   commands are the same with the lookups. None of the four has run at full size: measure
+   `p2-init` on the dev server before a ceremony is scheduled. Operators enable for Production
+   (W10) only a release whose key is the ceremony's.
 
 5. **Export, the reference proof and the two files**:
 
@@ -351,7 +347,8 @@ The heavy test `recursion --test wrap` (`a_final_proof_wraps`) writes `w.ops`, `
 `w.record` to `target/tmp/wrap`; given `APOGEE_WRAP=$W`, holding `wrap`, `w.circuit` and a dev
 `w.pk`, it also proves the batch through `host::eth::prove` and writes `w.proof` and
 `vector.json` beside them, the dev vector. With the dev key's export there, `host json` writes the
-dev `verifier.json` beside the same `vector.json`:
+dev `verifier.json` beside the same `vector.json`. Measured on the dev server at bbcf4d0, without
+`APOGEE_WRAP` the test took 8 min 26 s and 62.0 GiB; with it, see the table.
 
 ```text
 APOGEE_WRAP="$W" cargo test --release -p recursion --test wrap \
@@ -359,3 +356,31 @@ APOGEE_WRAP="$W" cargo test --release -p recursion --test wrap \
 "$W/wrap" export "$W/w.vk" "$W/w.circuit" "$W/w.pk" > target/tmp/wrap/w.export
 cargo run --release -p host -- json target/tmp/wrap target/tmp/wrap
 ```
+
+**What the steps cost**, measured on the dev server (32 vCPU, 247 GiB) over bbcf4d0's op list,
+but where marked est. Two circuits were measured. The **bits circuit** is bbcf4d0's own: a range
+check of k bits takes the value's k bits as wires and k + 1 constraints. The **lookup circuit**
+checks ranges by gnark's lookups (`std/rangecheck`), all of them under one commitment; its figures
+are a measurement build's, with `RANGE`, `HALVES` and the digest's one plain range check by
+lookup, and the digest's other bit decompositions as at bbcf4d0. **TO FILL** marks a figure not
+yet entered.
+
+| | the bits circuit | the lookup circuit |
+| --- | --- | --- |
+| constraints, domain | 260,986,266, 2^28 | 38,718,689 (53,140,950 wires), 2^26 |
+| circuit file | 9.70 GB | 4.68 GB |
+| `compile` | 16 min 24 s, 160.6 GiB | 3 min 59.6 s, 52.7 GiB |
+| dev `setup` | 1 h 8 min, 227.9 GiB under `GOMEMLIMIT=210GiB`; proving key 98.5 GB, verifying key 716 bytes | **TO FILL**: time, peak memory, proving and verifying keys' sizes |
+| `prove`, from cold | 16 min, 200.5 GiB under `GOMEMLIMIT=210GiB`: about 14 min reading the key and the circuit from a disk that reads 125 MB/s, then 1 min 49 s proving (gnark's solver 16.1 s, its prover 92.9 s) | **TO FILL**: time, peak memory, and the time spent reading |
+| the heavy test, with `APOGEE_WRAP` | 17 min 58 s, 199.5 GiB | **TO FILL** |
+| phase 1's points, in memory | est. 96 GiB | est. 24 GiB |
+| `p2-init`, `p2-verify`, `p2-final`, each | est. 27 h | est. 4 to 7 h |
+
+The bits circuit's earlier estimate, 86.8M constraints at 2^27, was a third of what it measured.
+For its proof a faster disk, or a key already in memory, takes most of the 14 min away; its
+machine needs at least 256 GiB. Phase 1's points are est. from their count, 384 bytes times the
+domain's size. The phase-2 steps, gnark's single-threaded initialization each, are est. linearly
+from two small runs: one at 224k constraints, where a contribution took 1 s, gives the bits
+circuit's 27 h and the lookup circuit's 4 h; one of a 165,765-constraint circuit with one lookup
+commitment, whose phase-2 initialization took 1 min 47 s on an 18-core Mac, gives the lookup
+circuit's 7 h.
