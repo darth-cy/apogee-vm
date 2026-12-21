@@ -30,6 +30,7 @@ import (
 	cs "github.com/consensys/gnark/constraint/bn254"
 	"github.com/consensys/gnark/constraint/solver"
 	"github.com/consensys/gnark/frontend"
+	"github.com/consensys/gnark/frontend/cs/r1cs"
 	"github.com/consensys/gnark/std/rangecheck"
 )
 
@@ -212,11 +213,21 @@ func TestDecode(t *testing.T) {
 	}
 }
 
-// Each fixture: the honest witness solved with the wires the values ops::eval gives, each twin refused, and no wire
+// Each fixture: compiled twice to the same file, as compile's printed hash promises, the range checks' tables made in
+// width order; the honest witness solved with the wires the values ops::eval gives, each twin refused, and no wire
 // free.
 func TestFixtures(t *testing.T) {
 	for _, name := range []string{"arith", "gkr", "record"} {
 		list, wits, checks := fixture(t, name)
+		var files [2]bytes.Buffer
+		for i := range files {
+			if _, err := compiled(t, list, recordLanes, false).WriteTo(&files[i]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !bytes.Equal(files[0].Bytes(), files[1].Bytes()) {
+			t.Errorf("%s: two compiles, two files", name)
+		}
 		t.Logf("%s: %d ops, %d constraints", name, len(list), compiled(t, list, recordLanes, false).GetNbConstraints())
 		ccs := compiled(t, append(slices.Clone(list), checks...), recordLanes, false)
 		for i, w := range wits {
@@ -279,7 +290,7 @@ func TestOps(t *testing.T) {
 		"DIV's q + 1":    other(divHint, plus(1)),
 		"DIV's q − 1":    other(divHint, plus(-1)),
 		"INV's m + 1":    other(invHint, plus(1)),
-		"a limb moved":   other(rangecheck.DecomposeHint, plus(1)),
+		"a limb moved":   other(limbsHint, plus(1)),
 		"HALVES's A + r": other(halvesHint, func(in, out []*big.Int) { halvesHint(nil, []*big.Int{new(big.Int).Add(in[0], r)}, out) }),
 	} {
 		if ccs.IsSolved(honest, opt) == nil {
@@ -309,48 +320,34 @@ func TestOps(t *testing.T) {
 	}
 }
 
-// forge is hints a prover may run in the range checker's place: limbs whose sum is the value, a value at or above
-// 2^k thus putting one outside the table (the honest limbs of A mod 2^(16n), the first moved by A minus their sum),
-// and the lookups' counts of the table's entries over the queries in it, the others left out, so that only the
-// lookups' constraint can refuse a query outside the table. Honest values solve with them.
+// forge is hints a prover may run in the range checker's place: limbs that keep the value's sum, a value at or above
+// 2^k thus putting its top outside its table (the honest limbs, the first moved by the value minus the sum the limbs
+// and a top below 2^b make, where the top is not), and the counts of each table's entries over the queries in it,
+// the others left out, so that only the lookups' constraint can refuse a query outside its table. Honest values
+// solve with them.
 func forge(t *testing.T) []solver.Option {
 	t.Helper()
-	var count solver.Hint
-	for _, h := range solver.GetRegisteredHints() {
-		if solver.GetHintName(h) == "github.com/consensys/gnark/std/internal/logderivarg.countHint" {
-			count = h
-		}
-	}
-	if count == nil {
-		t.Fatal("no lookup count hint")
-	}
 	limbs := func(m *big.Int, in, out []*big.Int) error {
-		err := rangecheck.DecomposeHint(m, in, out)
-		s := new(big.Int)
-		for i := len(out) - 1; i >= 0; i-- {
-			s.Lsh(s, uint(in[1].Int64())).Add(s, out[i])
+		err := limbsHint(m, in, out)
+		b, n := uint(in[0].Uint64()), uint(len(out))
+		if top := new(big.Int).Rsh(in[1], b*n); top.BitLen() > int(b) { // in no table: the first limb takes it
+			out[0].Add(out[0], top.Lsh(top, b*n))
 		}
-		out[0].Add(out[0], s.Sub(in[2], s)).Mod(out[0], m)
 		return err
 	}
 	counts := func(_ *big.Int, in, out []*big.Int) error {
-		n := int(in[0].Int64()) // one column
-		at := map[string]int{}
-		for i, e := range in[2 : 2+n] {
-			at[e.String()] = i
-		}
 		for i := range out {
 			out[i].SetUint64(0)
 		}
-		for _, q := range in[2+n:] {
-			if i, ok := at[q.String()]; ok {
-				out[i].Add(out[i], big.NewInt(1))
+		for _, q := range in[1:] {
+			if q.IsUint64() && q.Uint64() < uint64(len(out)) {
+				out[q.Uint64()].Add(out[q.Uint64()], big.NewInt(1))
 			}
 		}
 		return nil
 	}
-	return []solver.Option{solver.OverrideHint(solver.GetHintID(rangecheck.DecomposeHint), limbs),
-		solver.OverrideHint(solver.GetHintID(count), counts)}
+	return []solver.Option{solver.OverrideHint(solver.GetHintID(limbsHint), limbs),
+		solver.OverrideHint(solver.GetHintID(countsHint), counts)}
 }
 
 // RANGE through the lookups at widths about the limb's and the list's: A = 0 and 2^k − 1 solve, and A = 2^k and
@@ -637,6 +634,51 @@ func checked(t *testing.T, vk groth16.VerifyingKey, words, proof []byte, pub wit
 	}
 	if !ethAccepts(words, proof, d) || ethAccepts(words, moved(proof, 256), d) || ethAccepts(words, moved(proof, 320), d) {
 		t.Error("the exported key's pairing equations")
+	}
+}
+
+// mixed checks A by this package's checker and B by gnark's own, std/rangecheck's, as a gadget might.
+type mixed struct {
+	D    frontend.Variable `gnark:",public"`
+	A, B frontend.Variable
+}
+
+func (c *mixed) Define(api frontend.API) error {
+	checker(api)
+	rangeCheck(api, c.A, 64)
+	rangecheck.New(api).Check(c.B, 8)
+	api.AssertIsEqual(c.D, api.Add(c.A, c.B))
+	return nil
+}
+
+// A circuit with gnark's range checker beside this package's still has one commitment, both checkers' lookups drawn
+// from it: its proof verifies, and B = 2^8 is refused.
+func TestMixed(t *testing.T) {
+	ccs, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &mixed{})
+	if err != nil || oneCommitment(ccs, true) != nil {
+		t.Fatal(err, oneCommitment(ccs, true))
+	}
+	w := func(a, b int64) witness.Witness {
+		w, err := frontend.NewWitness(&mixed{D: a + b, A: a, B: b}, ecc.BN254.ScalarField())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	pk, vk, err := groth16.Setup(ccs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof, err := groth16.Prove(ccs, pk, w(1<<40, 255), backend.WithProverHashToFieldFunction(hashToField()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, _ := w(1<<40, 255).Public()
+	if err := groth16.Verify(proof, vk, pub, backend.WithVerifierHashToFieldFunction(hashToField())); err != nil {
+		t.Fatal(err)
+	}
+	if ccs.IsSolved(w(1<<40, 256)) == nil {
+		t.Error("B = 2^8")
 	}
 }
 

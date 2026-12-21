@@ -3,11 +3,13 @@ package main
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
+	"slices"
 
 	"github.com/consensys/gnark/constraint/solver"
 	"github.com/consensys/gnark/frontend"
-	"github.com/consensys/gnark/std/rangecheck"
+	"github.com/consensys/gnark/std/multicommit"
 )
 
 // Circuit is an op list's: its wires, each op's value and checks (docs/spec/recursion.md §6.7), over the witness, the
@@ -114,7 +116,7 @@ func (c *Circuit) Define(api frontend.API) error {
 }
 
 func init() {
-	solver.RegisterHint(divHint, invHint, bitsHint, halvesHint, prefixHint, lastHint)
+	solver.RegisterHint(divHint, invHint, bitsHint, halvesHint, prefixHint, lastHint, limbsHint, countsHint)
 }
 
 var (
@@ -214,37 +216,173 @@ func halves(api frontend.API, a frontend.Variable) (lo, hi frontend.Variable) {
 	return lo, hi
 }
 
-// checker is the circuit's one range checker, gnark's lookup argument (std/rangecheck); rangeCheck is the way into it,
-// for the op list's checks and digest.go's alike. A k-bit check splits its value into ⌈k/b⌉ hinted limbs,
-// one constraint holding their sum to the value, and looks each limb up in the table of the integers below 2^b, the
-// top one again times 2^(b⌈k/b⌉ − k) where b does not divide k: one constraint a lookup, one a table entry. The
-// lookups' challenge is the circuit's one BSB22 commitment, to every limb and each entry's count, drawn after Define.
-// b is gnark's choice for the circuit's whole mix of checks, the fewest constraints from 2 to 17: 16 for the full
-// list's mix, as a synthetic list of that mix at a tenth of its size measured.
-// gnark keeps one checker a compile, so each call returns the same one; Define makes it first.
+// checker is the circuit's one range checker, the way into it for every range check of the circuit, the op list's
+// and digest.go's alike, by rangeCheck or by its Check: each value's limbs looked up in tables of small integers
+// (lookups.commit). The builder keeps one a compile in its key-value store, so each call returns the same one; Define
+// makes it first, so that its lookups join the circuit's one commitment before any other gadget's can close it.
 func checker(api frontend.API) frontend.Rangechecker {
-	return rangecheck.New(api)
+	kv := api.Compiler().(interface {
+		SetKeyValue(key, value any)
+		GetKeyValue(key any) any
+	})
+	if l, ok := kv.GetKeyValue(lookupsKey{}).(*lookups); ok {
+		return l
+	}
+	l := &lookups{api: api}
+	kv.SetKeyValue(lookupsKey{}, l)
+	api.Compiler().Defer(l.commit)
+	return l
 }
 
-// rangeCheck holds v below 2^k, v's canonical value, by the circuit's one checker: nothing from k = 254, every value
-// being below r < 2^254; nothing for a constant, the compile refused for one at or above 2^k; v·(1 − v) = 0 for k = 1,
-// and v = 0 for k = 0; else the checker's lookups.
+// rangeCheck holds v below 2^k, v's canonical value, by the circuit's one checker.
 func rangeCheck(api frontend.API, v frontend.Variable, k int) {
+	checker(api).Check(v, k)
+}
+
+type lookupsKey struct{}
+
+// lookups is the circuit's range checks of 2 to 253 bits, each a value and its width k, until they are drawn.
+type lookups struct {
+	api    frontend.API
+	v      []frontend.Variable
+	k      []int
+	closed bool
+}
+
+// Check holds v below 2^k, v's canonical value: nothing from k = 254, every value being below r < 2^254; nothing for
+// a constant, the compile refused for one at or above 2^k; v = 0 for k = 0 and v·(1 − v) = 0 for k = 1; else
+// lookups, made once Define is done.
+func (l *lookups) Check(v frontend.Variable, k int) {
 	if k >= 254 {
 		return
 	}
-	if c, ok := api.Compiler().ConstantValue(v); ok {
+	if c, ok := l.api.Compiler().ConstantValue(v); ok {
 		if c.BitLen() > k {
 			panic(fmt.Sprintf("a constant %v held below 2^%d", c, k))
 		}
 		return
 	}
-	switch k {
-	case 0:
-		api.AssertIsEqual(v, 0)
-	case 1:
-		api.AssertIsBoolean(v)
+	switch {
+	case k < 0:
+		panic(fmt.Sprintf("a range check of %d bits", k))
+	case k == 0:
+		l.api.AssertIsEqual(v, 0)
+	case k == 1:
+		l.api.AssertIsBoolean(v)
+	case l.closed:
+		panic("a range check after the lookups")
 	default:
-		checker(api).Check(v, k)
+		l.v, l.k = append(l.v, v), append(l.k, k)
 	}
+}
+
+// lookupWidth is the limbs' width b for checks of the widths ks, the fewest constraints over b from 2 to 20: a check
+// of k bits ⌈k/b⌉, one a limb; a table of the integers below 2^w, for w = b and each top width k − b(⌈k/b⌉ − 1),
+// 2^w + 1; the smallest b of equals.
+func lookupWidth(ks []int) int {
+	n := map[int]int{}
+	for _, k := range ks {
+		n[k]++
+	}
+	best, least := 0, 0
+	for b := 2; b <= 20; b++ {
+		widths, cost := map[int]bool{}, 0
+		for k, c := range n {
+			m := (k + b - 1) / b
+			widths[k-b*(m-1)] = true
+			if m > 1 {
+				widths[b] = true
+			}
+			cost += c * m
+		}
+		for w := range widths {
+			cost += 1<<w + 1
+		}
+		if best == 0 || cost < least {
+			best, least = b, cost
+		}
+	}
+	return best
+}
+
+// commit holds each value v below 2^k, k = b(n − 1) + w, 1 ≤ w ≤ b, by n lookups: its n − 1 low limbs l_j, hinted, in
+// the table of the integers below 2^b, and its top t = (v − Σ l_j·2^(bj))·2^(−b(n−1)), no wire but a sum of them, in
+// the table of those below 2^w, each width its own table. Each lookup is one constraint, (x − q)·u = 1 for the query
+// q and its inverse u; each table T, with its queries Q, Σ_{e∈T} m_e/(x − e) = Σ_{q∈Q} u_q, m_e e's hinted count,
+// one constraint an entry and one the sum. x is the circuit's one BSB22 commitment, to every limb, every value's
+// wires and every count, drawn after them.
+func (l *lookups) commit(api frontend.API) error {
+	l.closed = true
+	if len(l.v) == 0 {
+		return nil
+	}
+	b := lookupWidth(l.k)
+	queries := map[int][]frontend.Variable{}
+	for i, v := range l.v {
+		n := (l.k[i] + b - 1) / b
+		top := v
+		if n > 1 {
+			for j, x := range hint(api, limbsHint, n-1, b, v) {
+				queries[b] = append(queries[b], x)
+				top = api.Sub(top, api.Mul(x, pow2(b*j)))
+			}
+			top = api.Mul(top, new(big.Int).ModInverse(pow2(b*(n-1)), r))
+		}
+		w := l.k[i] - b*(n-1)
+		queries[w] = append(queries[w], top)
+	}
+	widths := slices.Sorted(maps.Keys(queries))
+	counts := map[int][]frontend.Variable{}
+	var committed []frontend.Variable
+	for _, w := range widths {
+		counts[w] = hint(api, countsHint, 1<<w, append([]frontend.Variable{w}, queries[w]...)...)
+		committed = append(append(committed, queries[w]...), counts[w]...)
+	}
+	multicommit.WithCommitment(api, func(api frontend.API, x frontend.Variable) error {
+		for _, w := range widths {
+			left := make([]frontend.Variable, 1<<w)
+			for e := range left {
+				left[e] = api.DivUnchecked(counts[w][e], api.Sub(x, e))
+			}
+			right := make([]frontend.Variable, len(queries[w]))
+			for i, q := range queries[w] {
+				right[i] = api.Sub(x, q)
+			}
+			if bi, ok := api.(frontend.BatchInverter); ok {
+				right = bi.BatchInvert(right)
+			} else {
+				for i := range right {
+					right[i] = api.Inverse(right[i])
+				}
+			}
+			api.AssertIsEqual(sum(api, left...), sum(api, right...))
+		}
+		return nil
+	}, committed...)
+	return nil
+}
+
+// limbsHint is v's low base-2^b digits, as many as the outputs, least first; b and v its inputs.
+func limbsHint(_ *big.Int, in, out []*big.Int) error {
+	b, v := uint(in[0].Uint64()), new(big.Int).Set(in[1])
+	mask := new(big.Int).Sub(pow2(int(b)), big.NewInt(1))
+	for i := range out {
+		out[i].And(v, mask)
+		v.Rsh(v, b)
+	}
+	return nil
+}
+
+// countsHint is the count of each integer below 2^w among the queries, w its first input; it refuses a query outside.
+func countsHint(_ *big.Int, in, out []*big.Int) error {
+	for i := range out {
+		out[i].SetUint64(0)
+	}
+	for _, q := range in[1:] {
+		if !q.IsUint64() || q.Uint64() >= uint64(len(out)) {
+			return fmt.Errorf("a limb %v outside the table of %d", q, len(out))
+		}
+		out[q.Uint64()].Add(out[q.Uint64()], big.NewInt(1))
+	}
+	return nil
 }

@@ -328,15 +328,16 @@ an absolute path:
    another length. `host list` exits 1 on a failure and `host json` too; either exits 2 on a usage
    error.
 
-   The circuit's range checks, `RANGE`'s and `HALVES`'s, are lookups through gnark's one range
-   checker (`std/rangecheck`), whose challenge is drawn from the circuit's one commitment, D, to
-   private wires alone. `compile` refuses a circuit of any other number of commitments, or one
-   committing a public wire, and `prove` one without its commitment; `prove` hashes D into `h` by
-   SHA-256 ([proof.md](spec/proof.md) §10.5), as every check of the proof must. `export` prints one
-   JSON object, `{"vk", "circuit", "proving_key"}`, each value `0x` and lowercase hex: `vk` the
-   key's words, 32 bytes each, in `ApogeeVerifier.Key.vk`'s order, and `circuit` and `proving_key`
-   the SHA-256 of the circuit's file and of the proving key's file; it refuses a key of any other
-   shape than one public input, `d`, and one commitment, to no public wire.
+   The circuit's range checks, `RANGE`'s and `HALVES`'s, are lookups of each value's limbs, a table
+   of small integers for each limb width, whose challenge is drawn from the circuit's one
+   commitment, D, to private wires alone. `compile` refuses a circuit of any other number of
+   commitments, or one committing a public wire, and `prove` one without its commitment; `prove`
+   hashes D into `h` by SHA-256 ([proof.md](spec/proof.md) §10.5), as every check of the proof must.
+   `export` prints one JSON object, `{"vk", "circuit", "proving_key"}`, each value `0x` and
+   lowercase hex: `vk` the key's words, 32 bytes each, in `ApogeeVerifier.Key.vk`'s order, and
+   `circuit` and `proving_key` the SHA-256 of the circuit's file and of the proving key's file; it
+   refuses a key of any other shape than one public input, `d`, and one commitment, to no public
+   wire.
 
 6. **In the tag's tree**: commit `wrap/verifier.json` and `wrap/vector.json`, then make the
    annotated tag at that commit. The Suite reads `wrap/verifier.json` from its copy of the tag
