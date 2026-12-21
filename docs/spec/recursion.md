@@ -1243,14 +1243,19 @@ checks that are `Fr`'s own: a member's unranking and the response's norm (below)
 `a − b` is `a + p·2^s − b`, `p·2^s` above `b`'s bound. `a` below `2^n` is reduced as `q = DIV(a,
 p)`, `RANGE q (n − 63)`, `a − q·p` held below `2^64`; it is canonical once `RANGE (a + 59) 64`
 holds (`2^64 − p = 59`); `a ≡ 0 (mod p)` is `EQUAL a 0` for a canonical `a`, else `EQUAL a q·p`,
-`q` a held quotient. An inverse is `m = INV(n)`, `RANGE m 64`, `n·m − 1 ≡ 0`. A data lane is held
-below `2^64`, then canonical; a record lane below `2^56`. The sponge is P2BN254's duplex over
-wires: three canonical lanes `x₀ + 2^64·x₁ + 2^128·x₂` an absorbed element, a squeezed element's
-`HALVES` a challenge's `c0` and `c1`, reduced where they are used. Values that many products take
-are reduced once, where they are made, rather than leaving each product they enter to be reduced:
-a fold's `α` as soon as the fold draws it; the powers of `α`, and at a packing level of
-`α^stride`, that the blocks' challenges and `σ_S` read; and the witness weights at `r₂` by which
-`σ_S` reads the `B` and `D` views ([pcs.md](pcs.md) §4.1).
+`q` a held quotient. Both take `n ≤ 252`: `q·p` plus the remainder (none for `EQUAL`) then stays
+below `2^253`, under `r`, so the equation checked in `Fr` holds as integers, which at 253 bits a
+hinted `q` could break. An `F_p` value's wire is below `2^251`; the builder asserts `n ≤ 252` at
+each. An inverse is `m = INV(n)`, `RANGE m 64`, `n·m − 1 ≡ 0`. A data lane is held below `2^64`,
+then canonical; a record lane below `2^56`. The sponge is P2BN254's duplex over wires: three
+canonical lanes `x₀ + 2^64·x₁ + 2^128·x₂` an absorbed element, a squeezed element's `HALVES` a
+challenge's `c0` and `c1`, reduced where they are used, but for a fold's `α`. These values, which
+many products take, are reduced once, where they are made, rather than at each product: a fold's
+`α`, before any product takes it, and at a packing level `α^stride`; the powers of `α` at which the
+blocks' `c_λ(α)` and `σ_S`'s setup elements are evaluated, and at a packing level those of
+`α^stride` for `c_λ(α^stride)`; the factors `eq(r₂, y)·eq(r₂, u)` of the witness weights at `r₂`,
+`y` a run and `u` a digit in it, by which `σ_S` reads the `B` and `D` views ([pcs.md](pcs.md) §4.1);
+and the exact terminal's weights `a_x = eq(ρ_pos, x)` of [pcs.md](pcs.md) §7.2's (160).
 
 **The record.** `Ops::record` holds `Record::read`'s checks over W's 2,456 record lanes: each below
 `2^56`; the 504 fixed bytes as 63 words of eight, a lane cut where a word starts, words 0–61 below

@@ -226,3 +226,29 @@ fn a_moved_hint_or_lane_is_refused() {
         assert!(ops::eval(&list, &moved, &[]).is_err(), "lane {j}");
     }
 }
+
+/// **The list keeps its size.** The honest list's ops, its `DIV`s (hinted
+/// quotients, each reduction's among them) and the bits its `RANGE`s hold,
+/// as this builder makes them. The values `docs/spec/recursion.md` §6.7
+/// reduces once, where they are made, spare thousands of products a
+/// reduction each: one of them left wide again adds thousands of `DIV`s, or
+/// for a packing level's `α^stride` thousands of range bits, which the
+/// circuit pays for. A change to the builder that moves these counts sets
+/// them anew here, and says why where they grow.
+#[test]
+fn the_list_keeps_its_size() {
+    let g = honest();
+    let (list, _) = build(g, &g.proof).unwrap();
+    let divs = list.iter().filter(|op| matches!(op, Op::Div(..))).count();
+    let bits: u64 = (list.iter())
+        .map(|op| match *op {
+            Op::Range(_, k) => u64::from(k),
+            _ => 0,
+        })
+        .sum();
+    assert_eq!(
+        (list.len(), divs, bits),
+        (4_038_704, 74_379, 17_894_374),
+        "ops, DIVs and range bits"
+    );
+}
