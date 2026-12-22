@@ -9,8 +9,11 @@
 //! full list it keeps what its checks need of (`Ops::whole`). Given `wrap`,
 //! `w.circuit` and a dev `w.pk` in `$APOGEE_WRAP` (`docs/tools.md` §11), the
 //! batch's Ethereum proof (`host::eth::prove`), `w.proof`, and `vector.json`
-//! are written beside them.
+//! are written beside them. Before it, the list's checks that a value is
+//! below `p` are counted through its pruning pass (`canon`), as lines that
+//! start `CANON:`, written to `w.canon` as well.
 
+mod canon;
 mod whole;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -128,6 +131,36 @@ fn whole_holds(vk: &VerifyingKey, block: &BlockProof) -> String {
     report
 }
 
+/// **The full-size list keeps every check below `p` a kept op needs**
+/// (`canon`). The wrap step's list of `block`, built anew: its ops, its
+/// range checks by width and by kind, its checks that a value is below `p`
+/// and the ones of them tied to a reduction's quotient, before and after
+/// its pruning pass, printed as lines that start `CANON:` and written to
+/// `w.canon` in `dir`. The list the pass leaves is the shipping release's,
+/// 12,099,844 ops, and byte for byte the `w.ops` this run wrote; the pass
+/// keeps what its rule keeps, over the ties the builder recorded; and it
+/// drops no check below `p` whose value a kept op reads. It does drop those
+/// tied to a reduction no kept op reads, with that reduction, as the
+/// statement's list shows at small size (`tests/statement.rs`): how many is
+/// what the lines report.
+fn canon_holds(vk: &VerifyingKey, block: &BlockProof, dir: &str) {
+    let start = std::time::Instant::now();
+    let mut o = Ops::new();
+    let lanes = record(&block.statement);
+    ops::akita::wrap(&mut o, vk, block, lanes).expect("the wrap step's plan");
+    let (c, list) = canon::Canon::of(o);
+    let report = format!("{c}CANON: built and counted in {:?}\n", start.elapsed());
+    print!("{report}");
+    std::fs::write(format!("{dir}/w.canon"), &report).unwrap();
+    c.hold();
+    assert_eq!(c.ops[1], 12_099_844, "the shipping list's ops");
+    let written = std::fs::read(format!("{dir}/w.ops")).unwrap();
+    assert!(
+        ops::encode(&list) == written,
+        "the list is the w.ops this run wrote"
+    );
+}
+
 #[test]
 #[ignore = "proves a final proof, W and its Ethereum proof: the dev server, --release --test-threads=1"]
 fn a_final_proof_wraps() {
@@ -197,6 +230,7 @@ fn a_final_proof_wraps() {
         listed(&key, &block).is_err(),
         "the key without its prefix group"
     );
+    canon_holds(w.vk(), &block, dir);
 
     let Some(go) = std::env::var_os("APOGEE_WRAP").map(std::path::PathBuf::from) else {
         return eprintln!("no Ethereum proof: APOGEE_WRAP is unset");
