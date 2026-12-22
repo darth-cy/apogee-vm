@@ -857,6 +857,10 @@ lanes absorbed from the advice where they lie or from values, its challenges and
 a folding challenge's value `c(α)` from its stream ([rx.md](rx.md) §2.4), at a constant coordinate
 (`chal_eval`) or at one the program computes, `RX_CHAL`'s data mode (`chal_eval_at`); loads at
 `dp + c` and at an absolute address; the ledger's load, check and store (§3.2); the advice's hints.
+The **conjugate** of a value `v = (c0, c1)`, `v^p` (`conj`), is `(c0, −c1)`, as 2 is a non-square
+mod `p` ([primitives.md](primitives.md) §1); no builder op gives a value's coordinates, so `conj`'s
+default computes `v^p` by squaring, 122 `MUL`s, which the native and RX back ends keep. The op list,
+where a value is its coordinates' two wires, overrides it with one subtraction (§6.7).
 Every program of §5 is a Rust function over a `Builder`, written against the native functions it
 mirrors (`gkr_verify::verify`, `pcs_verify::verify`, `verifier_core::derive_global_phase`, …),
 never copied from them.
@@ -1182,8 +1186,10 @@ decides every reduction and range check; the list's reader maps each op to its c
 decides nothing. It holds a node's `R` itself in place of the ledger, reads a block only at a
 constant index, saves a sponge as transcript.md §6.2's 16 lanes (each `Fr`'s four base-`p` digits
 from hinted quotients, each held canonical) and restores a saved one as it was, computes a key's
-digests and `fam` (`Builder::key_digest`, W13) natively from their constant lanes, records an op
-over constants as the constants it defines, and any op once.
+digests and `fam` (`Builder::key_digest`, W13) natively from their constant lanes, takes a
+conjugate as `(c0, −c1)`, one subtraction, not by squaring (`Builder::conj`, §6.1), records an op
+over constants as the constants it defines — a check they pass as nothing, one they fail as
+itself, which refuses every witness — and any op once.
 
 **Wires.** Op `i` defines its wires, numbered on from those the ops before it define; an operand
 names an earlier wire. Op 0 is `CONST 0`, wire 0. A value is two wires, `c0` and `c1`; a wire holds
@@ -1221,9 +1227,13 @@ that fails or a lane the witness lacks: the reference the circuit's solver follo
 node runs a child's block: `BATCH_BEGIN`, each position's `STATEMENT`, `SHARD`, `SHARD_END` and a
 public window's `WORDS`, `BATCH_END(ctx0)`, `OPEN(0, NODE)` and `CLOSE(0, NODE)`, C5 being B5; the
 opening's place, the batch at `END` once `s = b` and no walk is pending. A call's blobs are the
-wires the call before left; its data, in call order, is the data tape, but W's key's lanes `OPEN`
-digests, which are constants, and the window words `WORDS` reads, which are the record lanes' low
-and high 32 bits. It hands Akita-G W's record, the batch transcript and each shard's claims.
+wires the call before left; its data, in call order, is the data tape, but the lanes of the key
+the list is built for, which are constants — those that `OPEN` digests, `BATCH_BEGIN`'s identity
+and key root `kt`, and each `SHARD`'s setup commitment digest `d_S` and the siblings of its key
+path — and the window words `WORDS` reads, which are the record lanes' low and high 32 bits.
+Closing's comparison of the identity and `kt` with `OPEN`'s (C2), and each `SHARD`'s of its path's
+root with `kt`, are therefore checks over constants, recorded only where they fail (above). It
+hands Akita-G W's record, the batch transcript and each shard's claims.
 
 **W's opening** (`ops::akita`) is `pcs_verify::verify_g` on the statement's claims and the
 prefix group's at `ρ*` and `s*`, its sponge going on from O3: Akita-R's fold programs, each fold's
@@ -1231,22 +1241,27 @@ groups at once, `σ_S` a `LIN` of the setup's constants; then the exact terminal
 `R_d` with `A_term` the setup's. A coordinate's member (`Shell::coordinate`) is hinted on the data
 tape, bit by bit, and checked: `y = q·|C_0| + index` with `q < K_r`, the index from its positions',
 twos' and signs' ranks, the dense coefficients held to them. The response's fields `z + Z` stand on
-the tape for its Rice code, each below `2^w`, held by `‖z‖² ≤ S_max` taken in `Fr`. Its data
-follows the statement's: the prefix group's two values, then each fold's messages, laid as a
+the tape for its Rice code, each below `2^w`, held by `‖z‖² ≤ S_max` taken in `Fr`, and are not
+absorbed: `pcs_verify::verify_g` absorbs the response's lanes (R7) after the terminal's root
+challenge, its last, and draws nothing after them, so no check reads the transcript past them. Its
+data follows the statement's: the prefix group's two values, then each fold's messages, laid as a
 node's, and its blocks' members' hints (`q` as two lanes, then the positions', twos', signs',
 twos-mask and dense bits), then the terminal's messages, the response's fields and its members.
 
 **The bounds** (what the reader may rely on and need not check). A product's operands' bounds sum
 to at most 250 bits, as do a `LIN`'s terms' (a wire's and its constant's bits) and its count's
 bits, and a sum stays below `2^253`, so no `ADD`, `SUB`, `MUL` or `LIN` wraps `r`, but in the
-checks that are `Fr`'s own: a member's unranking and the response's norm (below).
+checks that are `Fr`'s own: a member's unranking and the response's norm (above).
 `a − b` is `a + p·2^s − b`, `p·2^s` above `b`'s bound. `a` below `2^n` is reduced as `q = DIV(a,
 p)`, `RANGE q (n − 63)`, `a − q·p` held below `2^64`; it is canonical once `RANGE (a + 59) 64`
 holds (`2^64 − p = 59`); `a ≡ 0 (mod p)` is `EQUAL a 0` for a canonical `a`, else `EQUAL a q·p`,
 `q` a held quotient. Both take `n ≤ 252`: `q·p` plus the remainder (none for `EQUAL`) then stays
 below `2^253`, under `r`, so the equation checked in `Fr` holds as integers, which at 253 bits a
-hinted `q` could break. An `F_p` value's wire is below `2^251`; the builder asserts `n ≤ 252` at
-each. An inverse is `m = INV(n)`, `RANGE m 64`, `n·m − 1 ≡ 0`. A data lane is held below `2^64`,
+hinted `q` could break. An `F_p` value's wire is below `2^251`; `Ops` asserts `n ≤ 252` at each.
+An assertion `a = b` (`Builder::assert_eq`) records `a − b ≡ 0` a coordinate, but nothing
+for a coordinate whose sides are the same wire, or where one is the other's reduction (`Ops::red`),
+`b = a − q·p` say: with `q` and `b` held as above, `a = q·p + b` holds as integers, so `b ≡ a`
+already. An inverse is `m = INV(n)`, `RANGE m 64`, `n·m − 1 ≡ 0`. A data lane is held below `2^64`,
 then canonical; a record lane below `2^56`. The sponge is P2BN254's duplex over wires: three
 canonical lanes `x₀ + 2^64·x₁ + 2^128·x₂` an absorbed element, a squeezed element's `HALVES` a
 challenge's `c0` and `c1`, reduced where they are used, but for a fold's `α`. These values, which
@@ -1264,6 +1279,24 @@ and the exact terminal's weights `a_x = eq(ρ_pos, x)` of [pcs.md](pcs.md) §7.2
 from hinted bits `e_i = [i < t]` held non-increasing and summing to `t`, every lane `i ≥ t` zero
 and lane `t − 1` below `2^(8(n − 7t + 7))`. A payload's length word, zero word and lane count are
 W's class's, constants of the circuit, which hashes the lanes' bytes, seven a lane, into `d`.
+
+**The whole check** (`ops::akita::wrap`), the statement check then the opening in one list, is
+what the circuit is built from. It calls `Ops::whole`, so `Ops::finish` keeps of the full list,
+every op recorded, only what its checks need: op 0, the constant 0; every data and record lane;
+every `RANGE` and `EQUAL` but a reduction's own; and every op whose wires a kept op reads. A
+reduction's own checks — its quotient's `RANGE q (n − 63)` and its remainder's `RANGE (a − q·p) 64`
+(`Ops::red`) and, where the remainder is made canonical, `RANGE (a − q·p + 59) 64`
+(`Ops::canonical`) — are kept only where a kept op reads `q`: a kept op that reads the remainder
+keeps `SUB(a, q·p)` and so `MUL(q, p)`, which reads `q`, so a reduction whose remainder or `q·p` is
+kept keeps all its checks. A check also recorded for another reason is kept as any other. It drops
+every other op: values no kept op reads, such as a seal that carries a blob to the next call and
+is read only where that call holds it to the same wires or to its own reduction, which records
+nothing (above), the list holding `R` itself; and the checks of reductions whose `q` no kept op
+reads. An op dropped defines only values no kept op reads, and a check dropped, a reduction's or a
+`HALVES`'s, holds for any values of the kept wires that pass the kept checks, once its own wires
+take their honest values; every check kept is the full list's. So the list it keeps accepts exactly
+the data and record the full list accepts, with every equality and every lane kept and the data
+tape unchanged; its wires are numbered anew.
 
 ## 7. What a node does not check
 

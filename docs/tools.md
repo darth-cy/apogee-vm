@@ -291,17 +291,18 @@ an absolute path. What each step measured is in the table after them.
    record, `w.data` and `w.record`; it prints `fam`. `compile` prints the circuit file's SHA-256,
    the same on every run, so anyone can rebuild both and compare it with `circuit`.
 
-3. **A dev setup**, for tests, Sepolia and 31337: one machine, its toxic waste known, so never
-   Production's (W4). `GOMEMLIMIT` kept the bits circuit's setup within the dev server's 247 GiB:
+3. **A dev setup**, for tests, Sepolia and 31337, Production on those two chains included: one
+   machine, its toxic waste known, so never Ethereum mainnet's. `GOMEMLIMIT` kept the bits
+   circuit's setup within the dev server's 247 GiB:
 
    ```text
    GOMEMLIMIT=210GiB "$W/wrap" setup "$W/w.circuit" "$W/w.pk" "$W/w.vk"
    ```
 
-4. **Production's phase-2 ceremony**, over Perpetual Powers of Tau's phase-1 file at the circuit's
-   domain or above, as snarkjs's README lists them, its blake2b checked against the published
-   one: `powersOfTau28_hez_final_25.ptau` for this circuit's est. 2^25, which holds while
-   `compile` counts at most 33,554,432 constraints (the measurement build, at 2^26, needed
+4. **Ethereum mainnet's phase-2 ceremony**, over Perpetual Powers of Tau's phase-1 file at the
+   circuit's domain or above, as snarkjs's README lists them, its blake2b checked against the
+   published one: `powersOfTau28_hez_final_24.ptau` for this circuit's 2^24, which holds while
+   `compile` counts at most 16,777,216 constraints (the measurement build, at 2^26, needed
    `powersOfTau28_hez_final_26.ptau`; the bits circuit, at 2^28, the complete
    `powersOfTau28_hez_final.ptau`, 268,435,456 constraints at most):
 
@@ -316,8 +317,9 @@ an absolute path. What each step measured is in the table after them.
    and seals the last with `<beacon>`, hex, public randomness fixed before it is known. Each
    contribution updates the commitment key's secret σ as it updates δ (gnark's `mpcsetup`), so the
    commands are the same with the lookups. None of the four has run at full size: measure
-   `p2-init` on the dev server before a ceremony is scheduled. Operators enable for Production
-   (W10) only a release whose key is the ceremony's.
+   `p2-init` on the dev server before a ceremony is scheduled. Only a release whose key is the
+   ceremony's is for Ethereum mainnet: operators enable no other for Production there (W10).
+   Nothing in the Suite checks this yet.
 
 5. **Export, the reference proof and the two files**:
 
@@ -354,18 +356,20 @@ an absolute path. What each step measured is in the table after them.
    hold `ApogeeVerifier` to the vector.
 
 7. **The proving key and the circuit travel by SHA-256**, outside the tree: `w.pk` and
-   `w.circuit` are each published as a file named by its SHA-256, `verifier.json`'s
-   `proving_key` and `circuit`. A Prover Host's operators supply both, with `wrap` built from the
-   tag's `wrap/`; the machine checks each file's SHA-256 against the release's `verifier.json`
-   before first use and hands the three paths to `host::eth::prove` (`host::eth::Prover`). The call writes W's list,
-   tape and record to a directory under `TMPDIR`, which it removes; `TMPDIR` names a disk.
+   `w.circuit` are each kept as a file named by its SHA-256, `verifier.json`'s `proving_key` and
+   `circuit`. A release whose key is a dev setup's, as v3.0.0-alpha's is, does not publish them:
+   Apogee's own Prover Hosts hold them. A ceremony's key publishes both for any operator. A Prover
+   Host's operators supply both, with `wrap` built from the tag's `wrap/`; the machine checks each
+   file's SHA-256 against the release's `verifier.json` before first use and hands the three paths
+   to `host::eth::prove` (`host::eth::Prover`). The call writes W's list, tape and record to a
+   directory under `TMPDIR`, which it removes; `TMPDIR` names a disk.
 
 The heavy test `recursion --test wrap` (`a_final_proof_wraps`) writes `w.ops`, `w.data` and
 `w.record` to `target/tmp/wrap`; given `APOGEE_WRAP=$W`, holding `wrap`, `w.circuit` and a dev
 `w.pk`, it also proves the batch through `host::eth::prove` and writes `w.proof` and
 `vector.json` beside them, the dev vector. With the dev key's export there, `host json` writes the
-dev `verifier.json` beside the same `vector.json`. Measured on the dev server at bbcf4d0, without
-`APOGEE_WRAP` the test took 8 min 26 s and 62.0 GiB; with it, see the table.
+dev `verifier.json` beside the same `vector.json`. Measured on the dev server at e2ccee2, without
+`APOGEE_WRAP` the test took 8 min 40.1 s and 55.4 GiB; with it, see the table.
 
 ```text
 APOGEE_WRAP="$W" cargo test --release -p recursion --test wrap \
@@ -374,39 +378,49 @@ APOGEE_WRAP="$W" cargo test --release -p recursion --test wrap \
 cargo run --release -p host -- json target/tmp/wrap target/tmp/wrap
 ```
 
-**What the steps cost**, measured on the dev server (32 vCPU, 247 GiB) over bbcf4d0's op list,
-but where marked est. Three circuits. The **bits circuit** is bbcf4d0's own: a range check of k
-bits takes the value's k bits as wires and k + 1 constraints, and d's SHA-256 is worked bit by
-bit. The **measurement build** checked `RANGE`, `HALVES` and the digest's one plain range check
-by gnark's lookups (`std/rangecheck`), under one commitment, and left the digest's other bit
-decompositions as at bbcf4d0. **This circuit** is the code's here: every range check through its
-one checker, a table for each limb width, and d's SHA-256 by lookups of chunks and spreads, all
-under one commitment. **TO FILL** marks a figure not yet entered.
+**What the steps cost**, measured on the dev server (32 vCPU, 247 GiB) over bbcf4d0's op list or,
+for this circuit, e2ccee2's, but where marked est. Three circuits. The **bits circuit** is
+bbcf4d0's own: a range check of k bits takes the value's k bits as wires and k + 1 constraints,
+and d's SHA-256 is worked bit by bit. The **measurement build** checked `RANGE`, `HALVES` and the
+digest's one plain range check by gnark's lookups (`std/rangecheck`), under one commitment, and
+left the digest's other bit decompositions as at bbcf4d0. **This circuit** is the code's here,
+measured at e2ccee2: every range check through its one checker, a table for each limb width, and
+d's SHA-256 by lookups of chunks and spreads, all under one commitment. Its op list, 12,099,844
+ops to bbcf4d0's 17,056,928, reduces values that thousands of products share (a challenge's
+powers, for one) modulo the core's prime p once, where each is made, not at each product
+([recursion.md](spec/recursion.md) §6.7). It also takes a conjugate (x^p, x's second coordinate
+negated) as one subtraction, not a power, and the wrap step's (W's) own key as constants, not as
+lanes it proves again; it no longer hashes the final response into the transcript, as no
+challenge is drawn after it; and it drops what no check needs.
 
 | | the bits circuit | the measurement build | this circuit |
 | --- | --- | --- | --- |
-| constraints, domain | 260,986,266, 2^28 | 38,718,689 (53,140,950 wires), 2^26 | est. 27,954,661, 2^25; **TO FILL**: measured, with wires |
-| circuit file | 9.70 GB | 4.68 GB | **TO FILL** |
-| `compile` | 16 min 24 s, 160.6 GiB | 3 min 59.6 s, 52.7 GiB | **TO FILL** |
-| dev `setup` | 1 h 8 min, 227.9 GiB under `GOMEMLIMIT=210GiB`; proving key 98.5 GB, verifying key 716 bytes | **TO FILL**: time, peak memory, proving and verifying keys' sizes | **TO FILL** |
-| `prove`, from cold | 16 min, 200.5 GiB under `GOMEMLIMIT=210GiB`: about 14 min reading the key and the circuit from a disk that reads 125 MB/s, then 1 min 49 s proving (gnark's solver 16.1 s, its prover 92.9 s) | **TO FILL**: time, peak memory, and the time spent reading | **TO FILL** |
-| the heavy test, with `APOGEE_WRAP` | 17 min 58 s, 199.5 GiB | **TO FILL** | **TO FILL** |
-| phase 1's points, in memory | est. 96 GiB | est. 24 GiB | est. 12 GiB |
-| `p2-init`, `p2-verify`, `p2-final`, each | est. 27 h | est. 4 to 7 h | est. 3 to 5 h |
+| constraints, domain | 260,986,266, 2^28 | 38,718,689 (53,140,950 wires), 2^26 | 14,618,544 (18,710,419 wires), 2^24, 2,158,672 (12.9%) to spare |
+| circuit file | 9.70 GB | 4.68 GB | 3.36 GB |
+| `compile` | 16 min 24 s, 160.6 GiB | 3 min 59.6 s, 52.7 GiB | 3 min 7.4 s, 50.1 GiB |
+| dev `setup` | 1 h 8 min, 227.9 GiB under `GOMEMLIMIT=210GiB`; proving key 98.5 GB, verifying key 716 bytes | 24 min 28.8 s, 64.9 GiB; proving key 17.2 GB, verifying key 1,040 bytes | 7 min 36.8 s, 22.7 GiB; proving key 5.81 GB, verifying key 1,040 bytes |
+| `prove`, from cold | 16 min, 200.5 GiB under `GOMEMLIMIT=210GiB`: about 14 min reading the key and the circuit from a disk that reads 125 MB/s, then 1 min 49 s proving (gnark's solver 16.1 s, its prover 92.9 s) | 4 min 51.7 s, 53.4 GiB: about 3 min 54 s reading the key, the circuit and the op list, then 55.9 s proving (gnark's solver 16.6 s, its prover 39.3 s) | 2 min 26.6 s, 20.0 GiB: about 2 min 6 s reading the key, the circuit and the op list, then 20.0 s proving (gnark's solver 8.1 s, its prover 11.9 s) |
+| the heavy test, with `APOGEE_WRAP` | 17 min 58 s, 199.5 GiB | not run | 11 min 43.0 s, 55.6 GiB |
+| phase 1's points, in memory | est. 96 GiB | est. 24 GiB | est. 6 GiB |
+| `p2-init`, `p2-verify`, `p2-final`, each | est. 27 h | est. 4 to 7 h | est. 1.5 to 2.6 h |
 
-This circuit's count is est. by its range checker's own cost model, the one by which it picks its
-limbs' width: 17 bits here, for the op list's 2,584,486 checks of 2 to 253 bits, `HALVES`'s among
-them, and d's 72,096 bytes: 14,704,202 lookups, a constraint each, and 262,159 for its 17 tables. To
-that come the list's 990,334 checks of one bit, 4,721,201 products of two wires, 21,484 Poseidon2
-permutations at 276 each, its `EQUAL`s, `HALVES`'s two other constraints and its `LIN`s of 300 terms
-or more, one each, and d's other 1,294,312 constraints, measured on a Mac over the whole record. The
-same sum comes within 250 constraints of each test list in `wrap/testdata` compiled with d on a Mac.
+This circuit's count is 26 above its range checker's own cost model, the one by which it picks its
+limbs' width: est. 14,618,518 over the op list's ops as counted on the dev server at e2ccee2. The
+width is 17 bits here, for the op list's 638,416 range checks of 2 to 187 bits, `HALVES`'s 13,192
+of 127 bits and d's 72,096 byte and carry checks: 3,359,324 constraints, for 3,097,164 lookups, a
+constraint each, and 17 tables, one for each width from 1 to 17 bits. To that come 15,328
+Poseidon2 permutations at 276 each, 4,230,528; 4,692,981 products of two wires; the list's 990,334
+checks of one bit; d's other 1,294,312 constraints, measured on a Mac over the whole record; and
+51,039 more: `HALVES`'s two other constraints each, and one for each of the list's 14,562 `EQUAL`s
+and 29,881 sums of 300 terms or more. The same sum comes within 250 constraints of each test list
+in `wrap/testdata` compiled with d on a Mac.
 
 The bits circuit's earlier estimate, 86.8M constraints at 2^27, was a third of what it measured. For
 its proof a faster disk, or a key already in memory, takes most of the 14 min away; its machine
-needs at least 256 GiB. Phase 1's points are est. from their count, 384 bytes times the domain's
-size. The phase-2 steps, gnark's single-threaded initialization each, are est. linearly from two
-small runs: one at 224k constraints, where a contribution took 1 s, gives the bits circuit's 27 h,
-the measurement build's 4 h and this circuit's 3 h; one of a 165,765-constraint circuit with one
-lookup commitment, whose phase-2 initialization took 1 min 47 s on an 18-core Mac, gives the
-measurement build's 7 h and this circuit's 5 h.
+needs at least 256 GiB. This circuit's proof, its files already in the page cache, took
+1 min 17.7 s and 19.6 GiB, about 57 s of it reading. Phase 1's points are est. from their count,
+384 bytes times the domain's size. The phase-2 steps, gnark's single-threaded initialization each,
+are est. linearly from two small runs: one at 224k constraints, where a contribution took 1 s,
+gives the bits circuit's 27 h, the measurement build's 4 h and this circuit's 1.5 h; one of a
+165,765-constraint circuit with one lookup commitment, whose phase-2 initialization took
+1 min 47 s on an 18-core Mac, gives the measurement build's 7 h and this circuit's 2.6 h.

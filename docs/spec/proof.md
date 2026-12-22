@@ -793,16 +793,18 @@ Key.vk    α G1, β G2, γ G2, δ G2, IC0 G1, IC1 G1, IC2 G1, G G2, GσNeg G2   
 A, B and C are Groth16's; β, γ and δ are as the setup stores them, not negated. D is the circuit's
 one commitment, gnark's Pedersen commitment (BSB22) to the values its lookups check and their
 counts, and PoK is D's proof of knowledge. G and GσNeg = −σ·G are the commitment's key, σ its
-secret. The circuit's public inputs are, in order:
+secret. The circuit's one public input is `d`, and its commitment adds a second to the check, `h`;
+IC1 and IC2 are theirs, in order:
 
 - `d`, the statement digest: SHA-256 of `apogee-vm/eth/v1` ‖ `fam` ‖ the identity ‖ the input's
   length, 308, as a big-endian `u32` ‖ the input ‖ the journal, `fam` and the identity 64 bytes
   each, with its top three bits cleared (`wrap/digest.go`);
 - `h = SHA-256(D) mod r`, over D's 64 bytes, x then y (64 zero bytes for the point at infinity),
-  `r` the order of BN254's scalar field. The lookups' challenge is drawn from `h` inside the
-  circuit, so D fixes what they check before it is drawn. A verifier computes `h` itself; no
-  caller supplies it. The Go prover hashes D the same way, by gnark's
-  `WithProverHashToFieldFunction(sha256.New())`, not by gnark's default hash to field.
+  `r` the order of BN254's scalar field. The lookups' challenges are drawn from `h` inside the
+  circuit, `h` itself for the range checks and `h²` for the tables of d's SHA-256, so D fixes what
+  they check before either is drawn. A verifier computes `h` itself; no caller supplies it. The
+  Go prover hashes D the same way, by gnark's `WithProverHashToFieldFunction(sha256.New())`, not
+  by gnark's default hash to field.
 
 With `L = IC0 + d·IC1 + h·IC2 + D`, a verifier accepts when both checks hold:
 
@@ -812,19 +814,27 @@ e(D, GσNeg)·e(PoK, G) = 1                   PoK = σ·D
 ```
 
 The second holds, under BSB22's knowledge assumption, only for a D made from the committed wires'
-bases in the proving key: it binds D, and the challenge drawn from it, to the wires the circuit
+bases in the proving key: it binds D, and the challenges drawn from it, to the wires the circuit
 checks. The two checks are two pairing calls, as gnark's own exported verifier makes them, or one
-with a random `ρ`: `ρ` is SHA-256 of the 384 bytes and `d`, mod `r`, drawn after every point is
-fixed, and the verifier accepts when `E₁·E₂^ρ = 1`, `E₁` and `E₂` the two products. The pairing's
-target group has prime order `r`, so where `E₂ ≠ 1` exactly one `ρ` below `r` passes, which `q`
-hashes find with probability at most `q·2^−253.4` (random oracle); where `E₂ = 1` the check is
-`E₁ = 1`. Multiplied without `ρ`, the two are unsound: where `G = γ`, as in every key the ceremony
-seals, PoK + (d′ − d)·IC1 in place of PoK moves an honest proof for `d′` to any `d`. `wrap export`
-refuses a key of other than one commitment, three IC points and no public input committed, and a
-key with any of its nine points at infinity: IC1 is there when `d` is in no constraint, and then
-every `d` passes. `host json` refuses a key of other than 28 words and a proof of other than 384
-bytes. Before the range checks were lookups the proof was A ‖ B ‖ C, 256 bytes, the key α to IC1,
-18 words, and the check the first alone, with `L = IC0 + d·IC1`.
+with a random `ρ`: `ρ` is SHA-256 of the 384 bytes then `d`'s 32, big-endian, mod `r`, drawn after
+every point is fixed, and the verifier accepts when `E₁·E₂^ρ = 1`, `E₁` and `E₂` the two
+products. The pairing's target group has prime order `r`, so where `E₂ ≠ 1` exactly one `ρ` below
+`r` passes, which `q` hashes find with probability at most `q·2^−253.4` (random oracle); where
+`E₂ = 1` the check is `E₁ = 1`. Multiplied without `ρ`, the two are unsound: where `G = γ`, as in
+every key the ceremony seals, PoK + (d′ − d)·IC1 in place of PoK moves an honest proof for `d′` to
+any `d`. `wrap export` refuses a key of other than one commitment, three IC points and no public
+input committed, and a key with any of its nine points at infinity: IC1 is there when `d` is in no
+constraint, and then every `d` passes. `host json` refuses a key of other than 28 words and a proof
+of other than 384 bytes. Before the range checks were lookups the proof was A ‖ B ‖ C, 256 bytes,
+the key α to IC1, 18 words, and the check the first alone, with `L = IC0 + d·IC1`.
+
+**Gas.** The Suite's verifier, `ApogeeVerifier`, makes the two checks as one call with `ρ`. Under
+a dev setup's key, as `wrap/verifier.json` holds, it makes six pairs: 283,247 gas a check of
+`wrap/vector.json`, and 300,930 at the largest journal the vault sends, of 224 withdrawals, as
+measured by the Suite's `testGasApogeeVerifier`. Under a key whose G is γ, as a ceremony's, it adds
+ρ·PoK to L and makes five: est. 249,537, the five-pair path measured on a stand-in key, since a
+check's gas follows its pairs and its statement's length, not the circuit's size. The proof's 384
+bytes of call data add at most 6,144 gas, at 16 a byte.
 
 ## 11. The soundness error
 
@@ -906,13 +916,15 @@ its leaves, and its joins and merges as its tree has them at `F`, counted level 
 ([pcs.md](pcs.md) §9), and 45 over `|E|` a merge, one a claim it takes but the first: each of the
 top's batches' and its journal's. Its `(ρ*, s*)` is opened, not evaluated, so the Ethereum
 pathway's error is `ε_tree + ε_W`, beside the Groth16 proof's own (§10.5). That proof rests on
-Groth16's and BSB22's assumptions, and adds two terms far below these: its lookups' check at a
-challenge drawn from `h`, est. below `2^−200` for each D a prover hashes (basis: a log-derivative
+Groth16's and BSB22's assumptions, and adds two terms far below these: its lookups' checks at
+challenges drawn from `h`, est. below `2^−200` for each D a prover hashes (basis: a log-derivative
 check's bad challenges are at most a small multiple of its lookups and table entries, est. about
-`2^24` here, out of `r` ≈ `2^253.6`: 14.7M lookups for the op list's 2.6M range checks of two bits
-or more and d's 72,096 bytes, and 0.65M for d's SHA-256's chunks and spreads, into 0.42M table
+`2^22` here, out of `r` ≈ `2^253.6`: the circuit, 14,618,544 constraints in a domain of `2^24` as
+measured on the dev server at e2ccee2, makes est. 3,097,164 lookups for the op list's 651,608 range
+checks of two bits or more and d's 72,096 byte and carry checks, by its range checker's cost model
+over a count of the list, and est. 0.65M for d's SHA-256's chunks and spreads, into est. 0.42M table
 entries; d's pairs, a value and its spread compressed by a second challenge drawn from the first,
-meet a row by chance below `2^−218` more, 0.43M pairs against at most 65,536 rows each); and,
+meet a row by chance below `2^−218` more, est. 0.43M pairs against at most 65,536 rows each); and,
 where its two pairing checks are made as one, `2^−253.4` for each `ρ` a prover hashes.
 
 **What dominates.** In every tree measured so far the memory argument led, then LogUp's `g`, then

@@ -629,12 +629,13 @@ and at the terminal its range-checked response coefficients. At W's size:
 | terminal: `m = 1024`, `n_A = 10`, 65,536 coefficients | — | 20 | 32 |
 | **total** | **102,016** | **234** | **1,469** |
 
-The prices are DA2 §3's plain figures: a reduced `F_{p²}` product 270; a proof lane absorbed
-canonical 176 (130, and a sixth of a 276-constraint permutation); a challenge 900; a coordinate
-5,784 (a permutation, the 254-bit split's 508, and DA1's 5,000 for the unranking); a `w`-bit range
-check `w + 1`.
+The prices are DA2 §3's plain figures, from before the circuit checked its ranges by lookup: a
+reduced `F_{p²}` product 270; a proof lane absorbed canonical 176 (130, and a sixth of a
+276-constraint permutation); a challenge 900; a coordinate 5,784 (a permutation, the 254-bit split's
+508, and DA1's 5,000 for the unranking); a `w`-bit range check `w + 1`, bit by bit. At those prices
+the planner estimates:
 
-| part | constraints |
+| part | constraints, est. |
 | --- | --- |
 | scans, 102,016 × 270 | 27.5M |
 | coordinates, 1,469 × 5,784 | 8.5M |
@@ -645,7 +646,19 @@ check `w + 1`.
 
 This replaces the design's estimate of 27–36M. The root's outer slices stay 32 blocks wide, since
 the shards' and the key's commitments fix them. They are 46,320 of the root's scanned elements,
-12.5M; slices of 4 blocks would cut about 10.9M, but they need commitments shaped for layer 256.
-The coordinates cost 5,784 here against the design's 4,500. The design also left the terminal's
-lanes uncounted. Akita-R's schedule on the same batch costs 56.7M under the same prices.
+est. 12.5M; slices of 4 blocks would cut est. 10.9M, but they need commitments shaped for layer
+256. The coordinates cost 5,784 here against the design's 4,500. The design also left the
+terminal's lanes uncounted. Akita-R's schedule on the same batch costs est. 56.7M under the same
+prices.
+
+**Estimated, not measured.** The planner's figures above are estimates at those bit-by-bit
+prices, not counts of the circuit as built, and even bit by bit they fell far short: at bbcf4d0,
+when every range check was bit by bit, the whole circuit measured 260,986,266 constraints on the
+dev server, est. 237.2M of them the opening's, about five times the 48.8M above (basis: a count of
+bbcf4d0's op list, each op priced as the compile prices it; its opening's ops, its other ops and
+d's SHA-256 sum to the measured total). The circuit as built checks its ranges by lookup
+([proof.md](proof.md) §10.5), and measured 14,618,544 constraints in all on the dev server at
+e2ccee2, in a domain of `2^24` = 16,777,216 with 2,158,672 to spare ([tools.md](../tools.md) §11);
+its opening's share of them was not counted apart. Re-price the planner against the circuit's count
+at full size before any change to the shape it picks for the wrap step's opening (G4).
 
