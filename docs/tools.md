@@ -398,11 +398,11 @@ an absolute path. What each step measured is in the table after them.
    file's SHA-256 against the release's `verifier.json` before first use and hands the three paths
    to `host::eth::prove` (`host::eth::Prover`). The call starts `wrap wait` before it proves the
    wrap step, so the Go prover loads the circuit and the key while the wrap step is proved and
-   holds them in memory beside it, est. 11 to 16 GiB more at that time, not yet measured. Once the
-   wrap step is proved and its op list built for the data tape, the call writes the batch's data
-   tape and record, about 9 MB, to a directory under `TMPDIR`, which it removes, and hands them
-   over with a newline on the Go prover's stdin; on any path out before the proof it kills the Go
-   prover and reaps it.
+   holds them in memory beside it: 13.4 GiB more at that time, measured on the dev server at
+   67bec84 in a Prover Host's Production batch at 8 shards in flight. Once the wrap step is proved
+   and its op list built for the data tape, the call writes the batch's data tape and record, about
+   9 MB, to a directory under `TMPDIR`, which it removes, and hands them over with a newline on the
+   Go prover's stdin; on any path out before the proof it kills the Go prover and reaps it.
 
 The heavy test `recursion --test wrap` (`a_final_proof_wraps`) writes `w.ops`, `w.data` and
 `w.record` to `target/tmp/wrap`; given `APOGEE_WRAP=$W`, holding `wrap`, `w.circuit` and a dev
@@ -464,7 +464,12 @@ held the op list, 12,099,844 ops; the walk took 31.6 s on an 18-core Mac, est. 3
 server. The rest was reading the circuit, 5.82 s, the key, est. 6 to 13 s, and the op list, 2.41 s
 at most. The table's `prove` rows, and these, are measured from a `prove` that took the op list.
 `prove` builds the witness from the circuit's inputs alone, 0.18 s on the same Mac, the same
-witness bytes, and reads no op list. Phase 1's points are est. from their count, 384 bytes times
+witness bytes, and reads no op list. On the dev server at 67bec84, the echo batch's files in the page
+cache, it took 34.0 s and 19.2 GiB, about 13 s of it before gnark's solver, where v3.0.0-alpha's
+`wrap`, given the op list, took 1 min 17.9 s and 20.0 GiB; and the heavy test with `APOGEE_WRAP`,
+which starts `wrap wait` before the wrap step, took 10 min 34.1 s and 61.2 GiB, the table's 11 min
+43.0 s and 55.6 GiB before. Its peak is the test's own process, not the Go prover's beside it; what
+raised it was not isolated. Phase 1's points are est. from their count, 384 bytes times
 the domain's size. The phase-2 steps, gnark's single-threaded initialization each,
 are est. linearly from two small runs: one at 224k constraints, where a contribution took 1 s,
 gives the bits circuit's 27 h, the measurement build's 4 h and this circuit's 1.5 h; one of a
