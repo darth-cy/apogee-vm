@@ -2,6 +2,7 @@
 //! §6.7): small batches under P2BN254 with W's prefix group, as `pcs`' own
 //! Akita-G suite builds them, against `pcs_verify::verify_g`.
 
+mod canon;
 #[path = "../../pcs/tests/common/mod.rs"]
 mod common;
 mod whole;
@@ -87,9 +88,9 @@ fn native(g: &G, proof: &Proof) -> Result<(), pcs::Error> {
 /// A list, its data tape and W's whole list of it.
 type Built = (Vec<Op>, Vec<u64>, Vec<Op>);
 
-/// The list of `proof`'s check, its data tape, the claims on it first, and
-/// W's whole list of it (`Ops::whole`); or the plan's refusal.
-fn build(g: &G, proof: &Proof) -> Result<Built, String> {
+/// The list of `proof`'s check, the claims on it first, with its data tape,
+/// as recorded; or the plan's refusal.
+fn planned(g: &G, proof: &Proof) -> Result<Ops, String> {
     let mut o = Ops::new();
     let sp = o.fresh();
     let ext = |o: &mut Ops, xs: &[Fp2]| -> Vec<X> {
@@ -119,6 +120,13 @@ fn build(g: &G, proof: &Proof) -> Result<Built, String> {
     let setup = g.batch.setup.prefix();
     verify_g(&mut o, sp, setup, &sh, claims, Some((&rho, s)), proof)
         .map_err(|e| format!("plan: {e:?}"))?;
+    Ok(o)
+}
+
+/// The list of `proof`'s check, its data tape, the claims on it first, and
+/// W's whole list of it (`Ops::whole`); or the plan's refusal.
+fn build(g: &G, proof: &Proof) -> Result<Built, String> {
+    let o = planned(g, proof)?;
     let data = o.data().to_vec();
     let mut whole = o.clone();
     whole.whole();
@@ -340,4 +348,34 @@ fn the_whole_list_drops_only_what_no_check_needs() {
     assert!(held.as_ref().is_ok_and(|&n| n > 0), "{held:?}");
     assert_eq!(ops::decode(&ops::encode(&whole)).as_ref(), Some(&whole));
     assert!(ops::eval(&whole, &data, &[]).is_ok());
+}
+
+/// **The pruning pass keeps every check below `p` here.** The checks that
+/// a value is below `p` (`canon`), counted before and after the wrap step's
+/// pruning pass (`Ops::whole`) over the ties the builder records: all
+/// 24,692 kept, among them the 9 tied to a reduction's quotient, a looser
+/// rule (any `RANGE(x, 64)` of an `ADD`) finding as many; the 660 range
+/// checks it drops, all tied, are a quotient's and a remainder's of each of
+/// 330 reductions no kept op reads. A pass that drops a tied check below
+/// `p` fails here, as one that keeps other than its rule does.
+#[test]
+fn the_pruning_pass_keeps_every_check_below_p() {
+    let g = honest();
+    let (c, _) = canon::Canon::of(planned(g, &g.proof).unwrap());
+    print!("{c}");
+    assert_eq!(c.below_p, [24_692, 24_692], "checks below p");
+    let tied = c.tied_below_p;
+    assert_eq!(tied, [9, 9], "checks below p tied to a reduction");
+    assert_eq!(c.looser, c.below_p, "the looser rule");
+    assert_eq!(c.ops, [3_905_264, 3_897_229], "ops");
+    let dropped = [
+        (canon::Kind::Quotient, 330, 330),
+        (canon::Kind::Remainder, 330, 330),
+    ];
+    assert_eq!(
+        c.dropped(),
+        dropped,
+        "range checks dropped: kind, all, tied"
+    );
+    c.hold();
 }

@@ -320,6 +320,7 @@ fn two_blocks_of_a_class_give_one_list() {
 
 // -- W's whole list -----------------------------------------------------------------
 
+mod canon;
 mod whole;
 
 use constants::family::POSEIDON2_ROUNDS as ROUNDS;
@@ -331,12 +332,8 @@ use verifier_core::{Commitment, FamilyCircuit};
 /// standing in as checks every value passes, each read held equal to
 /// itself: the batch transcript's next challenge, each shard's claims and
 /// commitment lanes, and the record's `ρ*` and `s*`; marked W's whole check
-/// (`Ops::whole`) where `whole`. The list and its data tape.
-fn read(
-    vk: &VerifyingKey,
-    block: &BlockProof,
-    whole: bool,
-) -> Result<(Vec<Op>, Vec<u64>), VerifyError> {
+/// (`Ops::whole`) where `whole`. The list's builder, the list recorded.
+fn reading(vk: &VerifyingKey, block: &BlockProof, whole: bool) -> Result<Ops, VerifyError> {
     let mut o = Ops::new();
     if whole {
         o.whole();
@@ -352,6 +349,16 @@ fn read(
         let d = o.sub(x, x);
         o.assert_zero(d, VerifyError::Malformed("a read"));
     }
+    Ok(o)
+}
+
+/// [`reading`]'s list as [`Ops::finish`] leaves it, and its data tape.
+fn read(
+    vk: &VerifyingKey,
+    block: &BlockProof,
+    whole: bool,
+) -> Result<(Vec<Op>, Vec<u64>), VerifyError> {
+    let o = reading(vk, block, whole)?;
     let data = o.data().to_vec();
     Ok((o.finish(), data))
 }
@@ -404,6 +411,37 @@ fn the_whole_list_drops_only_what_no_check_needs() {
         moved[j] += 1;
         assert!(ops::eval(&whole, &moved, &RECORD).is_err(), "lane {j}");
     }
+}
+
+/// **The pruning pass drops a check below `p` only with its reduction.**
+/// In the statement's list, Akita-G's reads standing in, the wrap step's
+/// pruning pass (`Ops::whole`) drops what no check needs, the hashes
+/// (seals) of blobs the node programs make again among it, and with it the
+/// reductions no kept op reads: their quotients' and remainders' checks,
+/// 582 of each, and 232 of the 339 checks below `p` tied to a reduction,
+/// each on a value no kept op reads (`canon`). It drops no other check
+/// below `p`. The wrap step's full-size list holds a statement's check as
+/// well, and the heavy test (`tests/wrap.rs`) holds it to the same.
+#[test]
+fn the_pruning_pass_drops_a_check_below_p_only_with_its_reduction() {
+    use canon::Kind::{BelowP, Quotient, Remainder};
+    let (vk, block) = fixture(|_| {});
+    let (c, _) = canon::Canon::of(reading(&vk, &block, true).unwrap());
+    print!("{c}");
+    assert_eq!(c.below_p, [3_437, 3_205], "checks below p");
+    let tied = c.tied_below_p;
+    assert_eq!(tied, [339, 107], "checks below p tied to a reduction");
+    let dropped = [
+        (BelowP, 232, 232),
+        (Quotient, 582, 582),
+        (Remainder, 582, 582),
+    ];
+    assert_eq!(
+        c.dropped(),
+        dropped,
+        "range checks dropped: kind, all, tied"
+    );
+    c.hold();
 }
 
 /// A commitment of `shape`'s shape, its lanes `from`, `from + 1` and on.
