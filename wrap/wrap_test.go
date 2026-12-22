@@ -853,6 +853,11 @@ func TestEndToEnd(t *testing.T) {
 	}
 	pub, _ := witnessOf(t, list, len(rec), true, wits[0][0], rec, d).Public()
 	checked(t, vk, words, proof, pub, d)
+	// The Suite tells a one-machine setup's key from a ceremony's by its shape (server/cores.js devSetup): here the
+	// commitment key's G, words 20 to 23, is not γ, words 6 to 9, as gnark's Setup draws G at random.
+	if bytes.Equal(words[6*32:10*32], words[20*32:24*32]) {
+		t.Error("the one-machine setup's key has G = γ: the Suite would take it for a ceremony's on any chain")
+	}
 	flipped := slices.Clone(journal)
 	flipped[0] ^= 1
 	if ethAccepts(words, proof, new(big.Int).Add(d, big.NewInt(1))) ||
@@ -951,6 +956,10 @@ func TestCeremony(t *testing.T) {
 	checked(t, vk, words, b, pub, d)
 	if ethAccepts(words, b, new(big.Int).Add(d, big.NewInt(1))) {
 		t.Error("the ceremony's key's equations with d + 1")
+	}
+	// The ceremony's key's shape, which the Suite's devSetup reads: G = γ, both G2's generator (mpcsetup's Seal).
+	if !bytes.Equal(words[6*32:10*32], words[20*32:24*32]) {
+		t.Error("the ceremony's key has G ≠ γ: the Suite would refuse it as a one-machine setup's on Ethereum mainnet")
 	}
 	srs.G1.Tau[1] = srs.G1.Tau[2]
 	if writePtau(at("ptau"), &srs, uint32(bits.TrailingZeros64(n))) != nil ||
