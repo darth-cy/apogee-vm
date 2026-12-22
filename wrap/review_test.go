@@ -411,7 +411,7 @@ func hOfGnark(d curve.G1Affine) *big.Int {
 func endToEnd(t *testing.T, dir string, list []op, data, rec []uint64, ccs *cs.R1CS, fixed, input, journal []byte,
 	kind string) vectorOut {
 	at := func(name string) string { return filepath.Join(dir, name) }
-	d, _ := new(big.Int).SetString(strings.TrimSpace(cli(t, "prove", at("circuit"), at("pk"), at("ops"), at("data"),
+	d, _ := new(big.Int).SetString(strings.TrimSpace(cli(t, "prove", at("circuit"), at("pk"), at("data"),
 		at("record"), at("proof")))[2:], 16)
 	proof, _ := os.ReadFile(at("proof"))
 	vk := new(bn254.VerifyingKey)

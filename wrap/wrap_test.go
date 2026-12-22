@@ -821,7 +821,7 @@ func TestEndToEnd(t *testing.T) {
 		}
 		return b
 	}
-	for name, b := range map[string][]byte{"ops": encode(list), "data": u64s(wits[0][0]), "record": u64s(rec)} {
+	for name, b := range map[string][]byte{"data": u64s(wits[0][0]), "record": u64s(rec)} {
 		if err := os.WriteFile(at(name), b, 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -830,8 +830,8 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	cli(t, "setup", at("circuit"), at("pk"), at("vk"))
-	d, _ := new(big.Int).SetString(strings.TrimSpace(cli(t, "prove", at("circuit"), at("pk"), at("ops"), at("data"),
-		at("record"), at("proof")))[2:], 16)
+	d, _ := new(big.Int).SetString(strings.TrimSpace(cli(t, "prove", at("circuit"), at("pk"), at("data"), at("record"),
+		at("proof")))[2:], 16)
 	proof, _ := os.ReadFile(at("proof"))
 	vk := new(bn254.VerifyingKey)
 	if err := load(at("vk"), vk); err != nil {

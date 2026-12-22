@@ -6,11 +6,11 @@
 //!
 //! `list` proves the guest's batch over the input and advice files to its
 //! final proof, then W over it (`host::eth::list`), and writes in `<dir>`
-//! W's op list, `w.ops`, and the batch's data tape and record, `w.data` and
-//! `w.record`, the reference `wrap prove` proves; it prints `fam`, read back
-//! from `w.record`, as `0x` and 128 lowercase hex digits. Heavy: the dev
-//! server's. The input is the vault's 308 bytes, which alone the circuit
-//! takes.
+//! W's op list, `w.ops`, which `wrap compile` compiles, and the batch's data
+//! tape and record, `w.data` and `w.record`, which `wrap prove` proves, the
+//! reference proof; it prints `fam`, read back from `w.record`, as `0x` and
+//! 128 lowercase hex digits. Heavy: the dev server's. The input is the
+//! vault's 308 bytes, which alone the circuit takes.
 //!
 //! `json` reads `<dir>`'s `w.export`, what `wrap export` printed, its key's
 //! 28 words, and `w.record` and `w.proof`, `wrap prove`'s proof of it, 384
