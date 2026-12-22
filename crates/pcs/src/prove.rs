@@ -16,7 +16,7 @@ use pcs_verify::ring::{
     digit_top, digits, eval, fp, full_digits, lift, mul_acc, powers, psi, Sparse,
 };
 use pcs_verify::sample::fold_challenges;
-use pcs_verify::setup::{setup_eval, sigma_direct, weight_dense, SetupClaim};
+use pcs_verify::setup::{setup_eval, weight_dense, SetupClaim};
 use pcs_verify::verify::{
     batch_weights, challenges, eq_at, leaves, levels, log2_ceil, node_sum, pack_claims, pack_lanes,
     rice_encode, rice_k, successor_shape, terminal_weight, tree,
@@ -888,7 +888,7 @@ fn fold(t: &mut Transcript, setup: &[Fp], s: &Schedule, h: usize, groups: &[Inpu
         let (local, _) = pcs_verify::contract::contract(&public, &eq_rows, &r2, binding);
         let sigma = match s.profile {
             Profile::R => scan.sigma,
-            Profile::G => sigma_direct(&public, &eq_rows, &r2),
+            Profile::G => pcs_verify::setup::sigma_direct(&public, &eq_rows, &r2),
         };
         assert_eq!(
             local + sigma,
