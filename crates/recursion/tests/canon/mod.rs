@@ -325,6 +325,12 @@ fn renumbered(before: &[Op], kept: &[bool], after: &[Op]) -> Result<(), String> 
 pub struct Canon {
     pub ops: [usize; 2],
     pub ranges: [usize; 2],
+    /// The checks, range and equality.
+    pub checks: [usize; 2],
+    /// The quotient hints, `DIV`s, and of them the quotients by `p`: a
+    /// reduction's, a zero check's or a base-`p` digit's.
+    pub divs: [usize; 2],
+    pub divs_by_p: [usize; 2],
     /// Range checks by their width in bits.
     pub widths: BTreeMap<u32, [usize; 2]>,
     /// Range checks by kind: before and after, then the tied ones of them
@@ -342,8 +348,13 @@ pub struct Canon {
     /// Ties the printout names that are no check of the list, and quotients
     /// it names that are no quotient by `p`: none, where it is read right.
     pub strays: [usize; 2],
-    /// Checks the pass drops that no tie names: none, by its rule.
-    pub untied_dropped: usize,
+    /// The checks the pass drops beyond the tied ones its rule drops, from
+    /// its own list: its checks before less its checks after, less the tied
+    /// checks before less those its rule keeps. Its rule drops tied checks
+    /// alone, so where the pass keeps what its rule keeps this is how many
+    /// checks no tie names it drops, none; elsewhere it is how far its count
+    /// of checks is off its rule's.
+    pub beyond_rule: i64,
     /// Checks below `p` the pass drops whose value a kept op reads.
     pub read_dropped: usize,
     /// Whether the pass keeps what its rule keeps, op for op, over the ties
@@ -372,9 +383,19 @@ impl Canon {
         for op in before.iter().zip(&kept).filter(|k| *k.1).map(|k| k.0) {
             reads(op).into_iter().for_each(|w| read[w as usize] = true);
         }
+        let checks = |l: &[Op]| l.iter().filter(|op| key(op).is_some()).count();
+        let divs = |v: &View, by_p: bool| {
+            let by = |d: u32| !by_p || Some(d) == v.p;
+            (v.list.iter())
+                .filter(|op| matches!(op, Op::Div(_, d) if by(*d)))
+                .count()
+        };
         let mut c = Canon {
             ops: [before.len(), after.len()],
             ranges: [0; 2],
+            checks: [checks(before), checks(after)],
+            divs: [divs(&vb, false), divs(&va, false)],
+            divs_by_p: [divs(&vb, true), divs(&va, true)],
             widths: BTreeMap::new(),
             kinds: BTreeMap::new(),
             below_p: [0; 2],
@@ -383,21 +404,18 @@ impl Canon {
             looser: [0; 2],
             tied: [0; 2],
             strays: [0; 2],
-            untied_dropped: 0,
+            beyond_rule: 0,
             read_dropped: 0,
             rule: renumbered(before, &kept, after),
         };
-        let checks: HashSet<Key> = before.iter().filter_map(key).collect();
-        c.strays[0] = ties.keys().filter(|k| !checks.contains(*k)).count();
+        let keys: HashSet<Key> = before.iter().filter_map(key).collect();
+        c.strays[0] = ties.keys().filter(|k| !keys.contains(*k)).count();
         for (i, op) in before.iter().enumerate() {
             let tie = key(op).and_then(|k| ties.get(&k));
-            match tie {
-                Some(&q) => {
-                    c.tied[0] += 1;
-                    c.tied[1] += usize::from(kept[i]);
-                    c.strays[1] += usize::from(vb.kind(q) != Kind::Quotient);
-                }
-                None => c.untied_dropped += usize::from(key(op).is_some() && !kept[i]),
+            if let Some(&q) = tie {
+                c.tied[0] += 1;
+                c.tied[1] += usize::from(kept[i]);
+                c.strays[1] += usize::from(vb.kind(q) != Kind::Quotient);
             }
             let Some(kind) = vb.check(op) else { continue };
             let n = c.kinds.entry(kind).or_default();
@@ -432,6 +450,8 @@ impl Canon {
                 c.looser[side] += usize::from(bits == 64 && matches!(v.op(x), Op::Add(..)));
             }
         }
+        let gone = |[b, a]: [usize; 2]| b as i64 - a as i64;
+        c.beyond_rule = gone(c.checks) - gone(c.tied);
         c
     }
 
@@ -443,17 +463,50 @@ impl Canon {
             .collect()
     }
 
-    /// What holds of any list the pass leaves: the ties read are checks of
-    /// the list and name quotients; the pass keeps what its rule keeps; it
-    /// drops no check no tie names, and no check below `p` whose value a
-    /// kept op reads.
+    /// What holds of the lists these tests count, through the pass:
+    /// - the counts find what they count: checks below `p` and quotients by
+    ///   `p`, so the constants `2^64 − p` and `p` are found, and as many
+    ///   checks below `p` as the looser rule finds;
+    /// - the ties read are checks of the list and name quotients by `p`;
+    /// - the pass keeps what its rule keeps, op for op, and so drops no check
+    ///   no tie names, which its rule keeps; counted on its own list, it
+    ///   drops no more checks than the tied ones its rule drops;
+    /// - it drops no check below `p` whose value a kept op reads;
+    /// - each range check it drops is tied, a reduction's own (`Ops::red`):
+    ///   its quotient's, its remainder's, or its value's below `p`. It drops
+    ///   no quotient hint but a reduction's, by `p`, each with its one
+    ///   remainder's check and at least one quotient's: of the checks below
+    ///   `p`, it drops at most the range checks it drops less twice the
+    ///   quotients by `p` it drops.
     pub fn hold(&self) {
+        use Kind::{BelowP, Quotient, Remainder};
+        let found = "the counts find checks below p and quotients by p";
+        assert!(self.below_p[0] > 0 && self.divs_by_p[0] > 0, "{found}");
+        let what = "the looser rule finds as many checks below p";
+        assert_eq!(self.looser, self.below_p, "{what}");
         let what = "ties that are no check of the list, quotients that are no quotient";
         assert_eq!(self.strays, [0, 0], "{what}");
         assert_eq!(self.rule, Ok(()), "the pass keeps what its rule keeps");
-        assert_eq!(self.untied_dropped, 0, "checks dropped that no tie names");
+        let what = "checks dropped beyond the tied ones its rule drops";
+        assert_eq!(self.beyond_rule, 0, "{what}");
         let what = "checks below p dropped whose value a kept op reads";
         assert_eq!(self.read_dropped, 0, "{what}");
+
+        let dropped = self.dropped();
+        for &(kind, all, tied) in &dropped {
+            let own = matches!(kind, BelowP | Quotient | Remainder);
+            let what = format!("range checks of {kind} dropped: {all}, tied {tied}");
+            assert!(own && all == tied, "{what}");
+        }
+        let n = |k: Kind| dropped.iter().find(|d| d.0 == k).map_or(0, |d| d.1);
+        let all: usize = dropped.iter().map(|d| d.1).sum();
+        let ranges = self.ranges[0] - self.ranges[1];
+        assert_eq!(all, ranges, "the range checks dropped, by kind");
+        let reductions = self.divs_by_p[0] - self.divs_by_p[1];
+        let divs = self.divs[0] - self.divs[1];
+        assert_eq!(divs, reductions, "quotient hints dropped, each by p");
+        assert_eq!(n(Remainder), reductions, "a remainder's check a reduction");
+        assert!(n(Quotient) >= reductions, "a quotient's check a reduction");
     }
 }
 
@@ -479,6 +532,9 @@ impl fmt::Display for Canon {
             "CANON: the pass keeps what its rule keeps, op for op: {rule}"
         )?;
         row(f, "ops", self.ops)?;
+        row(f, "checks, range and equality", self.checks)?;
+        row(f, "quotient hints (DIV)", self.divs)?;
+        row(f, "quotient hints by p", self.divs_by_p)?;
         row(f, "range checks", self.ranges)?;
         for (&bits, &n) in &self.widths {
             let s = if bits == 1 { "" } else { "s" };
@@ -512,8 +568,8 @@ impl fmt::Display for Canon {
         )?;
         writeln!(
             f,
-            "CANON: checks dropped that no tie names: {}",
-            self.untied_dropped
+            "CANON: checks dropped beyond the tied ones its rule drops: {}",
+            self.beyond_rule
         )?;
         let read = self.read_dropped;
         writeln!(

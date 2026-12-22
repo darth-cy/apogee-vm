@@ -9,9 +9,9 @@
 //! full list it keeps what its checks need of (`Ops::whole`). Given `wrap`,
 //! `w.circuit` and a dev `w.pk` in `$APOGEE_WRAP` (`docs/tools.md` §11), the
 //! batch's Ethereum proof (`host::eth::prove`), `w.proof`, and `vector.json`
-//! are written beside them. Before it, the list's checks that a value is
-//! below `p` are counted through its pruning pass (`canon`), as lines that
-//! start `CANON:`, written to `w.canon` as well.
+//! are written beside them. Without `$APOGEE_WRAP`, the list's checks that a
+//! value is below `p` are counted through its pruning pass in their place
+//! (`canon`), as lines that start `CANON:`, written to `w.canon` as well.
 
 mod canon;
 mod whole;
@@ -132,17 +132,24 @@ fn whole_holds(vk: &VerifyingKey, block: &BlockProof) -> String {
 }
 
 /// **The full-size list keeps every check below `p` a kept op needs**
-/// (`canon`). The wrap step's list of `block`, built anew: its ops, its
-/// range checks by width and by kind, its checks that a value is below `p`
-/// and the ones of them tied to a reduction's quotient, before and after
-/// its pruning pass, printed as lines that start `CANON:` and written to
-/// `w.canon` in `dir`. The list the pass leaves is the shipping release's,
-/// 12,099,844 ops, and byte for byte the `w.ops` this run wrote; the pass
-/// keeps what its rule keeps, over the ties the builder recorded; and it
-/// drops no check below `p` whose value a kept op reads. It does drop those
-/// tied to a reduction no kept op reads, with that reduction, as the
-/// statement's list shows at small size (`tests/statement.rs`): how many is
-/// what the lines report.
+/// (`canon`). The wrap step's list of `block`, built anew: its ops, checks
+/// and quotient hints, its range checks by width and by kind, its checks
+/// that a value is below `p` and the ones of them tied to a reduction's
+/// quotient, before and after its pruning pass, printed as lines that start
+/// `CANON:` and written to `w.canon` in `dir`. What holds of each list
+/// counted holds (`Canon::hold`): the counts find what they count; the pass
+/// keeps what its rule keeps, over the ties the builder recorded; it drops
+/// no check below `p` whose value a kept op reads; and each check it drops
+/// is a reduction's own. The list is the shipping release's: its ops, range
+/// checks and quotient hints before and after the pass are those its run
+/// measured (`w.full`, `w.counts`, at e2ccee2, whose library this is), and
+/// the list the pass leaves is byte for byte the `w.ops` this run wrote. The
+/// pass does drop checks below `p` tied to a reduction no kept op reads, with
+/// that reduction, as the statement's list shows at small size
+/// (`tests/statement.rs`); the lines report how many, at most the 2,978
+/// range checks it drops less twice its 1,134 quotients by `p`, 710. A last
+/// line, `CANON: every check on the counts above passed`, is printed and
+/// written only once all of it holds.
 fn canon_holds(vk: &VerifyingKey, block: &BlockProof, dir: &str) {
     let start = std::time::Instant::now();
     let mut o = Ops::new();
@@ -151,14 +158,24 @@ fn canon_holds(vk: &VerifyingKey, block: &BlockProof, dir: &str) {
     let (c, list) = canon::Canon::of(o);
     let report = format!("{c}CANON: built and counted in {:?}\n", start.elapsed());
     print!("{report}");
-    std::fs::write(format!("{dir}/w.canon"), &report).unwrap();
+    let path = format!("{dir}/w.canon");
+    std::fs::write(&path, &report).unwrap();
     c.hold();
-    assert_eq!(c.ops[1], 12_099_844, "the shipping list's ops");
+    assert_eq!(c.ops, [12_136_531, 12_099_844], "the shipping list's ops");
+    assert_eq!(c.ranges, [1_631_728, 1_628_750], "its range checks");
+    assert_eq!(c.divs, [192_792, 191_658], "its quotient hints");
+    assert!(
+        c.tied_below_p[0] > 0,
+        "its checks below p tied to a reduction"
+    );
     let written = std::fs::read(format!("{dir}/w.ops")).unwrap();
     assert!(
         ops::encode(&list) == written,
         "the list is the w.ops this run wrote"
     );
+    let passed = "CANON: every check on the counts above passed\n";
+    print!("{passed}");
+    std::fs::write(&path, report + passed).unwrap();
 }
 
 #[test]
@@ -230,9 +247,11 @@ fn a_final_proof_wraps() {
         listed(&key, &block).is_err(),
         "the key without its prefix group"
     );
-    canon_holds(w.vk(), &block, dir);
 
+    // The checks below `p` are counted in a run with no Ethereum proof, so a
+    // run that makes one pays nothing for them and is never stopped by them.
     let Some(go) = std::env::var_os("APOGEE_WRAP").map(std::path::PathBuf::from) else {
+        canon_holds(w.vk(), &block, dir);
         return eprintln!("no Ethereum proof: APOGEE_WRAP is unset");
     };
     let prover = host::eth::Prover {
