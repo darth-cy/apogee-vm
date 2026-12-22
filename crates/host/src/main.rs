@@ -14,7 +14,9 @@
 //!
 //! `json` reads `<dir>`'s `w.export`, what `wrap export` printed, its key's
 //! 28 words, and `w.record` and `w.proof`, `wrap prove`'s proof of it, 384
-//! bytes, and writes `<out>/verifier.json` and `<out>/vector.json`.
+//! bytes, and writes `<out>/verifier.json` and `<out>/vector.json`. It
+//! refuses a record whose `fam` is not the code's, `recursion::prove::fam`,
+//! which it builds from the leaf's and the join's setups.
 //!
 //! Exit 1 on a failure, named; 2 on a usage error.
 
@@ -72,6 +74,11 @@ fn json(dir: &Path, out: &Path) -> Result<(), String> {
     let export = String::from_utf8(read(dir.join("w.export"))?).map_err(|e| e.to_string())?;
     let fam = ProgramIdentity(record.fam).to_bytes();
     let key = eth::verifier_json(&export, &fam).map_err(|e| format!("w.export: {e}"))?;
+    let code = recursion::prove::fam().map_err(|e| format!("the code's fam: {e}"))?;
+    if record.fam != code {
+        let (got, code) = (hex(&fam), hex(&ProgramIdentity(code).to_bytes()));
+        return Err(format!("w.record: fam 0x{got}, not the code's, 0x{code}"));
+    }
     for (name, text) in [
         ("verifier.json", key),
         ("vector.json", eth::vector_json(&record, &proof)),

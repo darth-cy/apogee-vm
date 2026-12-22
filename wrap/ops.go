@@ -57,12 +57,16 @@ var magic = []byte("apogee-ops/v1\x00\x00\x00")
 // decode reads the list's file: the magic, the op count, then each op's code, its operands, CONST's 32 bytes and
 // LIN's terms, a u32 wire and a u64 constant each, little-endian. It refuses what §6.7's ops::decode refuses: an
 // unknown code, a constant at or above r, an operand or term that names no earlier wire, a DIV by anything but a
-// nonzero constant below 2^64, and bytes left over.
+// nonzero constant below 2^64, and bytes left over. It also refuses a list of no ops, which ops::decode reads: its
+// circuit would hold d to the record and check nothing else, so a key set up over it would accept any statement.
 func decode(b []byte) ([]op, error) {
 	if !bytes.HasPrefix(b, magic) || len(b) < len(magic)+4 {
 		return nil, errors.New("not an op list")
 	}
 	count := binary.LittleEndian.Uint32(b[len(magic):])
+	if count == 0 {
+		return nil, errors.New("a list of no ops")
+	}
 	b = b[len(magic)+4:]
 	list := make([]op, 0, min(int(count), len(b)))
 	small := map[uint32]bool{} // the wires CONST defines in (0, 2^64)

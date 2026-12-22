@@ -236,6 +236,15 @@ fn a_final_proof_wraps() {
         std::fs::write(format!("{dir}/{name}"), bytes).unwrap();
     }
     drop((list, data, lanes));
+    // The op list is the release's, the one its circuit (`wrap/verifier.json`'s `circuit`) was
+    // compiled from (`docs/tools.md` §11): another list needs another circuit and key.
+    let written = std::fs::read(format!("{dir}/w.ops")).unwrap();
+    let sha = test_support::to_hex(&test_support::sha256(&written));
+    drop(written);
+    assert_eq!(
+        sha, "dd99b739ea9943326800f3edc33456415f2148a546d29c824f68e880a8832e04",
+        "w.ops is the release's op list"
+    );
     let full = whole_holds(w.vk(), &block);
     std::fs::write(format!("{dir}/w.full"), full).unwrap();
     let mut bent = block.clone();

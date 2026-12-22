@@ -442,6 +442,18 @@ pub fn prove_wrap(
     Ok((block, record))
 }
 
+/// `fam`, the admitted digest (`verifier_core::fam_digest`) of the list
+/// [`prove_final`] admits, the leaf's identity and then the join's
+/// (`docs/spec/orchestration.md` §1.5): the `fam` a final proof's journal
+/// and the wrap step's record carry, which a release's `wrap/verifier.json`
+/// names (`docs/tools.md` §11). Heavy: the two setups are built as
+/// [`prove_final`] builds them.
+pub fn fam() -> Result<transcript::Digest, ProveError> {
+    let (leaf, join) = node_setups()?;
+    let admitted = [leaf.identity(), join.identity()];
+    Ok(verifier_core::fam_digest(&admitted))
+}
+
 /// The leaf's and the join's tables, which [`prove_final`] sets up
 /// (`docs/spec/recursion.md` §6.4): the leaf's over the standard pairs at
 /// `K`; the join's, the batch programs over the node statement's pairs at its

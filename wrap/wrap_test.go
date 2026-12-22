@@ -196,6 +196,7 @@ func TestDecode(t *testing.T) {
 		"a PERM's 3rd ahead": {z, {code: opPerm, a: [3]uint32{0, 0, 1}}},
 		"a LIN's term ahead": {z, {code: opLin, a: [3]uint32{1}, terms: []term{{1, 2}}}},
 		"a LIN cut short":    {z, {code: opLin, a: [3]uint32{2}, terms: []term{{0, 2}}}},
+		"no ops":             nil,
 	} {
 		if _, err := decode(encode(list)); err == nil {
 			t.Error(name)
