@@ -2,7 +2,10 @@ name: ci
 
 # The toolchain, its components and the guest target all come from
 # rust-toolchain.toml; rustup installs them on the first cargo invocation.
-# Nothing here names a version, so nothing here can drift from that pin.
+# Go is the version wrap/go.mod's go line names, which setup-go installs
+# exactly (the line itself is a minimum: docs/tools.md §11 step 1). Nothing
+# here names a toolchain's version, so nothing here can drift from those two
+# files.
 
 on:
   push:
@@ -76,3 +79,30 @@ jobs:
       # everything else coming from the template config.
       - name: a guest builds from the template config
         run: cd guests/fib && cargo build --target riscv64imac-unknown-none-elf
+
+  # The Go module in wrap/: the wrap step's Groth16 circuit, its keys and its
+  # prover. Its tests that need none of its variables run here, about 100 s
+  # at a 2 GB peak on an 18-core Mac. Not here: those its variables gate, such
+  # as the review's slow ones and the full-size checks of a release's circuit
+  # (docs/tools.md §11).
+  wrap:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: wrap
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: wrap/go.mod
+          cache-dependency-path: wrap/go.sum
+
+      - name: gofmt and vet
+        run: |
+          go version
+          test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+          go vet .
+
+      - name: test
+        run: go test -count=1 -timeout 30m .

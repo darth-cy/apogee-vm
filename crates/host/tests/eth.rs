@@ -43,8 +43,9 @@ fn hex(bytes: &[u8]) -> String {
 /// files run together as the proof, is answered with them at 384 bytes,
 /// A ‖ B ‖ C ‖ D ‖ PoK's length; refused at 376, and at 256, a proof without
 /// the lookups' commitment; one exiting 1 before its line is refused with
-/// its stderr. Each was given the circuit and the key, and three files in a
-/// temporary directory of their own, gone after the call.
+/// its stderr, and one killed by a signal a second after it starts, with the
+/// signal and its stderr. Each was given the circuit and the key, and three
+/// files in a temporary directory of their own, gone after the call.
 #[test]
 fn the_go_prover_is_a_subprocess_over_files_it_removes() {
     let _one = SPAWNS.lock().unwrap();
@@ -68,6 +69,7 @@ fn the_go_prover_is_a_subprocess_over_files_it_removes() {
         r#"read line && [ -z "$line" ] && cat "$5" "$4" > "$6""#,
     );
     let fails = fake("fails", "echo 'wrap: unsatisfied' >&2; exit 1");
+    let dies = fake("dies", "echo 'wrap: loading' >&2; sleep 1; kill -9 $$");
     let batch = |data| Lanes {
         data: (0..data).collect(),
         record: (1..9).collect(),
@@ -80,6 +82,7 @@ fn the_go_prover_is_a_subprocess_over_files_it_removes() {
         (&joins, batch(39), Err("proof is 376 bytes, not 384")),
         (&joins, batch(24), Err("proof is 256 bytes, not 384")),
         (&fails, batch(40), Err("exit status: 1: wrap: unsatisfied")),
+        (&dies, batch(40), Err("signal: 9 (SIGKILL): wrap: loading")),
     ];
     for (prover, batch, want) in cases {
         match (eth::groth16(prover, batch), want) {

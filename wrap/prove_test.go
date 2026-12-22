@@ -286,3 +286,33 @@ func TestWait(t *testing.T) {
 		noProof()
 	})
 }
+
+// waitLine is the line of the usage that names wait, and an interface: a Prover Host given a wrap runs it with no
+// command, its stdin the null device, as it starts, and starts only if it exits 1 with this line on its stderr
+// (apogee-host's start check; apogee-coordination's row on a release's Ethereum files), since host::eth::prove starts
+// the Go prover as wrap wait and an earlier release's wrap has no wait. A usage that words the line otherwise, its
+// spacing or an argument's name, starts no Prover Host of its release, and a tag cannot move.
+const waitLine = "\n  wait <circuit> <pk> <data> <record> <proof>\n"
+
+// The usage holds waitLine: in this process, and from the CLI, built here with go build and run as a Prover Host runs
+// it, which exits 1 with the usage on stderr.
+func TestUsageNamesWait(t *testing.T) {
+	if err := runWith(nil, strings.NewReader(""), io.Discard); err == nil || !strings.Contains(err.Error(), waitLine) {
+		t.Fatalf("no command: %v", err)
+	}
+	gobin, err := exec.LookPath("go")
+	if err != nil {
+		t.Skip("no go command to build the wrap CLI with")
+	}
+	bin := filepath.Join(t.TempDir(), "wrap")
+	if out, err := exec.Command(gobin, "build", "-buildvcs=false", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	var stderr bytes.Buffer
+	cmd := exec.Command(bin) // stdin the null device
+	cmd.Stderr = &stderr
+	var exit *exec.ExitError
+	if err := cmd.Run(); !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(stderr.String(), waitLine) {
+		t.Fatalf("wrap with no command: %v, its stderr %q", err, stderr.String())
+	}
+}
