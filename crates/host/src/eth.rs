@@ -50,7 +50,7 @@ pub struct Prover {
 }
 
 /// What the Go prover reads beside the circuit and the key: the batch's
-/// data tape and W's record, as lanes.
+/// data tape and the wrap step's record, as lanes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Lanes {
     pub data: Vec<u64>,
@@ -67,10 +67,10 @@ impl Lanes {
     }
 }
 
-/// A release's files of one batch (`host list`, `docs/tools.md` §11): W's
-/// op list as `recursion::ops::encode` writes it, the same for every batch,
-/// which `wrap compile` compiles; and the batch's lanes, which `wrap prove`
-/// proves.
+/// A release's files of one batch (`host list`, `docs/tools.md` §11): the
+/// wrap step's op list as `recursion::ops::encode` writes it, the same for
+/// every batch, which `wrap compile` compiles; and the batch's lanes, which
+/// `wrap prove` proves.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed {
     pub ops: Vec<u8>,
@@ -100,13 +100,14 @@ pub fn setup() -> Result<&'static NodeSetup, String> {
 /// not.
 ///
 /// The Go prover starts first, in `wrap wait`, and loads the circuit and
-/// the proving key while W is proved and its list built ([`lanes`]); the
-/// batch's lanes are then handed over to it, and its proof awaited as
-/// [`groth16`] awaits it. On every path out before its proof, an error's or
-/// a panic's, it is killed and reaped. Its files and the lanes' are in a
-/// directory of their own under `std::env::temp_dir()`, removed on every
-/// path out; `TMPDIR` should name a disk, not memory. While W is proved the
-/// Go prover holds the circuit and the key in memory beside it.
+/// the proving key while the wrap step is proved and its list built
+/// ([`lanes`]); the batch's lanes are then handed over to it, and its proof
+/// awaited as [`groth16`] awaits it. On every path out before its proof, an
+/// error's or a panic's, it is killed and reaped. Its files and the lanes',
+/// about 9 MB, are in a directory of their own under
+/// `std::env::temp_dir()`, removed on every path out. While the wrap step
+/// is proved the Go prover holds the circuit and the key in memory beside
+/// it.
 ///
 /// **The caller vouches for `prover`'s files**: the binary is built from
 /// the release's `wrap/`, and the circuit's and the proving key's SHA-256
@@ -145,9 +146,10 @@ fn built(
     Ok((o, record))
 }
 
-/// A release's files of `top` (`host list`): W's proof and its whole list
-/// ([`built`]), the list as `recursion::ops::akita::wrap` leaves it once it
-/// keeps what its checks need (`Ops::finish`), encoded; and the lanes.
+/// A release's files of `top` (`host list`): the wrap step's proof and its
+/// whole list (`built`), the list as `recursion::ops::akita::wrap` leaves
+/// it once it keeps what its checks need (`Ops::finish`), encoded; and the
+/// lanes.
 pub fn list(
     top: &FinalProof,
     input: &[u8],
@@ -201,7 +203,8 @@ struct Go {
 impl Go {
     fn start(prover: &Prover) -> Result<Go, String> {
         let dir = Scratch::new().map_err(|e| format!("a temporary directory: {e}"))?;
-        let stderr = File::create(dir.0.join("w.stderr")).map_err(|e| format!("W's files: {e}"))?;
+        let stderr = File::create(dir.0.join("w.stderr"))
+            .map_err(|e| format!("the Go prover's files: {e}"))?;
         let file = |name| dir.0.join(name);
         let child = Command::new(&prover.binary)
             .arg("wait")
@@ -225,7 +228,7 @@ impl Go {
     fn prove(mut self, lanes: Lanes) -> Result<[u8; PROOF_BYTES], String> {
         lanes
             .write(&self.dir.0)
-            .map_err(|e| format!("W's files: {e}"))?;
+            .map_err(|e| format!("the Go prover's files: {e}"))?;
         drop(lanes);
         // A prover that has exited already, its circuit or key refused, has
         // closed its end: its exit status and stderr below say why.

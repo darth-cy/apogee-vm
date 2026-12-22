@@ -130,8 +130,8 @@ fn fam() -> transcript::Digest {
 
 /// **The release's `fam` is the code's**: `wrap/verifier.json`'s `fam` is
 /// the digest of the identities `prove_final` admits, built from the code
-/// (`docs/tools.md` §11), so a change to what a final proof admits fails
-/// here until the release's files are made anew.
+/// (`docs/tools.md` §11), so a change to the leaf's or the join's identity
+/// fails here until the release's files are made anew.
 #[test]
 fn the_release_fam_is_the_codes() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../wrap/verifier.json");

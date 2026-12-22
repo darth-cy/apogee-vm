@@ -138,10 +138,11 @@ func prove(ccs *cs.R1CS, pk groth16.ProvingKey, data, record []uint64) (*bn254.P
 
 // assignment is the witness's Circuit of a circuit of so many secret inputs that compile made: d, then the data
 // lanes, then the record's, assigned (Circuit.assign). The record's lanes are its last secret inputs, as many as
-// record has: W's 2,456 (recordLanes), as every record host::eth writes has. The data lanes are the rest, the lanes
-// its list reads (inputs), as newCircuit makes them. It has no op list, so gnark's NewWitness, which walks every
-// field of a Circuit but those tagged gnark:"-", walks no op: the inputs and their order are the same as newCircuit's
-// over the list, and so are the witness's bytes. Never compile it: without its list, Define would check d alone.
+// record has: the wrap step's 2,456 (recordLanes), as every record host::eth writes has. The data lanes are the
+// rest, the lanes its list reads (inputs), as newCircuit makes them. It has no op list, so gnark's NewWitness, which
+// walks every field of a Circuit but those tagged gnark:"-", walks no op: the inputs and their order are the same as
+// newCircuit's over the list, and so are the witness's bytes. Never compile it: without its list, Define would check
+// d alone.
 func assignment(secret int, data, record []uint64, d *big.Int) (*Circuit, error) {
 	if secret < len(record) {
 		return nil, fmt.Errorf("a circuit of %d secret inputs, fewer than the record's %d lanes", secret, len(record))

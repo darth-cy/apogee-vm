@@ -205,6 +205,13 @@ fn a_final_proof_wraps() {
     );
     assert_eq!(record.identity, top.claim.identity, "the claim's identity");
     assert_eq!(record.journal, journal, "the app's journal");
+    // The record carries the code's `fam`, the one `wrap/verifier.json` names
+    // (`crates/host/tests/eth.rs`'s `the_release_fam_is_the_codes`).
+    assert_eq!(
+        record.fam,
+        recursion::prove::fam().expect("the node setups"),
+        "the record's fam is recursion::prove::fam's"
+    );
 
     let mut other = block.clone();
     other.statement.input[4 + 8 * 72] ^= 1;

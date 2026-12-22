@@ -266,11 +266,10 @@ A core release carries two files in `wrap/`, beside the Go module: `verifier.jso
 values its lookups check ([proof.md](spec/proof.md) §10.5). `fam` is the 64 bytes of the digest of
 the admitted identities, `circuit` and `proving_key` the SHA-256 of the compiled circuit and of the
 proving key. A Prover Host proves a batch through `host::eth::prove` ([proof.md](spec/proof.md)
-§10.5): the Go prover started first, `wrap wait`, a subprocess, which loads the circuit and the
-proving key while W is proved over the final proof and W's check built as an op list; then the
-batch's data tape and record handed to it, and 384 bytes out, A ‖ B ‖ C ‖ D ‖ PoK: Groth16's three
-points, then the commitment and its proof of knowledge. `host json` refuses the form from before
-the range checks were lookups, a key of 18 words and a proof of 256 bytes.
+§10.5): its Groth16 proof is the Go prover's, `wrap wait`, a subprocess (step 7), 384 bytes,
+A ‖ B ‖ C ‖ D ‖ PoK: Groth16's three points, then the commitment and its proof of knowledge.
+`host json` refuses the form from before the range checks were lookups, a key of 18 words and a
+proof of 256 bytes.
 
 The steps, in order, on the dev server, from the repository's root, in a working directory `$W`,
 an absolute path. What each step measured is in the table after them.
@@ -323,11 +322,13 @@ an absolute path. What each step measured is in the table after them.
    commands are the same with the lookups. None of the four has run at full size: measure
    `p2-init` on the dev server before a ceremony is scheduled. Only a release whose key is the
    ceremony's is for Ethereum mainnet: operators enable no other for Production there (W10).
-   The Suite refuses, for Production on any chain but Sepolia and 31337, a release whose key is a
-   dev setup's, one whose G is not γ ([proof.md](spec/proof.md) §10.5), with 409 `dev_key`. The
-   check reads the key's shape, gnark's `setup` drawing G apart from γ and its ceremony setting
-   both to G2's generator (`TestEndToEnd` and `TestCeremony` hold both), so a key made with G = γ
-   passes it: the ceremony's transcript is what shows a key is the ceremony's.
+   A key `setup` makes on one machine has G ≠ γ, as gnark's `Setup` draws G at random, and a key
+   `p2-final` seals has G = γ, both G2's generator ([proof.md](spec/proof.md) §10.5;
+   `TestEndToEnd` and `TestCeremony` hold both). The Suite refuses a key of the first shape for
+   Production on any chain but Sepolia and the local test chain, 31337, with 409 `dev_key`
+   (apogee-coordination's chain configuration). The shape tells `setup`'s keys from `p2-final`'s,
+   not a ceremony of many contributors from one machine's run of the p2 steps, so what operators
+   enable for Production stays the gate.
 
 5. **Export, the reference proof and the two files**:
 
@@ -341,7 +342,7 @@ an absolute path. What each step measured is in the table after them.
    circuit's inputs alone ([proof.md](spec/proof.md) §10.5). `wait`, over the same five files, is
    `prove` with the circuit and the key loaded first: it reads the lanes, and proves, once a line,
    a newline alone, comes on its stdin, and stdin's end before that line, as when whoever started
-   it gives up or dies, is an exit 1 with no proof. `host::eth::prove` starts one for each batch.
+   it gives up or dies, is an exit 1 with no proof.
    `json` writes `wrap/verifier.json`, the export's 28 words and its hashes and the record's
    `fam`, and `wrap/vector.json`, the record's identity, input and journal and the proof's 384
    bytes; it refuses an export not of `wrap export`'s form with 28 words, a record that does not
@@ -378,14 +379,16 @@ an absolute path. What each step measured is in the table after them.
    ```
 
    The first, `a_final_proof_wraps` (below), holds the `w.ops` it writes to the SHA-256 it names:
-   the code makes the release's op list. The second compiles that list with a `wrap` it builds as
-   step 1 does and holds the circuit file's SHA-256 to `verifier.json`'s `circuit`, the hash
-   `export` took of the circuit the key was set up over: the list makes that circuit. The third, in
-   every workspace run, holds `verifier.json`'s `fam` to `recursion::prove::fam`, the digest of the
-   identities `prove_final` admits: a verifier made from the release admits the node programs the
-   code proves with. An op list the code makes anew fails the first until the test names its hash,
-   and needs a new circuit and key. `compile` refuses a list of no ops, whose circuit would hold d
-   to the record and check nothing else, so that a key set up over it would accept any statement.
+   the code makes the release's op list. It also holds its record's `fam` to
+   `recursion::prove::fam`. The second holds that list to the same SHA-256, compiles it with a
+   `wrap` it builds as step 1 does, and holds the circuit file's SHA-256 to `verifier.json`'s
+   `circuit`, the hash `export` took of the circuit the key was set up over: the list makes that
+   circuit. The third, in every workspace run, holds `verifier.json`'s `fam` to
+   `recursion::prove::fam`, the digest of the identities `prove_final` admits: a verifier made from
+   the release admits the node programs the code proves with. An op list the code makes anew fails
+   the first two until both name its hash, and needs a new circuit and key. `compile` refuses a
+   list of no ops, whose circuit would hold d to the record and check nothing else, so that a key
+   set up over it would accept any statement.
 
 7. **The proving key and the circuit travel by SHA-256**, outside the tree: `w.pk` and
    `w.circuit` are each kept as a file named by its SHA-256, `verifier.json`'s `proving_key` and
@@ -393,11 +396,13 @@ an absolute path. What each step measured is in the table after them.
    Apogee's own Prover Hosts hold them. A ceremony's key publishes both for any operator. A Prover
    Host's operators supply both, with `wrap` built from the tag's `wrap/`; the machine checks each
    file's SHA-256 against the release's `verifier.json` before first use and hands the three paths
-   to `host::eth::prove` (`host::eth::Prover`). The call starts `wrap wait` before it proves W, so
-   the Go prover holds the circuit and the key in memory while W is proved, est. 11 to 16 GiB more
-   at that time, not yet measured; it writes the batch's data tape and record to a directory under
-   `TMPDIR`, which it removes, and on any path out before the proof it kills the Go prover and
-   reaps it; `TMPDIR` names a disk.
+   to `host::eth::prove` (`host::eth::Prover`). The call starts `wrap wait` before it proves the
+   wrap step, so the Go prover loads the circuit and the key while the wrap step is proved and
+   holds them in memory beside it, est. 11 to 16 GiB more at that time, not yet measured. Once the
+   wrap step is proved and its op list built for the data tape, the call writes the batch's data
+   tape and record, about 9 MB, to a directory under `TMPDIR`, which it removes, and hands them
+   over with a newline on the Go prover's stdin; on any path out before the proof it kills the Go
+   prover and reaps it.
 
 The heavy test `recursion --test wrap` (`a_final_proof_wraps`) writes `w.ops`, `w.data` and
 `w.record` to `target/tmp/wrap`; given `APOGEE_WRAP=$W`, holding `wrap`, `w.circuit` and a dev

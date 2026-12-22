@@ -303,7 +303,7 @@ pub struct FinalProof {
 }
 
 /// One block's **final proof** (`docs/spec/proof.md` §10.4), proved step by
-/// step: the leaf's and the join's setups ([`node_setups`], heavy at a
+/// step: the leaf's and the join's setups (`node_setups`, heavy at a
 /// process's first call only); `setup`'s guest run over `io` and its block
 /// proved at layer 0 in the runs of `K`; a leaf over each batch
 /// ([`prove_leaf`]); the joins of the fixed tree over the leaves at fan-in 3
@@ -485,8 +485,9 @@ fn node_tables() -> (Table, Table) {
 
 /// The leaf's and the join's setups ([`build_node_setups`]), built at the
 /// process's first call and kept for the process, as `host::eth::setup`
-/// keeps W's: the same in every block, since neither the tables nor the
-/// setups take an input. A refusal is kept as well, the same at every call.
+/// keeps the wrap step's: the same in every block, since neither the
+/// tables nor the setups take an input. A refusal is kept as well, the same
+/// at every call.
 fn node_setups() -> Result<&'static (NodeSetup, NodeSetup), ProveError> {
     static NODES: OnceLock<Result<(NodeSetup, NodeSetup), ProveError>> = OnceLock::new();
     NODES
