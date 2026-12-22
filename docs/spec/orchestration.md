@@ -132,8 +132,11 @@ its programs hold as constants.
 
 ## 2. Jobs
 
-`prove_final(setup, io)` sets the leaf and the join up, heavy, each committing its image's setup
-columns, then runs, in order, and returns the first job's refusal, `ProveError`:
+`prove_final(setup, io, max_in_flight)` sets the leaf and the join up, heavy, each committing its
+image's setup columns, at a process's first call, and keeps both for the process: neither takes an
+input, so every block's are the same. It then runs, in order, each at `max_in_flight` shards in
+flight, the caller's for its machine (`prover::DEFAULT_MAX_IN_FLIGHT`, 8, for a caller without its
+own), and returns the first job's refusal, `ProveError`:
 
 | job | input | output |
 | --- | --- | --- |
@@ -172,7 +175,8 @@ hook, `handover`, with it on the thread that opened the batch ([streaming.md](st
 
 ### 2.1 A node job
 
-A node is proved over its table's `recursion::NodeSetup`, which `prove_final` builds once:
+A node is proved over its table's `recursion::NodeSetup`, which `prove_final` builds once a
+process:
 
 1. `recursion::plan(table, input, items)`, or a join's `plan_join` with its closings, runs the node
    natively and lays out the frames and the advice ([recursion.md](recursion.md) §6.5). A refusal
@@ -241,6 +245,6 @@ Nothing that reaches a proof. A block's batches are a function of its statement 
 opening is a function of its batch, in a transcript of its own ([proof.md](proof.md) §5.2); a
 block's shard proofs and openings are the same at any shards in flight
 ([streaming.md](streaming.md) §5); a node's proof is the same for the same items at any thread
-count, and `recursion::plan` is a pure function of its inputs; and the tree is a function of the
-block's batch count (§3.1). So the final proof's bytes are a function of the block, the same at any
-timing.
+count and any shards in flight, and `recursion::plan` is a pure function of its inputs; and the
+tree is a function of the block's batch count (§3.1). So the final proof's bytes are a function of
+the block, the same at any timing and at any `max_in_flight` `prove_final` is given.

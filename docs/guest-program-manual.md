@@ -371,7 +371,8 @@ doubleword access through an unaligned pointer; `NotAnInstruction`, a jump to a 
 
 ```rust
 let setup = host::setup(&elf).expect("registers");
-let fin = recursion::prove_final(&setup, &io).expect("proves"); // a block, its leaves, its joins
+let in_flight = host::DEFAULT_MAX_IN_FLIGHT; // shards proved at once: your machine's to choose
+let fin = recursion::prove_final(&setup, &io, in_flight).expect("proves"); // a block, its leaves, its joins
 verifier::verify_final(&admitted, &fin.vk, &fin.block, fin.block.statement(), &fin.claim)
     .expect("verifies"); // `admitted`: the leaf's and the join's identities
 assert_eq!(fin.claim.identity.to_bytes(), registered); // both from your own channel, not the proof

@@ -16,6 +16,7 @@
 //! tree ([`crate::fixed`]) level by level, then the final check.
 
 use std::fmt;
+use std::sync::OnceLock;
 
 use constants::{K, MAX_LAYER};
 use emulator::GuestIo;
@@ -302,28 +303,37 @@ pub struct FinalProof {
 }
 
 /// One block's **final proof** (`docs/spec/proof.md` §10.4), proved step by
-/// step: the leaf's and the join's setups built, heavy; `setup`'s guest run
-/// over `io` and its block proved at layer 0 in the runs of `K`; a
-/// leaf over each batch ([`prove_leaf`]); the joins of the fixed tree over
-/// the leaves at fan-in 3 ([`FixedTree`], [`crate::fixed::F`]), level by
-/// level, the block closed in the lowest join covering its leaves
-/// ([`prove_join`]); and the top held to `verifier::verify_final` under the
-/// two setups' identities, the leaf's then the join's.
+/// step: the leaf's and the join's setups ([`node_setups`], heavy at a
+/// process's first call only); `setup`'s guest run over `io` and its block
+/// proved at layer 0 in the runs of `K`; a leaf over each batch
+/// ([`prove_leaf`]); the joins of the fixed tree over the leaves at fan-in 3
+/// ([`FixedTree`], [`crate::fixed::F`]), level by level, the block closed in
+/// the lowest join covering its leaves ([`prove_join`]); and the top held to
+/// `verifier::verify_final` under the two setups' identities, the leaf's
+/// then the join's.
+///
+/// The block, each leaf and each join are proved at `max_in_flight` shards
+/// in flight, the caller's for its machine, `prover::DEFAULT_MAX_IN_FLIGHT`
+/// for one without its own: no byte of the final proof depends on it
+/// (`docs/spec/orchestration.md` §6).
 ///
 /// Refused, [`ProveError`]: a node setup's refusal, the block's prover's
-/// ([`ProveError::Prover`]), a leaf's or a join's, or the final check's
-/// ([`ProveError::Verify`]).
-pub fn prove_final(setup: &ProverSetup, io: &GuestIo) -> Result<FinalProof, ProveError> {
+/// ([`ProveError::Prover`]), a `max_in_flight` of 0 among them, a leaf's or
+/// a join's, or the final check's ([`ProveError::Verify`]).
+pub fn prove_final(
+    setup: &ProverSetup,
+    io: &GuestIo,
+    max_in_flight: usize,
+) -> Result<FinalProof, ProveError> {
     let (leaf, join) = node_setups()?;
     let admitted = [leaf.identity(), join.identity()];
-    let in_flight = prover::DEFAULT_MAX_IN_FLIGHT;
     let mut batches = prover::Collect::default();
-    let summary = prover::prove_block_streaming(setup, io, in_flight, &mut batches, 0)
+    let summary = prover::prove_block_streaming(setup, io, max_in_flight, &mut batches, 0)
         .map_err(ProveError::Prover)?;
     let mut leaves = Vec::with_capacity(batches.batches().len());
     for batch in batches.batches() {
         let item = Item::Batch(LeafBatch::of_handoff(&setup.vk, batch));
-        leaves.push(Some(prove_leaf(&leaf, &admitted, &[item], in_flight)?));
+        leaves.push(Some(prove_leaf(leaf, &admitted, &[item], max_in_flight)?));
     }
     drop(batches);
 
@@ -344,7 +354,7 @@ pub fn prove_final(setup: &ProverSetup, io: &GuestIo) -> Result<FinalProof, Prov
             .collect();
         let items = children
             .iter()
-            .map(|c| child(c, &leaf, &join))
+            .map(|c| child(c, leaf, join))
             .collect::<Result<Vec<_>, _>>()?;
         // The one block, closed in the lowest join covering its leaves.
         let closings: Vec<Closing> = node
@@ -360,7 +370,7 @@ pub fn prove_final(setup: &ProverSetup, io: &GuestIo) -> Result<FinalProof, Prov
             layer: node.layer,
             admitted: admitted.to_vec(),
         };
-        let proof = prove_join(&join, &input, &items, &closings, in_flight)?;
+        let proof = prove_join(join, &input, &items, &closings, max_in_flight)?;
         joins.push(Some(proof));
     }
     let top = joins
@@ -473,9 +483,21 @@ fn node_tables() -> (Table, Table) {
     (leaf, join)
 }
 
-/// The leaf's and the join's setups, over [`node_tables`]. Heavy: each setup
-/// commits its image's setup columns.
-fn node_setups() -> Result<(NodeSetup, NodeSetup), ProveError> {
+/// The leaf's and the join's setups ([`build_node_setups`]), built at the
+/// process's first call and kept for the process, as `host::eth::setup`
+/// keeps W's: the same in every block, since neither the tables nor the
+/// setups take an input. A refusal is kept as well, the same at every call.
+fn node_setups() -> Result<&'static (NodeSetup, NodeSetup), ProveError> {
+    static NODES: OnceLock<Result<(NodeSetup, NodeSetup), ProveError>> = OnceLock::new();
+    NODES
+        .get_or_init(build_node_setups)
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+/// The leaf's and the join's setups, over [`node_tables`], built anew.
+/// Heavy: each setup commits its image's setup columns.
+fn build_node_setups() -> Result<(NodeSetup, NodeSetup), ProveError> {
     let (leaf, join) = node_tables();
     Ok((NodeSetup::new(leaf)?, NodeSetup::new(join)?))
 }
@@ -506,11 +528,22 @@ fn child<'a>(
 
 #[cfg(test)]
 mod tests {
-    /// **`prove_final`'s two setups build**: the leaf's table, which
-    /// `tests/capacity.rs` holds to `N22`, and the join's, each image read
-    /// and derived and its setup committed. Nothing is proved.
+    /// **`prove_final`'s two setups build, once a process**: the leaf's
+    /// table, which `tests/capacity.rs` holds to `N22`, and the join's, each
+    /// image read and derived and its setup committed. A second call answers
+    /// the setups the first built, not new ones, and setups built anew have
+    /// the same identities, so the admitted list a kept pair gives is the
+    /// list each block's own pair would. Nothing is proved.
     #[test]
     fn the_node_setups_build() {
-        super::node_setups().expect("the leaf's and the join's setups");
+        let first = super::node_setups().expect("the leaf's and the join's setups");
+        let second = super::node_setups().expect("the setups, again");
+        assert!(std::ptr::eq(first, second), "the setups are kept");
+        let (leaf, join) = super::build_node_setups().expect("the setups, built anew");
+        assert_eq!(
+            [second.0.identity(), second.1.identity()],
+            [leaf.identity(), join.identity()],
+            "the kept setups' identities are a new build's"
+        );
     }
 }

@@ -33,13 +33,17 @@ const usage = `usage: wrap <command> <file>…
   p2-verify <circuit> <ptau> <c>…       checks each contribution c against the one before
   p2-final <circuit> <ptau> <beacon> <pk> <vk> <c>…
                                         verifies, seals with the beacon (hex) and writes the keys
-  prove <circuit> <pk> <ops> <data> <record> <proof>
+  prove <circuit> <pk> <data> <record> <proof>
                                         the 384-byte proof from the data tape's and the record's u64 lanes,
                                         little-endian; prints d
+  wait <circuit> <pk> <data> <record> <proof>
+                                        prove's, the circuit and the key loaded first: it reads the lanes once
+                                        a line, a newline alone, comes on stdin, and stdin's end before it
+                                        is an exit 1 with no proof
   export <vk> <circuit> <pk>            Key.vk's 28 words and the circuit's and the proving key's SHA-256, as JSON`
 
 func main() {
-	if err := run(os.Args[1:], os.Stdout); err != nil {
+	if err := runWith(os.Args[1:], os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "wrap:", err)
 		os.Exit(1)
 	}
@@ -109,18 +113,16 @@ func compile(list []op, records int, hash bool) (*cs.R1CS, error) {
 	return ccs.(*cs.R1CS), oneCommitment(ccs, false)
 }
 
-// prove is the proof of list's circuit ccs over data and record, its record lanes those ccs has, and d.
-func prove(ccs *cs.R1CS, pk groth16.ProvingKey, list []op, data, record []uint64) (*bn254.Proof, *big.Int, error) {
+// prove is the proof of a circuit ccs that compile made, over data and record, and d. It reads no op list: the
+// witness is the circuit's inputs alone (assignment).
+func prove(ccs *cs.R1CS, pk groth16.ProvingKey, data, record []uint64) (*bn254.Proof, *big.Int, error) {
 	m, err := message(record)
 	if err != nil {
 		return nil, nil, err
 	}
-	c, err := newCircuit(list, ccs.GetNbSecretVariables()-inputs(list), true)
-	if err != nil {
-		return nil, nil, err
-	}
 	d := statement(m)
-	if err := c.assign(data, record, d); err != nil {
+	c, err := assignment(ccs.GetNbSecretVariables(), data, record, d)
+	if err != nil {
 		return nil, nil, err
 	}
 	w, err := frontend.NewWitness(c, ecc.BN254.ScalarField())
@@ -134,14 +136,48 @@ func prove(ccs *cs.R1CS, pk groth16.ProvingKey, list []op, data, record []uint64
 	return proof.(*bn254.Proof), d, nil
 }
 
-func run(args []string, out io.Writer) (err error) {
+// assignment is the witness's Circuit of a circuit of so many secret inputs that compile made: d, then the data
+// lanes, then the record's, assigned (Circuit.assign). The record's lanes are its last secret inputs, as many as
+// record has: W's 2,456 (recordLanes), as every record host::eth writes has. The data lanes are the rest, the lanes
+// its list reads (inputs), as newCircuit makes them. It has no op list, so gnark's NewWitness, which walks every
+// field of a Circuit but those tagged gnark:"-", walks no op: the inputs and their order are the same as newCircuit's
+// over the list, and so are the witness's bytes. Never compile it: without its list, Define would check d alone.
+func assignment(secret int, data, record []uint64, d *big.Int) (*Circuit, error) {
+	if secret < len(record) {
+		return nil, fmt.Errorf("a circuit of %d secret inputs, fewer than the record's %d lanes", secret, len(record))
+	}
+	c := &Circuit{hash: true, Data: make([]frontend.Variable, secret-len(record)),
+		Record: make([]frontend.Variable, len(record))}
+	return c, c.assign(data, record, d)
+}
+
+// ready waits for the line that hands wait's batch over: a newline alone on in, read once the circuit and the key
+// are loaded (docs/tools.md §11). in's end before it is no batch: whoever started the prover gave up on it, or died.
+func ready(in io.Reader) error {
+	line, err := bufio.NewReader(in).ReadString('\n')
+	switch {
+	case err != nil:
+		return fmt.Errorf("no batch: stdin ended before its line (%v)", err)
+	case line != "\n":
+		return fmt.Errorf("no batch: stdin's line is %q, not a newline alone", line)
+	}
+	return nil
+}
+
+// run is runWith over the process's stdin, which only wait reads.
+func run(args []string, out io.Writer) error {
+	return runWith(args, os.Stdin, out)
+}
+
+// runWith runs the command args names, its output to out; wait reads its line from in.
+func runWith(args []string, in io.Reader, out io.Writer) (err error) {
 	defer func() { // gnark's phase 2 panics on what it refuses
 		if p := recover(); p != nil {
 			err = fmt.Errorf("%v", p)
 		}
 	}()
 	arity := map[string]int{"compile": 2, "setup": 3, "p2-init": 3, "p2-contribute": 2, "p2-verify": 3,
-		"p2-final": 6, "prove": 6, "export": 3}
+		"p2-final": 6, "prove": 5, "wait": 5, "export": 3}
 	n, known := 0, false
 	if len(args) > 0 {
 		n, known = arity[args[0]]
@@ -273,7 +309,7 @@ func run(args []string, out io.Writer) (err error) {
 			return err
 		}
 		return save(a[4], writeFunc(vk.WriteRawTo))
-	case "prove":
+	case "prove", "wait":
 		ccs, err := circuit()
 		if err == nil {
 			err = oneCommitment(ccs, true)
@@ -285,13 +321,14 @@ func run(args []string, out io.Writer) (err error) {
 		if err := load(a[1], readFunc(pk.UnsafeReadFrom)); err != nil {
 			return err
 		}
-		list, err := ops(a[2])
-		if err != nil {
-			return err
+		if args[0] == "wait" {
+			if err := ready(in); err != nil {
+				return err
+			}
 		}
 		var data, record []uint64
 		for i, p := range []*[]uint64{&data, &record} {
-			b, err := os.ReadFile(a[3+i])
+			b, err := os.ReadFile(a[2+i])
 			if err == nil {
 				*p, err = lanes(b)
 			}
@@ -299,7 +336,7 @@ func run(args []string, out io.Writer) (err error) {
 				return err
 			}
 		}
-		proof, d, err := prove(ccs, pk, list, data, record)
+		proof, d, err := prove(ccs, pk, data, record)
 		if err != nil {
 			return err
 		}
@@ -308,7 +345,7 @@ func run(args []string, out io.Writer) (err error) {
 			return err
 		}
 		fmt.Fprintf(out, "0x%064x\n", d)
-		return os.WriteFile(a[5], b, 0o644)
+		return os.WriteFile(a[4], b, 0o644)
 	case "export":
 		vk := new(bn254.VerifyingKey)
 		if err := load(a[0], vk); err != nil {

@@ -6,11 +6,11 @@
 //!
 //! `list` proves the guest's batch over the input and advice files to its
 //! final proof, then W over it (`host::eth::list`), and writes in `<dir>`
-//! W's op list, `w.ops`, and the batch's data tape and record, `w.data` and
-//! `w.record`, the reference `wrap prove` proves; it prints `fam`, read back
-//! from `w.record`, as `0x` and 128 lowercase hex digits. Heavy: the dev
-//! server's. The input is the vault's 308 bytes, which alone the circuit
-//! takes.
+//! W's op list, `w.ops`, which `wrap compile` compiles, and the batch's data
+//! tape and record, `w.data` and `w.record`, which `wrap prove` proves, the
+//! reference proof; it prints `fam`, read back from `w.record`, as `0x` and
+//! 128 lowercase hex digits. Heavy: the dev server's. The input is the
+//! vault's 308 bytes, which alone the circuit takes.
 //!
 //! `json` reads `<dir>`'s `w.export`, what `wrap export` printed, its key's
 //! 28 words, and `w.record` and `w.proof`, `wrap prove`'s proof of it, 384
@@ -58,8 +58,10 @@ fn list(elf: &str, input: &str, advice: &str, dir: &Path) -> Result<(), String> 
     };
     let run = emulator::run(&setup.program.image, &io);
     let journal = run.map_err(|e| format!("the guest: {e}"))?.io.output;
-    let top = eth::prove_final(&setup, &io).map_err(|e| format!("the final proof: {e}"))?;
-    let listed = eth::list(&top, &io.input, &journal, host::DEFAULT_MAX_IN_FLIGHT)?;
+    let in_flight = host::DEFAULT_MAX_IN_FLIGHT;
+    let top =
+        eth::prove_final(&setup, &io, in_flight).map_err(|e| format!("the final proof: {e}"))?;
+    let listed = eth::list(&top, &io.input, &journal, in_flight)?;
     let written = fs::create_dir_all(dir).and_then(|()| listed.write(dir));
     written.map_err(|e| format!("{}: {e}", dir.display()))?;
     let record = eth::record(&read(dir.join("w.record"))?).ok_or("w.record does not read back")?;

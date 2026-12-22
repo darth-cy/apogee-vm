@@ -247,10 +247,13 @@ cargo test --release -p recursion --test leaf --test shard_recorded --test open_
 cargo test --release -p recursion --lib node::run::rx -- --include-ignored --test-threads=1
 
 # The final proof: verify_final and the verifier CLI over a join's real final proof, then one
-# block proved to its final proof
+# block proved to its final proof, then the same block's final proof at two counts of shards in
+# flight, the same bytes
 cargo test --release -p verifier --test final_proof --test cli -- --include-ignored --test-threads=1
-/usr/bin/time -v cargo test --release -p recursion --test prove_final \
+/usr/bin/time -v cargo test --release -p recursion --test prove_final one_block \
   -- --include-ignored --test-threads=1 --nocapture
+cargo test --release -p recursion --test prove_final max_in_flight \
+  -- --include-ignored --test-threads=1
 ```
 
 ## 11. A release's Ethereum files
@@ -263,10 +266,11 @@ A core release carries two files in `wrap/`, beside the Go module: `verifier.jso
 values its lookups check ([proof.md](spec/proof.md) §10.5). `fam` is the 64 bytes of the digest of
 the admitted identities, `circuit` and `proving_key` the SHA-256 of the compiled circuit and of the
 proving key. A Prover Host proves a batch through `host::eth::prove` ([proof.md](spec/proof.md)
-§10.5): W over its final proof, W's check as an op list, then the Go prover, `wrap prove`, a
-subprocess, 384 bytes out, A ‖ B ‖ C ‖ D ‖ PoK: Groth16's three points, then the commitment and its
-proof of knowledge. `host json` refuses the form from before the range checks were lookups, a key
-of 18 words and a proof of 256 bytes.
+§10.5): the Go prover started first, `wrap wait`, a subprocess, which loads the circuit and the
+proving key while W is proved over the final proof and W's check built as an op list; then the
+batch's data tape and record handed to it, and 384 bytes out, A ‖ B ‖ C ‖ D ‖ PoK: Groth16's three
+points, then the commitment and its proof of knowledge. `host json` refuses the form from before
+the range checks were lookups, a key of 18 words and a proof of 256 bytes.
 
 The steps, in order, on the dev server, from the repository's root, in a working directory `$W`,
 an absolute path. What each step measured is in the table after them.
@@ -320,21 +324,29 @@ an absolute path. What each step measured is in the table after them.
    `p2-init` on the dev server before a ceremony is scheduled. Only a release whose key is the
    ceremony's is for Ethereum mainnet: operators enable no other for Production there (W10).
    The Suite refuses, for Production on any chain but Sepolia and 31337, a release whose key is a
-   dev setup's: one whose G is not γ ([proof.md](spec/proof.md) §10.5).
+   dev setup's, one whose G is not γ ([proof.md](spec/proof.md) §10.5), with 409 `dev_key`. The
+   check reads the key's shape, gnark's `setup` drawing G apart from γ and its ceremony setting
+   both to G2's generator (`TestEndToEnd` and `TestCeremony` hold both), so a key made with G = γ
+   passes it: the ceremony's transcript is what shows a key is the ceremony's.
 
 5. **Export, the reference proof and the two files**:
 
    ```text
    "$W/wrap" export "$W/w.vk" "$W/w.circuit" "$W/w.pk" > "$W/w.export"
-   "$W/wrap" prove "$W/w.circuit" "$W/w.pk" "$W/w.ops" "$W/w.data" "$W/w.record" "$W/w.proof"
+   "$W/wrap" prove "$W/w.circuit" "$W/w.pk" "$W/w.data" "$W/w.record" "$W/w.proof"
    cargo run --release -p host -- json "$W" wrap
    ```
 
-   `prove` prints d. `json` writes `wrap/verifier.json`, the export's 28 words and its hashes and
-   the record's `fam`, and `wrap/vector.json`, the record's identity, input and journal and the
-   proof's 384 bytes; it refuses an export not of `wrap export`'s form with 28 words, a record that
-   does not read or whose `fam` is not the code's, `recursion::prove::fam`, and a proof of another
-   length. `host list` exits 1 on a failure and `host json` too; either exits 2 on a usage error.
+   `prove` prints d. It reads no op list: the circuit holds the checks, and the witness is the
+   circuit's inputs alone ([proof.md](spec/proof.md) §10.5). `wait`, over the same five files, is
+   `prove` with the circuit and the key loaded first: it reads the lanes, and proves, once a line,
+   a newline alone, comes on its stdin, and stdin's end before that line, as when whoever started
+   it gives up or dies, is an exit 1 with no proof. `host::eth::prove` starts one for each batch.
+   `json` writes `wrap/verifier.json`, the export's 28 words and its hashes and the record's
+   `fam`, and `wrap/vector.json`, the record's identity, input and journal and the proof's 384
+   bytes; it refuses an export not of `wrap export`'s form with 28 words, a record that does not
+   read or whose `fam` is not the code's, `recursion::prove::fam`, and a proof of another length.
+   `host list` exits 1 on a failure and `host json` too; either exits 2 on a usage error.
 
    The circuit's range checks, `RANGE`'s, `HALVES`'s and those of d's SHA-256 (each record lane's
    seven bytes and each sum's carry), all go through one range checker, which looks each value's
@@ -342,9 +354,9 @@ an absolute path. What each step measured is in the table after them.
    chunks up beside their spreads, each bit i moved to bit 2i, in tables of its own, so that its
    XORs, ANDs and majorities are sums of spreads. Every lookup draws its challenge from the
    circuit's one commitment, D, to private wires alone. `compile` refuses a circuit of any other
-   number of commitments, or one committing a public wire, and `prove` one without its commitment;
-   `prove` hashes D into `h` by SHA-256 ([proof.md](spec/proof.md) §10.5), as every check of the
-   proof must. `export` prints one JSON object, `{"vk", "circuit", "proving_key"}`, each value
+   number of commitments, or one committing a public wire, and `prove` and `wait` one without its
+   commitment; both hash D into `h` by SHA-256 ([proof.md](spec/proof.md) §10.5), as every check of
+   the proof must. `export` prints one JSON object, `{"vk", "circuit", "proving_key"}`, each value
    `0x` and lowercase hex: `vk` the key's words, 32 bytes each, in `ApogeeVerifier.Key.vk`'s
    order, and `circuit` and `proving_key` the SHA-256 of the circuit's file and of the proving
    key's file; it refuses a key of any other shape than one public input, `d`, and one
@@ -381,8 +393,11 @@ an absolute path. What each step measured is in the table after them.
    Apogee's own Prover Hosts hold them. A ceremony's key publishes both for any operator. A Prover
    Host's operators supply both, with `wrap` built from the tag's `wrap/`; the machine checks each
    file's SHA-256 against the release's `verifier.json` before first use and hands the three paths
-   to `host::eth::prove` (`host::eth::Prover`). The call writes W's list, tape and record to a
-   directory under `TMPDIR`, which it removes; `TMPDIR` names a disk.
+   to `host::eth::prove` (`host::eth::Prover`). The call starts `wrap wait` before it proves W, so
+   the Go prover holds the circuit and the key in memory while W is proved, est. 11 to 16 GiB more
+   at that time, not yet measured; it writes the batch's data tape and record to a directory under
+   `TMPDIR`, which it removes, and on any path out before the proof it kills the Go prover and
+   reaps it; `TMPDIR` names a disk.
 
 The heavy test `recursion --test wrap` (`a_final_proof_wraps`) writes `w.ops`, `w.data` and
 `w.record` to `target/tmp/wrap`; given `APOGEE_WRAP=$W`, holding `wrap`, `w.circuit` and a dev
@@ -419,7 +434,7 @@ challenge is drawn after it; and it drops what no check needs.
 | circuit file | 9.70 GB | 4.68 GB | 3.36 GB |
 | `compile` | 16 min 24 s, 160.6 GiB | 3 min 59.6 s, 52.7 GiB | 3 min 7.4 s, 50.1 GiB |
 | dev `setup` | 1 h 8 min, 227.9 GiB under `GOMEMLIMIT=210GiB`; proving key 98.5 GB, verifying key 716 bytes | 24 min 28.8 s, 64.9 GiB; proving key 17.2 GB, verifying key 1,040 bytes | 7 min 36.8 s, 22.7 GiB; proving key 5.81 GB, verifying key 1,040 bytes |
-| `prove`, from cold | 16 min, 200.5 GiB under `GOMEMLIMIT=210GiB`: about 14 min reading the key and the circuit from a disk that reads 125 MB/s, then 1 min 49 s proving (gnark's solver 16.1 s, its prover 92.9 s) | 4 min 51.7 s, 53.4 GiB: about 3 min 54 s reading the key, the circuit and the op list, then 55.9 s proving (gnark's solver 16.6 s, its prover 39.3 s) | 2 min 26.6 s, 20.0 GiB: about 2 min 6 s reading the key, the circuit and the op list, then 20.0 s proving (gnark's solver 8.1 s, its prover 11.9 s) |
+| `prove`, from cold | 16 min, 200.5 GiB under `GOMEMLIMIT=210GiB`: about 14 min reading the key and the circuit from a disk that reads 125 MB/s, then 1 min 49 s proving (gnark's solver 16.1 s, its prover 92.9 s) | 4 min 51.7 s, 53.4 GiB: about 3 min 54 s reading the key, the circuit and the op list and building the witness, then 55.9 s proving (gnark's solver 16.6 s, its prover 39.3 s) | 2 min 26.6 s, 20.0 GiB: about 2 min 6 s reading the key, the circuit and the op list and building the witness, then 20.0 s proving (gnark's solver 8.1 s, its prover 11.9 s) |
 | the heavy test, with `APOGEE_WRAP` | 17 min 58 s, 199.5 GiB | not run | 11 min 43.0 s, 55.6 GiB |
 | phase 1's points, in memory | est. 96 GiB | est. 24 GiB | est. 6 GiB |
 | `p2-init`, `p2-verify`, `p2-final`, each | est. 27 h | est. 4 to 7 h | est. 1.5 to 2.6 h |
@@ -438,8 +453,14 @@ in `wrap/testdata` compiled with d on a Mac.
 The bits circuit's earlier estimate, 86.8M constraints at 2^27, was a third of what it measured. For
 its proof a faster disk, or a key already in memory, takes most of the 14 min away; its machine
 needs at least 256 GiB. This circuit's proof, its files already in the page cache, took
-1 min 17.7 s and 19.6 GiB, about 57 s of it reading. Phase 1's points are est. from their count,
-384 bytes times the domain's size. The phase-2 steps, gnark's single-threaded initialization each,
+1 min 17.7 s and 19.6 GiB, 57.7 s of it before gnark's solver. Most of that was not reading: gnark's
+`frontend.NewWitness` walks every field of the witness's circuit three times, and the circuit then
+held the op list, 12,099,844 ops; the walk took 31.6 s on an 18-core Mac, est. 34 to 42 s on the dev
+server. The rest was reading the circuit, 5.82 s, the key, est. 6 to 13 s, and the op list, 2.41 s
+at most. The table's `prove` rows, and these, are measured from a `prove` that took the op list.
+`prove` builds the witness from the circuit's inputs alone, 0.18 s on the same Mac, the same
+witness bytes, and reads no op list. Phase 1's points are est. from their count, 384 bytes times
+the domain's size. The phase-2 steps, gnark's single-threaded initialization each,
 are est. linearly from two small runs: one at 224k constraints, where a contribution took 1 s,
 gives the bits circuit's 27 h, the measurement build's 4 h and this circuit's 1.5 h; one of a
 165,765-constraint circuit with one lookup commitment, whose phase-2 initialization took

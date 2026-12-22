@@ -828,6 +828,14 @@ constraint, and then every `d` passes. `host json` refuses a key of other than 2
 of other than 384 bytes. Before the range checks were lookups the proof was A ‖ B ‖ C, 256 bytes,
 the key α to IC1, 18 words, and the check the first alone, with `L = IC0 + d·IC1`.
 
+**Proving.** The proof's witness is the circuit's inputs alone, in order: `d`, its public input;
+the data tape's lanes, as many as W's op list reads; and W's record's 2,456 lanes, the last of its
+secret inputs. The circuit, compiled from the op list, holds every check, so a batch's proof reads
+no op list. `host::eth::prove` starts the Go prover, `wrap wait`, before it proves W, so that the
+circuit and the proving key load while W is proved and its op list built for the data tape; then
+it hands over the tape and the record ([tools.md](../tools.md) §11). How a prover builds its
+witness reaches nothing a verifier checks: the verifier sees `d` and the proof alone.
+
 **Gas.** The Suite's verifier, `ApogeeVerifier`, makes the two checks as one call with `ρ`. Under
 a dev setup's key, as `wrap/verifier.json` holds, it makes six pairs: 283,247 gas a check of
 `wrap/vector.json`, and 300,930 at the largest journal the vault sends, of 224 withdrawals, as

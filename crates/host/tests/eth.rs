@@ -13,7 +13,7 @@ use std::process::Command;
 use std::sync::Mutex;
 
 use field::{Fp, Fp2};
-use host::eth::{self, Listed, Prover};
+use host::eth::{self, Lanes, Prover};
 use serde_json::{json, Value};
 use verifier_core::wrap::Record;
 use verifier_core::{ProgramIdentity, SetupClaim};
@@ -39,12 +39,12 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// **The Go prover is a subprocess over files that are removed**: a fake
-/// `wrap prove` writing its ops, record and data files run together as the
-/// proof is answered with them at 384 bytes, A ‖ B ‖ C ‖ D ‖ PoK's length;
-/// refused at 376, and at 256, a proof without the lookups' commitment; one
-/// exiting 1 is refused with its stderr. Each was given the circuit and the
-/// key, and four files in a temporary directory of their own, gone after
-/// the call.
+/// `wrap wait` that reads its line on stdin, then writes its record and data
+/// files run together as the proof, is answered with them at 384 bytes,
+/// A ‖ B ‖ C ‖ D ‖ PoK's length; refused at 376, and at 256, a proof without
+/// the lookups' commitment; one exiting 1 before its line is refused with
+/// its stderr. Each was given the circuit and the key, and three files in a
+/// temporary directory of their own, gone after the call.
 #[test]
 fn the_go_prover_is_a_subprocess_over_files_it_removes() {
     let _one = SPAWNS.lock().unwrap();
@@ -62,25 +62,27 @@ fn the_go_prover_is_a_subprocess_over_files_it_removes() {
             proving_key,
         }
     };
-    // `prove <circuit> <pk> <ops> <data> <record> <proof>`.
-    let joins = fake("joins", r#"cat "$4" "$6" "$5" > "$7""#);
+    // `wait <circuit> <pk> <data> <record> <proof>`, its line a newline alone.
+    let joins = fake(
+        "joins",
+        r#"read line && [ -z "$line" ] && cat "$5" "$4" > "$6""#,
+    );
     let fails = fake("fails", "echo 'wrap: unsatisfied' >&2; exit 1");
-    let listed = |data| Listed {
-        ops: b"the list".to_vec(),
+    let batch = |data| Lanes {
         data: (0..data).collect(),
         record: (1..9).collect(),
     };
-    // The list's 8 bytes and the record's 8 lanes, then 39 data lanes: 384.
-    let whole = listed(39);
-    let proof = [whole.ops.clone(), lanes(&whole.record), lanes(&whole.data)].concat();
+    // The record's 8 lanes, then 40 data lanes: 384.
+    let whole = batch(40);
+    let proof = [lanes(&whole.record), lanes(&whole.data)].concat();
     let cases = [
         (&joins, whole, Ok(proof)),
-        (&joins, listed(38), Err("proof is 376 bytes, not 384")),
-        (&joins, listed(23), Err("proof is 256 bytes, not 384")),
-        (&fails, listed(39), Err("exit status: 1: wrap: unsatisfied")),
+        (&joins, batch(39), Err("proof is 376 bytes, not 384")),
+        (&joins, batch(24), Err("proof is 256 bytes, not 384")),
+        (&fails, batch(40), Err("exit status: 1: wrap: unsatisfied")),
     ];
-    for (prover, listed, want) in cases {
-        match (eth::groth16(prover, listed), want) {
+    for (prover, batch, want) in cases {
+        match (eth::groth16(prover, batch), want) {
             (Ok(got), Ok(want)) => assert_eq!(got[..], want[..]),
             (Err(got), Err(want)) => assert!(got.ends_with(want), "{got}"),
             (got, _) => panic!("{got:?}"),
@@ -88,9 +90,9 @@ fn the_go_prover_is_a_subprocess_over_files_it_removes() {
         let args = fs::read_to_string(dir.join("args")).unwrap();
         let args: Vec<&str> = args.split_whitespace().collect();
         let given = [&prover.circuit, &prover.proving_key].map(|p| p.to_str().unwrap());
-        assert_eq!(args[..3], ["prove", given[0], given[1]]);
+        assert_eq!(args[..3], ["wait", given[0], given[1]]);
         let temp = Path::new(args[3]).parent().unwrap();
-        let files = ["w.ops", "w.data", "w.record", "w.proof"].map(|f| temp.join(f));
+        let files = ["w.data", "w.record", "w.proof"].map(|f| temp.join(f));
         assert_eq!(args[3..], files.each_ref().map(|f| f.to_str().unwrap()));
         assert!(temp.starts_with(std::env::temp_dir()) && !temp.exists());
     }

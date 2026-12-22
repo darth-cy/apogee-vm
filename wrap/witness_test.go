@@ -474,16 +474,17 @@ func join(lists ...[]op) (out []op) {
 	return out
 }
 
-// witnessFor is the witness prove makes (main.go) of the list's circuit ccs: a circuit of the record lanes ccs has,
-// assigned the data tape's first lanes, the record and d. edit, if any, then changes the assignment, as a prover may
-// give any value of the field for any lane.
+// witnessFor is the witness prove makes (main.go's assignment) of the list's circuit ccs: d, the data tape's first
+// lanes and the record, the record's lanes the last of ccs's secret inputs and the list's data lanes the rest, as
+// newCircuit made them. edit, if any, then changes the assignment, as a prover may give any value of the field for
+// any lane.
 func witnessFor(ccs *cs.R1CS, list []op, data, rec []uint64, d *big.Int, edit func(*Circuit)) (witness.Witness, error) {
-	c, err := newCircuit(list, ccs.GetNbSecretVariables()-inputs(list), true)
+	c, err := assignment(ccs.GetNbSecretVariables(), data, rec, d)
 	if err != nil {
 		return nil, err
 	}
-	if err := c.assign(data, rec, d); err != nil {
-		return nil, err
+	if len(c.Data) != inputs(list) {
+		return nil, fmt.Errorf("%d data lanes, the list's %d", len(c.Data), inputs(list))
 	}
 	if edit != nil {
 		edit(c)
