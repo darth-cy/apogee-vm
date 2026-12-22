@@ -282,8 +282,9 @@ by the thread that ran the round once its tasks have ended, so no task of the po
 handover (§2).
 
 **The knob.** `max_in_flight`, `s`, at least 1, is an argument because only the caller knows the
-machine: `host::prove` takes it from its caller. Both passes run at it, and it moves no byte
-(above). `prover::DEFAULT_MAX_IN_FLIGHT`, 8, is what every proving path in the repository passes.
+machine: `host::prove` and `recursion::prove_final` take it from their callers. Both passes run at
+it, and it moves no byte (above). `prover::DEFAULT_MAX_IN_FLIGHT`, 8, is what every proving path in
+the repository passes.
 `StreamingReport::pass1_max_in_flight` and `pass2_max_in_flight` are the two passes' bounds, the
 second 0 where no pass 2 ran (§7), and `peak_in_flight` the most shards claimed or in one round at
 once in either pass.

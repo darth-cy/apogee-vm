@@ -192,8 +192,8 @@ fn a_final_proof_wraps() {
         .io
         .output;
     assert_eq!(journal, io.advice, "echo's journal");
-    let top =
-        recursion::prove_final(&setup, &io).unwrap_or_else(|e| panic!("the final proof: {e}"));
+    let top = recursion::prove_final(&setup, &io, prover::DEFAULT_MAX_IN_FLIGHT)
+        .unwrap_or_else(|e| panic!("the final proof: {e}"));
     let w = host::eth::setup().unwrap_or_else(|e| panic!("{e}"));
     let in_flight = prover::DEFAULT_MAX_IN_FLIGHT;
     let (block, record) = recursion::prove_wrap(w, &top, &io.input, &journal, in_flight)

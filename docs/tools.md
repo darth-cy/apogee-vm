@@ -247,10 +247,13 @@ cargo test --release -p recursion --test leaf --test shard_recorded --test open_
 cargo test --release -p recursion --lib node::run::rx -- --include-ignored --test-threads=1
 
 # The final proof: verify_final and the verifier CLI over a join's real final proof, then one
-# block proved to its final proof
+# block proved to its final proof, then the same block's final proof at two counts of shards in
+# flight, the same bytes
 cargo test --release -p verifier --test final_proof --test cli -- --include-ignored --test-threads=1
-/usr/bin/time -v cargo test --release -p recursion --test prove_final \
+/usr/bin/time -v cargo test --release -p recursion --test prove_final one_block \
   -- --include-ignored --test-threads=1 --nocapture
+cargo test --release -p recursion --test prove_final max_in_flight \
+  -- --include-ignored --test-threads=1
 ```
 
 ## 11. A release's Ethereum files
