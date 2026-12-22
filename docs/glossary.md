@@ -32,6 +32,7 @@ the literature fixes (GKR, LogUp, RISC-V) are not listed.
 | decoded table | an instruction family's setup columns: row `i` is pc `2i` | [program.md §5](spec/program.md) |
 | discharge | the rule that each lookup is one leaf of its tree | [lookup.md §11](spec/lookup.md) |
 | enforcing, producing | a gate vanishing on every row; one writing the next layer | [gkr.md §1](spec/gkr.md) |
+| Ethereum proof | the Groth16 proof, on BN254, of the circuit that verifies the wrap step's proof: 384 bytes, which an app's verifier contract, `ApogeeVerifier`, checks against `d` | [proof.md §10.5](spec/proof.md), [architecture.md §2](architecture.md) |
 | extra mask, kind, kind bit | `family_extra_mask` = `1 << kind`, a kind being a mnemonic's index; `b_k` its bit | [program.md §6](spec/program.md) |
 | family | a circuit and the rows it proves: instructions (0–6), memory locations (7–11) or precompile calls (12–14, 21–28) | [circuits.md §1](spec/circuits.md) |
 | final proof, final verifier | the top node's proof and its claims, no segment open; `verify_final`, F1–F6, the `verifier` CLI's one form | [proof.md §10.4](spec/proof.md), [tools.md §6](tools.md) |
@@ -40,6 +41,7 @@ the literature fixes (GKR, LogUp, RISC-V) are not listed.
 | gated key, neutral tuple | a lookup tuple under its selector; off, it reads a neutral table row | [lookup.md §4](spec/lookup.md) |
 | generic table | the tagged table of `ZeroEntry`, `AND`, `SIGN`, `POW`, `POW_W` | [lookup.md §9](spec/lookup.md) |
 | global transcript, global state digest | G1–G9: the statement, then the memory challenges; G9 seeds each shard and each opening batch | [proof.md §2](spec/proof.md) |
+| Go prover, `wrap` | the Go module in `wrap/` and its binary: it turns the op list into the Ethereum proof's circuit and makes the circuit's keys and proofs; `wrap wait` loads the circuit and the key first and proves once a newline comes on its stdin | [tools.md §11](tools.md) |
 | `HALT_PC` | 1: the exit row's `next_pc`, the pc's final value | [memory.md §5](spec/memory.md) |
 | height | a family's rows a shard: `2^12`, `2^16`, `2^18`, `2^20` or `2^22` | [program.md §7](spec/program.md) |
 | identity, image column | a digest, 8 `Fp` lanes, of the code version, `VmConfig` and entry pc; meant to commit the decoded tables and the image column too | [program.md §8](spec/program.md) |
@@ -48,14 +50,16 @@ the literature fixes (GKR, LogUp, RISC-V) are not listed.
 | laws | Laws 1–4: locality, derived width, top layer, single source of truth | [gkr.md §4](spec/gkr.md) |
 | layer | layer 0 the committed columns, the top the outputs; `L{k}[j]` between | [gkr.md §1](spec/gkr.md) |
 | live row, padding row | `m_pc = 1`, or a zero row; in a decoded table, an instruction, or −1 throughout | [memory.md §2](spec/memory.md), [program.md §5](spec/program.md) |
-| `M`, `W`, `S`, `V` | memory, witness and setup columns; virtual tables | [gkr.md §2](spec/gkr.md) |
+| `M`, `W`, `S`, `V` | memory, witness and setup columns; virtual tables. W also names the wrap step | [gkr.md §2](spec/gkr.md) |
 | multiplicity | a channel's `W` column counting each table row's lookups | [lookup.md §7](spec/lookup.md) |
 | node, leaf, join | a guest whose execution verifies batches of blocks and lower nodes' proofs, at a layer above theirs; a leaf verifies one batch of at most `K` shards and passes its segment up open, closing no block; a join verifies at most `F` node proofs and closes the blocks they complete, at most `F` | [recursion.md](spec/recursion.md), [orchestration.md §3.1](spec/orchestration.md) |
+| op list | the wrap step's verification recorded as ops over BN254's scalar field, `w.ops`, the same for every batch: `recursion::ops` writes it and `wrap compile` turns it into the circuit | [recursion.md §6.7](spec/recursion.md), [tools.md §11](tools.md) |
 | op program, park | the ops `MPT_ROOT` evaluates a pruned trie by, LOAD, SIB and JOIN; a park, the value an op leaves for a later JOIN | [precompiles.md §6.3](spec/precompiles.md) |
 | opening batch, batch transcript | a range `[a, b)` of at most 256 statement shards whose claims one Akita proof opens, a block's batches partitioning its shards; O1–O3, the fresh sponge it is opened in | [proof.md §5.1, §5.2](spec/proof.md) |
 | padding contract | `padding.row` makes row-local relations vanish and tree inputs 1 | [gkr.md §4](spec/gkr.md) |
 | pass 1, pass 2 | executing to fix the statement; again to prove each shard, opening each batch as soon as its last shard is proved | [streaming.md §2](spec/streaming.md) |
 | precompile, delegation | an ecall a circuit of its own answers over a frame: the Poseidon2 permutation, `mul_div_u256`, a crit-bit trie's root, Falcon-512's lattice check, decoder and sampler | [precompiles.md](spec/precompiles.md) |
+| Prover Host | Apogee's machine that checks an app's batches with the core and, in Production, proves them for Ethereum through `host::eth::prove` | [tools.md §11](tools.md) |
 | public window | windows 2 and 3 at `2^12`: input at `0x8000`, journal at `0xC000` | [public-values.md §2](spec/public-values.md) |
 | query | one read and one write at one address in one cycle | [execution-trace.md §3](spec/execution-trace.md) |
 | reconciliation | `∏ read roots · R_b = ∏ write roots · W_b`, once a statement | [memory.md §4](spec/memory.md) |
@@ -69,6 +73,7 @@ the literature fixes (GKR, LogUp, RISC-V) are not listed.
 | soundness error, term | a bad set's density for one draw; a proof's error is its draws' terms summed, a tree's its proofs'. The memory argument's term leads, below `2^−89.5` a statement at its row cap, LogUp's `g` next | [proof.md §11](spec/proof.md) |
 | standard height, supported pair | the one height recursion verifies a family at, the same for every guest; a supported family at it | [circuits.md §1.1](spec/circuits.md), [orchestration.md §1.2](spec/orchestration.md) |
 | statement | `PublicInputs`: input, journal, exit status and the execution's record; at most `2^32` rows, each shard at its family's height | [proof.md §1](spec/proof.md) |
+| statement digest, `d` | the Ethereum proof's one public input: SHA-256 of `apogee-vm/eth/v1`, `fam`, the claim's identity, the input's length, the input and the journal, its top three bits cleared | [proof.md §10.5](spec/proof.md) |
 | statement shard, shard-set exactness | a `(family, index)` below its count; a block proves each once, in order | [proof.md §1](spec/proof.md) |
 | tamper twin | a forgery proved as an honest prover would, refused in its class | [circuits.md §3](spec/circuits.md) |
 | tape | `checker::tape`'s listing of the global transcript's messages | [tools.md §4](tools.md) |
@@ -76,4 +81,5 @@ the literature fixes (GKR, LogUp, RISC-V) are not listed.
 | tuple | `T(AS, ADDR, TS, VAL)`: a memory access as one `Fp2` element | [memory.md §1](spec/memory.md) |
 | `VmConfig` | a program's families, their heights, `bytecode_size_words` | [program.md §7](spec/program.md) |
 | window | `h` words from byte `4h·w`, initialized and torn down by one shard | [memory.md §3](spec/memory.md) |
+| wrap step, wrap layer | a join of one child, the top node, at layer 256, its transcript Poseidon2 over BN254's scalar field and its opening Akita-G; its record holds `fam`, the top claim's identity, the input and the journal, and the Ethereum proof's circuit verifies its proof. The specs write it W, apart from the witness columns' `W` | [recursion.md §4.8](spec/recursion.md), [proof.md §10.5](spec/proof.md) |
 | write-side induction | an execution family writes only words, so operands need no bound | [memory-ops.md §5](spec/memory-ops.md) |

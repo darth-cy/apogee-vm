@@ -35,13 +35,17 @@ journal: no other status has a proof ([proof.md](spec/proof.md) §6). Nothing is
 advice, and nothing is hidden: no proof is blinded.
 
 A block reaches a verifier compressed by **recursion** into one **final proof**
-([proof.md](spec/proof.md) §10.4), the one proof publicly accepted: the top proof of a tree of node
-programs that verified it, whose journal holds the chain of its **block claim**, the claim itself
-beside it. The claim is an identity and the digest of a public input and a journal, stating that
-program exited 0 on those bytes. Its verifier holds the **admitted list** in place of one identity:
-the identities of the node programs it trusts, from its own channel
-([recursion.md](spec/recursion.md) §1.4). The `verifier` CLI accepts a final proof and nothing else
-([tools.md](tools.md) §6).
+([proof.md](spec/proof.md) §10.4): the top proof of a tree of node programs that verified it, whose
+journal holds the chain of its **block claim**, the claim itself beside it. The claim is an
+identity and the digest of a public input and a journal, stating that program exited 0 on those
+bytes. Its verifier holds the **admitted list** in place of one identity: the identities of the node
+programs it trusts, from its own channel ([recursion.md](spec/recursion.md) §1.4). The `verifier`
+CLI accepts a final proof and nothing else ([tools.md](tools.md) §6).
+
+On Ethereum, an app's verifier contract, the Suite's `ApogeeVerifier`, accepts instead the final
+proof's **Ethereum proof**: 384 bytes, a Groth16 proof of a circuit that verifies the proof of one
+more step over the final proof, the **wrap step**. Its one public input is a digest of the admitted
+list's digest, the claim's identity, the public input and the journal (§2, step 7).
 
 How the core coordinates with the other Apogee components is canonical in apogee-coordination
 (`../apogee-coordination/README.md` in the workspace, `github.com/darth-cy/apogee-coordination`).
@@ -91,6 +95,21 @@ How the core coordinates with the other Apogee components is canonical in apogee
    proof**; `verify_final` checks it, the claims chain, and the one setup claim every opening below
    it merged into (§10.4). The leaves run first, then the joins of a tree fixed by the block's
    batch count and `F` ([orchestration.md](spec/orchestration.md) §3.1).
+7. **The Ethereum proof.** The **wrap step** is one more join, of one child, the top node, at layer
+   256, its transcript Poseidon2 over BN254's scalar field and its opening Akita-G, a profile of
+   Akita for a pairing circuit ([recursion.md](spec/recursion.md) §4.8, [pcs.md](spec/pcs.md)
+   §9). Its record holds the admitted list's digest, the top claim's identity, the public input
+   and the journal. Its proof's verification, recorded as ops over BN254's scalar field by
+   `recursion::ops`, is the **op list**, the same for every batch
+   ([recursion.md](spec/recursion.md) §6.7); the Go module in `wrap/` turns it into a Groth16
+   circuit on BN254 with gnark, and makes the circuit's keys and proofs. The circuit's one public
+   input is `d`, the **statement digest**: SHA-256 of a domain tag, the admitted list's digest,
+   the identity, the input's length, the input and the journal, its top three bits cleared. Its
+   range checks and `d`'s SHA-256 are checked by lookups, whose challenges come from one
+   commitment, D. Its proof, 384 bytes, is what an app's verifier contract checks, against the `d`
+   it recomputes from its call's data ([proof.md](spec/proof.md) §10.5). A Prover Host makes it
+   through `host::eth::prove`, which runs the Go prover, `wrap wait`, beside the wrap step
+   ([tools.md](tools.md) §11).
 
 The prover executes the guest twice: once to fix the statement and its challenges, and once to
 prove each shard as it fills, opening each batch as soon as its last shard is proved, its batches
@@ -139,7 +158,11 @@ in the tree summed ([proof.md](spec/proof.md) §11).
   quantum Core-SVP security for Akita's binding ([pcs.md](spec/pcs.md) §6). The 128 bits are that
   lattice estimate's and the sponge's, not the soundness error, which is the arguments' own, the
   memory argument's and LogUp's the largest: below `2^−89.5` a statement at its row cap, and a
-  tree's the sum over its proofs ([proof.md](spec/proof.md) §11).
+  tree's the sum over its proofs ([proof.md](spec/proof.md) §11). The Ethereum proof (§2, step
+  7) adds Groth16's assumptions over BN254's pairing, BSB22's knowledge assumption for its
+  commitment D, and SHA-256 as a random oracle for its challenges ([proof.md](spec/proof.md)
+  §10.5). The pairing's assumptions are not post-quantum: the pathway that ends at the final
+  proof is, and the Ethereum pathway adds Groth16 to it ([recursion.md](spec/recursion.md)).
 - **Recursive composition.** A node's proof shows that its execution ran the verifier and accepted
   its advice. That the blocks below are true needs, at every layer, that whoever made the proof knew
   accepting proofs of its children, and that those are sound although their Fiat–Shamir hash is
@@ -168,6 +191,11 @@ in the tree summed ([proof.md](spec/proof.md) §11).
   the statement, and a missing gate is a soundness bug. Computing an identity from an ELF trusts
   `loader`, `isa`, `program` and `pcs`. Admitting a node program trusts `recursion`, which compiles
   it, as well: [recursion.md](spec/recursion.md) §6.6 holds its programs to `verifier-core`.
+  Accepting an Ethereum proof also trusts `recursion::ops`, which writes the op list; the Go
+  module in `wrap/`, which turns the list into the circuit, and gnark under it; the setup that made
+  the circuit's key, since whoever knows the secret values a setup draws, its toxic waste, can
+  forge proofs ([tools.md](tools.md) §11, steps 3 and 4); and the Suite's `ApogeeVerifier`, which
+  checks the proof on Ethereum.
   `prover`, `emulator`, `trace` and `host` are untrusted: the prover validates nothing, and a
   wrong input costs an honest prover a proof that fails.
 - **Integrity, not privacy.** A proof establishes execution integrity: that the program ran as its
