@@ -1,7 +1,8 @@
 //! `host::eth` without proving: the Go prover as a subprocess, here a fake
-//! `wrap`, a shell script; and the release files `host json` writes, read as
+//! `wrap`, a shell script; the release files `host json` writes, read as
 //! the Suite reads them (`server/cores.js`'s `key`, `scripts/l1.mjs`'s `KEY`,
-//! the forge tests' `verifierVector`: `vk` as `bytes32` words).
+//! the forge tests' `verifierVector`: `vk` as `bytes32` words); and
+//! `wrap/verifier.json`'s `fam`, held to the code's.
 
 #![cfg(unix)]
 
@@ -118,6 +119,24 @@ fn object(dir: &Path, name: &str, keys: &str) -> Value {
     v
 }
 
+/// The code's `fam`, `recursion::prove::fam`, built once for the file's
+/// tests: the leaf's and the join's setups.
+fn fam() -> transcript::Digest {
+    static FAM: std::sync::OnceLock<transcript::Digest> = std::sync::OnceLock::new();
+    *FAM.get_or_init(|| recursion::prove::fam().expect("the leaf's and the join's setups"))
+}
+
+/// **The release's `fam` is the code's**: `wrap/verifier.json`'s `fam` is
+/// the digest of the identities `prove_final` admits, built from the code
+/// (`docs/tools.md` §11), so a change to what a final proof admits fails
+/// here until the release's files are made anew.
+#[test]
+fn the_release_fam_is_the_codes() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../wrap/verifier.json");
+    let key: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(key["fam"], hex(&ProgramIdentity(fam()).to_bytes()));
+}
+
 /// **The release files are the plan's, as the Suite reads them**: `host
 /// json` writes `verifier.json`, the export's 28 words in its order
 /// (EIP-197's, the Go export's: α to IC2, then G and GσNeg), the record's
@@ -125,15 +144,16 @@ fn object(dir: &Path, name: &str, keys: &str) -> Value {
 /// and journal and the proof's 384 bytes: `0x` and lowercase hex, 64 digits
 /// a word or hash. Refused: an export of 27 or 29 words, or of 18, a key
 /// without the lookups' commitment; an uppercase or long word, a renamed
-/// field, a string past it; a record cut or a lane past `2^56`; a proof cut,
-/// or of 256 bytes, A ‖ B ‖ C alone.
+/// field, a string past it; a record cut or a lane past `2^56`, or of a
+/// `fam` other than the code's; a proof cut, or of 256 bytes, A ‖ B ‖ C
+/// alone.
 #[test]
 fn the_release_files_are_the_suites() {
     let _one = SPAWNS.lock().unwrap();
     let dir = fresh("eth-json");
     let x = |v: u64| Fp2::from(Fp::from_u64(v));
     let record = Record {
-        fam: std::array::from_fn(|i| Fp::from_u64(3 + i as u64)),
+        fam: fam(),
         identity: ProgramIdentity(std::array::from_fn(|i| -Fp::from_u64(i as u64 + 1))),
         claim: SetupClaim {
             rho: std::array::from_fn(|j| x(j as u64)),
@@ -163,6 +183,14 @@ fn the_release_files_are_the_suites() {
     assert_eq!(vector["input"], hex(&record.input));
     assert_eq!(vector["journal"], hex(&record.journal));
     assert_eq!(vector["proof"], hex(&proof));
+    let mut other = record.clone();
+    other.fam[0] += Fp::ONE;
+    fs::write(dir.join("w.record"), lanes(&other.lanes().unwrap())).unwrap();
+    let refused = host().arg("json").args([&dir, &dir]).output().unwrap();
+    let why = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "a record of another fam");
+    assert!(why.contains("not the code's"), "{why}");
+    fs::write(dir.join("w.record"), &bytes).unwrap();
 
     let bad = [
         export(27),

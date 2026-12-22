@@ -319,7 +319,8 @@ an absolute path. What each step measured is in the table after them.
    commands are the same with the lookups. None of the four has run at full size: measure
    `p2-init` on the dev server before a ceremony is scheduled. Only a release whose key is the
    ceremony's is for Ethereum mainnet: operators enable no other for Production there (W10).
-   Nothing in the Suite checks this yet.
+   The Suite refuses, for Production on any chain but Sepolia and 31337, a release whose key is a
+   dev setup's: one whose G is not γ ([proof.md](spec/proof.md) §10.5).
 
 5. **Export, the reference proof and the two files**:
 
@@ -332,8 +333,8 @@ an absolute path. What each step measured is in the table after them.
    `prove` prints d. `json` writes `wrap/verifier.json`, the export's 28 words and its hashes and
    the record's `fam`, and `wrap/vector.json`, the record's identity, input and journal and the
    proof's 384 bytes; it refuses an export not of `wrap export`'s form with 28 words, a record that
-   does not read and a proof of another length. `host list` exits 1 on a failure and `host json`
-   too; either exits 2 on a usage error.
+   does not read or whose `fam` is not the code's, `recursion::prove::fam`, and a proof of another
+   length. `host list` exits 1 on a failure and `host json` too; either exits 2 on a usage error.
 
    The circuit's range checks, `RANGE`'s, `HALVES`'s and those of d's SHA-256 (each record lane's
    seven bytes and each sum's carry), all go through one range checker, which looks each value's
@@ -354,6 +355,25 @@ an absolute path. What each step measured is in the table after them.
    annotated tag at that commit. The Suite reads `wrap/verifier.json` from its copy of the tag
    (`server/cores.js`'s `key`): a release without one has no Production verifier. Its forge tests
    hold `ApogeeVerifier` to the vector.
+
+   Before the tag, three tests on that commit tie the key's files to the code:
+
+   ```text
+   cargo test --release -p recursion --test wrap -- --include-ignored --test-threads=1
+   APOGEE_WRAP_RELEASE_OPS="$PWD/target/tmp/wrap/w.ops" \
+     go test -C wrap -run TestReleaseCircuit -v -timeout 0 .
+   cargo test -p host --test eth the_release_fam_is_the_codes
+   ```
+
+   The first, `a_final_proof_wraps` (below), holds the `w.ops` it writes to the SHA-256 it names:
+   the code makes the release's op list. The second compiles that list with a `wrap` it builds as
+   step 1 does and holds the circuit file's SHA-256 to `verifier.json`'s `circuit`, the hash
+   `export` took of the circuit the key was set up over: the list makes that circuit. The third, in
+   every workspace run, holds `verifier.json`'s `fam` to `recursion::prove::fam`, the digest of the
+   identities `prove_final` admits: a verifier made from the release admits the node programs the
+   code proves with. An op list the code makes anew fails the first until the test names its hash,
+   and needs a new circuit and key. `compile` refuses a list of no ops, whose circuit would hold d
+   to the record and check nothing else, so that a key set up over it would accept any statement.
 
 7. **The proving key and the circuit travel by SHA-256**, outside the tree: `w.pk` and
    `w.circuit` are each kept as a file named by its SHA-256, `verifier.json`'s `proving_key` and
