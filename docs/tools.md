@@ -274,11 +274,20 @@ proof of 256 bytes.
 The steps, in order, on the dev server, from the repository's root, in a working directory `$W`,
 an absolute path. What each step measured is in the table after them.
 
-1. **The Go build**, Go and gnark as `wrap/go.mod` pins them (1.27.5, v0.16.5), static:
+1. **The Go build**, static, with gnark as `wrap/go.mod` pins it (v0.16.5) and Go 1.27.5 or
+   later: the file's `go 1.27.5` is a minimum, so a newer Go builds with itself, and
+   `GOTOOLCHAIN=go1.27.5` holds a build to 1.27.5, the Go of each release's kept build (this
+   section's end):
 
    ```text
    (cd wrap && CGO_ENABLED=0 go build -trimpath -o "$W/wrap" .)
    ```
+
+   A build has a kept build's bytes only if it is made the same way: for linux/amd64, with
+   go1.27.5, from a clean checkout of the commit the kept build was made at, as Go writes that
+   commit and whether the tree was modified into the binary (`go version -m` prints both), and with
+   Go's module cache at the kept build's path, as the binary holds the paths of gnark-crypto's
+   assembly files in that cache (`strings` on the kept build shows them).
 
 2. **The op list, its circuit and the circuit's hash.** A batch of a guest at the standard
    heights is proved to its final proof, then W over it. Its input is the vault's 308 bytes, the
@@ -349,6 +358,13 @@ an absolute path. What each step measured is in the table after them.
    read or whose `fam` is not the code's, `recursion::prove::fam`, and a proof of another length.
    `host list` exits 1 on a failure and `host json` too; either exits 2 on a usage error.
 
+   The usage's line for `wait`, two spaces then `wait <circuit> <pk> <data> <record> <proof>`, is
+   an interface: a Prover Host given a `wrap` runs it with no command as it starts, and starts only
+   if it exits 1 with that line on its stderr, as an earlier release's `wrap` has no `wait`
+   (apogee-coordination's row on a release's Ethereum files). `TestUsageNamesWait` holds the usage
+   to that line, so a release that words it otherwise fails its own tests instead of every Prover
+   Host's start.
+
    The circuit's range checks, `RANGE`'s, `HALVES`'s and those of d's SHA-256 (each record lane's
    seven bytes and each sum's carry), all go through one range checker, which looks each value's
    limbs up in a table of small integers for each limb width. d's SHA-256 also looks each word's
@@ -365,11 +381,14 @@ an absolute path. What each step measured is in the table after them.
    is in no constraint.
 
 6. **In the tag's tree**: commit `wrap/verifier.json` and `wrap/vector.json`, then make the
-   annotated tag at that commit. The Suite reads `wrap/verifier.json` from its copy of the tag
-   (`server/cores.js`'s `key`): a release without one has no Production verifier. Its forge tests
-   hold `ApogeeVerifier` to the vector.
+   annotated tag at that commit. Until the wrap step and its Groth16 proof are gone, every
+   release's tag is a pre-release, `vX.Y.Z-alpha` or `vX.Y.Z-beta`, never a bare `vX.Y.Z`; a tag
+   never moves, so the tags made stay as they are. The Suite reads `wrap/verifier.json` from its
+   copy of the tag (`server/cores.js`'s `key`): a release without one has no Production verifier.
+   Its forge tests hold `ApogeeVerifier` to the vector.
 
-   Before the tag, three tests on that commit tie the key's files to the code:
+   Before the tag, three tests on that commit tie the key's files to the code, each run's log kept
+   with the release's records:
 
    ```text
    cargo test --release -p recursion --test wrap -- --include-ignored --test-threads=1
@@ -390,19 +409,32 @@ an absolute path. What each step measured is in the table after them.
    list of no ops, whose circuit would hold d to the record and check nothing else, so that a key
    set up over it would accept any statement.
 
+   The review's attacks on the circuit and its keys, `wrap/review_test.go`, slow ones included,
+   also run on that commit before the tag, with `-timeout 0` as the file's header asks, the run's
+   log kept with the release's records too:
+
+   ```text
+   APOGEE_WRAP_SLOW=1 go test -C wrap -run '^TestReview' -v -timeout 0 .
+   ```
+
+   CI's `wrap` job runs the module's tests that need none of its variables, `TestUsageNamesWait`
+   among them (`.github/workflows/ci.yml`), and passes on that commit before the tag.
+
 7. **The proving key and the circuit travel by SHA-256**, outside the tree: `w.pk` and
    `w.circuit` are each kept as a file named by its SHA-256, `verifier.json`'s `proving_key` and
    `circuit`. A release whose key is a dev setup's, as v3.0.0-alpha's is, does not publish them:
    Apogee's own Prover Hosts hold them. A ceremony's key publishes both for any operator. A Prover
-   Host's operators supply both, with `wrap` built from the tag's `wrap/`; the machine checks each
-   file's SHA-256 against the release's `verifier.json` before first use and hands the three paths
-   to `host::eth::prove` (`host::eth::Prover`). The call starts `wrap wait` before it proves the
-   wrap step, so the Go prover loads the circuit and the key while the wrap step is proved and
-   holds them in memory beside it: 13.4 GiB more at that time, measured on the dev server at
-   67bec84 in a Prover Host's Production batch at 8 shards in flight. Once the wrap step is proved
-   and its op list built for the data tape, the call writes the batch's data tape and record, about
-   9 MB, to a directory under `TMPDIR`, which it removes, and hands them over with a newline on the
-   Go prover's stdin; on any path out before the proof it kills the Go prover and reaps it.
+   Host's operators supply both, with `wrap` built from the tag's `wrap/`. As it starts, the
+   machine holds each of the two files to the SHA-256 its operators give it, which for the
+   release's files are `verifier.json`'s `proving_key` and `circuit`, and refuses a `wrap` without
+   `wait` (step 5); it hands the three paths to `host::eth::prove` (`host::eth::Prover`). The call
+   starts `wrap wait` before it proves the wrap step, so the Go prover loads the circuit and the key
+   while the wrap step is proved and holds them in memory beside it: 13.4 GiB more at that time,
+   measured on the dev server at 67bec84 in a Prover Host's Production batch at 8 shards in flight.
+   Once the wrap step is proved and its op list built for the data tape, the call writes the
+   batch's data tape and record, about 9 MB, to a directory under `TMPDIR`, which it removes, and
+   hands them over with a newline on the Go prover's stdin; on any path out before the proof it
+   kills the Go prover and reaps it.
 
 The heavy test `recursion --test wrap` (`a_final_proof_wraps`) writes `w.ops`, `w.data` and
 `w.record` to `target/tmp/wrap`; given `APOGEE_WRAP=$W`, holding `wrap`, `w.circuit` and a dev
@@ -475,3 +507,17 @@ are est. linearly from two small runs: one at 224k constraints, where a contribu
 gives the bits circuit's 27 h, the measurement build's 4 h and this circuit's 1.5 h; one of a
 165,765-constraint circuit with one lookup commitment, whose phase-2 initialization took
 1 min 47 s on an 18-core Mac, gives the measurement build's 7 h and this circuit's 2.6 h.
+
+**Each release's `wrap`**, as Apogee keeps it: a file named by its SHA-256, as the circuit and the
+proving key are, built for linux/amd64 with go1.27.5 (step 1 says when a build has its bytes).
+
+| release, at | its `wrap` | built at |
+| --- | --- | --- |
+| v3.0.0-alpha, 1c7ff09 | `f6c0fe61c99378757814f234878a4a00f7cf7528c7e38eadf41a54530cf91441`, 15,533,468 bytes | e2ccee2, an ancestor of the tag, to whose `wrap/` the tag adds only tests, `verifier.json` and `vector.json` |
+| v3.0.1-alpha, 67bec84 | `d8509236251de7138a65470105d9335dcf809f22f4522ffe78ba311c83e04875`, 15,543,461 bytes | 67bec84, the tag's commit |
+
+Neither serves the other's Prover Host: v3.0.0-alpha's `prove` takes six files, the op list among
+them, and it has no `wait`; v3.0.1-alpha's `prove` takes five and refuses six. v3.0.1-alpha keeps
+v3.0.0-alpha's circuit, keys and op list. Its tag's message, which cannot change, leaves out a
+change to `host::eth`'s API: `Lanes` and `lanes` are new, `Listed` is `{ops, lanes}`, and
+`groth16` takes `Lanes`.
