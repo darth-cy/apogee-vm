@@ -44,7 +44,9 @@ fn proof_bytes(a: &constraints::CircuitArtifact) -> usize {
         })
         .sum();
     let (slices, len) = verifier_core::opening_shape(a).commitment_shape(a.witness.len());
-    4 + 4 + 16 + 16 + (4 + slices * (4 + 8 * len)) + (4 + 16 * a.outputs.len()) + 4 + transitions
+    // `docs/spec/proof.md`'s `ShardProof`: the family, the shard index, the
+    // global digest, the witness commitment, the outputs and the GKR lists.
+    4 + 4 + 16 + (4 + slices * (4 + 8 * len)) + (4 + 16 * a.outputs.len()) + 4 + transitions
 }
 
 /// The guest decodes into the add/sub, jump/branch/slt and mul/div families —
