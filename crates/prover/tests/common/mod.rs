@@ -20,6 +20,10 @@
 //!   caller's (`fib_io`): a run as long as asked, its add/sub, jump/branch
 //!   and word-access families filling one `2^20` shard about every 44,000,
 //!   62,000 and 31,000 steps.
+//! - `guests/fib`'s again at the standard heights, `ProgramParams::defaults()`,
+//!   as `host::setup` sets every app up: its RAM windows at `2^18`, not
+//!   `2^16`. At [`WIDE_FIB_STEPS`] steps its statement is **more than `K`
+//!   shards**, two opening batches.
 //! - **the driver**, a recursion node's driver (`docs/spec/recursion.md` §2.2)
 //!   with `POSEIDON2` in `RX_RUN`'s place: `lui`, `addi` and `ecall` alone,
 //!   with every family at `2^16`, `ADD_SUB_LUI_AUIPC` in its compact form
@@ -40,7 +44,7 @@ use constants::{delegation, ecall, family, guest_memory};
 use emulator::{trace_run, GuestIo};
 use loader::load_elf;
 use program::{decode_program, ProgramParams};
-use prover::{Program, ProverSetup, StreamingReport};
+use prover::{BatchReady, Program, ProverSetup, StreamingReport};
 use trace::{IoStreams, TraceArchive};
 use verifier_core::{runs_of, BlockProof, Kind};
 
@@ -382,6 +386,28 @@ pub fn fib_io(steps: u32) -> GuestIo {
     }
 }
 
+/// The steps of `guests/fib` that make a statement of **more than `K`
+/// shards** at the standard heights ([`standard_fib_setup`]): 38,001,593
+/// cycles and 45 shards. 41 are execution shards, at `2^20`: 35 that the run
+/// fills and 6 that the exit hands over partial. 4 are window shards:
+/// `INIT_TEARDOWN`'s, one `ZERO_WINDOWS` shard (the stack's window) and the
+/// public pair. So the statement is two opening batches, `[0, 32)` and
+/// `[32, 45)`. Batch 0 holds only shards the run filled. The add/sub,
+/// jump/branch and word-access families have shards in both batches. These
+/// counts come from one run of the emulator; the suites assert what they
+/// rely on.
+pub const WIDE_FIB_STEPS: u32 = 500_000;
+
+/// `guests/fib`'s journal after `steps` steps: `f_steps` modulo `2^32`, a
+/// `u32` LE.
+pub fn fib_journal(steps: u32) -> Vec<u8> {
+    let (mut a, mut b) = (0u32, 1u32);
+    for _ in 0..steps {
+        (a, b) = (b, a.wrapping_add(b));
+    }
+    a.to_le_bytes().to_vec()
+}
+
 /// `guests/public-io`'s run over `advice`, with the public input that advice
 /// checks against.
 pub fn public_io_io(advice: &[u8]) -> GuestIo {
@@ -414,6 +440,24 @@ pub fn streamed_at(setup: &ProverSetup, io: &GuestIo, layer: u32) -> BlockProof 
     let block = batches.into_block(&summary);
     in_bounds(&block, &report);
     block
+}
+
+/// [`streamed`], keeping what the prover handed over: the batches in batch
+/// order, each with its shards, opening, positions and boundary state, as a
+/// recursion leaf takes them (`docs/spec/streaming.md` §2), and the run's
+/// report.
+pub fn streamed_with_handoffs(
+    setup: &ProverSetup,
+    io: &GuestIo,
+) -> (BlockProof, Vec<BatchReady>, StreamingReport) {
+    let mut batches = prover::Collect::default();
+    let summary = prover::prove_block_streaming(setup, io, IN_FLIGHT, &mut batches, 0)
+        .expect("the block proves");
+    let handed = batches.batches().to_vec();
+    let report = summary.report.clone();
+    let block = batches.into_block(&summary);
+    in_bounds(&block, &report);
+    (block, handed, report)
 }
 
 /// The report's bounds: the shards in flight, both passes at the bound
@@ -469,6 +513,12 @@ pub fn shards_setup() -> ProverSetup {
 
 pub fn fib_setup() -> ProverSetup {
     ProverSetup::new(fib_program()).expect("fib registers")
+}
+
+/// `guests/fib` at the standard heights, `ProgramParams::defaults()`: the
+/// setup `host::setup` makes of its ELF (`docs/spec/circuits.md` §1.1).
+pub fn standard_fib_setup() -> ProverSetup {
+    ProverSetup::new(program_of("fib", &ProgramParams::defaults())).expect("fib registers")
 }
 
 // ---------------------------------------------------------------------------

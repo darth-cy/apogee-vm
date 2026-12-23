@@ -8,8 +8,20 @@
 //! statement's block, under another `glob` or with a string's digest wrong
 //! is refused by the check each breaks.
 //!
-//! `#[ignore]`d with the rest of the proving suites: it proves the add/sub
-//! statement twice, 3.9 GB each.
+//! A statement of **more than `K` shards** is proved and closed too:
+//! `guests/fib` at `common::WIDE_FIB_STEPS` steps at the standard heights,
+//! 45 shards in two batches. It verifies, in memory and read back from its
+//! bytes, and closes to its claim, its two segments meeting at position `K`
+//! at the boundary state the prover handed batch 1 over with. Its copies
+//! tampered in batch 1 are refused by `verify_block` and the closing alike,
+//! with the same class. If batch 1's boundary state is moved, batch 1 still
+//! makes a segment, but the closing refuses the two segments as not linking.
+//! If the cut is moved, the block is refused as not the runs of `K`.
+//!
+//! `#[ignore]`d with the rest of the proving suites: the add/sub suite
+//! proves its statement twice, 3.9 GB each, and the suite over more than
+//! `K` shards proves fib's once, est. 50-65 GiB on the dev server (not yet
+//! measured).
 
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;
@@ -26,13 +38,16 @@ use verifier::{
 use verifier_core::node::closing;
 use verifier_core::{
     check_setup_claim, close_segments, derive_global_phase, global_commit_bounded, key_root,
-    string_digest, verify_opening_batch, verify_shard_local, walk_positions, BoundaryState,
-    ClosingInputs, ColumnClaims, GlobalChallenges, Segment, Setup,
+    merge_segments, runs_of, string_digest, verify_opening_batch, verify_shard_local,
+    walk_positions, BoundaryState, ClosingInputs, ColumnClaims, GlobalChallenges, Segment, Setup,
 };
 
 /// A closing's answer: the block's claim, its segments in batch order, and
 /// its batches' setup claims.
 type Closed = (BlockClaim, Vec<Segment>, Vec<SetupClaim>);
+
+/// A tamper: its name, and the change it makes to a copy of a block.
+type Tamper = (&'static str, fn(&mut BlockProof));
 
 /// The segment of `batch`, natively (`docs/spec/proof.md` §10.2), as the
 /// core's test-only `segment_of_batch` makes it: step 11 over the batch, its
@@ -300,4 +315,305 @@ fn a_block_cut_into_batches_closes_exactly_when_verify_block_accepts_it() {
         b"another journal",
     ));
     assert_eq!(close(&s), Err(closing::IO), "another output");
+}
+
+/// **A block of more than `K` shards closes exactly when `verify_block`
+/// accepts it, and a boundary state moved at the cut breaks the link**
+/// (`docs/spec/proof.md` §5.1, §10.1–§10.3). `guests/fib` at
+/// `common::WIDE_FIB_STEPS` steps at the standard heights is 45 shards in
+/// two batches, the runs of `K`, with a family's shards on both sides of the
+/// cut, so its shard indices carry across it. The journal is the guest's
+/// answer, `f_n` modulo `2^32`.
+///
+/// The prover hands over each batch with the boundary state at its first
+/// position `jK` that `global_commit_bounded` gives over the block's
+/// statement, so the same one a leaf built from the block itself takes
+/// (`recursion`'s `LeafBatch::of_block`): the global sponge there, and a
+/// cursor whose counts are the positions before it by family, sealed. The
+/// block verifies with one setup claim a batch, and so does the block read
+/// back from its bytes. It closes to its claim with those setup claims, and
+/// its segments meet at the cut: the first's end state is the second's
+/// start state, the boundary state there.
+///
+/// Three copies tampered in batch 1 — a GKR final evaluation of its first
+/// shard, a quotient of its opening's terminal, and its `s*` — are refused
+/// by `verify_block` and by the closing alike, with the same class.
+///
+/// Batch `j`, which holds the statement's first `ZERO_WINDOWS` position, is
+/// remade from a boundary state moved at its first position, in either of
+/// two ways:
+/// - the cursor's last zero-window id, one higher and resealed. It stays
+///   below the batch's own first zero window, which overwrites it, so the
+///   segment ends exactly where the honest one does and differs from it
+///   only in its start seal. Merged without the link check, the two
+///   segments would be the honest merge, so the link is the one check that
+///   sees this;
+/// - a lane of the global sponge.
+///
+/// Either way batch `j` still makes a segment, and the closing refuses it at
+/// the cut: `merge_segments` and `close_segments` both answer
+/// `closing::LINK`. This is the native closing; `crates/recursion`'s
+/// `tests/prove_final.rs` proves a leaf from each moved state and holds the
+/// join's merge program to the same refusal. Moving the cut one shard down,
+/// so that batch 0 ends a shard early, is refused by `verify_block` and at
+/// decode as not the runs of `K`.
+#[test]
+#[ignore = "proves guests/fib's block at 500,000 steps at the standard heights, 45 shards in two batches, then verifies it and its tampered copies: the dev server, est. 50-65 GiB and 5-11 min"]
+fn a_block_of_more_than_k_shards_closes_exactly_when_verify_block_accepts_it() {
+    let setup = common::standard_fib_setup();
+    let vk = &setup.vk;
+    let (block, handed, report) =
+        common::streamed_with_handoffs(&setup, &common::fib_io(common::WIDE_FIB_STEPS));
+    let public = block.statement();
+    let n = u32::try_from(block.shards.len()).expect("fewer than 2^32 shards");
+    let runs = runs_of(n, K);
+    let ranges: Vec<[u32; 2]> = block.openings.iter().map(|o| [o.start, o.end]).collect();
+    println!(
+        "{n} shards, {} cycles, opening batches {ranges:?}; at most {} shards in flight and {} proved shards held",
+        report.cycles, report.peak_in_flight, report.held_shards
+    );
+    assert!(n > K, "a statement of more than K shards, not {n}");
+    assert!(runs.len() >= 2, "more than one opening batch: {runs:?}");
+    assert_eq!(ranges, runs, "the batches are the runs of K");
+    assert_eq!(
+        public.output,
+        common::fib_journal(common::WIDE_FIB_STEPS),
+        "the journal is f_n modulo 2^32"
+    );
+
+    // Families with shards on both sides of the cut.
+    let cut = K as usize;
+    let split: Vec<u32> = (setup.program.config.families.iter())
+        .map(|(f, _)| *f)
+        .filter(|f| family::CYCLE_OWNING[*f as usize])
+        .filter(|f| public.order[..cut].contains(f) && public.order[cut..].contains(f))
+        .collect();
+    assert!(
+        !split.is_empty(),
+        "a family with shards in both batches: {:?}",
+        public.order
+    );
+
+    // Each batch handed over in order, with the boundary state at its first
+    // position that `global_commit_bounded` gives over the block's statement:
+    // the global sponge there, and a cursor that counts every position before
+    // it, sealed.
+    let (_, bounds) = global_commit_bounded(vk, public, 0, K);
+    assert_eq!(handed.len(), runs.len(), "one handover a batch");
+    for (j, ready) in handed.iter().enumerate() {
+        assert_eq!(
+            (ready.batch, ready.batches),
+            (j, runs.len()),
+            "handed over in batch order"
+        );
+        assert_eq!(ready.start, bounds.starts[j], "batch {j}'s boundary state");
+        assert_eq!(ready.start.position, K * j as u32, "batch {j} starts at jK");
+        let mut counts = [0u32; family::COUNT as usize];
+        for &f in &public.order[..ready.start.position as usize] {
+            counts[f as usize] += 1;
+        }
+        assert_eq!(
+            ready.start.cursor.counts, counts,
+            "batch {j}'s cursor counts the positions before it"
+        );
+        assert_eq!(
+            ready.start.seal,
+            ready.start.cursor.seal(),
+            "batch {j}'s cursor sealed"
+        );
+    }
+    drop(handed);
+
+    // The block verifies with one setup claim a batch. So does the block
+    // read back from its bytes.
+    let claims =
+        verify_block(vk, &block, public, 0).unwrap_or_else(|e| panic!("the block verifies: {e}"));
+    assert_eq!(claims.len(), runs.len(), "one setup claim a batch");
+    let read = BlockProof::from_bytes(&block.to_bytes()).expect("the block round-trips");
+    assert_eq!(
+        verify_block(vk, &read, read.statement(), 0),
+        Ok(claims.clone()),
+        "the block read back"
+    );
+    drop(read);
+
+    // The honest block closes to its claim, one segment a batch, with the
+    // setup claims `verify_block` answers, and each segment ends at the
+    // boundary state the next one starts at.
+    let (claim, honest, closing_claims) =
+        close_block(&[], vk, &block).unwrap_or_else(|e| panic!("the block closes: {e}"));
+    assert_eq!(
+        claim,
+        BlockClaim {
+            identity: vk.identity,
+            io: io_digest(&public.input, &public.output),
+        }
+    );
+    assert_eq!(
+        closing_claims, claims,
+        "the closing's setup claims are verify_block's"
+    );
+    let segment_ranges: Vec<[u32; 2]> = honest.iter().map(|s| [s.a, s.b]).collect();
+    assert_eq!(segment_ranges, runs, "one segment a batch");
+    for (i, pair) in honest.windows(2).enumerate() {
+        let at = &bounds.starts[i + 1];
+        let state = (at.position, at.global, at.seal);
+        assert_eq!(
+            (pair[0].b, pair[0].g_b, pair[0].w_b),
+            state,
+            "segment {i} ends at batch {}'s boundary state",
+            i + 1
+        );
+        assert_eq!(
+            (pair[1].a, pair[1].g_a, pair[1].w_a),
+            state,
+            "segment {} starts at its own boundary state",
+            i + 1
+        );
+    }
+    let inputs = ClosingInputs::of(public);
+    let close = |s: &[Segment]| close_segments(&[], vk, &inputs, s).map(|c| c.0);
+    assert_eq!(close(&honest), Ok(claim), "the honest segments");
+
+    // Tampered in batch 1: closed exactly when verified, which it is not,
+    // and refused with the same class. One copy at a time.
+    let tampers: [Tamper; 3] = [
+        ("a GKR final evaluation of batch 1's first shard", |b| {
+            let gkr = &mut b.shards[K as usize].gkr;
+            let k = (gkr.layers.iter())
+                .position(|l| !l.final_evals.is_empty())
+                .expect("a layer with a final evaluation");
+            gkr.layers[k].final_evals[0] += Fp2::ONE;
+        }),
+        ("batch 1's terminal quotient", |b| {
+            b.openings[1].opening.terminal.quotients[0][0] += Fp::ONE;
+        }),
+        ("batch 1's s*", |b| {
+            b.openings[1].opening.terminal.merge.s += Fp2::ONE;
+        }),
+    ];
+    for (name, tamper) in tampers {
+        let mut b = block.clone();
+        tamper(&mut b);
+        let verified = verify_block(vk, &b, b.statement(), 0);
+        let closed = close_block(&[], vk, &b).map(|c| c.0);
+        match (&closed, &verified) {
+            (Err(c), Err(v)) => assert_eq!(
+                core::mem::discriminant(c),
+                core::mem::discriminant(v),
+                "{name}: {c} against {v}"
+            ),
+            _ => panic!("{name}: closed {closed:?}, verified {verified:?}"),
+        }
+    }
+
+    // Batch j, which holds the first zero window: its segment remade from
+    // its boundary state is the honest one.
+    let first_zero = (public.order.iter())
+        .position(|&f| f == family::ZERO_WINDOWS)
+        .expect("the guest's stack is a zero window");
+    let j = first_zero / K as usize;
+    assert!(
+        j >= 1,
+        "the first zero window, at position {first_zero}, is past the first batch"
+    );
+    let global = derive_global_phase(vk, public, 0).expect("the statement");
+    let batch = &block.openings[j];
+    let shards = &block.shards[batch.start as usize..batch.end as usize];
+    let local: Vec<ColumnClaims> = (shards.iter())
+        .map(|s| verify_shard_local(vk, &global, s, public))
+        .collect::<Result<_, _>>()
+        .unwrap_or_else(|e| panic!("batch {j}'s shards: {e}"));
+    let remade = |start: &BoundaryState| {
+        segment_of_batch(vk, &global, public, shards, &local, batch, start).map(|(s, _)| s)
+    };
+    assert_eq!(
+        remade(&bounds.starts[j]),
+        Ok(honest[j].clone()),
+        "batch {j}'s segment remade"
+    );
+
+    // The cursor's last zero-window id moved one higher and resealed, still
+    // below the batch's first zero window. The segment is the honest one but
+    // for its start seal, and the link at the cut refuses it.
+    let mut start = bounds.starts[j];
+    assert_eq!(start.cursor.last_zero, 0, "no zero window before batch {j}");
+    start.cursor.last_zero += 1;
+    start.seal = start.cursor.seal();
+    assert!(
+        start.cursor.last_zero < public.windows[0],
+        "the moved id is below the first zero window, {}",
+        public.windows[0]
+    );
+    let moved = remade(&start)
+        .unwrap_or_else(|e| panic!("a moved zero-window id still makes a segment: {e}"));
+    assert_ne!(
+        moved.w_a, honest[j].w_a,
+        "the zero-window id moved: another start seal"
+    );
+    assert_eq!(
+        Segment {
+            w_a: honest[j].w_a,
+            ..moved.clone()
+        },
+        honest[j],
+        "the zero-window id moved: the honest segment but for its start seal"
+    );
+    assert_eq!(
+        merge_segments(&honest[j - 1], &moved),
+        Err(closing::LINK),
+        "the zero-window id moved: the merge"
+    );
+    let mut s = honest.clone();
+    s[j] = moved;
+    assert_eq!(
+        close(&s),
+        Err(closing::LINK),
+        "the zero-window id moved: the closing"
+    );
+
+    // A lane of the global sponge moved: the segment walks from another
+    // state, and the link at the cut refuses it.
+    let mut start = bounds.starts[j];
+    start.global.lanes[0] += Fp::ONE;
+    let moved = remade(&start)
+        .unwrap_or_else(|e| panic!("a moved global sponge still makes a segment: {e}"));
+    assert_eq!(
+        Segment {
+            g_a: honest[j].g_a,
+            g_b: honest[j].g_b,
+            ..moved.clone()
+        },
+        honest[j],
+        "the global sponge moved: the honest segment but for its global states"
+    );
+    assert_eq!(
+        merge_segments(&honest[j - 1], &moved),
+        Err(closing::LINK),
+        "the global sponge moved: the merge"
+    );
+    let mut s = honest.clone();
+    s[j] = moved;
+    assert_eq!(
+        close(&s),
+        Err(closing::LINK),
+        "the global sponge moved: the closing"
+    );
+
+    // The cut moved one shard down: batch 0 ends a shard early and batch 1
+    // starts there. Refused by name, in memory and on the wire.
+    let not_runs = "the opening batches are not the runs of K";
+    let mut b = block.clone();
+    b.openings[0].end -= 1;
+    b.openings[1].start -= 1;
+    assert_eq!(
+        verify_block(vk, &b, b.statement(), 0),
+        Err(VerifyError::Statement(not_runs)),
+        "the cut moved"
+    );
+    assert_eq!(
+        BlockProof::from_bytes(&b.to_bytes()).err(),
+        Some(not_runs),
+        "the cut moved, at decode"
+    );
 }

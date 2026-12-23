@@ -533,7 +533,9 @@ fn a_tampered_header_is_refused_as_close_segments_refuses_it() {
 
 /// **The merge sink is `merge_segments`**: two honest neighbours merge to
 /// its merge; segments that do not agree, do not link, or both carry a
-/// string are refused with its classes.
+/// string are refused with its classes. A link is the next segment's start
+/// at the held one's end in each part: its position `a`, its global state's
+/// lanes and absorb position, and its cursor's seal.
 #[test]
 fn the_merge_sink_is_merge_segments() {
     let vk = vk();
@@ -555,6 +557,12 @@ fn the_merge_sink_is_merge_segments() {
     let mut gap = segs[1].clone();
     gap.a += 1;
     assert_eq!(class(run(&segs[0], &gap)), closing::LINK);
+    let mut state = segs[1].clone();
+    state.g_a.lanes[3] += Fp::ONE;
+    assert_eq!(class(run(&segs[0], &state)), closing::LINK);
+    let mut position = segs[1].clone();
+    position.g_a.at = (position.g_a.at + 1) % 9;
+    assert_eq!(class(run(&segs[0], &position)), closing::LINK);
     let mut cursor = segs[1].clone();
     cursor.w_a[0] += Fp::ONE;
     assert_eq!(class(run(&segs[0], &cursor)), closing::LINK);

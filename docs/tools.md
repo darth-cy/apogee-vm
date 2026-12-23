@@ -235,10 +235,38 @@ it. Each needs the owner's permission and runs on the dev box, from a clean work
 under test, in release with one test thread; `/usr/bin/time -v` records a run's peak memory beside
 its wall clock.
 
+Three suites prove a statement of more than `K` shards, so more than one opening batch:
+`guests/fib` at 500,000 steps at the standard heights, 45 shards in two batches. Each runs on a
+line of its own, with its time and peak memory recorded:
+
+- `verifier`'s `closing`, `more_than_k_shards`: the block proved, verified in memory and read back
+  from its bytes, and closed natively; its copies tampered in the second batch refused by
+  `verify_block` and the closing alike; a boundary state moved at the cut refused by the closing
+  as not linking; the cut moved, refused.
+- `recursion`'s `prove_final`, `more_than_k_shards`: the block proved to its final proof by
+  `prove_final`, two leaves and one join, which `verify_final` accepts.
+- `recursion`'s `prove_final`, `moved_boundary_state`: the block proved again and a leaf proved
+  for each batch, then the second batch's leaf proved again from a boundary state moved at its
+  first position, the cursor's last zero-window id or a lane of the global sponge. Each moved leaf
+  proves and verifies, and the join's merge program refuses it as not linking, where the honest
+  leaves' join plans and closes the block. No join is proved.
+
+None has run yet, so their costs are estimates: est. 50-65 GiB and 5-11 min for the closing suite,
+est. 60-80 GiB and 12-20 min for the final proof's, and est. 55-80 GiB and 12-25 min for the moved
+boundary state's, est. 29-56 min in all. They rest on earlier runs on the dev server, at other
+statements: a 55-shard block proved in about 3 min at a 50 GiB peak, and a Production batch's
+final proof at a peak near 61 GiB. fib's first batch holds 32 full `2^20` shards, so the real
+figures may be higher. The first run's measured times and peaks replace these.
+
 ```text
-# The statement in execution order, runs of K opened unpadded
+# The statement in execution order, runs of K opened unpadded; then a statement of more than K
+# shards proved, verified and closed, refused tampered in its second batch, with a boundary state
+# moved at the cut and with the cut moved
 cargo test --release -p prover --test streaming --test block -- --include-ignored --test-threads=1
-cargo test --release -p verifier --test batches --test closing -- --include-ignored --test-threads=1
+cargo test --release -p verifier --test batches --test closing -- --include-ignored --test-threads=1 \
+  --skip more_than_k_shards
+/usr/bin/time -v cargo test --release -p verifier --test closing more_than_k_shards \
+  -- --include-ignored --test-threads=1 --nocapture
 cargo test --release -p checker --test tamper -- --include-ignored --test-threads=1
 
 # The leaf and the join: a proved block's records, a leaf proved, each node's RX run against native
@@ -248,12 +276,18 @@ cargo test --release -p recursion --lib node::run::rx -- --include-ignored --tes
 
 # The final proof: verify_final and the verifier CLI over a join's real final proof, then one
 # block proved to its final proof, then the same block's final proof at two counts of shards in
-# flight, the same bytes
+# flight, the same bytes, then a block of more than K shards proved to its final proof, two leaves
+# and one join; then that statement's leaves, one proved from a boundary state moved at the cut,
+# which the join's merge program refuses
 cargo test --release -p verifier --test final_proof --test cli -- --include-ignored --test-threads=1
 /usr/bin/time -v cargo test --release -p recursion --test prove_final one_block \
   -- --include-ignored --test-threads=1 --nocapture
 cargo test --release -p recursion --test prove_final max_in_flight \
   -- --include-ignored --test-threads=1
+/usr/bin/time -v cargo test --release -p recursion --test prove_final more_than_k_shards \
+  -- --include-ignored --test-threads=1 --nocapture
+/usr/bin/time -v cargo test --release -p recursion --test prove_final moved_boundary_state \
+  -- --include-ignored --test-threads=1 --nocapture
 ```
 
 ## 11. A release's Ethereum files
