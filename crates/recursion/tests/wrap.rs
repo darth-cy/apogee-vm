@@ -7,11 +7,12 @@
 //! (`recursion::ops::akita::wrap`) accepts and refuses alike, and its files
 //! are written for the Go CLI, in `target/tmp/wrap`; the list is held to the
 //! full list it keeps what its checks need of (`Ops::whole`). Given `wrap`,
-//! `w.circuit` and a dev `w.pk` in `$APOGEE_WRAP` (`docs/tools.md` §11), the
-//! batch's Ethereum proof (`host::eth::prove`), `w.proof`, and `vector.json`
-//! are written beside them. Without `$APOGEE_WRAP`, the list's checks that a
-//! value is below `p` are counted through its pruning pass in their place
-//! (`canon`), as lines that start `CANON:`, written to `w.canon` as well.
+//! `w.circuit` and a proving key `w.pk` in `$APOGEE_WRAP` (`docs/tools.md`
+//! §11), the batch's Ethereum proof (`host::eth::prove`), `w.proof`, and that
+//! key's `vector.json` are written to `target/tmp/wrap` too. Without
+//! `$APOGEE_WRAP`, the list's checks that a value is below `p` are counted
+//! through its pruning pass in their place (`canon`), as lines that start
+//! `CANON:`, written to `w.canon` as well.
 
 mod canon;
 mod whole;

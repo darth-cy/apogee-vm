@@ -821,7 +821,7 @@ every point is fixed, and the verifier accepts when `E₁·E₂^ρ = 1`, `E₁` 
 products. The pairing's target group has prime order `r`, so where `E₂ ≠ 1` exactly one `ρ` below
 `r` passes, which `q` hashes find with probability at most `q·2^−253.4` (random oracle); where
 `E₂ = 1` the check is `E₁ = 1`. Multiplied without `ρ`, the two are unsound: where `G = γ`, as in
-every key the ceremony seals, PoK + (d′ − d)·IC1 in place of PoK moves an honest proof for `d′` to
+every key a ceremony seals, PoK + (d′ − d)·IC1 in place of PoK moves an honest proof for `d′` to
 any `d`. `wrap export` refuses a key of other than one commitment, three IC points and no public
 input committed, and a key with any of its nine points at infinity: IC1 is there when `d` is in no
 constraint, and then every `d` passes. `host json` refuses a key of other than 28 words and a proof
@@ -836,7 +836,7 @@ checks: the verifier sees `d` and the proof alone. How `host::eth::prove` runs t
 [tools.md](../tools.md) §11.
 
 **Gas.** The Suite's verifier, `ApogeeVerifier`, makes the two checks as one call with `ρ`. Under
-a dev setup's key, as `wrap/verifier.json` holds, it makes six pairs: 283,247 gas a check of
+a one-machine setup's key, as `wrap/verifier.json` holds, it makes six pairs: 283,247 gas a check of
 `wrap/vector.json`, and 300,930 at the largest journal the vault sends, of 224 withdrawals, as
 measured by the Suite's `testGasApogeeVerifier`. Under a key whose G is γ, as a ceremony's, it adds
 ρ·PoK to L and makes five: est. 249,537, the five-pair path measured on a stand-in key, since a

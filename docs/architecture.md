@@ -191,11 +191,12 @@ in the tree summed ([proof.md](spec/proof.md) §11).
   the statement, and a missing gate is a soundness bug. Computing an identity from an ELF trusts
   `loader`, `isa`, `program` and `pcs`. Admitting a node program trusts `recursion`, which compiles
   it, as well: [recursion.md](spec/recursion.md) §6.6 holds its programs to `verifier-core`.
-  Accepting an Ethereum proof also trusts `recursion::ops`, which writes the op list; the Go
-  module in `wrap/`, which turns the list into the circuit, and gnark under it; the setup that made
-  the circuit's key, since whoever knows the secret values a setup draws, its toxic waste, can
-  forge proofs ([tools.md](tools.md) §11, steps 3 and 4); and the Suite's `ApogeeVerifier`, which
-  checks the proof on Ethereum.
+  Accepting an Ethereum proof also trusts `recursion::ops`, which writes the op list; the Go module
+  in `wrap/`, which turns the list into the circuit, and gnark under it; the setup that made the
+  circuit's key, since whoever knows the secret values a setup draws, its toxic waste, can forge
+  proofs: every release's key so far, the Beta key among them, comes from a one-machine setup Apogee
+  ran, so accepting a proof under it trusts Apogee ([tools.md](tools.md) §11, steps 3 and 4); and
+  the Suite's `ApogeeVerifier`, which checks the proof on Ethereum.
   `prover`, `emulator`, `trace` and `host` are untrusted: the prover validates nothing, and a
   wrong input costs an honest prover a proof that fails.
 - **Integrity, not privacy.** A proof establishes execution integrity: that the program ran as its

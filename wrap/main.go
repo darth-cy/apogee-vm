@@ -27,7 +27,7 @@ import (
 
 const usage = `usage: wrap <command> <file>…
   compile <ops> <circuit>               the list's circuit over W's record; prints the circuit file's SHA-256
-  setup <circuit> <pk> <vk>             the one-machine setup, its toxic waste known: tests, Sepolia, 31337
+  setup <circuit> <pk> <vk>             the one-machine setup: dev keys and the Beta key (docs/tools.md §11 step 3)
   p2-init <circuit> <ptau> <out>        phase 2's start from a Perpetual Powers of Tau file (snarkjs's ptau)
   p2-contribute <in> <out>              a contribution; prints its file's SHA-256
   p2-verify <circuit> <ptau> <c>…       checks each contribution c against the one before

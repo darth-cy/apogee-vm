@@ -305,8 +305,8 @@ A ‖ B ‖ C ‖ D ‖ PoK: Groth16's three points, then the commitment and its
 `host json` refuses the form from before the range checks were lookups, a key of 18 words and a
 proof of 256 bytes.
 
-The steps, in order, on the dev server, from the repository's root, in a working directory `$W`,
-an absolute path. What each step measured is in the table after them.
+The steps, in order, on the dev server unless step 3 says otherwise, from the repository's root, in
+a working directory `$W`, an absolute path. What each step measured is in the table after them.
 
 1. **The Go build**, static, with gnark as `wrap/go.mod` pins it (v0.16.5) and Go 1.27.5 or
    later: the file's `go 1.27.5` is a minimum, so a newer Go builds with itself, and
@@ -337,18 +337,38 @@ an absolute path. What each step measured is in the table after them.
    record, `w.data` and `w.record`; it prints `fam`. `compile` prints the circuit file's SHA-256,
    the same on every run, so anyone can rebuild both and compare it with `circuit`.
 
-3. **A dev setup**, for tests, Sepolia and 31337, Production on those two chains included: one
-   machine, its toxic waste known, so never Ethereum mainnet's. `GOMEMLIMIT` kept the bits
-   circuit's setup within the dev server's 247 GiB:
+3. **A one-machine setup.** `setup` draws the key's secret inside its own process, from the
+   operating system's random source, and writes the proving key and the verifying key alone. Whoever
+   learned that secret could make a proof of any statement, a false one included, that the key's
+   verifiers accept, so such a key is only as trustworthy as the machine and the run that made it.
+   `GOMEMLIMIT` kept the bits circuit's setup within the dev server's 247 GiB:
 
    ```text
    GOMEMLIMIT=210GiB "$W/wrap" setup "$W/w.circuit" "$W/w.pk" "$W/w.vk"
    ```
 
-4. **Ethereum mainnet's phase-2 ceremony**, over Perpetual Powers of Tau's phase-1 file at the
-   circuit's domain or above, as snarkjs's README lists them, its blake2b checked against the
-   published one: `powersOfTau28_hez_final_24.ptau` for this circuit's 2^24, which holds while
-   `compile` counts at most 16,777,216 constraints (the measurement build, at 2^26, needed
+   Two kinds of release key have come from it. **A dev key**, made on the shared dev server, for
+   tests and for Production on the local test chain, 31337: v3.0.0-alpha's, which v3.0.1-alpha
+   keeps. **The Beta key**, v3.1.0-beta's: Apogee's public product runs as a Beta on keys Apogee
+   makes, this the first, on Ethereum mainnet too, until the wrap step's Groth16 proof is gone from
+   settlement, in place of a public ceremony (step 4). It was made on a machine Apogee controls,
+   with `wrap` built from v3.0.1-alpha's tag, its `setup` the same as v3.1.0-beta's, by a run that
+   had no network: macOS's sandbox refused the run every network call and every file write outside
+   the folder it wrote the two keys to, and `setup` neither prints nor writes the secret. Its
+   fingerprint, the SHA-256 of its 28 `vk` words, each as 32 bytes big-endian, 896 bytes in all, is
+   `2e6058adc0c179b56c1223b7e1be453918536e6ee2a1d3dcaf76a2e49a1fdfdb`; the Suite takes no other
+   one-machine key for Production on Ethereum mainnet. Trusting the Beta key is trusting Apogee,
+   which made it: whoever kept its secret could make a proof of a false statement that every
+   verifier holding the key accepts. On that machine, an 18-core Apple M5 Pro with 48 GiB, the setup
+   took 8 min 37 s and 22.1 GiB at peak under `GOMEMLIMIT=30GiB`, and `prove` of the echo batch, the
+   heavy test's (below), 43.3 s and 19.3 GiB with a build of `host` running beside it; both peaks
+   are macOS's peak memory footprint.
+
+4. **A phase-2 ceremony**, from which no release's key has come yet: the Beta runs on the Beta key
+   instead (step 3). Its steps, over Perpetual Powers of Tau's phase-1 file at the circuit's domain
+   or above, as snarkjs's README lists them, its blake2b checked against the published one:
+   `powersOfTau28_hez_final_24.ptau` for this circuit's 2^24, which holds while `compile` counts at
+   most 16,777,216 constraints (the measurement build, at 2^26, needed
    `powersOfTau28_hez_final_26.ptau`; the bits circuit, at 2^28, the complete
    `powersOfTau28_hez_final.ptau`, 268,435,456 constraints at most):
 
@@ -363,15 +383,15 @@ an absolute path. What each step measured is in the table after them.
    and seals the last with `<beacon>`, hex, public randomness fixed before it is known. Each
    contribution updates the commitment key's secret σ as it updates δ (gnark's `mpcsetup`), so the
    commands are the same with the lookups. None of the four has run at full size: measure
-   `p2-init` on the dev server before a ceremony is scheduled. Only a release whose key is the
-   ceremony's is for Ethereum mainnet: operators enable no other for Production there (W10).
-   A key `setup` makes on one machine has G ≠ γ, as gnark's `Setup` draws G at random, and a key
-   `p2-final` seals has G = γ, both G2's generator ([proof.md](spec/proof.md) §10.5;
-   `TestEndToEnd` and `TestCeremony` hold both). The Suite refuses a key of the first shape for
-   Production on any chain but Sepolia and the local test chain, 31337, with 409 `dev_key`
-   (apogee-coordination's chain configuration). The shape tells `setup`'s keys from `p2-final`'s,
-   not a ceremony of many contributors from one machine's run of the p2 steps, so what operators
-   enable for Production stays the gate.
+   `p2-init` on the dev server before a ceremony is scheduled. A key `setup` makes on one machine
+   has G ≠ γ, as gnark's `Setup` draws G at random, and a key `p2-final` seals has G = γ, both
+   G2's generator ([proof.md](spec/proof.md) §10.5; `TestEndToEnd` and `TestCeremony` hold both).
+   The Suite runs Production on Ethereum mainnet and the local test chain, 31337, alone. It takes a
+   key of the first shape on 31337, and on Ethereum mainnet only one it pins by its fingerprint, the
+   Beta key alone, refusing any other of that shape with 409 `dev_key`; a key of the second shape it
+   takes on both chains (apogee-coordination's chain configuration). The shape tells `setup`'s keys
+   from `p2-final`'s, not a ceremony of many contributors from one machine's run of the p2 steps, so
+   what operators enable for Production stays the gate.
 
 5. **Export, the reference proof and the two files**:
 
@@ -451,31 +471,36 @@ an absolute path. What each step measured is in the table after them.
    APOGEE_WRAP_SLOW=1 go test -C wrap -run '^TestReview' -v -timeout 0 .
    ```
 
-   CI's `wrap` job runs the module's tests that need none of its variables, `TestUsageNamesWait`
-   among them (`.github/workflows/ci.yml`), and passes on that commit before the tag.
+   CI's `wrap` job runs the module's tests that need none of its variables, `TestUsageNamesWait` and
+   `TestReleaseVector` among them (`.github/workflows/ci.yml`), and passes on that commit before the
+   tag. `TestReleaseVector` holds the two files to each other: `ApogeeVerifier`'s equations, written
+   in Go, accept `vector.json`'s proof under `verifier.json`'s key for the d formed from its `fam`
+   and the vector's identity, input and journal, and refuse it for d + 1 and for a journal byte
+   flipped, so a release that changes its key makes both files anew.
 
-7. **The proving key and the circuit travel by SHA-256**, outside the tree: `w.pk` and
-   `w.circuit` are each kept as a file named by its SHA-256, `verifier.json`'s `proving_key` and
-   `circuit`. A release whose key is a dev setup's, as v3.0.0-alpha's is, does not publish them:
-   Apogee's own Prover Hosts hold them. A ceremony's key publishes both for any operator. A Prover
-   Host's operators supply both, with `wrap` built from the tag's `wrap/`. As it starts, the
-   machine holds each of the two files to the SHA-256 its operators give it, which for the
-   release's files are `verifier.json`'s `proving_key` and `circuit`, and refuses a `wrap` without
-   `wait` (step 5); it hands the three paths to `host::eth::prove` (`host::eth::Prover`). The call
-   starts `wrap wait` before it proves the wrap step, so the Go prover loads the circuit and the key
-   while the wrap step is proved and holds them in memory beside it: 13.4 GiB more at that time,
-   measured on the dev server at 67bec84 in a Prover Host's Production batch at 8 shards in flight.
-   Once the wrap step is proved and its op list built for the data tape, the call writes the
-   batch's data tape and record, about 9 MB, to a directory under `TMPDIR`, which it removes, and
-   hands them over with a newline on the Go prover's stdin; on any path out before the proof it
+7. **The proving key and the circuit travel by SHA-256**, outside the tree: `w.pk` and `w.circuit`
+   are each kept as a file named by its SHA-256, `verifier.json`'s `proving_key` and `circuit`. A
+   release whose key is a one-machine setup's, as every release's so far, does not publish them:
+   Apogee's own Prover Hosts hold them. A release whose key is a ceremony's would publish both for
+   any operator. A Prover Host's operators supply both, with `wrap` built from the tag's `wrap/`. As
+   it starts, the machine holds each of the two files to the SHA-256 its operators give it, which
+   for the release's files are `verifier.json`'s `proving_key` and `circuit`, and refuses a `wrap`
+   without `wait` (step 5); it hands the three paths to `host::eth::prove` (`host::eth::Prover`).
+   The call starts `wrap wait` before it proves the wrap step, so the Go prover loads the circuit
+   and the key while the wrap step is proved and holds them in memory beside it: 13.4 GiB more at
+   that time, measured on the dev server at 67bec84 in a Prover Host's Production batch at 8 shards
+   in flight. Once the wrap step is proved and its op list built for the data tape, the call writes
+   the batch's data tape and record, about 9 MB, to a directory under `TMPDIR`, which it removes,
+   and hands them over with a newline on the Go prover's stdin; on any path out before the proof it
    kills the Go prover and reaps it.
 
 The heavy test `recursion --test wrap` (`a_final_proof_wraps`) writes `w.ops`, `w.data` and
-`w.record` to `target/tmp/wrap`; given `APOGEE_WRAP=$W`, holding `wrap`, `w.circuit` and a dev
-`w.pk`, it also proves the batch through `host::eth::prove` and writes `w.proof` and
-`vector.json` beside them, the dev vector. With the dev key's export there, `host json` writes the
-dev `verifier.json` beside the same `vector.json`. Measured on the dev server at e2ccee2, without
-`APOGEE_WRAP` the test took 8 min 40.1 s and 55.4 GiB; with it, see the table.
+`w.record` to `target/tmp/wrap`; given `APOGEE_WRAP=$W`, holding `wrap`, `w.circuit` and a proving
+key `w.pk`, it also proves the batch through `host::eth::prove` and writes `w.proof` and
+`vector.json` beside them, that key's vector. With that key's export there, `host json` writes its
+`verifier.json` beside the same `vector.json`: the release's, when the key is the release's.
+Measured on the dev server at e2ccee2, without `APOGEE_WRAP` the test took 8 min 40.1 s and
+55.4 GiB; with it, see the table.
 
 ```text
 APOGEE_WRAP="$W" cargo test --release -p recursion --test wrap \
