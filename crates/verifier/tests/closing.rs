@@ -278,11 +278,16 @@ fn a_block_cut_into_batches_closes_exactly_when_verify_block_accepts_it() {
         s.remove(j);
         assert_eq!(close(&s), Err(closing::RANGE), "segment {j} dropped");
 
+        // The block is one batch, so the other statement's segment is the
+        // whole merge and meets none of this block's to disagree with
+        // (`merge_segments`' `AGREE`, which verifier-core's tests hold): it is
+        // refused at its start, that statement's sponge after G6, not this
+        // one's.
         let mut s = honest.clone();
         s[j] = theirs[j].clone();
         assert_eq!(
             close(&s),
-            Err(closing::AGREE),
+            Err(closing::START),
             "segment {j} from the other block"
         );
     }
