@@ -251,12 +251,12 @@ line of its own, with its time and peak memory recorded:
   proves and verifies, and the join's merge program refuses it as not linking, where the honest
   leaves' join plans and closes the block. No join is proved.
 
-None has run yet, so their costs are estimates: est. 50-65 GiB and 5-11 min for the closing suite,
-est. 60-80 GiB and 12-20 min for the final proof's, and est. 55-80 GiB and 12-25 min for the moved
-boundary state's, est. 29-56 min in all. They rest on earlier runs on the dev server, at other
-statements: a 55-shard block proved in about 3 min at a 50 GiB peak, and a Production batch's
-final proof at a peak near 61 GiB. fib's first batch holds 32 full `2^20` shards, so the real
-figures may be higher. The first run's measured times and peaks replace these.
+Measured on the dev server (32 vCPU, 247 GiB) in two runs of the gate on 2026-12-23, at 254b677
+and at 3d01979, v3.1.0-beta's commit, whose only differences are in other tests: the closing suite
+took 3 min 32 s and 3 min 37 s at peaks of 58.9 and 60.5 GiB, the final proof's 10 min 37 s and
+10 min 42 s at 65.6 and 66.2 GiB, and the moved boundary state's 12 min 33 s and 12 min 41 s at
+68.2 and 68.8 GiB, about 27 min in all. Each peak is the largest single process's resident set,
+the test binary's (`/usr/bin/time -v`).
 
 ```text
 # The statement in execution order, runs of K opened unpadded; then a statement of more than K
@@ -414,7 +414,7 @@ a working directory `$W`, an absolute path. What each step measured is in the ta
 
    The usage's line for `wait`, two spaces then `wait <circuit> <pk> <data> <record> <proof>`, is
    an interface: a Prover Host given a `wrap` runs it with no command as it starts, and starts only
-   if it exits 1 with that line on its stderr, as an earlier release's `wrap` has no `wait`
+   if it exits 1 with that line on its stderr, as v3.0.0-alpha's `wrap` has no `wait`
    (apogee-coordination's row on a release's Ethereum files). `TestUsageNamesWait` holds the usage
    to that line, so a release that words it otherwise fails its own tests instead of every Prover
    Host's start.
@@ -574,9 +574,14 @@ proving key are, built for linux/amd64 with go1.27.5 (step 1 says when a build h
 | --- | --- | --- |
 | v3.0.0-alpha, 1c7ff09 | `f6c0fe61c99378757814f234878a4a00f7cf7528c7e38eadf41a54530cf91441`, 15,533,468 bytes | e2ccee2, an ancestor of the tag, to whose `wrap/` the tag adds only tests, `verifier.json` and `vector.json` |
 | v3.0.1-alpha, 67bec84 | `d8509236251de7138a65470105d9335dcf809f22f4522ffe78ba311c83e04875`, 15,543,461 bytes | 67bec84, the tag's commit |
+| v3.1.0-beta, 3d01979 | `993549a456b18ca19d8044e098308aedc0291e3bd06cca82cd37e039021e5efb`, 15,543,461 bytes | 3d01979, the tag's commit |
 
-Neither serves the other's Prover Host: v3.0.0-alpha's `prove` takes six files, the op list among
-them, and it has no `wait`; v3.0.1-alpha's `prove` takes five and refuses six. v3.0.1-alpha keeps
-v3.0.0-alpha's circuit, keys and op list. Its tag's message, which cannot change, leaves out a
-change to `host::eth`'s API: `Lanes` and `lanes` are new, `Listed` is `{ops, lanes}`, and
-`groth16` takes `Lanes`.
+v3.0.0-alpha's and v3.0.1-alpha's do not serve each other's Prover Host: v3.0.0-alpha's `prove`
+takes six files, the op list among them, and it has no `wait`; v3.0.1-alpha's `prove` takes five
+and refuses six. v3.1.0-beta's is v3.0.1-alpha's code but for one line of its usage, `setup`'s.
+v3.0.1-alpha keeps v3.0.0-alpha's circuit, keys and op list; v3.1.0-beta keeps its circuit and op
+list, with the Beta key in place of its keys. v3.0.1-alpha's tag message, which cannot change,
+leaves out a change to `host::eth`'s API: `Lanes` and `lanes` are new, `Listed` is `{ops, lanes}`,
+and `groth16` takes `Lanes`. v3.1.0-beta's tag message leaves out dc066f3, two lines of pcs's
+`src/prove.rs` that drop `sigma_direct` from an import a release build warned was unused and name
+it by its path in a check that runs only with debug assertions; what the code does is unchanged.

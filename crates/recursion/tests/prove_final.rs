@@ -96,7 +96,7 @@ fn the_final_proof_does_not_depend_on_max_in_flight() {
 /// the program's identity and the digest of its input and the journal the
 /// check ran to, `f_n` modulo `2^32`.
 #[test]
-#[ignore = "checks and proves guests/fib's block at 500,000 steps, 45 shards in two batches, two leaves and their join: the dev server, est. 60-80 GiB and 12-20 min, --release --test-threads=1"]
+#[ignore = "checks and proves guests/fib's block at 500,000 steps, 45 shards in two batches, two leaves and their join: the dev server, 66 GiB and 11 min measured, --release --test-threads=1"]
 fn a_block_of_more_than_k_shards_proves_to_a_final_proof() {
     let setup = host::setup(&common::fixture("fib"))
         .unwrap_or_else(|e| panic!("fib at the standard heights: {e}"));
@@ -263,7 +263,7 @@ fn refused_at_the_link(planned: Result<Plan, PlanError>, what: &str) {
 /// join is proved: the plan runs the join's programs natively and refuses
 /// before any proof would be made.
 #[test]
-#[ignore = "proves guests/fib's block at 500,000 steps, 45 shards in two batches, and four leaves, two from a moved boundary state, then plans three joins without proving them: the dev server, est. 55-80 GiB and 12-25 min, --release --test-threads=1"]
+#[ignore = "proves guests/fib's block at 500,000 steps, 45 shards in two batches, and four leaves, two from a moved boundary state, then plans three joins without proving them: the dev server, 68-69 GiB and 13 min measured, --release --test-threads=1"]
 fn a_leaf_from_a_moved_boundary_state_is_refused_by_the_join() {
     let setup = common::standard_fib_setup();
     let vk = &setup.vk;

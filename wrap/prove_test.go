@@ -290,7 +290,7 @@ func TestWait(t *testing.T) {
 // waitLine is the line of the usage that names wait, and an interface: a Prover Host given a wrap runs it with no
 // command, its stdin the null device, as it starts, and starts only if it exits 1 with this line on its stderr
 // (apogee-host's start check; apogee-coordination's row on a release's Ethereum files), since host::eth::prove starts
-// the Go prover as wrap wait and an earlier release's wrap has no wait. A usage that words the line otherwise, its
+// the Go prover as wrap wait and v3.0.0-alpha's wrap has no wait. A usage that words the line otherwise, its
 // spacing or an argument's name, starts no Prover Host of its release, and a tag cannot move.
 const waitLine = "\n  wait <circuit> <pk> <data> <record> <proof>\n"
 

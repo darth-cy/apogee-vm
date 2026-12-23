@@ -20,8 +20,8 @@
 //!
 //! `#[ignore]`d with the rest of the proving suites: the add/sub suite
 //! proves its statement twice, 3.9 GB each, and the suite over more than
-//! `K` shards proves fib's once, est. 50-65 GiB on the dev server (not yet
-//! measured).
+//! `K` shards proves fib's once, at a peak of 59-61 GiB on the dev server
+//! (measured twice, 2026-12-23).
 
 #[path = "../../prover/tests/common/mod.rs"]
 mod common;
@@ -363,7 +363,7 @@ fn a_block_cut_into_batches_closes_exactly_when_verify_block_accepts_it() {
 /// so that batch 0 ends a shard early, is refused by `verify_block` and at
 /// decode as not the runs of `K`.
 #[test]
-#[ignore = "proves guests/fib's block at 500,000 steps at the standard heights, 45 shards in two batches, then verifies it and its tampered copies: the dev server, est. 50-65 GiB and 5-11 min"]
+#[ignore = "proves guests/fib's block at 500,000 steps at the standard heights, 45 shards in two batches, then verifies it and its tampered copies: the dev server, 59-61 GiB and about 4 min measured"]
 fn a_block_of_more_than_k_shards_closes_exactly_when_verify_block_accepts_it() {
     let setup = common::standard_fib_setup();
     let vk = &setup.vk;

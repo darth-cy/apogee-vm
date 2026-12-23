@@ -72,11 +72,11 @@ How the core coordinates with the other Apogee components is canonical in apogee
    column is claimed; the shard's transcript ends in its digest, which binds the claims, and the
    proof leaves them to its opening batch ([proof.md](spec/proof.md) §4, §5).
 5. **The block.** A `BlockProof` is the statement, its shard proofs and its **opening batches**:
-   ranges of at most 256 shards in statement order, which partition them, each with one Akita proof
-   opening every claim of its shards against the columns' commitments ([proof.md](spec/proof.md)
-   §5.1, [pcs.md](spec/pcs.md) §7). `verify_block` runs the global transcript and the memory
-   reconciliation over every shard's roots once, then batch by batch each shard's checks and the
-   batch's opening, and last each batch's setup claim against the key's setup
+   the runs of `K` = 32 shards in statement order, the last holding the rest, which partition them,
+   each with one Akita proof opening every claim of its shards against the columns' commitments
+   ([proof.md](spec/proof.md) §5.1, [pcs.md](spec/pcs.md) §7). `verify_block` runs the global
+   transcript and the memory reconciliation over every shard's roots once, then batch by batch each
+   shard's checks and the batch's opening, and last each batch's setup claim against the key's setup
    ([proof.md](spec/proof.md) §6).
 6. **Recursion.** A **node** is a guest whose execution verifies proofs: a block's opening
    batches and lower nodes' proofs, each at a layer below its own. Its code only calls `RX_RUN`,
