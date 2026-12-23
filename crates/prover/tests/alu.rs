@@ -101,15 +101,17 @@ fn a1_the_guest_proves_and_every_shard_verifies() {
     assert!(public.windows.is_empty(), "alu touches no RAM");
     assert_eq!(public.exit_status, common::ALU_RESULT);
     assert!(public.input.is_empty() && public.output.is_empty());
+    // Statement order (`docs/spec/proof.md` §1.2): the shards the run
+    // fills, in fill order, then the window families', in family order.
     let shards: Vec<(u32, u32)> = proofs.iter().map(|p| (p.family, p.shard_index)).collect();
     assert_eq!(
         shards,
         vec![
-            (INIT, 0),
             (ADD, 0),
             (JBS, 0),
             (BIT, 0),
             (MD, 0),
+            (INIT, 0),
             (family::PUBLIC_INPUT, 0),
             (family::PUBLIC_OUTPUT, 0)
         ],

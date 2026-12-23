@@ -121,12 +121,14 @@ fn a1_the_tiny_guest_proves_and_both_shards_verify() {
     assert!(public.windows.is_empty(), "addsub touches no RAM");
     assert_eq!(public.exit_status, common::RESULT);
     assert!(public.input.is_empty() && public.output.is_empty());
+    // Statement order (`docs/spec/proof.md` §1.2): the shards the run
+    // fills, in fill order, then the window families', in family order.
     let shards: Vec<(u32, u32)> = proofs.iter().map(|p| (p.family, p.shard_index)).collect();
     assert_eq!(
         shards,
         vec![
-            (INIT, 0),
             (ADD, 0),
+            (INIT, 0),
             (family::PUBLIC_INPUT, 0),
             (family::PUBLIC_OUTPUT, 0)
         ]
@@ -461,5 +463,9 @@ fn a6_a8_every_base_claim_is_at_one_point_and_the_schedule_holds() {
     }
     // And `prove_shard`, the per-shard entry point, is these same steps.
     let again = prove_shard(&ctx, &archive, ADD, 0);
-    assert_eq!(again, proofs[1]);
+    let add = proofs
+        .iter()
+        .position(|p| (p.family, p.shard_index) == (ADD, 0))
+        .expect("the add/sub shard");
+    assert_eq!(again, proofs[add]);
 }
